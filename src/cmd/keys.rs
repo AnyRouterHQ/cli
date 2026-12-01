@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
-use std::path::Path;
 
 use crate::config::write_config;
 use crate::config::Config;
@@ -768,16 +767,4 @@ fn run_keys_audit(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result
         )))
     );
     Ok(0)
-}
-
-pub(crate) fn stored_api_key(
-    parsed: &ParsedArgs,
-    env: &BTreeMap<String, String>,
-    path: &Path,
-) -> Option<String> {
-    let existing = load_config_if_present(path);
-    let profile = existing
-        .as_ref()
-        .and_then(|c| c.profiles.get(&c.active_profile));
-    resolve_api_key(&parsed.flags, env, profile)
 }

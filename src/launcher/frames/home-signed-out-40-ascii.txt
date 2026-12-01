@@ -1,0 +1,14 @@
+^ anyr - not signed in
+
+> claude    anyrouter/auto - work
+  opencode  anyrouter/auto
+  pi        deepseek/deepseek-v4-flas...
+  fx        anyrouter/auto
+  grok      anyrouter/free - exacto
+  pool      not installed
+  qwen      not installed
+  goose     not installed
+  aider     not installed
+  v 2 more
+
+enter sign in and launch  ? keys  q quit

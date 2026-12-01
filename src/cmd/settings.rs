@@ -59,6 +59,30 @@ launcher.<agent>.yolo, launcher.<agent>.account, launcher.<agent>.exacto, \
 launcher.<agent>.tools, launcher.<agent>.context_1m, launcher.claude.{haiku,sonnet,opus,fable}, \
 launcher.mcp_auto, update.auto, update.channel";
 
+impl Setting {
+    /// The dotted name `config set` takes for this setting.
+    pub(crate) fn key(&self) -> String {
+        let field = |id: &str, f: &str| format!("launcher.{id}.{f}");
+        match self {
+            Setting::DefaultAgent => "launcher.agent".into(),
+            Setting::Model(id) => field(id, "model"),
+            Setting::Args(id) => field(id, "args"),
+            Setting::Yolo(id) => field(id, "yolo"),
+            Setting::Account(id) => field(id, "account"),
+            Setting::Exacto(id) => field(id, "exacto"),
+            Setting::Tools(id) => field(id, "tools"),
+            Setting::Context1m(id) => field(id, "context_1m"),
+            Setting::ClaudeTier(tier) => {
+                let name = TIERS.iter().find(|(_, t)| t == tier).map_or("", |(n, _)| n);
+                field("claude", name)
+            }
+            Setting::McpAuto => "launcher.mcp_auto".into(),
+            Setting::UpdateAuto => "update.auto".into(),
+            Setting::UpdateChannel => "update.channel".into(),
+        }
+    }
+}
+
 fn known_agent(id: &str) -> Option<String> {
     crate::agents::agent(id).map(|a| a.id.to_string())
 }
@@ -423,6 +447,34 @@ mod tests {
 
     fn cfg() -> Config {
         Config::default()
+    }
+
+    #[test]
+    fn every_setting_names_a_key_that_parses_back_to_it() {
+        // WHY: the launcher prints `config set <key>` for each row it writes;
+        // a key that parses to another setting would teach the wrong command.
+        let mut all = vec![
+            Setting::DefaultAgent,
+            Setting::McpAuto,
+            Setting::UpdateAuto,
+            Setting::UpdateChannel,
+        ];
+        all.extend(TIERS.iter().map(|(_, t)| Setting::ClaudeTier(*t)));
+        for id in crate::agents::IDS {
+            let id = id.to_string();
+            all.extend([
+                Setting::Model(id.clone()),
+                Setting::Args(id.clone()),
+                Setting::Yolo(id.clone()),
+                Setting::Account(id.clone()),
+                Setting::Exacto(id.clone()),
+                Setting::Tools(id.clone()),
+                Setting::Context1m(id),
+            ]);
+        }
+        for s in all {
+            assert_eq!(parse_key(&s.key()), Ok(s.clone()), "{}", s.key());
+        }
     }
 
     #[test]

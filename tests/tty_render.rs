@@ -471,22 +471,21 @@ fn launcher_renders_plain_from_the_top_left_in_every_shell_and_width() {
             let cmd = sandbox.command(&shell, &script(""), &[]);
             let mut pty = Pty::spawn(cmd, cols, ROWS);
             // Snapshot while the launcher is still up: leaving the alternate
-            // screen restores the shell's screen.
-            // Credits fill in from a background lookup after the first frame.
-            let screen = pty.wait_for(&["claude", "quit", "esc", "$133.83"]);
+            // screen restores the shell's screen. Credits fill in after the
+            // first frame.
+            let screen = pty.wait_for(&["claude", "q quit", "$133.83"]);
             let what = format!("launcher, {name}, {cols} cols");
             assert_plain_top_left(&screen, &what);
             let text: Vec<String> = screen.rows(0, cols).collect();
-            // WHY: plain text starts on the first row, not in a vertically
-            // centered card.
-            let first = text.iter().position(|r| !r.trim().is_empty()).unwrap();
-            assert!(
-                first <= 1,
-                "{what}: content starts on row {first}:\n{}",
-                dump(&screen)
-            );
-            // The capabilities stay: account, credits, agents, configure, quit.
-            for want in ["account", "credits", "claude", "opencode", "model…", "quit"] {
+            // WHY: the logo starts on the first row: the block mark where it
+            // fits, the one-line mark where it does not.
+            let mark = if cols >= 60 {
+                "    ▄▄ ▄▄▄"
+            } else {
+                "▲ anyr"
+            };
+            assert!(text[0].starts_with(mark), "{what}:\n{}", dump(&screen));
+            for want in ["claude", "opencode", "anyrouter/auto", "? keys"] {
                 assert!(
                     screen.contents().contains(want),
                     "{what}: {want} missing:\n{}",
@@ -496,10 +495,145 @@ fn launcher_renders_plain_from_the_top_left_in_every_shell_and_width() {
             if cols == 80 && name == "bash" {
                 eprintln!("--- launcher, 80 cols ---\n{}", dump(&screen));
             }
-            pty.send(b"\x1b");
+            pty.send(b"q");
             pty.finish();
         }
     }
+}
+
+#[test]
+fn the_launcher_walks_to_account_settings_and_agent_screens() {
+    let sandbox = Sandbox::new(&server());
+    let shell = PathBuf::from("/bin/sh");
+    let cmd = sandbox.command(&shell, &script(""), &[]);
+    let mut pty = Pty::spawn(cmd, 80, ROWS);
+    pty.wait_for(&["claude", "$133.83"]);
+    pty.send(b"a");
+    let masked = format!("{}…{}", &KEY[..14], &KEY[KEY.len() - 4..]);
+    pty.wait_for(&["‹ Account", "me@example.com", "$133.83", &masked]);
+    pty.send(b"\x1b");
+    pty.wait_for(&["q quit"]);
+    pty.send(b"s");
+    pty.wait_for(&["‹ Settings", "~/.anyrouter/config.yaml", "MCP gateway"]);
+    pty.send(b"\x1b");
+    pty.wait_for(&["q quit"]);
+    pty.send(b"c");
+    let screen = pty.wait_for(&["‹ claude · Claude Code", "1M ctx"]);
+    let model = screen.contents();
+    assert!(
+        model
+            .lines()
+            .any(|l| l.contains("model") && l.contains("anyrouter/auto")),
+        "{}",
+        dump(&screen)
+    );
+    pty.send(b"\x1b");
+    pty.wait_for(&["q quit"]);
+    pty.send(b"q");
+    let raw = pty.raw();
+    pty.finish();
+    // WHY: what a terminal shows can be shared or recorded.
+    let raw = String::from_utf8_lossy(&raw);
+    assert!(!raw.contains(KEY), "the full key reached the terminal");
+}
+
+#[test]
+fn the_first_frame_does_not_wait_for_the_network() {
+    let slow = common::serve_routes_after(
+        vec![
+            ("/api/v1/me", 200, ME.into()),
+            ("/api/v1/credits", 200, r#"{"balance":133.83}"#.into()),
+        ],
+        Duration::from_millis(300),
+    );
+    let sandbox = Sandbox::new(&slow);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.command(&shell, &script(""), &[]), 80, ROWS);
+    pty.wait_for(&["… credits", "claude"]);
+    pty.wait_for(&["$133.83 credits"]);
+    pty.send(b"q");
+    pty.finish();
+}
+
+/// SGR parameters that set a color: 30-38, 40-48, 90-97, 100-107.
+fn has_color_sgr(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    text.split("\x1b[").skip(1).any(|seq| {
+        let Some(end) = seq.find(|c: char| !(c.is_ascii_digit() || c == ';')) else {
+            return false;
+        };
+        seq[end..].starts_with('m')
+            && seq[..end]
+                .split(';')
+                .next()
+                .and_then(|p| p.parse::<u32>().ok())
+                .is_some_and(|p| matches!(p, 30..=38 | 40..=48 | 90..=97 | 100..=107))
+    })
+}
+
+#[test]
+fn no_color_launcher_sets_no_color_and_dumb_terminal_gets_a_typed_prompt() {
+    let sandbox = Sandbox::new(&server());
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(
+        sandbox.command(&shell, &script(""), &[("NO_COLOR", "1")]),
+        80,
+        ROWS,
+    );
+    pty.wait_for(&["claude", "q quit"]);
+    pty.send(b"q");
+    let raw = pty.raw();
+    pty.finish();
+    assert!(
+        !has_color_sgr(from_first(&raw, "anyr")),
+        "NO_COLOR launcher still sets colors"
+    );
+
+    let mut pty = Pty::spawn(
+        sandbox.command(&shell, &script(""), &[("TERM", "dumb")]),
+        80,
+        ROWS,
+    );
+    let screen = pty.wait_for(&["number launch", "> "]);
+    assert_plain_top_left(&screen, "TERM=dumb launcher");
+    assert!(screen.contents().starts_with("^ anyr"), "{}", dump(&screen));
+    pty.send(b"q\n");
+    let raw = pty.raw();
+    pty.finish();
+    // WHY: a dumb terminal cannot move the cursor or paint.
+    assert!(
+        !from_first(&raw, "^ anyr").contains(&0x1b),
+        "TERM=dumb launcher sent escapes"
+    );
+}
+
+#[test]
+fn settings_e_runs_the_editor_and_shows_the_saved_value_on_return() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new(&server());
+    let editor = sandbox.bin.join("model-editor");
+    std::fs::write(
+        &editor,
+        "#!/bin/sh\necho '    default_model: z-ai/glm-4.7' >> \"$1\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let shell = PathBuf::from("/bin/sh");
+    let visual = editor.display().to_string();
+    let mut pty = Pty::spawn(
+        sandbox.command(&shell, &script(""), &[("VISUAL", visual.as_str())]),
+        80,
+        ROWS,
+    );
+    pty.wait_for(&["claude", "q quit"]);
+    pty.send(b"s");
+    pty.wait_for(&["‹ Settings", "anyrouter/auto"]);
+    pty.send(b"e");
+    pty.wait_for(&["‹ Settings", "z-ai/glm-4.7", "Saved"]);
+    pty.send(b"\x1b");
+    pty.wait_for(&["q quit"]);
+    pty.send(b"q");
+    pty.finish();
 }
 
 #[test]

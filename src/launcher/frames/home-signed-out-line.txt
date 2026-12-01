@@ -1,0 +1,15 @@
+^ anyr 0.1.46 - not signed in
+
+  1   claude    anyrouter/auto - work
+  2   opencode  anyrouter/auto
+  3   pi        deepseek/deepseek-v4-flash - work
+  4   fx        anyrouter/auto
+  5   grok      anyrouter/free - exacto
+  6   pool      not installed
+  7   qwen      not installed
+  8   goose     not installed
+  9   aider     not installed
+  10  crush     not installed
+  11  kilo      not installed
+
+number sign in and launch, l sign in, m<n> model, c<n> configure, a account,...

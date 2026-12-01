@@ -1,0 +1,10 @@
+< Settings
+
+  1  model    anyrouter/auto
+  2  agent    last used
+  3  update   on
+  4  channel  stable
+  5  MCP      follow workspace
+  6  config   ~/.anyrouter/config.yaml
+
+number edit, e editor, o open, esc back, ? keys

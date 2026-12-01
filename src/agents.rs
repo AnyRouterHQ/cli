@@ -32,6 +32,19 @@ pub struct Wire {
     pub gateway_discovery: bool,
 }
 
+/// Rows are unique by id, so two references to one row compare equal.
+impl PartialEq for Agent {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl std::fmt::Debug for Agent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.id)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tint {
     Orange,

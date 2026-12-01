@@ -1,0 +1,10 @@
+< Settings
+
+> model    anyrouter/auto
+  agent    last used
+  update   on
+  channel  stable
+  MCP      follow workspace
+  config   ~/.anyrouter/config.yaml
+
+enter edit  e editor  esc back  ? keys

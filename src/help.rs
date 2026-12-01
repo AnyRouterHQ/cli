@@ -338,7 +338,7 @@ pub fn command_help(command: &str) -> Option<String> {
         ),
         "menu" => fill(
             &bin,
-            "{bin} menu — fullscreen launcher (default on a TTY)\n\nUsage:\n  {bin}                 Same as `{bin} menu` on a TTY\n  {bin} menu [--dump-tui]\n\nAccount, model, credits in a header. Launch agents, configure, quit.\n↑↓ / j k move, ↵ select (signs in and installs if needed), q/esc quit.\nSet ANYR_TUI=0 for inline HUD.\n\n`--dump-tui` / ANYR_TUI_DUMP=1 prints one plain frame and exits.\n",
+            "{bin} menu — fullscreen launcher (default on a TTY)\n\nUsage:\n  {bin}                 Same as `{bin} menu` on a TTY\n  {bin} menu [--dump-tui]\n\nHome lists every agent with the model it launches with. ↵ launches, m picks a\nmodel, c configures the agent, a shows the account, s opens settings, ? lists\nevery key. ANYR_TUI=0 or TERM=dumb uses numbered lines instead.\n\n`--dump-tui` / ANYR_TUI_DUMP=1 prints one plain frame and exits. ANYR_TUI_SCREEN=home|agent:<id>|account|settings picks the screen.\n",
         ),
         "commands" => commands_help(),
         "api" => crate::api::help(),

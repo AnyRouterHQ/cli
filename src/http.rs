@@ -863,7 +863,7 @@ pub fn fetch_credits(base_url: &str, api_key: &str) -> Result<serde_json::Value,
 }
 
 /// Identity from GET `/v1/me` (accepts `sk-ar-` inference keys).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeInfo {
     pub email: Option<String>,
     pub name: Option<String>,

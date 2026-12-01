@@ -1,0 +1,14 @@
+‹ claude · Claude Code
+
+❯ model    anyrouter/auto
+  account  work *
+  args     --verbose *
+  yolo     off
+  exacto   off
+  tools    off
+  1M ctx   off
+  haiku    anyrouter/free
+  sonnet   anyrouter/free
+  ↓ 3 more
+
+↵ edit  esc back  ? keys

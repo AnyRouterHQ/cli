@@ -1986,21 +1986,25 @@ agents:
         !stdout.contains('\u{1b}'),
         "dump must be ANSI-free: {stdout}"
     );
-    assert!(stdout.contains("anyr"), "{stdout}");
-    assert!(stdout.contains("What do you want to do?"), "{stdout}");
-    assert!(stdout.contains("Launch claude"), "{stdout}");
-    assert!(stdout.contains("Launch opencode"), "{stdout}");
-    assert!(stdout.contains("Config"), "{stdout}");
-    assert!(stdout.contains("Models"), "{stdout}");
-    assert!(stdout.contains("Quit"), "{stdout}");
-    assert!(stdout.contains("1."), "{stdout}");
+    // WHY: the logo leads at full size, then the agents, then the keys.
+    assert!(stdout.starts_with("    ▄▄ ▄▄▄"), "{stdout}");
     assert!(
-        stdout.contains("no fullscreen"),
-        "HUD footer missing:\n{stdout}"
+        stdout.contains(&format!("anyr {}", env!("CARGO_PKG_VERSION"))),
+        "{stdout}"
+    );
+    assert!(stdout.contains("❯ claude"), "{stdout}");
+    assert!(
+        stdout.contains("Claude Code") && stdout.contains("stealth/ox-alpha"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("opencode"), "{stdout}");
+    assert!(
+        stdout.contains("↵ launch") && stdout.contains("q quit"),
+        "{stdout}"
     );
     assert!(
-        !stdout.contains("type a number"),
-        "dump must not ask to type a number:\n{stdout}"
+        !stdout.contains('╭') && !stdout.contains('│'),
+        "no frame: {stdout}"
     );
     assert!(
         !stdout.contains("menu-dump-secret-value"),
@@ -2050,7 +2054,7 @@ agents:
 }
 
 #[test]
-fn menu_dump_tui_empty_agents_still_offers_launch_claude() {
+fn menu_dump_tui_empty_agents_offers_to_install_claude() {
     let dir = std::env::temp_dir().join(format!("anyr-cli-menu-empty-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
@@ -2073,16 +2077,19 @@ profiles:
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
+    // WHY: with no agent on PATH, claude is still the first row and Enter
+    // offers to install it instead of hiding it.
+    let first = stdout.lines().find(|l| l.contains('❯')).unwrap_or_default();
     assert!(
-        stdout.contains("Launch claude"),
-        "empty PATH must still offer Launch claude:\n{stdout}"
+        first.contains("claude") && first.contains("not installed"),
+        "{stdout}"
     );
-    assert!(stdout.contains("Config"), "{stdout}");
+    assert!(stdout.contains("↵ install"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn config_dump_tui_prints_plain_frame() {
+fn config_dump_tui_prints_the_settings_screen() {
     let dir = std::env::temp_dir().join(format!("anyr-cli-config-dump-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
@@ -2113,37 +2120,22 @@ profiles:
         !stdout.contains('╭') && !stdout.contains('│'),
         "no frame: {stdout}"
     );
-    assert!(stdout.starts_with("Config"), "starts top-left: {stdout}");
-    // Grouped sections with current values.
-    for section in ["ACCOUNT", "MODEL", "AGENT", "GENERAL"] {
-        assert!(stdout.contains(section), "missing {section} in:\n{stdout}");
-    }
-    let dumped: Vec<&str> = stdout.lines().collect();
-    let acct = dumped
-        .iter()
-        .position(|l| l.contains("ACCOUNT"))
-        .expect("ACCOUNT");
-    let model = dumped
-        .iter()
-        .position(|l| l.contains("MODEL"))
-        .expect("MODEL");
     assert!(
-        model > acct + 1,
-        "expected padding between ACCOUNT and MODEL:\n{stdout}"
+        stdout.starts_with("‹ Settings"),
+        "starts top-left: {stdout}"
     );
     for row in [
-        "account",
-        "api key",
-        "default",
-        "coding agent",
+        "model",
+        "agent",
         "auto-update",
-        "update channel",
-        "[general]",
-        "claude",
-        "opencode",
+        "channel",
+        "MCP gateway",
+        "config file",
     ] {
         assert!(stdout.contains(row), "missing row \"{row}\" in:\n{stdout}");
     }
+    // WHY: the launcher shows where the file is, so the user can find it.
+    assert!(stdout.contains(path.to_str().unwrap()), "{stdout}");
     assert!(
         !stdout.contains("config-dump-secret-value"),
         "dump must not leak full secret: {stdout}"
@@ -2600,9 +2592,15 @@ agents:
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    assert!(stdout.contains("Launch claude"), "{stdout}");
-    assert!(stdout.contains("Launch grok"), "{stdout}");
-    assert!(stdout.contains("What do you want to do?"), "{stdout}");
+    // WHY: each agent row shows the model that agent launches with.
+    let line = |id: &str| {
+        stdout
+            .lines()
+            .find(|l| l.contains(&format!("{id} ")))
+            .unwrap_or_default()
+    };
+    assert!(line("claude").contains("stealth/ox-alpha"), "{stdout}");
+    assert!(line("grok").contains("grok-4"), "{stdout}");
     assert!(
         !stdout.contains("menu-agent-secret"),
         "dump must not leak full secret: {stdout}"
@@ -2638,7 +2636,7 @@ fn claude_model_1m_flag_still_launches() {
 }
 
 #[test]
-fn menu_dump_shows_routing_toggles_under_configure() {
+fn menu_dump_shows_routing_terms_on_the_agent_row() {
     let dir = std::env::temp_dir().join(format!("anyr-cli-routing-dump-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
@@ -2671,9 +2669,26 @@ agents:
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    assert!(stdout.contains("Launch claude"), "{stdout}");
-    assert!(stdout.contains("Launch grok"), "{stdout}");
-    assert!(stdout.contains("What do you want to do?"), "{stdout}");
+    let row = |id: &str| {
+        stdout
+            .lines()
+            .find(|l| l.trim_start_matches(['❯', ' ']).starts_with(id))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no {id} row:
+{stdout}"
+                )
+            })
+            .to_string()
+    };
+    // WHY: an agent's routing terms show on its Home row, not on rows that
+    // change target as the cursor moves.
+    let claude = row("claude");
+    for tag in ["exacto", "tools", "1M"] {
+        assert!(claude.contains(tag), "{tag} missing: {claude}");
+    }
+    assert!(row("grok").contains("anyrouter/free"), "{stdout}");
+    assert!(!row("grok").contains("exacto"), "{stdout}");
     assert!(
         !stdout.to_ascii_lowercase().contains("most used"),
         "picker/catalog must not dump most-used:\n{stdout}"
@@ -2862,9 +2877,7 @@ profiles:
 }
 
 #[test]
-fn unsigned_hud_dump_offers_launch_claude() {
-    // WHY: right after install there is no key yet. Enter on the HUD
-    // should still be "Launch claude" (login happens inside launch).
+fn unsigned_dump_says_signed_out_and_how_to_sign_in() {
     let dir = temp_home();
     let path = dir.join("config.yaml");
     let out = anyr()
@@ -2877,15 +2890,15 @@ fn unsigned_hud_dump_offers_launch_claude() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    assert!(stdout.contains("Launch claude"), "{stdout}");
-    assert!(stdout.contains("What do you want to do?"), "{stdout}");
-    assert!(stdout.contains("Config"), "{stdout}");
-    assert!(stdout.contains("Quit"), "{stdout}");
-    assert!(!stdout.contains("Login"), "{stdout}");
+    // WHY: right after install there is no key yet; Home says so and names
+    // the key that signs in, and the agent list stays the same.
+    assert!(stdout.contains("not signed in"), "{stdout}");
+    assert!(stdout.contains("press l to sign in"), "{stdout}");
     assert!(
-        !stdout.contains("Install an agent"),
-        "unsigned first-run must not hide Launch behind install:\n{stdout}"
+        stdout.contains("l sign in") && stdout.contains("q quit"),
+        "{stdout}"
     );
+    assert!(stdout.contains("claude"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2936,7 +2949,7 @@ tools:
 }
 
 #[test]
-fn config_dump_tui_claude_tab_shows_agent_rows() {
+fn menu_dump_agent_screen_shows_rows_and_their_command() {
     let dir = temp_home();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2951,18 +2964,25 @@ profiles:
     )
     .unwrap();
     let out = anyr()
-        .args(["config", "--dump-tui", "--config", path.to_str().unwrap()])
-        .env("ANYR_TUI_TAB", "claude")
+        .args(["menu", "--dump-tui", "--config", path.to_str().unwrap()])
+        .env("ANYR_TUI_SCREEN", "agent:claude")
         .env("ANYROUTER_HOME", &dir)
         .output()
-        .expect("config claude tab");
+        .expect("agent screen dump");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    assert!(stdout.contains("[claude]"), "{stdout}");
-    for row in ["command", "install", "gateway discovery", "haiku"] {
+    assert!(stdout.starts_with("‹ claude · Claude Code"), "{stdout}");
+    for row in [
+        "model", "account", "args", "yolo", "exacto", "1M ctx", "haiku", "install",
+    ] {
         assert!(stdout.contains(row), "missing {row} in:\n{stdout}");
     }
+    // WHY: the focused row ends with the command that does the same thing.
+    assert!(
+        stdout.contains("$ anyr config set launcher.claude.model <id>"),
+        "{stdout}"
+    );
     assert!(
         !stdout.contains("tab-dump-secret"),
         "dump must not leak secret: {stdout}"
@@ -2971,7 +2991,7 @@ profiles:
 }
 
 #[test]
-fn config_dump_tui_grok_tab_omits_claude_aliases() {
+fn menu_dump_agent_screen_for_grok_has_no_claude_tiers_or_env_mapping() {
     let dir = temp_home();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2986,21 +3006,19 @@ profiles:
     )
     .unwrap();
     let out = anyr()
-        .args(["config", "--dump-tui", "--config", path.to_str().unwrap()])
-        .env("ANYR_TUI_TAB", "grok")
+        .args(["menu", "--dump-tui", "--config", path.to_str().unwrap()])
+        .env("ANYR_TUI_SCREEN", "agent:grok")
         .env("ANYROUTER_HOME", &dir)
         .output()
-        .expect("config grok tab");
+        .expect("grok screen dump");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    assert!(stdout.contains("[grok]"), "{stdout}");
-    assert!(
-        stdout.contains("GROK_MODELS_BASE_URL") || stdout.contains("base URL env"),
-        "{stdout}"
-    );
+    assert!(stdout.starts_with("‹ grok · Grok Build"), "{stdout}");
     assert!(!stdout.contains("haiku"), "{stdout}");
-    assert!(!stdout.contains("gateway discovery"), "{stdout}");
+    // WHY: env mapping is launch plumbing; it lives in the file, not the launcher.
+    assert!(!stdout.contains("GROK_MODELS_BASE_URL"), "{stdout}");
+    assert!(!stdout.contains("base URL env"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3083,10 +3101,7 @@ fn yes_equals_true_skips_confirm_parse() {
 }
 
 #[test]
-fn menu_non_tty_prints_status_before_actions() {
-    // WHY: a piped `anyr menu` can't be driven, but the status line is the
-    // preflight payoff — account · model · agent · credits. It must lead so
-    // scripts/CI see state, not just a bare action list.
+fn menu_non_tty_lists_the_account_then_a_command_per_agent() {
     let dir = temp_home();
     std::fs::write(
         dir.join("config.yaml"),
@@ -3107,23 +3122,23 @@ profiles:
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    // First line is the status, not an action: it names the binary and the
-    // signed-in dot, and never leaks the full secret.
+    // The account comes first, with the masked key, never the full one.
     let first = stdout.lines().next().unwrap_or("");
-    assert!(first.contains("anyr"), "status must name anyr: {first}");
-    assert!(
-        first.contains("auto") || first.contains("claude"),
-        "status must show model/agent: {first}"
-    );
+    assert!(first.starts_with("account  default  sk-ar-v1-"), "{stdout}");
     assert!(
         !stdout.contains("menu-status-secret"),
         "leaked secret: {stdout}"
     );
-    // Actions follow the status line.
-    assert!(
-        stdout.contains("Config") && stdout.contains("Quit"),
-        "{stdout}"
-    );
+    // WHY: off a terminal every row is a command a script can run.
+    for line in stdout.lines().skip(2) {
+        let id = line.split_whitespace().next().unwrap_or_default();
+        assert!(
+            line.ends_with(&format!("anyr {id}"))
+                || line.ends_with(&format!("anyr agents install {id}")),
+            "{line}"
+        );
+    }
+    assert!(stdout.lines().any(|l| l.starts_with("claude ")), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -25,6 +25,8 @@ pub enum Tone {
     Warn,
     /// Dim — unset / default.
     Muted,
+    /// Brand orange — the logo and the cursor.
+    Brand,
 }
 
 /// A color a terminal at some depth can show. `Ansi` is one of the 16 named
@@ -215,6 +217,10 @@ pub struct Glyphs {
     pub up: &'static str,
     pub down: &'static str,
     pub ellipsis: &'static str,
+    pub enter: &'static str,
+    pub back: &'static str,
+    pub on: &'static str,
+    pub off: &'static str,
 }
 
 pub const GLYPHS_UNICODE: Glyphs = Glyphs {
@@ -224,6 +230,10 @@ pub const GLYPHS_UNICODE: Glyphs = Glyphs {
     up: "↑",
     down: "↓",
     ellipsis: "…",
+    enter: "↵",
+    back: "‹",
+    on: "●",
+    off: "○",
 };
 
 pub const GLYPHS_ASCII: Glyphs = Glyphs {
@@ -233,6 +243,10 @@ pub const GLYPHS_ASCII: Glyphs = Glyphs {
     up: "^",
     down: "v",
     ellipsis: "...",
+    enter: "enter",
+    back: "<",
+    on: "*",
+    off: "o",
 };
 
 impl GlyphSet {
@@ -814,8 +828,7 @@ pub fn pick(title: &str, items: &[String], current: Option<usize>) -> Result<usi
     crate::tui::pick(title, items, current)
 }
 
-/// Render a compact on-screen menu (no alt-screen). Used by the HUD dump
-/// and the arrow-key picker.
+/// Render a compact on-screen menu (no alt-screen) for the arrow-key picker.
 pub fn render_inline_menu(
     header: &[String],
     question: &str,

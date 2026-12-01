@@ -409,47 +409,6 @@ pub(crate) fn clear_agent_account(path: &Path, agent: &str) -> Result<i32, Strin
     Ok(0)
 }
 
-pub(crate) fn palette_bind_detail(agent: &str) -> String {
-    format!("for {agent}")
-}
-
-pub(crate) fn routing_toggle_detail(on: bool, agent: &str) -> String {
-    format!("{} · for {agent}", if on { "on" } else { "off" })
-}
-
-pub(crate) fn toggle_agent_routing_field(
-    path: &std::path::Path,
-    agent: &str,
-    field: RoutingField,
-) -> Result<i32, String> {
-    let agent = known_agent(agent)?;
-    let mut cfg = load_config_if_present(path).unwrap_or_default();
-    let routing = &mut cfg.agent_binding_mut(&agent).routing;
-    let on = match field {
-        RoutingField::Exacto => {
-            routing.set_exacto(!routing.wants_exacto());
-            routing.wants_exacto()
-        }
-        RoutingField::Tools => {
-            routing.set_require_tools(!routing.requires_tools());
-            routing.requires_tools()
-        }
-        RoutingField::MinContext => {
-            routing.set_require_1m(!routing.requires_1m_context());
-            routing.requires_1m_context()
-        }
-    };
-    cfg.prune_empty_agents();
-    write_config(&cfg, path)?;
-    println!(
-        "{}  {agent} {} {}",
-        term::ok("Saved"),
-        field.label(),
-        if on { "on" } else { "off" }
-    );
-    Ok(0)
-}
-
 /// Dispatch entry: usage errors exit 2, matching `anyr api`.
 pub(crate) fn run_models_cli(
     parsed: &ParsedArgs,
@@ -675,32 +634,6 @@ pub(crate) fn format_usage_compact(credits: &serde_json::Value, bin: &str) -> St
         line.push_str(&format!("    top  {}", term::model_id(&top)));
     }
     format!("{line}\n")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RoutingField {
-    Exacto,
-    Tools,
-    MinContext,
-}
-
-impl RoutingField {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            RoutingField::Exacto => "exacto",
-            RoutingField::Tools => "tools",
-            RoutingField::MinContext => "1M ctx",
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn action_kind(self) -> &'static str {
-        match self {
-            RoutingField::Exacto => "exacto",
-            RoutingField::Tools => "tools",
-            RoutingField::MinContext => "1m",
-        }
-    }
 }
 
 #[cfg(test)]

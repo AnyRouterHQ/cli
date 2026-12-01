@@ -1,0 +1,12 @@
+^ anyr - not signed in
+
+> claude    anyrouter/aut...
+  opencode  anyrouter/auto
+  pi        deepseek/deep...
+  fx        anyrouter/auto
+  grok      anyrouter/fre...
+  pool      not installed
+  qwen      not installed
+  v 4 more
+
+l sign in  ? keys  q quit

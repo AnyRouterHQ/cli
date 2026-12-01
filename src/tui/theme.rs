@@ -11,7 +11,7 @@ fn palette() -> Option<&'static Palette> {
     DEPTH.get_or_init(term::terminal_color_depth).palette()
 }
 
-fn color(c: term::Color) -> Color {
+pub(crate) fn color(c: term::Color) -> Color {
     match c {
         term::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
         term::Color::Indexed(n) => Color::Indexed(n),

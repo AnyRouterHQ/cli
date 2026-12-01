@@ -133,6 +133,14 @@ pub fn unique_temp_dir(prefix: &str) -> PathBuf {
 /// with no route gets a 404. Use it when the CLI sends requests in parallel,
 /// so the reply order of `serve` cannot be relied on.
 pub fn serve_routes(routes: Vec<(&'static str, u16, String)>) -> String {
+    serve_routes_after(routes, std::time::Duration::ZERO)
+}
+
+/// `serve_routes`, holding every reply for `delay`, as a slow network does.
+pub fn serve_routes_after(
+    routes: Vec<(&'static str, u16, String)>,
+    delay: std::time::Duration,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/api", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -153,6 +161,7 @@ pub fn serve_routes(routes: Vec<(&'static str, u16, String)>) -> String {
                 .find(|(p, _, _)| *p == path)
                 .map(|(_, s, b)| (*s, b.clone()))
                 .unwrap_or((404, r#"{"error":{"message":"not found"}}"#.into()));
+            std::thread::sleep(delay);
             let resp = format!(
                 "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
