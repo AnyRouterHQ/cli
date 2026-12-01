@@ -3519,8 +3519,9 @@ fn run_relay_unpair(
     Ok(0)
 }
 
-/// Each cloud probe of `relay doctor` gives up after this, so the command
-/// ends in about twice this even when the cloud accepts and never answers.
+/// Each cloud probe of `relay doctor` gives up after this. The probes run
+/// side by side, so the command ends in about this even when the cloud accepts
+/// and never answers.
 const DOCTOR_CLOUD_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The real probes behind `relay doctor`.

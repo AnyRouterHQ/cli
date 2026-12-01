@@ -21,11 +21,14 @@ fn probes_the_resolved_base_with_the_key() {
     };
     assert_eq!(check("Network")["status"], "ok", "{out}");
     assert_eq!(check("Auth")["status"], "ok", "{out}");
-    let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    let second = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(first.path, "/api/v1/health");
-    assert_eq!(second.path, "/api/v1/relay/devices");
-    assert_eq!(second.auth, format!("Bearer {KEY}"));
+    // The probes run side by side, so the two requests arrive in either order.
+    let mut seen: Vec<_> = (0..2)
+        .map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap())
+        .collect();
+    seen.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(seen[0].path, "/api/v1/health");
+    assert_eq!(seen[1].path, "/api/v1/relay/devices");
+    assert_eq!(seen[1].auth, format!("Bearer {KEY}"));
 }
 
 /// A cloud that accepts the connection and never answers (a blackholed
