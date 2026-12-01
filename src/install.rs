@@ -6,30 +6,6 @@ use std::process::Command;
 use crate::spawn::canonical_tool;
 use crate::term;
 
-#[derive(Debug, Clone, Copy)]
-pub struct ToolHint {
-    pub label: &'static str,
-    pub install: &'static str,
-    pub docs: &'static str,
-    pub env: &'static str,
-}
-
-/// Agents the launcher/settings know about, in display order.
-pub const KNOWN_AGENTS: &[(&str, &str)] = &[
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("grok", "Grok Build"),
-    ("opencode", "OpenCode"),
-    ("pi", "Pi"),
-    ("pool", "Poolside"),
-    ("qwen", "Qwen Code"),
-    ("goose", "Goose"),
-    ("aider", "Aider"),
-    ("crush", "Crush"),
-    ("kilo", "Kilo Code"),
-    ("fx", "fx"),
-];
-
 /// `ANYR_AGENTS` overrides PATH detection (tests / dump). Unset = probe PATH.
 /// Empty / `-` / `none` = nothing installed. Comma list = those ids.
 pub fn agents_override(env: &std::collections::BTreeMap<String, String>) -> Option<Vec<String>> {
@@ -57,9 +33,9 @@ pub fn agent_available(
         let id = crate::spawn::canonical_tool(id);
         return list.iter().any(|s| s == id);
     }
-    if let Some(hint) = tool_hint(id) {
+    if let Some(agent) = crate::agents::agent(id) {
         if env
-            .get(hint.env)
+            .get(agent.path_env)
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false)
         {
@@ -73,10 +49,10 @@ pub fn available_agents(
     env: &std::collections::BTreeMap<String, String>,
     command_for: impl Fn(&str) -> String,
 ) -> Vec<(&'static str, &'static str)> {
-    KNOWN_AGENTS
+    crate::agents::AGENTS
         .iter()
-        .copied()
-        .filter(|(id, _)| agent_available(id, &command_for(id), env))
+        .filter(|a| agent_available(a.id, &command_for(a.id), env))
+        .map(|a| (a.id, a.name))
         .collect()
 }
 
@@ -84,99 +60,21 @@ pub fn missing_agents(
     env: &std::collections::BTreeMap<String, String>,
     command_for: impl Fn(&str) -> String,
 ) -> Vec<(&'static str, &'static str)> {
-    KNOWN_AGENTS
+    crate::agents::AGENTS
         .iter()
-        .copied()
-        .filter(|(id, _)| !agent_available(id, &command_for(id), env))
+        .filter(|a| !agent_available(a.id, &command_for(a.id), env))
+        .map(|a| (a.id, a.name))
         .collect()
 }
 
-pub fn tool_hint(tool: &str) -> Option<ToolHint> {
-    Some(match canonical_tool(tool) {
-        "claude" => ToolHint {
-            label: "Claude Code",
-            install: "npm install -g @anthropic-ai/claude-code",
-            docs: "https://docs.claude.com/en/docs/claude-code",
-            env: "ANYROUTER_CLAUDE_PATH",
-        },
-        "codex" => ToolHint {
-            label: "Codex",
-            install: "npm install -g @openai/codex",
-            docs: "https://github.com/openai/codex",
-            env: "ANYROUTER_CODEX_PATH",
-        },
-        "grok" => ToolHint {
-            label: "Grok Build",
-            install: "curl -fsSL https://x.ai/cli/install.sh | bash",
-            docs: "https://docs.x.ai/build/overview",
-            env: "ANYROUTER_GROK_PATH",
-        },
-        "pool" => ToolHint {
-            label: "Poolside",
-            install: "curl -fsSL https://downloads.poolside.ai/pool/install.sh | sh",
-            docs: "https://docs.poolside.ai/cli/install",
-            env: "ANYROUTER_POOL_PATH",
-        },
-        "opencode" => ToolHint {
-            label: "OpenCode",
-            install: "npm install -g opencode-ai",
-            docs: "https://opencode.ai/docs",
-            env: "ANYROUTER_OPENCODE_PATH",
-        },
-        "pi" => ToolHint {
-            label: "Pi",
-            install: "npm install -g @earendil-works/pi-coding-agent",
-            docs: "https://github.com/earendil-works/pi",
-            env: "ANYROUTER_PI_PATH",
-        },
-        "qwen" => ToolHint {
-            label: "Qwen Code",
-            install: "npm install -g @qwen-code/qwen-code",
-            docs: "https://github.com/QwenLM/qwen-code",
-            env: "ANYROUTER_QWEN_PATH",
-        },
-        "goose" => ToolHint {
-            label: "Goose",
-            install: "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
-            docs: "https://goose-docs.ai/docs/getting-started/installation",
-            env: "ANYROUTER_GOOSE_PATH",
-        },
-        "aider" => ToolHint {
-            label: "Aider",
-            install: "curl -LsSf https://aider.chat/install.sh | sh",
-            docs: "https://aider.chat/docs/install.html",
-            env: "ANYROUTER_AIDER_PATH",
-        },
-        "crush" => ToolHint {
-            label: "Crush",
-            install: "npm install -g @charmland/crush",
-            docs: "https://github.com/charmbracelet/crush",
-            env: "ANYROUTER_CRUSH_PATH",
-        },
-        "kilo" => ToolHint {
-            label: "Kilo Code",
-            install: "npm install -g @kilocode/cli",
-            docs: "https://kilo.ai/docs/code-with-ai/platforms/cli",
-            env: "ANYROUTER_KILO_PATH",
-        },
-        "fx" => ToolHint {
-            label: "fx",
-            install: "curl -fsSL https://fx.sh/setup.sh | bash",
-            docs: "https://fx.sh/docs",
-            env: "ANYROUTER_FX_PATH",
-        },
-        _ => return None,
-    })
-}
-
-pub fn missing_tool_hint(command: &str, hint: ToolHint) -> String {
+pub fn missing_tool_hint(command: &str, agent: &crate::agents::Agent) -> String {
     format!(
         "Could not find the \"{command}\" binary for {} on your PATH.\n\n\
 Install it:\n  {}\n  Docs: {}\n\n\
 Already installed somewhere else? Point AnyRouter at it:\n\
   • flag: --command-path /path/to/{command}\n\
   • env:  {}=/path/to/{command}\n",
-        hint.label, hint.install, hint.docs, hint.env
+        agent.name, agent.install, agent.docs, agent.path_env
     )
 }
 
@@ -316,7 +214,7 @@ pub fn ensure_tool_installed(
     if let Some(path) = resolve_executable(command) {
         return Ok(path);
     }
-    let Some(hint) = tool_hint(tool_name) else {
+    let Some(agent) = crate::agents::agent(tool_name) else {
         return Err(format!(
             "Missing child executable \"{command}\". Install it, or pass --command-path <path>."
         ));
@@ -327,7 +225,7 @@ pub fn ensure_tool_installed(
             term::is_interactive()
                 && term::confirm(&format!(
                     "{} (\"{command}\") isn't on your PATH. Install it now?",
-                    hint.label
+                    agent.name
                 ))
         }
         Install::Never => {
@@ -335,8 +233,8 @@ pub fn ensure_tool_installed(
                 crate::exit::NOT_FOUND,
                 format!(
                     "{} (\"{command}\") is not on PATH; install it with `{}` or pass --install: {bin} {id} --install (or {bin} agents install {id} --yes)",
-                    hint.label,
-                    hint.install,
+                    agent.name,
+                    agent.install,
                     bin = crate::help::invoked_bin(),
                     id = canonical_tool(tool_name),
                 ),
@@ -346,17 +244,17 @@ pub fn ensure_tool_installed(
     if !want {
         return Err(crate::exit::tag(
             crate::exit::NOT_FOUND,
-            missing_tool_hint(command, hint),
+            missing_tool_hint(command, agent),
         ));
     }
     eprintln!(
         "{}",
-        term::dim(&format!("Installing {}…\n  {}", hint.label, hint.install))
+        term::dim(&format!("Installing {}…\n  {}", agent.name, agent.install))
     );
-    if !run_installer(hint.install) {
+    if !run_installer(agent.install) {
         return Err(format!(
             "Installation failed. Try installing it manually:\n  {}",
-            hint.install
+            agent.install
         ));
     }
     if let Some(path) = resolve_executable(command) {
@@ -367,7 +265,7 @@ pub fn ensure_tool_installed(
 Open a new terminal (so PATH reloads), then re-run — or point AnyRouter at it directly:\n\
   • flag: --command-path /path/to/{command}\n\
   • env:  {}=/path/to/{command}\n",
-        hint.label, hint.env
+        agent.name, agent.path_env
     ))
 }
 
@@ -377,14 +275,9 @@ mod tests {
 
     #[test]
     fn claude_hint_uses_official_npm() {
-        let hint = tool_hint("claude").unwrap();
-        assert!(hint.install.contains("@anthropic-ai/claude-code"));
-        assert!(missing_tool_hint("claude", hint).contains("Claude Code"));
-    }
-
-    #[test]
-    fn cc_alias_resolves_to_claude_hint() {
-        assert_eq!(tool_hint("cc").unwrap().label, "Claude Code");
+        let agent = crate::agents::agent("claude").unwrap();
+        assert!(agent.install.contains("@anthropic-ai/claude-code"));
+        assert!(missing_tool_hint("claude", agent).contains("Claude Code"));
     }
 
     #[test]
@@ -425,9 +318,9 @@ mod tests {
     #[test]
     fn agent_available_honors_override() {
         let mut env = std::collections::BTreeMap::new();
-        env.insert("ANYR_AGENTS".into(), "codex".into());
+        env.insert("ANYR_AGENTS".into(), "opencode".into());
         assert!(!agent_available("claude", "claude", &env));
-        assert!(agent_available("codex", "codex", &env));
+        assert!(agent_available("opencode", "opencode", &env));
     }
 
     #[test]

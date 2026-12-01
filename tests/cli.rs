@@ -137,7 +137,7 @@ fn help_lists_login_claude_account_and_spawn_targets() {
     for heading in ["SIGN IN", "CHAT AND MODELS", "LAUNCH", "ACCOUNT"] {
         assert!(map.contains(heading), "missing {heading} in:\n{map}");
     }
-    for target in anyr_cli::registry::LAUNCHERS {
+    for target in anyr_cli::agents::IDS {
         assert!(map.contains(target), "missing {target} in:\n{map}");
     }
     assert!(map.contains("▀█████████▄"), "{map}");
@@ -377,7 +377,6 @@ fn documented_commands_are_known_not_unknown() {
         "usage",
         "whoami",
         "claude",
-        "codex",
         "grok",
         "opencode",
         "pi",
@@ -468,7 +467,7 @@ fn spawn_targets_dry_run_inject_gateway_and_redact_key() {
             "ANTHROPIC_BASE_URL",
         ),
         (
-            &["codex", "--dry-run", "--yes", "--key", key],
+            &["qwen", "--dry-run", "--yes", "--key", key],
             "OPENAI_BASE_URL",
         ),
         (
@@ -870,33 +869,6 @@ fn claude_yolo_with_ox_alpha_1m_still_works() {
 }
 
 #[test]
-fn codex_yolo_flag_maps_to_codex_bypass_flag() {
-    let key = "sk-ar-v1-fixture-key-0001";
-    let (code, stdout, stderr) = {
-        let out = anyr()
-            .args(["codex", "--dry-run", "--yes", "--key", key, "--yolo"])
-            .env("ANYROUTER_HOME", temp_home())
-            .env_remove("ANYROUTER_API_KEY")
-            .output()
-            .expect("dry-run");
-        (
-            out.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
-    };
-    assert_eq!(code, 0, "stderr={stderr}");
-    assert!(
-        stdout.contains("\"--dangerously-bypass-approvals-and-sandbox\""),
-        "--yolo should map to codex's own bypass flag:\n{stdout}"
-    );
-    assert!(
-        !stdout.contains("--dangerously-skip-permissions"),
-        "{stdout}"
-    );
-}
-
-#[test]
 fn claude_dry_run_fable_flag_beats_pinned_model() {
     let key = "sk-ar-v1-fixture-key-0001";
     let (code, stdout, stderr) = {
@@ -1046,7 +1018,7 @@ fn launch_remembers_explicit_model_as_session_default() {
         .expect("launch");
     assert_eq!(out.status.code().unwrap_or(1), 0);
 
-    // A Claude `[1m]` suffix must not be written into config (Pi/Codex 404 on it).
+    // A Claude `[1m]` suffix must not be written into config (Pi 404s on it).
     let home_suffix = temp_home();
     let out = anyr()
         .args([
@@ -1660,6 +1632,88 @@ profiles:
 }
 
 #[test]
+fn logout_is_repeatable_and_leaves_other_accounts_alone() {
+    let dir = temp_home();
+    let path = dir.join("config.yaml");
+    std::fs::write(
+        &path,
+        "\
+active_profile: default
+profiles:
+  default:
+    api_key: sk-ar-v1-default-key
+  work:
+    api_key: sk-ar-v1-work-key
+",
+    )
+    .unwrap();
+    let logout = || {
+        let out = anyr()
+            .args(["logout", "--config", path.to_str().unwrap()])
+            .stdin(Stdio::null())
+            .output()
+            .expect("logout");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let (code, stdout) = logout();
+    assert_eq!(code, Some(0), "{stdout}");
+    let once = std::fs::read_to_string(&path).unwrap();
+    assert!(!once.contains("sk-ar-v1-default-key"), "{once}");
+    assert!(once.contains("sk-ar-v1-work-key"), "{once}");
+
+    // WHY: a script that logs out twice must not fail, and the second run
+    // must not rewrite or widen what the first one did.
+    let (code, stdout) = logout();
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(stdout.contains("Already signed out."), "{stdout}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), once);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logout_without_a_config_file_is_already_signed_out() {
+    let dir = temp_home();
+    let out = anyr()
+        .arg("logout")
+        .env("ANYROUTER_HOME", &dir)
+        .env_remove("ANYROUTER_API_KEY")
+        .stdin(Stdio::null())
+        .output()
+        .expect("logout");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains("Already signed out."), "{stdout}");
+    assert!(
+        !dir.join("config.yaml").exists(),
+        "logout must not create a config"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn login_without_a_terminal_or_key_names_the_flags_that_work() {
+    let dir = temp_home();
+    let out = anyr()
+        .arg("login")
+        .env("ANYROUTER_HOME", &dir)
+        .env_remove("ANYROUTER_API_KEY")
+        .stdin(Stdio::null())
+        .output()
+        .expect("login");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    // WHY: the old hint said "run `anyr login`", which is the command that failed.
+    assert!(
+        stderr.contains("anyr login --device") && stderr.contains("anyr login --key -"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn install_flag_is_known_on_launch() {
     let (code, stdout, stderr) = run(&[
         "claude",
@@ -1915,14 +1969,14 @@ profiles:
 agents:
   claude:
     default_model: stealth/ox-alpha
-  codex:
+  opencode:
     default_model: auto
 ",
     )
     .unwrap();
     let out = anyr()
         .args(["menu", "--dump-tui", "--config", path.to_str().unwrap()])
-        .env("ANYR_AGENTS", "claude,codex")
+        .env("ANYR_AGENTS", "claude,opencode")
         .output()
         .expect("menu dump");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1932,21 +1986,25 @@ agents:
         !stdout.contains('\u{1b}'),
         "dump must be ANSI-free: {stdout}"
     );
-    assert!(stdout.contains("anyr"), "{stdout}");
-    assert!(stdout.contains("What do you want to do?"), "{stdout}");
-    assert!(stdout.contains("Launch claude"), "{stdout}");
-    assert!(stdout.contains("Launch codex"), "{stdout}");
-    assert!(stdout.contains("Config"), "{stdout}");
-    assert!(stdout.contains("Models"), "{stdout}");
-    assert!(stdout.contains("Quit"), "{stdout}");
-    assert!(stdout.contains("1."), "{stdout}");
+    // WHY: the logo leads at full size, then the agents, then the keys.
+    assert!(stdout.starts_with("    ▄▄ ▄▄▄"), "{stdout}");
     assert!(
-        stdout.contains("no fullscreen"),
-        "HUD footer missing:\n{stdout}"
+        stdout.contains(&format!("anyr {}", env!("CARGO_PKG_VERSION"))),
+        "{stdout}"
+    );
+    assert!(stdout.contains("❯ claude"), "{stdout}");
+    assert!(
+        stdout.contains("Claude Code") && stdout.contains("stealth/ox-alpha"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("opencode"), "{stdout}");
+    assert!(
+        stdout.contains("↵ launch") && stdout.contains("q quit"),
+        "{stdout}"
     );
     assert!(
-        !stdout.contains("type a number"),
-        "dump must not ask to type a number:\n{stdout}"
+        !stdout.contains('╭') && !stdout.contains('│'),
+        "no frame: {stdout}"
     );
     assert!(
         !stdout.contains("menu-dump-secret-value"),
@@ -1996,7 +2054,7 @@ agents:
 }
 
 #[test]
-fn menu_dump_tui_empty_agents_still_offers_launch_claude() {
+fn menu_dump_tui_empty_agents_offers_to_install_claude() {
     let dir = std::env::temp_dir().join(format!("anyr-cli-menu-empty-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
@@ -2019,17 +2077,21 @@ profiles:
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
+    // WHY: with no agent on PATH, claude is still the first row and Enter
+    // offers to install it instead of hiding it.
+    let first = stdout.lines().find(|l| l.contains('❯')).unwrap_or_default();
     assert!(
-        stdout.contains("Launch claude"),
-        "empty PATH must still offer Launch claude:\n{stdout}"
+        first.contains("claude") && first.contains("not installed"),
+        "{stdout}"
     );
-    assert!(stdout.contains("Config"), "{stdout}");
+    assert!(stdout.contains("↵ install"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn config_dump_tui_prints_plain_frame() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-config-dump-{}", std::process::id()));
+/// `anyr config --dump-tui` for a config file in a fresh directory named
+/// `dir_name`, at `cols` columns. Returns the screen and the file's path.
+fn config_dump(dir_name: &str, cols: &str) -> (String, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(dir_name);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2043,13 +2105,26 @@ profiles:
 ",
     )
     .unwrap();
+    // WHY: a temp dir under the real home would be shown as `~/…`.
+    let nowhere = dir.join("no-home");
     let out = anyr()
         .args(["config", "--dump-tui", "--config", path.to_str().unwrap()])
+        .env("HOME", &nowhere)
+        .env("USERPROFILE", &nowhere)
+        .env("COLUMNS", cols)
         .output()
         .expect("config dump");
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+    (stdout, path)
+}
+
+#[test]
+fn config_dump_tui_prints_the_settings_screen() {
+    let name = format!("anyr-cli-config-dump-{}", std::process::id());
+    let (stdout, path) = config_dump(&name, "400");
     assert!(
         !stdout.contains('\u{1b}'),
         "dump must be ANSI-free: {stdout}"
@@ -2059,42 +2134,45 @@ profiles:
         !stdout.contains('╭') && !stdout.contains('│'),
         "no frame: {stdout}"
     );
-    assert!(stdout.starts_with("Config"), "starts top-left: {stdout}");
-    // Grouped sections with current values.
-    for section in ["ACCOUNT", "MODEL", "AGENT", "GENERAL"] {
-        assert!(stdout.contains(section), "missing {section} in:\n{stdout}");
-    }
-    let dumped: Vec<&str> = stdout.lines().collect();
-    let acct = dumped
-        .iter()
-        .position(|l| l.contains("ACCOUNT"))
-        .expect("ACCOUNT");
-    let model = dumped
-        .iter()
-        .position(|l| l.contains("MODEL"))
-        .expect("MODEL");
     assert!(
-        model > acct + 1,
-        "expected padding between ACCOUNT and MODEL:\n{stdout}"
+        stdout.starts_with("‹ Settings"),
+        "starts top-left: {stdout}"
     );
     for row in [
-        "account",
-        "api key",
-        "default",
-        "coding agent",
+        "model",
+        "agent",
         "auto-update",
-        "update channel",
-        "[general]",
-        "claude",
-        "codex",
+        "channel",
+        "MCP gateway",
+        "config file",
     ] {
         assert!(stdout.contains(row), "missing row \"{row}\" in:\n{stdout}");
     }
+    // WHY: the launcher shows where the file is, so the user can find it.
+    assert!(stdout.contains(path.to_str().unwrap()), "{stdout}");
     assert!(
         !stdout.contains("config-dump-secret-value"),
         "dump must not leak full secret: {stdout}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_config_path_too_long_for_the_screen_keeps_its_file_name() {
+    // WHY: a long path loses its middle, never the file the user is looking for.
+    let name = format!(
+        "anyr-cli-config-dump-long-{}-{}",
+        std::process::id(),
+        "x".repeat(100)
+    );
+    let (stdout, path) = config_dump(&name, "80");
+    let row = stdout
+        .lines()
+        .find(|l| l.contains("config file"))
+        .unwrap_or_else(|| panic!("no config file row in:\n{stdout}"));
+    assert!(row.ends_with("config.yaml"), "{row}");
+    assert!(row.contains('…'), "{row}");
+    assert!(!stdout.contains(path.to_str().unwrap()), "{stdout}");
+    assert!(row.chars().count() <= 80, "{row}");
 }
 
 #[test]
@@ -2546,9 +2624,15 @@ agents:
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    assert!(stdout.contains("Launch claude"), "{stdout}");
-    assert!(stdout.contains("Launch grok"), "{stdout}");
-    assert!(stdout.contains("What do you want to do?"), "{stdout}");
+    // WHY: each agent row shows the model that agent launches with.
+    let line = |id: &str| {
+        stdout
+            .lines()
+            .find(|l| l.contains(&format!("{id} ")))
+            .unwrap_or_default()
+    };
+    assert!(line("claude").contains("stealth/ox-alpha"), "{stdout}");
+    assert!(line("grok").contains("grok-4"), "{stdout}");
     assert!(
         !stdout.contains("menu-agent-secret"),
         "dump must not leak full secret: {stdout}"
@@ -2584,7 +2668,7 @@ fn claude_model_1m_flag_still_launches() {
 }
 
 #[test]
-fn menu_dump_shows_routing_toggles_under_configure() {
+fn menu_dump_shows_routing_terms_on_the_agent_row() {
     let dir = std::env::temp_dir().join(format!("anyr-cli-routing-dump-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
@@ -2617,9 +2701,26 @@ agents:
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    assert!(stdout.contains("Launch claude"), "{stdout}");
-    assert!(stdout.contains("Launch grok"), "{stdout}");
-    assert!(stdout.contains("What do you want to do?"), "{stdout}");
+    let row = |id: &str| {
+        stdout
+            .lines()
+            .find(|l| l.trim_start_matches(['❯', ' ']).starts_with(id))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no {id} row:
+{stdout}"
+                )
+            })
+            .to_string()
+    };
+    // WHY: an agent's routing terms show on its Home row, not on rows that
+    // change target as the cursor moves.
+    let claude = row("claude");
+    for tag in ["exacto", "tools", "1M"] {
+        assert!(claude.contains(tag), "{tag} missing: {claude}");
+    }
+    assert!(row("grok").contains("anyrouter/free"), "{stdout}");
+    assert!(!row("grok").contains("exacto"), "{stdout}");
     assert!(
         !stdout.to_ascii_lowercase().contains("most used"),
         "picker/catalog must not dump most-used:\n{stdout}"
@@ -2808,9 +2909,7 @@ profiles:
 }
 
 #[test]
-fn unsigned_hud_dump_offers_launch_claude() {
-    // WHY: right after install there is no key yet. Enter on the HUD
-    // should still be "Launch claude" (login happens inside launch).
+fn unsigned_dump_says_signed_out_and_how_to_sign_in() {
     let dir = temp_home();
     let path = dir.join("config.yaml");
     let out = anyr()
@@ -2823,15 +2922,15 @@ fn unsigned_hud_dump_offers_launch_claude() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    assert!(stdout.contains("Launch claude"), "{stdout}");
-    assert!(stdout.contains("What do you want to do?"), "{stdout}");
-    assert!(stdout.contains("Config"), "{stdout}");
-    assert!(stdout.contains("Quit"), "{stdout}");
-    assert!(!stdout.contains("Login"), "{stdout}");
+    // WHY: right after install there is no key yet; Home says so and names
+    // the key that signs in, and the agent list stays the same.
+    assert!(stdout.contains("not signed in"), "{stdout}");
+    assert!(stdout.contains("press l to sign in"), "{stdout}");
     assert!(
-        !stdout.contains("Install an agent"),
-        "unsigned first-run must not hide Launch behind install:\n{stdout}"
+        stdout.contains("l sign in") && stdout.contains("q quit"),
+        "{stdout}"
     );
+    assert!(stdout.contains("claude"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2882,7 +2981,7 @@ tools:
 }
 
 #[test]
-fn config_dump_tui_claude_tab_shows_agent_rows() {
+fn menu_dump_agent_screen_shows_rows_and_their_command() {
     let dir = temp_home();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2897,18 +2996,25 @@ profiles:
     )
     .unwrap();
     let out = anyr()
-        .args(["config", "--dump-tui", "--config", path.to_str().unwrap()])
-        .env("ANYR_TUI_TAB", "claude")
+        .args(["menu", "--dump-tui", "--config", path.to_str().unwrap()])
+        .env("ANYR_TUI_SCREEN", "agent:claude")
         .env("ANYROUTER_HOME", &dir)
         .output()
-        .expect("config claude tab");
+        .expect("agent screen dump");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    assert!(stdout.contains("[claude]"), "{stdout}");
-    for row in ["command", "install", "gateway discovery", "haiku"] {
+    assert!(stdout.starts_with("‹ claude · Claude Code"), "{stdout}");
+    for row in [
+        "model", "account", "args", "yolo", "exacto", "1M ctx", "haiku", "install",
+    ] {
         assert!(stdout.contains(row), "missing {row} in:\n{stdout}");
     }
+    // WHY: the focused row ends with the command that does the same thing.
+    assert!(
+        stdout.contains("$ anyr config set launcher.claude.model <id>"),
+        "{stdout}"
+    );
     assert!(
         !stdout.contains("tab-dump-secret"),
         "dump must not leak secret: {stdout}"
@@ -2917,7 +3023,7 @@ profiles:
 }
 
 #[test]
-fn config_dump_tui_grok_tab_omits_claude_aliases() {
+fn menu_dump_agent_screen_for_grok_has_no_claude_tiers_or_env_mapping() {
     let dir = temp_home();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2932,21 +3038,19 @@ profiles:
     )
     .unwrap();
     let out = anyr()
-        .args(["config", "--dump-tui", "--config", path.to_str().unwrap()])
-        .env("ANYR_TUI_TAB", "grok")
+        .args(["menu", "--dump-tui", "--config", path.to_str().unwrap()])
+        .env("ANYR_TUI_SCREEN", "agent:grok")
         .env("ANYROUTER_HOME", &dir)
         .output()
-        .expect("config grok tab");
+        .expect("grok screen dump");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    assert!(stdout.contains("[grok]"), "{stdout}");
-    assert!(
-        stdout.contains("GROK_MODELS_BASE_URL") || stdout.contains("base URL env"),
-        "{stdout}"
-    );
+    assert!(stdout.starts_with("‹ grok · Grok Build"), "{stdout}");
     assert!(!stdout.contains("haiku"), "{stdout}");
-    assert!(!stdout.contains("gateway discovery"), "{stdout}");
+    // WHY: env mapping is launch plumbing; it lives in the file, not the launcher.
+    assert!(!stdout.contains("GROK_MODELS_BASE_URL"), "{stdout}");
+    assert!(!stdout.contains("base URL env"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3029,10 +3133,7 @@ fn yes_equals_true_skips_confirm_parse() {
 }
 
 #[test]
-fn menu_non_tty_prints_status_before_actions() {
-    // WHY: a piped `anyr menu` can't be driven, but the status line is the
-    // preflight payoff — account · model · agent · credits. It must lead so
-    // scripts/CI see state, not just a bare action list.
+fn menu_non_tty_lists_the_account_then_a_command_per_agent() {
     let dir = temp_home();
     std::fs::write(
         dir.join("config.yaml"),
@@ -3053,23 +3154,23 @@ profiles:
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
-    // First line is the status, not an action: it names the binary and the
-    // signed-in dot, and never leaks the full secret.
+    // The account comes first, with the masked key, never the full one.
     let first = stdout.lines().next().unwrap_or("");
-    assert!(first.contains("anyr"), "status must name anyr: {first}");
-    assert!(
-        first.contains("auto") || first.contains("claude"),
-        "status must show model/agent: {first}"
-    );
+    assert!(first.starts_with("account  default  sk-ar-v1-"), "{stdout}");
     assert!(
         !stdout.contains("menu-status-secret"),
         "leaked secret: {stdout}"
     );
-    // Actions follow the status line.
-    assert!(
-        stdout.contains("Config") && stdout.contains("Quit"),
-        "{stdout}"
-    );
+    // WHY: off a terminal every row is a command a script can run.
+    for line in stdout.lines().skip(2) {
+        let id = line.split_whitespace().next().unwrap_or_default();
+        assert!(
+            line.ends_with(&format!("anyr {id}"))
+                || line.ends_with(&format!("anyr agents install {id}")),
+            "{line}"
+        );
+    }
+    assert!(stdout.lines().any(|l| l.starts_with("claude ")), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3335,7 +3436,7 @@ fn dash_key_with_empty_stdin_fails_on_non_login_commands() {
 
 #[test]
 fn launch_help_lists_claude_only_flags_for_claude_alone() {
-    // WHY: `codex --help` used to advertise --haiku/--hub, which only Claude
+    // WHY: `opencode --help` used to advertise --haiku/--hub, which only Claude
     // Code honours, so users tried flags that silently did nothing. --yolo is
     // portable, so each help names what it maps to.
     let (_, claude, _) = run(&["claude", "--help"]);
@@ -3343,7 +3444,6 @@ fn launch_help_lists_claude_only_flags_for_claude_alone() {
         assert!(claude.contains(flag), "claude help lacks {flag}:\n{claude}");
     }
     for (agent, yolo) in [
-        ("codex", "passes --dangerously-bypass-approvals-and-sandbox"),
         ("grok", "passes --always-approve"),
         ("opencode", "passes --auto"),
         ("pi", "No effect: Pi has no flag to skip permission prompts"),
@@ -3589,4 +3689,249 @@ fn auth_status_json_reports_identity_error_when_the_server_never_answers() {
     );
     assert_eq!(v["default_model"], "poolside/laguna-s-2.1");
     drop(listener);
+}
+
+#[test]
+fn codex_is_not_launchable_or_advertised() {
+    // WHY: anyr dropped Codex. If it stays reachable or listed, users run an
+    // agent anyr no longer wires up, and a stale id hides in help and completion.
+    let home = temp_home();
+    let out = anyr()
+        .arg("codex")
+        .env("ANYROUTER_HOME", &home)
+        .output()
+        .expect("spawn anyr");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("anyr no longer launches codex"), "{stderr}");
+    for id in ["claude", "opencode", "pi", "fx", "grok", "pool"] {
+        assert!(stderr.contains(id), "hint should name {id}: {stderr}");
+    }
+
+    let agents = |args: &[&str]| {
+        let out = anyr()
+            .args(args)
+            .env("ANYROUTER_HOME", &home)
+            .output()
+            .expect("spawn anyr");
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let list: serde_json::Value =
+        serde_json::from_str(&agents(&["agents", "list", "--json"])).unwrap();
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 11, "{ids:?}");
+    assert!(!ids.contains(&"codex"), "{ids:?}");
+
+    let mut surfaces = vec![
+        agents(&["commands", "--json"]),
+        agents(&["--help"]),
+        agents(&["help", "--all"]),
+        agents(&["help", "agents"]),
+    ];
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        surfaces.push(agents(&["completion", shell]));
+    }
+    for id in &ids {
+        surfaces.push(agents(&[id, "--help"]));
+    }
+    let help_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/help");
+    for page in std::fs::read_dir(help_dir).unwrap() {
+        surfaces.push(std::fs::read_to_string(page.unwrap().path()).unwrap());
+    }
+    for text in surfaces {
+        assert!(
+            !text.to_lowercase().contains("codex"),
+            "a shipped surface still names codex:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn config_path_prints_the_file_under_anyrouter_home_without_a_terminal() {
+    let dir = temp_home();
+    let out = anyr()
+        .args(["config", "path"])
+        .env("ANYROUTER_HOME", &dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("config path");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        dir.join("config.yaml").to_str().unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn config_edit_without_a_terminal_exits_2_and_names_the_file() {
+    let dir = temp_home();
+    let out = anyr()
+        .args(["config", "edit"])
+        .env("ANYROUTER_HOME", &dir)
+        .env("EDITOR", "true")
+        .stdin(Stdio::null())
+        .output()
+        .expect("config edit");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(dir.join("config.yaml").to_str().unwrap()),
+        "{stderr}"
+    );
+    // WHY: a script that cannot edit must not leave a blank file behind.
+    assert!(!dir.join("config.yaml").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `anyr config open` with only `bin` on PATH, so no real opener or browser
+/// can start. Each fake opener appends its argument to `opened.log`.
+#[cfg(unix)]
+fn config_open(openers: &[(&str, i32)]) -> (i32, String, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_home();
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("opened.log");
+    for (name, exit) in openers {
+        let script = bin.join(name);
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"{name} $1\" >> '{}'\nexit {exit}\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let config = dir.join("config.yaml");
+    std::fs::write(&config, "active_profile: default\n").unwrap();
+    let out = anyr()
+        .args(["config", "open"])
+        .env_clear()
+        .env("PATH", &bin)
+        .env("ANYROUTER_HOME", &dir)
+        .env("ANYR_NO_UPDATE", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("config open");
+    let opened = std::fs::read_to_string(&log).unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = config.display().to_string();
+    (
+        out.status.code().unwrap_or(1),
+        stdout,
+        opened.replace(&config, "<config>"),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn config_open_hands_the_config_path_to_the_system_opener() {
+    let (code, stdout, opened) = config_open(&[("xdg-open", 0), ("open", 0)]);
+    assert_eq!(code, 0, "{stdout}");
+    // WHY: the opener must get the file itself, not its folder or a URL.
+    assert!(
+        opened == "xdg-open <config>\n" || opened == "open <config>\n",
+        "{opened}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn config_open_without_a_working_opener_prints_the_path_and_exits_0() {
+    for openers in [&[][..], &[("xdg-open", 1), ("open", 1)][..]] {
+        let (code, stdout, _) = config_open(openers);
+        assert_eq!(code, 0, "{stdout}");
+        assert!(stdout.contains("config.yaml"), "{stdout}");
+        assert!(stdout.contains("config edit"), "{stdout}");
+    }
+}
+
+#[test]
+fn config_open_json_reports_the_path_and_whether_it_opened() {
+    let dir = temp_home();
+    let out = anyr()
+        .args(["config", "open", "--json"])
+        .env_clear()
+        .env("PATH", &dir)
+        .env("ANYROUTER_HOME", &dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("config open --json");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(json["path"], dir.join("config.yaml").to_str().unwrap());
+    assert_eq!(json["opened"], false);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn device_login(replies: Vec<(u16, String)>) -> (i32, String, String, std::path::PathBuf) {
+    let (base, _seen) = common::serve(replies);
+    let dir = temp_home();
+    let out = anyr()
+        .args(["login", "--device", "--base-url", &base])
+        .env("ANYROUTER_HOME", &dir)
+        .env("CI", "1")
+        .env("ANYR_TELEMETRY", "0")
+        .env_remove("ANYROUTER_API_KEY")
+        .stdin(Stdio::null())
+        .output()
+        .expect("device login");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        dir.join("config.yaml"),
+    )
+}
+
+const DEVICE_START: &str = r#"{"device_code":"dev-1","user_code":"ABCD-EFGH","verification_uri":"https://anyrouter.dev/cli/device","interval":1,"expires_in":600}"#;
+
+#[test]
+fn device_login_off_a_terminal_saves_the_key_privately_and_prints_it_masked() {
+    let key = "sk-ar-v1-devicecmd0123456789";
+    let (code, stdout, stderr, config) = device_login(vec![
+        (200, DEVICE_START.into()),
+        (400, r#"{"error":"authorization_pending"}"#.into()),
+        (200, format!(r#"{{"key":"{key}"}}"#)),
+        (200, r#"{"balance":1}"#.into()),
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    // WHY: off a terminal the URL and the code are the whole login.
+    assert!(
+        stderr.contains("https://anyrouter.dev/cli/device?code=ABCD-EFGH"),
+        "{stderr}"
+    );
+    assert!(
+        !format!("{stdout}{stderr}").contains(key),
+        "the full key was printed"
+    );
+    assert!(stdout.contains("sk-ar-v1-devic"), "{stdout}");
+    assert!(std::fs::read_to_string(&config).unwrap().contains(key));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&config).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn a_denied_or_expired_device_login_fails_and_saves_nothing() {
+    for error in ["access_denied", "expired_token"] {
+        let (code, stdout, stderr, config) = device_login(vec![
+            (200, DEVICE_START.into()),
+            (400, format!(r#"{{"error":"{error}"}}"#)),
+        ]);
+        assert_ne!(code, 0, "{error}: {stdout}{stderr}");
+        assert!(!config.exists(), "{error}: a failed login wrote the config");
+    }
 }

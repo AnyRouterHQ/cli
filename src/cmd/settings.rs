@@ -36,6 +36,14 @@ pub(crate) enum Setting {
     Args(String),
     /// `launcher.<agent>.yolo` → `tools.<id>.yolo`
     Yolo(String),
+    /// `launcher.<agent>.account` → `agents.<id>.profile`
+    Account(String),
+    /// `launcher.<agent>.exacto` → `agents.<id>.provider.sort`
+    Exacto(String),
+    /// `launcher.<agent>.tools` → `agents.<id>.provider.require_params`
+    Tools(String),
+    /// `launcher.<agent>.context_1m` → `agents.<id>.provider.min_context`
+    Context1m(String),
     /// `launcher.claude.<tier>` → `profiles.<active>.claude_<tier>`
     ClaudeTier(Tier),
     /// `launcher.mcp_auto` → `mcp.auto`
@@ -47,23 +55,40 @@ pub(crate) enum Setting {
 }
 
 const KEYS_HELP: &str = "launcher.agent, launcher.<agent>.model, launcher.<agent>.args, \
-launcher.<agent>.yolo, launcher.claude.{haiku,sonnet,opus,fable}, launcher.mcp_auto, \
-update.auto, update.channel";
+launcher.<agent>.yolo, launcher.<agent>.account, launcher.<agent>.exacto, \
+launcher.<agent>.tools, launcher.<agent>.context_1m, launcher.claude.{haiku,sonnet,opus,fable}, \
+launcher.mcp_auto, update.auto, update.channel";
+
+impl Setting {
+    /// The dotted name `config set` takes for this setting.
+    pub(crate) fn key(&self) -> String {
+        let field = |id: &str, f: &str| format!("launcher.{id}.{f}");
+        match self {
+            Setting::DefaultAgent => "launcher.agent".into(),
+            Setting::Model(id) => field(id, "model"),
+            Setting::Args(id) => field(id, "args"),
+            Setting::Yolo(id) => field(id, "yolo"),
+            Setting::Account(id) => field(id, "account"),
+            Setting::Exacto(id) => field(id, "exacto"),
+            Setting::Tools(id) => field(id, "tools"),
+            Setting::Context1m(id) => field(id, "context_1m"),
+            Setting::ClaudeTier(tier) => {
+                let name = TIERS.iter().find(|(_, t)| t == tier).map_or("", |(n, _)| n);
+                field("claude", name)
+            }
+            Setting::McpAuto => "launcher.mcp_auto".into(),
+            Setting::UpdateAuto => "update.auto".into(),
+            Setting::UpdateChannel => "update.channel".into(),
+        }
+    }
+}
 
 fn known_agent(id: &str) -> Option<String> {
-    let id = crate::spawn::canonical_tool(id);
-    crate::install::KNOWN_AGENTS
-        .iter()
-        .any(|(known, _)| *known == id)
-        .then(|| id.to_string())
+    crate::agents::agent(id).map(|a| a.id.to_string())
 }
 
 fn agent_ids() -> String {
-    crate::install::KNOWN_AGENTS
-        .iter()
-        .map(|(id, _)| *id)
-        .collect::<Vec<_>>()
-        .join(", ")
+    crate::agents::IDS.join(", ")
 }
 
 pub(crate) fn parse_key(key: &str) -> Result<Setting, String> {
@@ -88,6 +113,10 @@ pub(crate) fn parse_key(key: &str) -> Result<Setting, String> {
                 "model" => Setting::Model(id),
                 "args" => Setting::Args(id),
                 "yolo" => Setting::Yolo(id),
+                "account" => Setting::Account(id),
+                "exacto" => Setting::Exacto(id),
+                "tools" => Setting::Tools(id),
+                "context_1m" => Setting::Context1m(id),
                 _ => return Err(unknown()),
             }
         }
@@ -128,6 +157,10 @@ pub(crate) fn get(cfg: &Config, setting: &Setting) -> Option<String> {
             .get(id.as_str())
             .filter(|t| t.extra.contains_key("yolo"))
             .map(|t| t.extra_flag("yolo").to_string()),
+        Setting::Account(id) => nonempty(cfg.agent_binding(id).and_then(|b| b.profile.as_deref())),
+        Setting::Exacto(id) => routing_on(cfg, id, |r| r.wants_exacto()),
+        Setting::Tools(id) => routing_on(cfg, id, |r| r.requires_tools()),
+        Setting::Context1m(id) => routing_on(cfg, id, |r| r.requires_1m_context()),
         Setting::ClaudeTier(tier) => {
             let mut p = profile.cloned()?;
             tier_slot(&mut p, *tier)
@@ -138,6 +171,16 @@ pub(crate) fn get(cfg: &Config, setting: &Setting) -> Option<String> {
         Setting::UpdateAuto => cfg.auto_update.map(|on| on.to_string()),
         Setting::UpdateChannel => nonempty(cfg.channel.as_deref()),
     }
+}
+
+fn routing_on(
+    cfg: &Config,
+    id: &str,
+    on: impl Fn(&crate::config::RoutingConstraints) -> bool,
+) -> Option<String> {
+    cfg.agent_binding(id)
+        .filter(|b| on(&b.routing))
+        .map(|_| "true".to_string())
 }
 
 fn parse_bool(key: &str, value: &str) -> Result<bool, String> {
@@ -168,9 +211,11 @@ pub(crate) fn set(
             cfg.profiles.entry(active).or_default().default_tool = agent;
         }
         Setting::Model(id) => {
+            // WHY: `set` pins what the user typed, auto included, so an agent can
+            // opt out of a shared default. Only `unset` returns to inheriting.
             let model = value
-                .map(crate::spawn::catalog_model_id)
-                .filter(|m| !m.is_empty() && !crate::spawn::is_auto_model(m));
+                .filter(|m| !crate::spawn::catalog_model_id(m).is_empty())
+                .map(crate::spawn::display_model_id);
             cfg.agent_binding_mut(id).default_model = model;
         }
         Setting::Args(id) => {
@@ -189,6 +234,47 @@ pub(crate) fn set(
                 None => {
                     tool.extra.remove("yolo");
                 }
+            }
+        }
+        Setting::Account(id) => {
+            if let Some(name) = value {
+                if !cfg.profiles.contains_key(name) {
+                    let known: Vec<&str> = cfg.profiles.keys().map(String::as_str).collect();
+                    return Err(hint(&format!(
+                        "account \"{name}\" was not found; accounts: {}",
+                        known.join(", ")
+                    )));
+                }
+            }
+            cfg.agent_binding_mut(id).profile = value.map(str::to_string);
+        }
+        // Turning a field off clears only what it turns on, so a hand-written
+        // `sort: price` or `min_context: 500000` survives `exacto false`.
+        Setting::Exacto(id) => {
+            let on = value
+                .map(|v| parse_bool(key, v))
+                .transpose()?
+                .unwrap_or(false);
+            let routing = &mut cfg.agent_binding_mut(id).routing;
+            if on || routing.wants_exacto() {
+                routing.set_exacto(on);
+            }
+        }
+        Setting::Tools(id) => {
+            let on = value
+                .map(|v| parse_bool(key, v))
+                .transpose()?
+                .unwrap_or(false);
+            cfg.agent_binding_mut(id).routing.set_require_tools(on);
+        }
+        Setting::Context1m(id) => {
+            let on = value
+                .map(|v| parse_bool(key, v))
+                .transpose()?
+                .unwrap_or(false);
+            let routing = &mut cfg.agent_binding_mut(id).routing;
+            if on || routing.requires_1m_context() {
+                routing.set_require_1m(on);
             }
         }
         Setting::ClaudeTier(tier) => {
@@ -229,7 +315,7 @@ pub(crate) fn launch_model(cfg: &Config, agent: &str) -> (String, &'static str) 
 pub(crate) fn launcher_json(cfg: &Config) -> Value {
     let mut agents = serde_json::Map::new();
     // `extend` inserts one by one; `collect` would compile in a sort.
-    agents.extend(crate::install::KNOWN_AGENTS.iter().map(|(id, _)| {
+    agents.extend(crate::agents::IDS.iter().map(|id| {
         let (model, source) = launch_model(cfg, id);
         let args = cfg
             .agent_binding(id)
@@ -266,7 +352,7 @@ pub(crate) fn launcher_rows(cfg: &Config) -> Vec<(String, String)> {
     if let Some(agent) = get(cfg, &Setting::DefaultAgent) {
         rows.push(("launch".to_string(), agent));
     }
-    for (id, _) in crate::install::KNOWN_AGENTS {
+    for id in crate::agents::IDS {
         let (model, source) = launch_model(cfg, id);
         let args = get(cfg, &Setting::Args(id.to_string()));
         let yolo = get(cfg, &Setting::Yolo(id.to_string())).as_deref() == Some("true");
@@ -283,6 +369,15 @@ pub(crate) fn launcher_rows(cfg: &Config) -> Vec<(String, String)> {
         rows.push((id.to_string(), detail));
     }
     rows
+}
+
+/// Why `config get` exits 1: a script reads the exit code, a person this line.
+fn not_set_sentence(key: &str, setting: &Setting) -> String {
+    match setting {
+        Setting::Model(id) => format!("{key} is not set; {id} uses the shared default model."),
+        Setting::Account(id) => format!("{key} is not set; {id} uses the active account."),
+        _ => format!("{key} is not set."),
+    }
 }
 
 /// `anyr config get <key>`, `set <key> <value>`, `unset <key>`.
@@ -315,7 +410,10 @@ pub(crate) fn run(
                 println!("{v}");
                 Ok(0)
             }
-            None => Ok(1),
+            None => Err(crate::exit::tag(
+                crate::exit::ERROR,
+                not_set_sentence(&key, &setting),
+            )),
         };
     }
     let value = match verb {
@@ -352,6 +450,34 @@ mod tests {
     }
 
     #[test]
+    fn every_setting_names_a_key_that_parses_back_to_it() {
+        // WHY: the launcher prints `config set <key>` for each row it writes;
+        // a key that parses to another setting would teach the wrong command.
+        let mut all = vec![
+            Setting::DefaultAgent,
+            Setting::McpAuto,
+            Setting::UpdateAuto,
+            Setting::UpdateChannel,
+        ];
+        all.extend(TIERS.iter().map(|(_, t)| Setting::ClaudeTier(*t)));
+        for id in crate::agents::IDS {
+            let id = id.to_string();
+            all.extend([
+                Setting::Model(id.clone()),
+                Setting::Args(id.clone()),
+                Setting::Yolo(id.clone()),
+                Setting::Account(id.clone()),
+                Setting::Exacto(id.clone()),
+                Setting::Tools(id.clone()),
+                Setting::Context1m(id),
+            ]);
+        }
+        for s in all {
+            assert_eq!(parse_key(&s.key()), Ok(s.clone()), "{}", s.key());
+        }
+    }
+
+    #[test]
     fn every_documented_key_parses_and_unknown_ones_are_usage_errors() {
         assert_eq!(parse_key("launcher.agent"), Ok(Setting::DefaultAgent));
         assert_eq!(
@@ -363,12 +489,28 @@ mod tests {
             Ok(Setting::Args("pi".into()))
         );
         assert_eq!(
-            parse_key("launcher.codex.yolo"),
-            Ok(Setting::Yolo("codex".into()))
+            parse_key("launcher.opencode.yolo"),
+            Ok(Setting::Yolo("opencode".into()))
         );
         assert_eq!(
             parse_key("launcher.claude.opus"),
             Ok(Setting::ClaudeTier(Tier::Opus))
+        );
+        assert_eq!(
+            parse_key("launcher.cc.account"),
+            Ok(Setting::Account("claude".into()))
+        );
+        assert_eq!(
+            parse_key("launcher.grok.exacto"),
+            Ok(Setting::Exacto("grok".into()))
+        );
+        assert_eq!(
+            parse_key("launcher.grok.tools"),
+            Ok(Setting::Tools("grok".into()))
+        );
+        assert_eq!(
+            parse_key("launcher.grok.context_1m"),
+            Ok(Setting::Context1m("grok".into()))
         );
         assert_eq!(parse_key("launcher.mcp_auto"), Ok(Setting::McpAuto));
         assert_eq!(parse_key("update.channel"), Ok(Setting::UpdateChannel));
@@ -389,7 +531,7 @@ mod tests {
         let put = |c: &mut Config, k: &str, v: Option<&str>| {
             set(c, k, &parse_key(k).unwrap(), v).unwrap()
         };
-        put(&mut c, "launcher.agent", Some("codex"));
+        put(&mut c, "launcher.agent", Some("opencode"));
         put(
             &mut c,
             "launcher.claude.model",
@@ -400,12 +542,12 @@ mod tests {
             "launcher.claude.args",
             Some("--verbose  --add-dir /tmp"),
         );
-        put(&mut c, "launcher.codex.yolo", Some("on"));
+        put(&mut c, "launcher.opencode.yolo", Some("on"));
         put(&mut c, "launcher.claude.haiku", Some("anyrouter/free"));
         put(&mut c, "launcher.mcp_auto", Some("off"));
         put(&mut c, "update.channel", Some("beta"));
         let p = &c.profiles["default"];
-        assert_eq!(p.default_tool.as_deref(), Some("codex"));
+        assert_eq!(p.default_tool.as_deref(), Some("opencode"));
         assert_eq!(p.claude_haiku.as_deref(), Some("anyrouter/free"));
         let claude = &c.agents["claude"];
         assert_eq!(
@@ -413,7 +555,7 @@ mod tests {
             Some("minimax/minimax-m3.1-flash")
         );
         assert_eq!(claude.args, vec!["--verbose", "--add-dir", "/tmp"]);
-        assert!(c.tools["codex"].extra_flag("yolo"));
+        assert!(c.tools["opencode"].extra_flag("yolo"));
         assert_eq!(
             (c.mcp_auto, c.channel.as_deref()),
             (Some(false), Some("beta"))
@@ -423,18 +565,25 @@ mod tests {
         let back = crate::config::parse_config(&yaml);
         assert_eq!(back.agents["claude"].args, claude.args, "{yaml}");
         assert_eq!(
-            get(&back, &Setting::Yolo("codex".into())).as_deref(),
+            get(&back, &Setting::Yolo("opencode".into())).as_deref(),
             Some("true")
         );
     }
 
     #[test]
-    fn unset_clears_and_auto_model_means_no_pin() {
+    fn set_pins_auto_too_and_only_unset_clears() {
         let mut c = cfg();
         let key = "launcher.pi.model";
         set(&mut c, key, &parse_key(key).unwrap(), Some("a/b")).unwrap();
         assert_eq!(launch_model(&c, "pi"), ("a/b".to_string(), "agent"));
+        // WHY: an agent must be able to pin auto while the shared default is
+        // something else, so "set here" means set here.
         set(&mut c, key, &parse_key(key).unwrap(), Some("auto")).unwrap();
+        assert_eq!(
+            launch_model(&c, "pi"),
+            ("anyrouter/auto".to_string(), "agent")
+        );
+        set(&mut c, key, &parse_key(key).unwrap(), None).unwrap();
         assert_eq!(launch_model(&c, "pi").1, "default");
         assert!(c.agents.is_empty(), "an empty binding is pruned");
         set(&mut c, "launcher.agent", &Setting::DefaultAgent, Some("pi")).unwrap();

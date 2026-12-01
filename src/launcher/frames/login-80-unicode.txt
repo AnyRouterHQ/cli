@@ -1,0 +1,15 @@
+‹ Sign in
+
+  1. Open this page in any browser
+
+     https://anyrouter.dev/cli/device?code=ABCD-EFGH
+
+  2. Check that it shows this code
+
+     ABCD-EFGH
+
+  Waiting for approval. Expires in 9:41.
+  A browser was opened on this machine.
+
+p paste a key   esc cancel   ? keys
+$ anyr login --device

@@ -1,0 +1,12 @@
+< claude - Claude Code
+
+> model    anyrouter/auto
+  account  work *
+  args     --verbose *
+  yolo     off
+  exacto   off
+  tools    off
+  1M ctx   off
+  v 5 more
+
+enter edit  esc back  ? keys

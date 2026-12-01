@@ -124,178 +124,93 @@ impl ToolConfig {
         }
     }
 
-    pub fn to_yaml_lines(&self) -> Vec<String> {
-        let mut lines = vec![
-            format!("    command: {}", self.command),
-            format!("    base_url_env: {}", self.base_url_env),
-            format!("    auth_env: {}", self.auth_env),
-            format!(
+    /// The `tools.<id>` lines that differ from `base`, the agent table's row
+    /// (or an empty config for an id the table does not know). A key left out
+    /// reads back as `base`, so a default is never frozen into the file.
+    pub fn to_yaml_lines(&self, base: &ToolConfig) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.command != base.command {
+            lines.push(format!("    command: {}", self.command));
+        }
+        if self.base_url_env != base.base_url_env {
+            lines.push(format!("    base_url_env: {}", self.base_url_env));
+        }
+        if self.auth_env != base.auth_env {
+            lines.push(format!("    auth_env: {}", self.auth_env));
+        }
+        if self.model_env != base.model_env {
+            lines.push(format!(
                 "    model_env: {}",
                 self.model_env.as_deref().unwrap_or("null")
-            ),
-            format!(
-                "    base_suffix: {}",
-                if self.base_suffix.is_empty() {
-                    "\"\"".into()
-                } else {
-                    self.base_suffix.clone()
-                }
-            ),
-            format!(
+            ));
+        }
+        if self.base_suffix != base.base_suffix {
+            let suffix = if self.base_suffix.is_empty() {
+                "\"\""
+            } else {
+                &self.base_suffix
+            };
+            lines.push(format!("    base_suffix: {suffix}"));
+        }
+        if self.enable_gateway_model_discovery != base.enable_gateway_model_discovery {
+            lines.push(format!(
                 "    enable_gateway_model_discovery: {}",
                 self.enable_gateway_model_discovery
-            ),
-            format!(
+            ));
+        }
+        if self.shadow_env != base.shadow_env {
+            lines.push(format!(
                 "    shadow_env: {}",
                 self.shadow_env.as_deref().unwrap_or("null")
-            ),
-        ];
-        for (key, value) in &self.extra {
-            lines.push(format!(
-                "    {key}: {}",
-                crate::config::yaml_scalar_value(value)
             ));
+        }
+        for (key, value) in &self.extra {
+            if base.extra.get(key) != Some(value) {
+                lines.push(format!(
+                    "    {key}: {}",
+                    crate::config::yaml_scalar_value(value)
+                ));
+            }
         }
         lines
     }
 }
 
-fn builtin(id: &str) -> Option<ToolConfig> {
-    Some(match id {
-        "claude" => ToolConfig {
-            command: "claude".into(),
-            base_url_env: "ANTHROPIC_BASE_URL".into(),
-            auth_env: "ANTHROPIC_AUTH_TOKEN".into(),
-            model_env: Some("ANTHROPIC_MODEL".into()),
-            base_suffix: String::new(),
-            enable_gateway_model_discovery: true,
-            shadow_env: Some("ANTHROPIC_API_KEY".into()),
+impl From<&crate::agents::Agent> for ToolConfig {
+    fn from(agent: &crate::agents::Agent) -> Self {
+        let wire = &agent.wire;
+        ToolConfig {
+            command: agent.bin.into(),
+            base_url_env: wire.base_url_env.into(),
+            auth_env: wire.auth_env.into(),
+            model_env: wire.model_env.map(Into::into),
+            base_suffix: wire.base_suffix.into(),
+            enable_gateway_model_discovery: wire.gateway_discovery,
+            shadow_env: wire.shadow_env.map(Into::into),
             extra: BTreeMap::new(),
-        },
-        "codex" => ToolConfig {
-            command: "codex".into(),
-            base_url_env: "OPENAI_BASE_URL".into(),
-            auth_env: "OPENAI_API_KEY".into(),
-            model_env: Some("OPENAI_MODEL".into()),
-            base_suffix: "/v1".into(),
-            enable_gateway_model_discovery: false,
-            shadow_env: Some("OPENAI_API_KEY".into()),
-            extra: BTreeMap::new(),
-        },
-        "grok" => ToolConfig {
-            command: "grok".into(),
-            base_url_env: "GROK_MODELS_BASE_URL".into(),
-            auth_env: "GROK_CODE_XAI_API_KEY".into(),
-            model_env: None,
-            base_suffix: "/v1".into(),
-            enable_gateway_model_discovery: false,
-            shadow_env: None,
-            extra: BTreeMap::new(),
-        },
-        "opencode" => ToolConfig {
-            command: "opencode".into(),
-            base_url_env: "OPENAI_BASE_URL".into(),
-            auth_env: "OPENAI_API_KEY".into(),
-            model_env: Some("OPENAI_MODEL".into()),
-            base_suffix: "/v1".into(),
-            enable_gateway_model_discovery: false,
-            shadow_env: None,
-            extra: BTreeMap::new(),
-        },
-        "pool" => ToolConfig {
-            command: "pool".into(),
-            base_url_env: "POOLSIDE_STANDALONE_BASE_URL".into(),
-            auth_env: "POOLSIDE_API_KEY".into(),
-            model_env: Some("POOLSIDE_STANDALONE_MODEL".into()),
-            base_suffix: "/v1".into(),
-            enable_gateway_model_discovery: false,
-            shadow_env: Some("OPENAI_API_KEY".into()),
-            extra: BTreeMap::new(),
-        },
-        "pi" => ToolConfig {
-            command: "pi".into(),
-            base_url_env: "OPENAI_BASE_URL".into(),
-            auth_env: "ANYROUTER_API_KEY".into(),
-            model_env: None,
-            base_suffix: "/v1".into(),
-            enable_gateway_model_discovery: false,
-            shadow_env: None,
-            extra: BTreeMap::new(),
-        },
-        // Qwen Code reads OPENAI_* ahead of its own settings.json.
-        "qwen" => ToolConfig {
-            command: "qwen".into(),
-            base_url_env: "OPENAI_BASE_URL".into(),
-            auth_env: "OPENAI_API_KEY".into(),
-            model_env: Some("OPENAI_MODEL".into()),
-            base_suffix: "/v1".into(),
-            ..ToolConfig::default()
-        },
-        // Goose splits the endpoint into OPENAI_HOST + OPENAI_BASE_PATH; see
-        // `build_tool_env`. Environment beats its config.yaml.
-        "goose" => ToolConfig {
-            command: "goose".into(),
-            base_url_env: "OPENAI_HOST".into(),
-            auth_env: "OPENAI_API_KEY".into(),
-            model_env: Some("GOOSE_MODEL".into()),
-            ..ToolConfig::default()
-        },
-        // AIDER_* outranks `.aider.conf.yml`; plain OPENAI_* does not.
-        "aider" => ToolConfig {
-            command: "aider".into(),
-            base_url_env: "AIDER_OPENAI_API_BASE".into(),
-            auth_env: "AIDER_OPENAI_API_KEY".into(),
-            model_env: Some("AIDER_MODEL".into()),
-            base_suffix: "/v1".into(),
-            ..ToolConfig::default()
-        },
-        // Crush gets a private CRUSH_GLOBAL_CONFIG (`prepare_crush_config`)
-        // whose provider reads `$ANYROUTER_API_KEY`.
-        "crush" => ToolConfig {
-            command: "crush".into(),
-            base_url_env: "ANYROUTER_BASE_URL".into(),
-            auth_env: "ANYROUTER_API_KEY".into(),
-            base_suffix: "/v1".into(),
-            ..ToolConfig::default()
-        },
-        // fx only takes a custom endpoint as a named connection in
-        // ~/.fx/settings.json (`prepare_fx_settings`); FX_PROVIDER selects it
-        // for this process and the connection reads `$ANYROUTER_API_KEY`.
-        "fx" => ToolConfig {
-            command: "fx".into(),
-            base_url_env: "ANYROUTER_BASE_URL".into(),
-            auth_env: "ANYROUTER_API_KEY".into(),
-            model_env: Some("FX_MODEL".into()),
-            base_suffix: "/v1".into(),
-            ..ToolConfig::default()
-        },
-        // Kilo is an OpenCode fork: same inline config, its own variable.
-        "kilo" => ToolConfig {
-            command: "kilo".into(),
-            base_url_env: "OPENAI_BASE_URL".into(),
-            auth_env: "ANYROUTER_API_KEY".into(),
-            model_env: Some("OPENAI_MODEL".into()),
-            base_suffix: "/v1".into(),
-            ..ToolConfig::default()
-        },
-        _ => return None,
-    })
+        }
+    }
+}
+
+pub(crate) fn builtin(id: &str) -> Option<ToolConfig> {
+    crate::agents::AGENTS
+        .iter()
+        .find(|a| a.id == id)
+        .map(ToolConfig::from)
 }
 
 pub fn create_default_tools() -> BTreeMap<String, ToolConfig> {
     crate::sort::map(
-        crate::registry::LAUNCHERS
+        crate::agents::AGENTS
             .iter()
-            .filter_map(|id| builtin(id).map(|t| (id.to_string(), t))),
+            .map(|a| (a.id.to_string(), ToolConfig::from(a))),
     )
 }
 
 pub fn canonical_tool(name: &str) -> &str {
     match name {
-        "cc" => "claude",
-        "poolside" => "pool",
         "status" => "whoami",
-        other => other,
+        other => crate::agents::agent(other).map_or(other, |a| a.id),
     }
 }
 
@@ -307,7 +222,7 @@ pub fn resolve_tool(
     let fallback = builtin(id).ok_or_else(|| {
         format!(
             "Unknown tool \"{name}\". Known tools: {}.",
-            crate::registry::LAUNCHERS.join(", ")
+            crate::agents::IDS.join(", ")
         )
     })?;
     if let Some(over) = config.and_then(|c| c.tools.get(id)) {
@@ -1642,12 +1557,7 @@ fn write_pi_wrapper_files(
     Ok(())
 }
 
-pub fn model_args_for(
-    tool_name: &str,
-    model: &str,
-    model_mode: &str,
-    context_window: Option<i64>,
-) -> Vec<String> {
+pub fn model_args_for(tool_name: &str, model: &str, model_mode: &str) -> Vec<String> {
     if tool_name == "pi" {
         let id = pi_resolved_model(model);
         // Official AnyRouter Pi guide: `pi --provider anyrouter --model "<catalog-id>"`.
@@ -1690,16 +1600,7 @@ pub fn model_args_for(
         }
         return vec!["--model".into(), format!("anyrouter/{catalog}")];
     }
-    if tool_name != "codex" {
-        return vec![];
-    }
-    let mut args = vec!["-c".into(), format!("model=\"{catalog}\"")];
-    // Codex keys its metadata table by OpenAI ids; without this override an
-    // AnyRouter id falls back to Codex's default window.
-    if let Some(n) = context_window.filter(|n| *n > 0) {
-        args.extend(["-c".into(), format!("model_context_window={n}")]);
-    }
-    args
+    vec![]
 }
 
 /// The variable an OpenCode-style agent reads its inline JSON config from.
@@ -1800,31 +1701,11 @@ pub fn opencode_major_version(command: &str) -> Option<u32> {
     parse_opencode_major(&String::from_utf8_lossy(&out.stdout))
 }
 
-pub fn provider_args_for(tool_name: &str, profile: &Profile) -> Vec<String> {
+pub fn provider_args_for(tool_name: &str) -> Vec<String> {
     if tool_name == "pi" {
         return vec!["--provider".into(), "anyrouter".into()];
     }
-    if tool_name != "codex" {
-        return vec![];
-    }
-    let tool = builtin("codex").unwrap();
-    let base = tool_base_url(profile, &tool);
-    vec![
-        "-c".into(),
-        "model_provider=\"anyrouter\"".into(),
-        "-c".into(),
-        "model_providers.anyrouter.name=\"AnyRouter\"".into(),
-        "-c".into(),
-        format!("model_providers.anyrouter.base_url=\"{base}\""),
-        "-c".into(),
-        "model_providers.anyrouter.env_key=\"OPENAI_API_KEY\"".into(),
-        "-c".into(),
-        "model_providers.anyrouter.wire_api=\"responses\"".into(),
-        "-c".into(),
-        "model_providers.anyrouter.requires_openai_auth=false".into(),
-        "-c".into(),
-        "model_providers.anyrouter.http_headers={ \"X-AnyRouter-Source\" = \"codex\", \"X-AnyRouter-Title\" = \"Codex via anyr CLI\" }".into(),
-    ]
+    vec![]
 }
 
 pub fn redact_value(key: &str, value: &str) -> String {
@@ -1864,7 +1745,7 @@ pub fn render_dry_run(command: &str, args: &[String], env: &BTreeMap<String, Str
 }
 
 pub fn env_command_path(tool: &str, env: &BTreeMap<String, String>) -> Option<String> {
-    let key = crate::install::tool_hint(tool)?.env;
+    let key = crate::agents::agent(tool)?.path_env;
     env.get(key)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -2042,49 +1923,21 @@ mod tests {
     }
 
     #[test]
-    fn codex_gets_model_context_window_only_for_a_concrete_model() {
-        let args = model_args_for(
-            "codex",
-            "poolside/laguna-s-2.1",
-            "concrete",
-            Some(1_048_576),
-        );
-        assert_eq!(
-            args,
-            [
-                "-c",
-                "model=\"poolside/laguna-s-2.1\"",
-                "-c",
-                "model_context_window=1048576"
-            ]
-        );
-        // Unknown or zero window: omit rather than guess.
-        for none in [None, Some(0)] {
-            assert_eq!(
-                model_args_for("codex", "poolside/laguna-s-2.1", "concrete", none).len(),
-                2
-            );
-        }
-        // Auto: the gateway picks the model per request, so no single window.
-        assert!(model_args_for("codex", "anyrouter/auto", "auto", Some(200_000)).is_empty());
-    }
-
-    #[test]
     fn opencode_passes_catalog_model_through_cli_flag() {
         // OpenCode's `run` selects the model from `--model`; the injected
         // `OPENCODE_CONFIG_CONTENT` registers the provider but `run` does not
         // honour its top-level model, so pass the `anyrouter/<model>` ref.
         assert_eq!(
-            model_args_for("opencode", "claude-3-5-sonnet", "concrete", None),
+            model_args_for("opencode", "claude-3-5-sonnet", "concrete"),
             ["--model", "anyrouter/claude-3-5-sonnet"]
         );
         assert_eq!(
-            model_args_for("opencode", "deepseek/deepseek-v4-flash", "concrete", None),
+            model_args_for("opencode", "deepseek/deepseek-v4-flash", "concrete"),
             ["--model", "anyrouter/deepseek/deepseek-v4-flash"]
         );
         // Virtual presets are routed by the gateway per request, pin nothing.
-        assert!(model_args_for("opencode", "anyrouter/auto", "auto", None).is_empty());
-        assert!(model_args_for("opencode", "anyrouter/free", "concrete", None).is_empty());
+        assert!(model_args_for("opencode", "anyrouter/auto", "auto").is_empty());
+        assert!(model_args_for("opencode", "anyrouter/free", "concrete").is_empty());
     }
 
     use super::*;
@@ -2152,7 +2005,7 @@ mod tests {
             "stealth/ox-alpha"
         );
         assert_eq!(
-            model_id_for_tool("codex", "stealth/ox-alpha[1m]", Some(1_000_000)),
+            model_id_for_tool("opencode", "stealth/ox-alpha[1m]", Some(1_000_000)),
             "stealth/ox-alpha"
         );
         assert_eq!(model_id_for_tool("claude", "auto", None), "anyrouter/auto");
@@ -2429,15 +2282,15 @@ mod tests {
                 "{model}"
             );
         }
-        let args = model_args_for("kilo", "auto", "auto", None);
+        let args = model_args_for("kilo", "auto", "auto");
         assert_eq!(args, vec!["-m", "anyrouter/anyrouter/auto"]);
     }
 
     #[test]
-    fn build_tool_env_codex_base_ends_with_v1() {
-        let tool = builtin("codex").unwrap();
+    fn build_tool_env_qwen_base_ends_with_v1() {
+        let tool = builtin("qwen").unwrap();
         let env = build_tool_env(BuildToolEnvInput {
-            tool_name: "codex",
+            tool_name: "qwen",
             tool: &tool,
             profile: &profile(),
             api_key: "sk-ar-v1-secret",
@@ -2538,35 +2391,35 @@ mod tests {
         );
         assert!(!json.contains("sk-ar-v1-secret"), "{json}");
         assert_eq!(
-            provider_args_for("pi", &profile()),
+            provider_args_for("pi"),
             vec!["--provider".to_string(), "anyrouter".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "z-ai/glm-4.7-flash", "concrete", None),
+            model_args_for("pi", "z-ai/glm-4.7-flash", "concrete"),
             vec!["--model".to_string(), "z-ai/glm-4.7-flash".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "anyrouter/free", "concrete", None),
+            model_args_for("pi", "anyrouter/free", "concrete"),
             vec!["--model".to_string(), "anyrouter/free".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "stealth/ox-alpha", "concrete", None),
+            model_args_for("pi", "stealth/ox-alpha", "concrete"),
             vec!["--model".to_string(), "stealth/ox-alpha".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "stealth/ox-alpha[1m", "concrete", None),
+            model_args_for("pi", "stealth/ox-alpha[1m", "concrete"),
             vec!["--model".to_string(), "stealth/ox-alpha".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "stealth/ox-alpha[1m]", "concrete", None),
+            model_args_for("pi", "stealth/ox-alpha[1m]", "concrete"),
             vec!["--model".to_string(), "stealth/ox-alpha".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "auto", "auto", None),
+            model_args_for("pi", "auto", "auto"),
             vec!["--model".to_string(), PI_DEFAULT_MODEL.to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "anyrouter/auto", "auto", None),
+            model_args_for("pi", "anyrouter/auto", "auto"),
             vec!["--model".to_string(), PI_DEFAULT_MODEL.to_string()]
         );
     }
@@ -2809,10 +2662,6 @@ mod tests {
             crush["providers"]["anyrouter"]["extra_headers"]["X-AnyRouter-Title"],
             "Crush via anyr CLI"
         );
-        let codex_args = provider_args_for("codex", &profile());
-        let joined = codex_args.join(" ");
-        assert!(joined.contains("X-AnyRouter-Source"), "{joined}");
-        assert!(joined.contains("Codex via anyr CLI"), "{joined}");
         let tool = builtin("claude").unwrap();
         let env = build_tool_env(BuildToolEnvInput {
             tool_name: "claude",
@@ -3105,7 +2954,7 @@ mod tests {
         map.insert("yolo".into(), YamlValue::Bool(true));
         tool.apply_yaml(&map);
         assert!(tool.extra_flag("yolo"));
-        let yaml = tool.to_yaml_lines().join("\n");
+        let yaml = tool.to_yaml_lines(&builtin("claude").unwrap()).join("\n");
         assert!(yaml.contains("yolo: true"), "{yaml}");
         let parsed = crate::config::parse_config(
             "active_profile: default\nprofiles:\n  default:\n    api_key: x\ntools:\n  claude:\n    yolo: true\n",
@@ -3118,14 +2967,14 @@ mod tests {
     }
 
     #[test]
-    fn merge_command_only_overlay_keeps_codex_suffix() {
-        let mut t = builtin("codex").unwrap();
+    fn merge_command_only_overlay_keeps_opencode_suffix() {
+        let mut t = builtin("opencode").unwrap();
         let over = ToolConfig {
-            command: "/opt/codex".into(),
+            command: "/opt/opencode".into(),
             ..Default::default()
         };
         t.merge(&over);
-        assert_eq!(t.command, "/opt/codex");
+        assert_eq!(t.command, "/opt/opencode");
         assert_eq!(t.base_suffix, "/v1");
     }
 }

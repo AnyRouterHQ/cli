@@ -1,16 +1,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use crate::config::{resolve_config_path, write_config};
 use crate::http::fetch_credits;
-use crate::install::available_agents;
 use crate::key::load_config_if_present;
 use crate::parse::{get_string_flag, FlagValue, ParsedArgs};
 use crate::spawn::{canonical_tool, resolve_tool};
-
-#[cfg(not(feature = "native"))]
-use crate::term;
 
 #[cfg(feature = "native")]
 pub(crate) fn tui_wants_dump(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> bool {
@@ -20,158 +15,6 @@ pub(crate) fn tui_wants_dump(parsed: &ParsedArgs, env: &BTreeMap<String, String>
 #[cfg(not(feature = "native"))]
 pub(crate) fn tui_wants_dump(_parsed: &ParsedArgs, _env: &BTreeMap<String, String>) -> bool {
     false
-}
-
-#[cfg(not(feature = "native"))]
-pub(crate) fn tui_menu_select(
-    title: &str,
-    _header: Vec<String>,
-    items: Vec<String>,
-) -> Result<Option<usize>, String> {
-    match term::pick(title, &items, Some(0)) {
-        Ok(i) => Ok(Some(i)),
-        Err(_) => Ok(None),
-    }
-}
-
-#[cfg(not(feature = "native"))]
-#[derive(Clone)]
-pub(crate) struct InlineEntry {
-    pub label: String,
-    pub detail: String,
-    pub group: String,
-    pub action: String,
-}
-
-#[cfg(not(feature = "native"))]
-impl InlineEntry {
-    pub(crate) fn new(
-        label: impl Into<String>,
-        detail: impl Into<String>,
-        _group: impl Into<String>,
-        action: impl Into<String>,
-    ) -> Self {
-        Self {
-            label: label.into(),
-            detail: detail.into(),
-            group: String::new(),
-            action: action.into(),
-        }
-    }
-}
-
-#[cfg(feature = "native")]
-pub(crate) fn tui_palette_select(
-    header: Vec<String>,
-    entries: Vec<crate::tui::PaletteEntry>,
-    on_idle: impl FnMut(&mut crate::tui::PaletteState),
-) -> Result<Option<usize>, String> {
-    crate::tui::run_palette_select_idle(header, entries, on_idle)
-}
-
-#[cfg(feature = "native")]
-pub(crate) fn pick_palette_action(
-    header: Vec<String>,
-    entries: Vec<crate::tui::PaletteEntry>,
-    cache: &Arc<Mutex<CreditsCache>>,
-) -> Result<Option<usize>, String> {
-    let tick_cache = cache.clone();
-    let mut seen = 0u64;
-    tui_palette_select(header, entries, move |state| {
-        let Ok(credits) = tick_cache.lock() else {
-            return;
-        };
-        if credits.gen <= seen {
-            return;
-        }
-        seen = credits.gen;
-        patch_palette_header(state, &credits);
-    })
-}
-
-#[cfg(not(feature = "native"))]
-pub(crate) fn pick_palette_action(
-    header: Vec<String>,
-    entries: Vec<InlineEntry>,
-    _cache: &Arc<Mutex<CreditsCache>>,
-) -> Result<Option<usize>, String> {
-    tui_palette_select(header, entries)
-}
-
-#[cfg(not(feature = "native"))]
-pub(crate) fn tui_palette_select(
-    _header: Vec<String>,
-    entries: Vec<InlineEntry>,
-) -> Result<Option<usize>, String> {
-    let items: Vec<String> = entries
-        .iter()
-        .map(|e| {
-            if e.detail.is_empty() {
-                e.label.clone()
-            } else {
-                format!("{}  —  {}", e.label, e.detail)
-            }
-        })
-        .collect();
-    match term::pick("anyr", &items, Some(0)) {
-        Ok(i) => Ok(Some(i)),
-        Err(_) => Ok(None),
-    }
-}
-
-#[cfg(feature = "native")]
-pub(crate) fn launcher_uses_palette(env: &BTreeMap<String, String>) -> bool {
-    crate::tui::bool_env("ANYR_TUI", env, crate::tui::can_use_fullscreen())
-}
-
-#[cfg(not(feature = "native"))]
-pub(crate) fn launcher_uses_palette(_env: &BTreeMap<String, String>) -> bool {
-    false
-}
-
-#[cfg(feature = "native")]
-pub(crate) fn tui_dump_palette(
-    entries: Vec<crate::tui::PaletteEntry>,
-    header: Vec<String>,
-    env: &BTreeMap<String, String>,
-) -> String {
-    crate::tui::dump_palette(
-        &crate::tui::PaletteState::new(header, entries),
-        crate::tui::dump_cols(env),
-    )
-}
-
-#[cfg(not(feature = "native"))]
-pub(crate) fn tui_dump_palette(
-    entries: Vec<InlineEntry>,
-    _header: Vec<String>,
-    _env: &BTreeMap<String, String>,
-) -> String {
-    let mut lines = vec!["▲ anyr".to_string()];
-    lines.extend(entries.iter().map(|e| format!("  {}", e.label)));
-    lines.push(String::new());
-    lines.join("\n")
-}
-
-#[cfg(feature = "native")]
-pub(crate) fn tui_settings_select(
-    state: crate::tui::SettingsState,
-) -> Result<Option<crate::tui::SettingsOutcome>, String> {
-    if !crate::tui::is_interactive() {
-        return Ok(None);
-    }
-    match crate::tui::run_settings_live(state)? {
-        crate::tui::SettingsOutcome::Close | crate::tui::SettingsOutcome::Stay => Ok(None),
-        outcome => Ok(Some(outcome)),
-    }
-}
-
-#[cfg(feature = "native")]
-pub(crate) fn tui_dump_settings(
-    state: crate::tui::SettingsState,
-    env: &BTreeMap<String, String>,
-) -> String {
-    crate::tui::dump_settings(&state, crate::tui::dump_cols(env))
 }
 
 /// The flags `anyr <agent>` keeps for itself. Every other flag goes to the
@@ -266,7 +109,7 @@ pub(crate) fn launch_flags(command: &str) -> Option<&'static [&'static str]> {
     Some(match canonical_command(command) {
         "claude" => CLAUDE_LAUNCH_FLAGS,
         "pool" => POOL_FLAGS,
-        c if crate::registry::LAUNCHERS.contains(&c) => LAUNCH_FLAGS,
+        c if crate::agents::IDS.contains(&c) => LAUNCH_FLAGS,
         _ => return None,
     })
 }
@@ -282,13 +125,12 @@ pub(crate) fn cmd_kind(command: &str) -> Option<CmdKind> {
     let c = canonical_command(command);
     Some(match c {
         "setup" | "login" | "auth" | "agents" | "menu" | "models" | "config" | "keys"
-        | "whoami" | "status" | "logout" | "account" | "usage" | "claude" | "codex" | "grok"
-        | "opencode" | "pool" | "pi" | "qwen" | "goose" | "aider" | "crush" | "kilo" | "fx"
-        | "upgrade" | "onboard" | "impl" | "plan" | "fix" | "deploy" | "cp" | "relay"
-        | "decision" | "commands" | "api" | "completion" | "byok" | "publish" | "apps"
-        | "artifact" | "chat" | "logs" | "transactions" | "credits" | "stats" | "embed"
-        | "generation" | "presets" | "mcp" | "eval" | "task" | "delegate" | "schema"
-        | "telemetry" | "report" => CmdKind::Implemented,
+        | "whoami" | "status" | "logout" | "account" | "usage" | "upgrade" | "onboard" | "impl"
+        | "plan" | "fix" | "deploy" | "cp" | "relay" | "decision" | "commands" | "api"
+        | "completion" | "byok" | "publish" | "apps" | "artifact" | "chat" | "logs"
+        | "transactions" | "credits" | "stats" | "embed" | "generation" | "presets" | "mcp"
+        | "eval" | "task" | "delegate" | "schema" | "telemetry" | "report" => CmdKind::Implemented,
+        c if crate::agents::IDS.contains(&c) => CmdKind::Implemented,
         "cursor" | "cline" | "windsurf" => CmdKind::HelpOnly,
         "audit" | "skills" | "prompt" => CmdKind::Stub,
         _ => return None,
@@ -311,7 +153,9 @@ pub(crate) fn canonical_command(command: &str) -> &str {
 }
 
 /// Public command surface (name, one-line description). Drives shell
-/// completion; a test keeps it in sync with `cmd_kind`.
+/// completion; a test keeps it in sync with `cmd_kind`, and another keeps the
+/// launch rows in step with `agents::AGENTS`. A const, not built from the
+/// agent table at run time, which cost 3 KB of binary.
 pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("login", "Sign in to AnyRouter"),
     ("logout", "Remove the stored key"),
@@ -319,10 +163,10 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("status", "Alias of whoami"),
     ("claude", "Launch Claude Code"),
     ("cc", "Alias of claude"),
-    ("codex", "Launch Codex"),
-    ("grok", "Launch Grok Build"),
     ("opencode", "Launch OpenCode"),
     ("pi", "Launch Pi"),
+    ("fx", "Launch fx"),
+    ("grok", "Launch Grok Build"),
     ("pool", "Launch Poolside"),
     ("poolside", "Alias of pool"),
     ("qwen", "Launch Qwen Code"),
@@ -330,7 +174,6 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("aider", "Launch Aider"),
     ("crush", "Launch Crush"),
     ("kilo", "Launch Kilo Code"),
-    ("fx", "Launch fx"),
     ("api", "Dashboard from the terminal; raw calls like gh api"),
     ("publish", "Publish a JSON document or a page to an app"),
     ("apps", "Manage what you published to apps"),
@@ -364,10 +207,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("account", "Manage multiple accounts"),
     ("auth", "Authenticate with AnyRouter"),
     ("config", "Print current settings"),
-    (
-        "menu",
-        "Launcher HUD (default with no command on a terminal)",
-    ),
+    ("menu", "Launcher (default with no command on a terminal)"),
     ("onboard", "Paste-ready prompts for coding agents"),
     ("impl", "Onboard: implement"),
     ("plan", "Onboard: plan"),
@@ -397,7 +237,7 @@ pub(crate) fn value_choices(flag: &str, env: &BTreeMap<String, String>) -> Vec<S
     let owned = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect();
     match flag {
         "effort" => owned(crate::spawn::REASONING_LEVELS),
-        "agent" | "tool" | "to" | "from" => owned(crate::registry::LAUNCHERS),
+        "agent" | "tool" | "to" | "from" => owned(crate::agents::IDS),
         "channel" => owned(&["stable", "beta"]),
         "model" | "haiku" | "sonnet" | "opus" | "fable" => owned(&["auto"]),
         "profile" => {
@@ -675,7 +515,7 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
             "check", "channel", "fixture", "dry-run", "yes", "auto", "force", "beta", "stable",
             "status", "rollback", "json",
         ],
-        c if crate::registry::LAUNCHERS.contains(&c) => return launch_flags(c),
+        c if crate::agents::IDS.contains(&c) => return launch_flags(c),
         "cursor" | "cline" | "windsurf" => &["profile", "key", "base-url", "config", "yes"],
         "byok" => &[
             "profile",
@@ -803,28 +643,15 @@ pub(crate) fn persist_tool_command(path: &Path, id: &str, command: &str) -> Resu
     write_config(&cfg, path)
 }
 
-pub(crate) fn launcher_last_tool(
-    path: &Path,
-    parsed: &ParsedArgs,
-    env: &BTreeMap<String, String>,
-) -> String {
-    let cfg = load_config_if_present(path).unwrap_or_default();
-    cfg.preferred_agent(get_string_flag(&parsed.flags, "tool").as_deref())
-        .unwrap_or_else(|| {
-            available_agents(env, |id| tool_command_for(path, id))
-                .first()
-                .map(|(id, _)| (*id).to_string())
-                .unwrap_or_else(|| "claude".into())
-        })
-}
-
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub(crate) struct CreditsCache {
-    value: Option<Result<String, ()>>,
-    me: Option<Result<crate::http::MeInfo, ()>>,
+    pub(crate) value: Option<Result<String, ()>>,
+    pub(crate) me: Option<Result<crate::http::MeInfo, ()>>,
     fetched_at: Option<std::time::Instant>,
-    gen: u64,
+    pub(crate) gen: u64,
 }
 
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub(crate) const CREDITS_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
 impl CreditsCache {
@@ -837,22 +664,8 @@ impl CreditsCache {
         }
     }
 
-    pub(crate) fn peek_credits(&self) -> String {
-        match &self.value {
-            Some(Ok(s)) => s.clone(),
-            Some(Err(())) => "(unknown)".into(),
-            None => "-".into(),
-        }
-    }
-
-    pub(crate) fn peek_identity(&self) -> Option<crate::http::MeInfo> {
-        match &self.me {
-            Some(Ok(me)) => Some(me.clone()),
-            _ => None,
-        }
-    }
-
     /// Refresh both credits and identity when stale.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     pub(crate) fn refresh(&mut self, base_url: &str, api_key: Option<&str>) {
         let expired = self
             .fetched_at
@@ -885,27 +698,11 @@ impl CreditsCache {
         self.fetched_at = Some(std::time::Instant::now());
         self.gen = self.gen.saturating_add(1);
     }
-
-    /// Return the cached credits display string, refreshing when stale.
-    pub(crate) fn get(&mut self, base_url: &str, api_key: Option<&str>) -> String {
-        self.refresh(base_url, api_key);
-        self.peek_credits()
-    }
-
-    /// Cached identity, refreshing when stale. `None` when unknown.
-    pub(crate) fn identity(
-        &mut self,
-        base_url: &str,
-        api_key: Option<&str>,
-    ) -> Option<crate::http::MeInfo> {
-        self.refresh(base_url, api_key);
-        self.peek_identity()
-    }
 }
 
 #[cfg(feature = "native")]
 pub(crate) fn kick_credits_refresh(
-    cache: &Arc<Mutex<CreditsCache>>,
+    cache: &std::sync::Arc<std::sync::Mutex<CreditsCache>>,
     base: String,
     key: Option<String>,
 ) {
@@ -922,19 +719,6 @@ pub(crate) fn kick_credits_refresh(
                 *slot = tmp;
             }
         });
-}
-
-#[cfg(feature = "native")]
-pub(crate) fn patch_palette_header(state: &mut crate::tui::PaletteState, credits: &CreditsCache) {
-    if let Some(me) = credits.peek_identity() {
-        if let Some(line) = state.header.first_mut() {
-            *line = format!("account  {}", me.display_label());
-        }
-    }
-    let shown = credits.peek_credits();
-    if let Some(line) = state.header.iter_mut().find(|l| l.starts_with("credits")) {
-        *line = format!("credits  {shown}");
-    }
 }
 
 pub(crate) fn should_open_launcher(raw: &[String], interactive: bool, dump: bool) -> bool {
@@ -980,7 +764,6 @@ mod tests {
             "logout",
             "whoami",
             "claude",
-            "codex",
             "grok",
             "opencode",
             "pi",

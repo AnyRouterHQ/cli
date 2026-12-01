@@ -1,35 +1,440 @@
-//! Color TUI helpers. Truecolor GrokNight palette; silent when not a TTY or
-//! when `NO_COLOR` is set. No extra crates — keep startup cheap.
+//! Terminal capabilities and color helpers. One palette per color depth;
+//! silent when not a TTY or when `NO_COLOR` is set. No extra crates — keep
+//! startup cheap.
 
+use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Write};
 
 pub const RESET: &str = "\x1b[0m";
 pub const BOLD: &str = "\x1b[1m";
 pub const DIM: &str = "\x1b[2m";
 
-pub const MAGENTA: &str = "\x1b[38;2;187;154;247m";
-pub const BLUE: &str = "\x1b[38;2;122;162;247m";
-pub const TEAL: &str = "\x1b[38;2;58;149;171m";
-pub const SUCCESS: &str = "\x1b[38;2;158;206;106m";
-/// Site orange #F6821F — brand accent (help, links, TUI).
-pub const BRAND: &str = "\x1b[38;2;246;130;31m";
-pub const ORANGE: &str = "\x1b[38;2;246;130;31m";
-pub const YELLOW: &str = "\x1b[38;2;224;175;104m";
-pub const DANGER: &str = "\x1b[38;2;247;118;142m";
-pub const WHITE: &str = "\x1b[38;2;225;225;225m";
-pub const MUTED: &str = "\x1b[38;2;108;108;108m";
-pub const LABEL: &str = "\x1b[38;2;200;200;200m";
+/// Styled text: pieces of one line, each with its own tone.
+pub type Styled = Vec<(String, Tone)>;
 
-pub fn color_enabled() -> bool {
-    if std::env::var_os("NO_COLOR").is_some() || dumb_terminal() {
-        return false;
+/// Color tone for a settings value — drives TUI color and dump annotations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// Plain white value.
+    Normal,
+    /// Green — enabled / healthy.
+    Good,
+    /// Teal — a model id.
+    Model,
+    /// Orange — needs attention.
+    Warn,
+    /// Dim — unset / default.
+    Muted,
+    /// Brand orange — the logo and the cursor.
+    Brand,
+}
+
+/// A color a terminal at some depth can show. `Ansi` is one of the 16 named
+/// colors, `Indexed` one of the 256-color table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Color {
+    Rgb(u8, u8, u8),
+    Indexed(u8),
+    Ansi(u8),
+}
+
+impl Color {
+    fn fg_params(self) -> String {
+        match self {
+            Color::Rgb(r, g, b) => format!("38;2;{r};{g};{b}"),
+            Color::Indexed(n) => format!("38;5;{n}"),
+            Color::Ansi(n) if n < 8 => (30 + n).to_string(),
+            Color::Ansi(n) => (90 + n - 8).to_string(),
+        }
     }
-    io::stdout().is_terminal()
+}
+
+/// A color role. Each depth's `Palette` says what it looks like there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hue {
+    Magenta,
+    Blue,
+    Teal,
+    Success,
+    Brand,
+    Accent,
+    Yellow,
+    Danger,
+    White,
+    Muted,
+    Label,
+}
+
+impl Hue {
+    pub const ALL: [Hue; 11] = [
+        Hue::Magenta,
+        Hue::Blue,
+        Hue::Teal,
+        Hue::Success,
+        Hue::Brand,
+        Hue::Accent,
+        Hue::Yellow,
+        Hue::Danger,
+        Hue::White,
+        Hue::Muted,
+        Hue::Label,
+    ];
+}
+
+pub const MAGENTA: Hue = Hue::Magenta;
+pub const BLUE: Hue = Hue::Blue;
+pub const TEAL: Hue = Hue::Teal;
+pub const SUCCESS: Hue = Hue::Success;
+/// Site orange #F6821F — brand accent (help, links, TUI).
+pub const BRAND: Hue = Hue::Brand;
+pub const ORANGE: Hue = Hue::Brand;
+pub const YELLOW: Hue = Hue::Yellow;
+pub const DANGER: Hue = Hue::Danger;
+pub const WHITE: Hue = Hue::White;
+pub const MUTED: Hue = Hue::Muted;
+pub const LABEL: Hue = Hue::Label;
+
+/// Every color one screen uses, at one depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    pub magenta: Color,
+    pub blue: Color,
+    pub teal: Color,
+    pub success: Color,
+    pub brand: Color,
+    pub accent: Color,
+    pub yellow: Color,
+    pub danger: Color,
+    pub white: Color,
+    pub muted: Color,
+    pub label: Color,
+    /// Tint under the selected row. `None` where no background is distinct
+    /// from the text colors; the cursor glyph and bold still mark the row.
+    pub selected_bg: Option<Color>,
+}
+
+impl Palette {
+    pub const fn hue(&self, hue: Hue) -> Color {
+        match hue {
+            Hue::Magenta => self.magenta,
+            Hue::Blue => self.blue,
+            Hue::Teal => self.teal,
+            Hue::Success => self.success,
+            Hue::Brand => self.brand,
+            Hue::Accent => self.accent,
+            Hue::Yellow => self.yellow,
+            Hue::Danger => self.danger,
+            Hue::White => self.white,
+            Hue::Muted => self.muted,
+            Hue::Label => self.label,
+        }
+    }
+}
+
+/// GrokNight, the colors every screen was drawn in before depth detection.
+pub const PALETTE_TRUECOLOR: Palette = Palette {
+    magenta: Color::Rgb(187, 154, 247),
+    blue: Color::Rgb(122, 162, 247),
+    teal: Color::Rgb(58, 149, 171),
+    success: Color::Rgb(158, 206, 106),
+    brand: Color::Rgb(246, 130, 31),
+    accent: Color::Rgb(230, 160, 60),
+    yellow: Color::Rgb(224, 175, 104),
+    danger: Color::Rgb(247, 118, 142),
+    white: Color::Rgb(225, 225, 225),
+    muted: Color::Rgb(108, 108, 108),
+    label: Color::Rgb(200, 200, 200),
+    selected_bg: Some(Color::Rgb(46, 46, 51)),
+};
+
+/// Nearest entries of the xterm 256-color table.
+pub const PALETTE_256: Palette = Palette {
+    magenta: Color::Indexed(141),
+    blue: Color::Indexed(111),
+    teal: Color::Indexed(67),
+    success: Color::Indexed(149),
+    brand: Color::Indexed(208),
+    accent: Color::Indexed(179),
+    yellow: Color::Indexed(179),
+    danger: Color::Indexed(210),
+    white: Color::Indexed(254),
+    muted: Color::Indexed(242),
+    label: Color::Indexed(251),
+    selected_bg: Some(Color::Indexed(236)),
+};
+
+/// The 16 named colors. Yellow stands in for the brand orange: terminals draw
+/// it orange or brown, and no other named color is closer.
+pub const PALETTE_16: Palette = Palette {
+    magenta: Color::Ansi(13),
+    blue: Color::Ansi(12),
+    teal: Color::Ansi(6),
+    success: Color::Ansi(10),
+    brand: Color::Ansi(3),
+    accent: Color::Ansi(11),
+    yellow: Color::Ansi(11),
+    danger: Color::Ansi(9),
+    white: Color::Ansi(15),
+    muted: Color::Ansi(8),
+    label: Color::Ansi(7),
+    selected_bg: None,
+};
+
+/// How many colors the terminal shows. Ordered: `None` < `C16` < `C256` < `True`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ColorDepth {
+    None,
+    C16,
+    C256,
+    True,
+}
+
+impl ColorDepth {
+    /// `None` when the terminal shows no color.
+    pub const fn palette(self) -> Option<&'static Palette> {
+        match self {
+            ColorDepth::None => None,
+            ColorDepth::C16 => Some(&PALETTE_16),
+            ColorDepth::C256 => Some(&PALETTE_256),
+            ColorDepth::True => Some(&PALETTE_TRUECOLOR),
+        }
+    }
+}
+
+/// Which character set the screens draw with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlyphSet {
+    Unicode,
+    Ascii,
+}
+
+/// The glyphs a screen draws with, one constant per `GlyphSet`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Glyphs {
+    pub cursor: &'static str,
+    pub dots: &'static str,
+    pub rule: &'static str,
+    pub up: &'static str,
+    pub down: &'static str,
+    pub ellipsis: &'static str,
+    pub enter: &'static str,
+    pub back: &'static str,
+    pub on: &'static str,
+    pub off: &'static str,
+}
+
+pub const GLYPHS_UNICODE: Glyphs = Glyphs {
+    cursor: "❯",
+    dots: "·",
+    rule: "─",
+    up: "↑",
+    down: "↓",
+    ellipsis: "…",
+    enter: "↵",
+    back: "‹",
+    on: "●",
+    off: "○",
+};
+
+pub const GLYPHS_ASCII: Glyphs = Glyphs {
+    cursor: ">",
+    dots: "-",
+    rule: "-",
+    up: "^",
+    down: "v",
+    ellipsis: "...",
+    enter: "enter",
+    back: "<",
+    on: "*",
+    off: "o",
+};
+
+impl GlyphSet {
+    pub const fn glyphs(self) -> &'static Glyphs {
+        match self {
+            GlyphSet::Unicode => &GLYPHS_UNICODE,
+            GlyphSet::Ascii => &GLYPHS_ASCII,
+        }
+    }
+
+    /// The last step of drawing a screen. Unicode passes through. ASCII turns
+    /// `…` into `...`, `·` into `-`, and any other non-ASCII char into `?`.
+    pub fn fold(self, text: &str) -> String {
+        if self == GlyphSet::Unicode {
+            return text.to_string();
+        }
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            match c {
+                '…' => out.push_str("..."),
+                '·' => out.push('-'),
+                c if c.is_ascii() => out.push(c),
+                _ => out.push('?'),
+            }
+        }
+        out
+    }
+}
+
+/// What draws the launcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driver {
+    /// Full-screen model on the alternate screen.
+    Fullscreen,
+    /// Numbered prompt, plain lines.
+    Line,
+    /// Nothing draws: output is piped or captured.
+    None,
+}
+
+/// How much a screen shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// 3-row logo and the name column.
+    Full,
+    /// One-line mark and no name column.
+    Compact,
+    Line,
+}
+
+/// What this terminal can show, from the environment and the window size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    pub driver: Driver,
+    pub color: ColorDepth,
+    pub glyphs: GlyphSet,
+    pub layout: Layout,
+}
+
+/// Columns and rows below which only the line driver fits.
+const LINE_BELOW: (usize, usize) = (28, 8);
+/// Columns and rows from which the full layout fits.
+const FULL_FROM: (usize, usize) = (60, 18);
+
+impl Caps {
+    /// Pure: the environment, whether stdout is a terminal, and its size in
+    /// columns and rows decide everything.
+    pub fn detect(env: &BTreeMap<String, String>, is_tty: bool, cols: usize, rows: usize) -> Caps {
+        let get = |k: &str| env.get(k).cloned();
+        Caps::from_lookup(&get, is_tty, cols, rows)
+    }
+
+    fn from_lookup(
+        get: &dyn Fn(&str) -> Option<String>,
+        is_tty: bool,
+        cols: usize,
+        rows: usize,
+    ) -> Caps {
+        let tui_off = get("ANYR_TUI").is_some_and(|v| is_falsy(&v));
+        let driver = if !is_tty {
+            Driver::None
+        } else if is_dumb(get) || tui_off || cols < LINE_BELOW.0 || rows < LINE_BELOW.1 {
+            Driver::Line
+        } else {
+            Driver::Fullscreen
+        };
+        let layout = match driver {
+            Driver::Fullscreen if cols >= FULL_FROM.0 && rows >= FULL_FROM.1 => Layout::Full,
+            Driver::Fullscreen => Layout::Compact,
+            Driver::Line | Driver::None => Layout::Line,
+        };
+        Caps {
+            driver,
+            color: detect_color(get, is_tty),
+            glyphs: detect_glyphs(get),
+            layout,
+        }
+    }
+
+    /// The logo rows for this terminal; empty when nothing draws.
+    pub fn mark(&self) -> &'static [&'static str] {
+        match (self.driver, self.layout, self.glyphs) {
+            (Driver::None, _, _) => &[],
+            (_, Layout::Full, GlyphSet::Unicode) => &TUI_MARK_LINES,
+            (_, Layout::Full, GlyphSet::Ascii) => &MARK_ASCII_LINES,
+            (_, _, GlyphSet::Unicode) => &[MARK_LINE],
+            (_, _, GlyphSet::Ascii) => &[MARK_LINE_ASCII],
+        }
+    }
+}
+
+fn is_falsy(v: &str) -> bool {
+    let v = v.trim();
+    v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")
+}
+
+fn is_truthy(v: &str) -> bool {
+    let v = v.trim();
+    v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
 }
 
 /// `TERM=dumb`: the terminal cannot take colors or cursor moves.
+fn is_dumb(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get("TERM").is_some_and(|t| t.trim() == "dumb")
+}
+
+fn detect_color(get: &dyn Fn(&str) -> Option<String>, is_tty: bool) -> ColorDepth {
+    if get("NO_COLOR").is_some() || is_dumb(get) || !is_tty {
+        return ColorDepth::None;
+    }
+    let colorterm = get("COLORTERM").unwrap_or_default().to_ascii_lowercase();
+    if colorterm == "truecolor" || colorterm == "24bit" || get("WT_SESSION").is_some() {
+        ColorDepth::True
+    } else if get("TERM").is_some_and(|t| t.contains("256color")) {
+        ColorDepth::C256
+    } else {
+        ColorDepth::C16
+    }
+}
+
+/// ASCII for `ANYR_ASCII`, a dumb terminal, or on Unix a locale that is not
+/// UTF-8. With no locale variable set there is nothing to go by: Unicode.
+fn detect_glyphs(get: &dyn Fn(&str) -> Option<String>) -> GlyphSet {
+    if get("ANYR_ASCII").is_some_and(|v| is_truthy(&v)) || is_dumb(get) {
+        return GlyphSet::Ascii;
+    }
+    if cfg!(unix) {
+        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .filter_map(|k| get(k))
+            .find(|v| !v.trim().is_empty());
+        if locale.is_some_and(|v| !v.to_ascii_lowercase().contains("utf")) {
+            return GlyphSet::Ascii;
+        }
+    }
+    GlyphSet::Unicode
+}
+
+fn process_env(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
+
+/// `TERM=dumb` in this process.
 pub fn dumb_terminal() -> bool {
-    std::env::var("TERM").is_ok_and(|t| t.trim() == "dumb")
+    is_dumb(&process_env)
+}
+
+/// Color depth of stdout: `None` for a pipe, `NO_COLOR` or `TERM=dumb`.
+pub fn color_depth() -> ColorDepth {
+    detect_color(&process_env, io::stdout().is_terminal())
+}
+
+/// Color depth from the environment alone, for screens that only run on a
+/// terminal.
+pub fn terminal_color_depth() -> ColorDepth {
+    detect_color(&process_env, true)
+}
+
+pub fn color_enabled() -> bool {
+    color_depth() != ColorDepth::None
+}
+
+/// The escape that sets `hue` as the foreground at the depth of this
+/// terminal. Callers check `color_enabled` first; with no depth it falls back
+/// to 16 colors so the escape is never empty.
+pub fn sgr(hue: Hue) -> String {
+    let palette = terminal_color_depth().palette().unwrap_or(&PALETTE_16);
+    format!("\x1b[{}m", palette.hue(hue).fg_params())
 }
 
 /// Columns of the terminal on stdout, else `COLUMNS`. `None` for a pipe,
@@ -136,15 +541,18 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-pub fn paint(ansi: &str, text: &str) -> String {
-    if !color_enabled() {
-        return text.to_string();
+pub fn paint(hue: Hue, text: &str) -> String {
+    match color_depth().palette() {
+        Some(palette) => format!("\x1b[{}m{text}{RESET}", palette.hue(hue).fg_params()),
+        None => text.to_string(),
     }
-    format!("{ansi}{text}{RESET}")
 }
 
 pub fn bold(text: &str) -> String {
-    paint(BOLD, text)
+    if !color_enabled() {
+        return text.to_string();
+    }
+    format!("{BOLD}{text}{RESET}")
 }
 
 pub fn dim(text: &str) -> String {
@@ -186,197 +594,17 @@ pub const MARK_LINES: [&str; 5] = [
 /// half-block logo (`b7a313b`); not the later 5-line ligature.
 pub const TUI_MARK_LINES: [&str; 3] = ["    ▄▄ ▄▄▄ ", "  ▄█▀▀█▄▄█▀", " ▀▀    ▀▀▀▀"];
 
-const MARK_PNG: &[u8] = include_bytes!("../assets/mark.png");
+/// The 3-row mark in plain ASCII, for terminals that cannot draw blocks.
+pub const MARK_ASCII_LINES: [&str; 4] = [
+    r"   _    ___",
+    r"  /_\  | _ \",
+    r" / _ \ |   /",
+    r"/_/ \_\|_|_\",
+];
 
-const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn base64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let a = chunk[0] as u32;
-        let b = chunk.get(1).copied().unwrap_or(0) as u32;
-        let c = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (a << 16) | (b << 8) | c;
-        out.push(B64[((n >> 18) & 63) as usize] as char);
-        out.push(B64[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            B64[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            B64[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Graphics {
-    Kitty,
-    Iterm,
-    Sixel,
-}
-
-/// Inline image protocol for this terminal.
-///
-/// - Kitty PNG: kitty, Ghostty
-/// - iTerm OSC 1337 PNG: iTerm2, WezTerm, Warp, mintty, rio, Tabby, Blink, Prompt
-/// - Sixel: Windows Terminal, Konsole, foot, mlterm, contour, Alacritty, eat, yaft
-///
-/// `ANYR_GRAPHICS=kitty|iterm|sixel|off` overrides detection.
-/// Generic `xterm-256color` is not treated as Sixel (VTE/Apple/conhost share it).
-/// tmux: Kitty/iTerm are wrapped in DCS passthrough; Sixel is left raw for tmux 3.4+.
-fn graphics_kind() -> Option<Graphics> {
-    if !io::stdout().is_terminal() {
-        return None;
-    }
-    graphics_kind_from(|k| std::env::var(k).ok())
-}
-
-fn graphics_kind_from(get: impl Fn(&str) -> Option<String>) -> Option<Graphics> {
-    let get = &get;
-    let has = |k: &str| get(k).is_some();
-    let val = |k: &str| get(k).unwrap_or_default();
-
-    match val("ANYR_GRAPHICS").trim().to_ascii_lowercase().as_str() {
-        "off" | "none" | "0" | "false" => return None,
-        "kitty" => return Some(Graphics::Kitty),
-        "iterm" | "iterm2" | "osc1337" => return Some(Graphics::Iterm),
-        "sixel" => return Some(Graphics::Sixel),
-        _ => {}
-    }
-
-    let term = val("TERM").to_ascii_lowercase();
-    let program = val("TERM_PROGRAM").to_ascii_lowercase();
-    let emulator = val("TERMINAL_EMULATOR").to_ascii_lowercase();
-    let lc_terminal = val("LC_TERMINAL").to_ascii_lowercase();
-
-    // Multiplexers that swallow sequences (tmux is handled at emit time).
-    if has("ZELLIJ") || has("STY") {
-        return None;
-    }
-    if term.starts_with("screen") && !has("TMUX") {
-        return None;
-    }
-
-    if matches!(
-        program.as_str(),
-        "apple_terminal"
-            | "vscode"
-            | "vscode-insiders"
-            | "cursor"
-            | "zed"
-            | "hyper"
-            | "terminus"
-            | "jetbrains"
-    ) || emulator.contains("jetbrains")
-        || has("NVIM")
-        || has("TERMUX_VERSION")
-        || matches!(
-            term.as_str(),
-            "dumb" | "linux" | "vt100" | "vt102" | "vt220" | "ansi" | "cygwin"
-        )
-    {
-        return None;
-    }
-
-    if has("KITTY_WINDOW_ID")
-        || has("KITTY_PID")
-        || has("GHOSTTY_RESOURCES_DIR")
-        || has("GHOSTTY_BIN_DIR")
-        || term.contains("kitty")
-        || term.contains("ghostty")
-        || program == "kitty"
-        || program == "ghostty"
-    {
-        return Some(Graphics::Kitty);
-    }
-
-    if has("ITERM_SESSION_ID")
-        || has("WEZTERM_EXECUTABLE")
-        || has("WEZTERM_PANE")
-        || lc_terminal == "iterm2"
-        || matches!(
-            program.as_str(),
-            "iterm.app"
-                | "wezterm"
-                | "warpterminal"
-                | "mintty"
-                | "rio"
-                | "tabby"
-                | "blink"
-                | "prompt"
-        )
-        || term.contains("wezterm")
-        || term.contains("mintty")
-        || term.contains("warp")
-        || term == "rio"
-        || term.starts_with("rio-")
-    {
-        return Some(Graphics::Iterm);
-    }
-
-    if has("WT_SESSION")
-        || has("WT_PROFILE_ID")
-        || has("KONSOLE_VERSION")
-        || has("KONSOLE_DBUS_SERVICE")
-        || has("ALACRITTY_WINDOW_ID")
-        || has("ALACRITTY_SOCKET")
-        || term.starts_with("foot")
-        || term.contains("mlterm")
-        || term.contains("contour")
-        || term.contains("sixel")
-        || term.contains("alacritty")
-        || term.starts_with("yaft")
-        || term.starts_with("eat-")
-        || term.contains("darktile")
-        || term.contains("domterm")
-    {
-        return Some(Graphics::Sixel);
-    }
-
-    None
-}
-
-fn tmux_passthrough(seq: &str) -> String {
-    let escaped = seq.replace('\x1b', "\x1b\x1b");
-    format!("\x1bPtmux;{escaped}\x1b\\")
-}
-
-/// Best-effort inline PNG/Sixel of the official AR mark.
-fn emit_graphics_mark() -> bool {
-    let Some(kind) = graphics_kind() else {
-        return false;
-    };
-    let seq = match kind {
-        Graphics::Kitty => {
-            let b64 = base64_encode(MARK_PNG);
-            format!("\x1b_Ga=T,f=100,c=12,r=4,q=2;{b64}\x1b\\")
-        }
-        Graphics::Iterm => {
-            let b64 = base64_encode(MARK_PNG);
-            format!("\x1b]1337;File=inline=1;width=12;height=4;preserveAspectRatio=1:{b64}\x07")
-        }
-        Graphics::Sixel => include_str!("../assets/mark.sixel").to_string(),
-    };
-    // Kitty/iTerm need tmux DCS passthrough (`allow-passthrough on`, tmux 3.3+).
-    // Sixel is understood by tmux 3.4+ itself.
-    let payload = if std::env::var_os("TMUX").is_some() && kind != Graphics::Sixel {
-        tmux_passthrough(&seq)
-    } else {
-        seq
-    };
-    let mut out = io::stdout();
-    if out.write_all(payload.as_bytes()).is_err() {
-        return false;
-    }
-    let _ = out.write_all(b"\n");
-    let _ = out.flush();
-    true
-}
+/// One-line mark where the 3-row logo does not fit.
+pub const MARK_LINE: &str = "▲ anyr";
+pub const MARK_LINE_ASCII: &str = "^ anyr";
 
 /// One-line chip: ▲ anyr + official half-block mark + captions.
 pub fn brand_chip(captions: &[&str]) -> String {
@@ -400,56 +628,27 @@ pub fn brand_chip(captions: &[&str]) -> String {
     out
 }
 
-/// AR mark next to matching caption lines (5-row hero).
-pub fn brand_header(captions: &[&str]) -> String {
-    let mut out = String::new();
-    for (i, mark_line) in MARK_LINES.iter().enumerate() {
-        let mark = paint(WHITE, mark_line);
-        let caption = captions.get(i).copied().unwrap_or("");
-        out.push_str(&mark);
-        if !caption.is_empty() {
-            out.push_str("  ");
-            out.push_str(caption);
-        }
-        out.push('\n');
-    }
-    out
-}
-
-/// Print the official AR mark: inline PNG/Sixel when the terminal can, else half-blocks.
-pub fn print_brand_header(captions: &[&str]) {
-    if emit_graphics_mark() {
-        for caption in captions {
-            if !caption.is_empty() {
-                println!("{caption}");
-            }
-        }
-        return;
-    }
-    print!("{}", brand_header(captions));
-}
-
 /// OSC 8 hyperlink when color/TTY is on; plain URL otherwise.
 pub fn link(url: &str) -> String {
     if !color_enabled() {
         return url.to_string();
     }
-    format!("\x1b]8;;{url}\x1b\\{BRAND}{url}{RESET}\x1b]8;;\x1b\\")
+    format!(
+        "\x1b]8;;{url}\x1b\\{}{url}{RESET}\x1b]8;;\x1b\\",
+        sgr(BRAND)
+    )
 }
 
-pub fn tool_color(tool: &str) -> &'static str {
-    match tool {
-        "claude" | "cc" => ORANGE,
-        "codex" => SUCCESS,
-        "grok" => WHITE,
-        "opencode" => BLUE,
-        "pi" => TEAL,
-        "pool" | "poolside" => MAGENTA,
-        "qwen" | "kilo" => BLUE,
-        "goose" | "aider" => SUCCESS,
-        "crush" => MAGENTA,
-        "fx" => WHITE,
-        _ => BRAND,
+pub fn tool_color(tool: &str) -> Hue {
+    use crate::agents::Tint;
+    match crate::agents::agent(tool).map(|a| a.tint) {
+        Some(Tint::Orange) => ORANGE,
+        Some(Tint::Green) => SUCCESS,
+        Some(Tint::White) => WHITE,
+        Some(Tint::Blue) => BLUE,
+        Some(Tint::Teal) => TEAL,
+        Some(Tint::Magenta) => MAGENTA,
+        None => BRAND,
     }
 }
 
@@ -629,8 +828,7 @@ pub fn pick(title: &str, items: &[String], current: Option<usize>) -> Result<usi
     crate::tui::pick(title, items, current)
 }
 
-/// Render a compact on-screen menu (no alt-screen). Used by the HUD dump
-/// and the arrow-key picker.
+/// Render a compact on-screen menu (no alt-screen) for the arrow-key picker.
 pub fn render_inline_menu(
     header: &[String],
     question: &str,
@@ -1234,191 +1432,414 @@ mod tests {
         );
     }
 
+    fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    const UTF8: (&str, &str) = ("LANG", "en_US.UTF-8");
+
+    fn caps(pairs: &[(&str, &str)], is_tty: bool, cols: usize, rows: usize) -> Caps {
+        Caps::detect(&env(pairs), is_tty, cols, rows)
+    }
+
+    fn assert_caps(
+        got: Caps,
+        driver: Driver,
+        color: ColorDepth,
+        glyphs: GlyphSet,
+        layout: Layout,
+        mark_rows: usize,
+    ) {
+        let want = Caps {
+            driver,
+            color,
+            glyphs,
+            layout,
+        };
+        assert_eq!(got, want);
+        assert_eq!(got.mark().len(), mark_rows, "{:?}", got.mark());
+    }
+
     #[test]
-    fn brand_header_places_captions_beside_the_mark() {
-        let out = brand_header(&["AnyRouter", "account  default", ""]);
-        for line in MARK_LINES {
-            assert!(out.contains(line), "missing {line:?} in:\n{out}");
+    fn modern_terminals_get_truecolor_and_the_block_logo() {
+        // kitty, iTerm2, Ghostty, WezTerm, Alacritty and VS Code all export COLORTERM.
+        for term in [
+            "xterm-kitty",
+            "xterm-ghostty",
+            "alacritty",
+            "xterm-256color",
+        ] {
+            let got = caps(
+                &[("TERM", term), ("COLORTERM", "truecolor"), UTF8],
+                true,
+                100,
+                30,
+            );
+            assert_caps(
+                got,
+                Driver::Fullscreen,
+                ColorDepth::True,
+                GlyphSet::Unicode,
+                Layout::Full,
+                3,
+            );
+            assert_eq!(got.mark(), TUI_MARK_LINES);
         }
-        assert!(
-            out.contains("▀█████████▄"),
-            "must be the official AR half-block mark, not dithered dots:\n{out}"
+        let got = caps(
+            &[("TERM", "xterm-256color"), ("COLORTERM", "24bit"), UTF8],
+            true,
+            100,
+            30,
         );
-        assert!(out.contains("AnyRouter"), "{out}");
-        assert!(out.contains("account  default"), "{out}");
-        assert_eq!(out.lines().count(), MARK_LINES.len());
+        assert_eq!(got.color, ColorDepth::True);
     }
 
     #[test]
-    fn mark_png_is_the_official_logo_not_the_32px_icon() {
-        assert!(
-            MARK_PNG.starts_with(b"\x89PNG"),
-            "assets/mark.png must be PNG"
-        );
-        assert!(
-            MARK_PNG.len() > 4000,
-            "hi-res official AR is larger than the 96px crop, got {}",
-            MARK_PNG.len()
-        );
-        let b64 = base64_encode(MARK_PNG);
-        assert!(b64.starts_with("iVBOR"));
-        assert!(!b64.contains(' '));
-    }
-
-    #[test]
-    fn mark_sixel_is_a_sixel_dcs() {
-        let s = include_str!("../assets/mark.sixel");
-        assert!(
-            s.starts_with("\x1bPq"),
-            "assets/mark.sixel must start with DCS Pq, got {:?}",
-            s.chars().take(8).collect::<String>()
-        );
-        assert!(s.contains("\x1b\\"), "sixel must end with ST");
-    }
-
-    fn probe(pairs: &[(&str, &str)]) -> Option<Graphics> {
-        graphics_kind_from(|k| {
-            pairs
-                .iter()
-                .find(|(n, _)| *n == k)
-                .map(|(_, v)| (*v).to_string())
-        })
-    }
-
-    #[test]
-    fn graphics_kitty_family() {
-        assert_eq!(probe(&[("KITTY_WINDOW_ID", "1")]), Some(Graphics::Kitty));
-        assert_eq!(probe(&[("TERM", "xterm-kitty")]), Some(Graphics::Kitty));
-        assert_eq!(
-            probe(&[("GHOSTTY_RESOURCES_DIR", "/opt/ghostty")]),
-            Some(Graphics::Kitty)
-        );
-        assert_eq!(
-            probe(&[("TERM", "xterm-ghostty"), ("TERM_PROGRAM", "ghostty")]),
-            Some(Graphics::Kitty)
+    fn windows_terminal_is_truecolor_without_colorterm() {
+        let got = caps(&[("WT_SESSION", "1b2c"), UTF8], true, 120, 30);
+        assert_caps(
+            got,
+            Driver::Fullscreen,
+            ColorDepth::True,
+            GlyphSet::Unicode,
+            Layout::Full,
+            3,
         );
     }
 
     #[test]
-    fn graphics_iterm_family() {
-        assert_eq!(
-            probe(&[("ITERM_SESSION_ID", "w0t0p0")]),
-            Some(Graphics::Iterm)
-        );
-        assert_eq!(
-            probe(&[("LC_TERMINAL", "iTerm2"), ("TERM", "xterm-256color")]),
-            Some(Graphics::Iterm)
-        );
-        assert_eq!(probe(&[("TERM_PROGRAM", "WezTerm")]), Some(Graphics::Iterm));
-        assert_eq!(
-            probe(&[("WEZTERM_EXECUTABLE", "/usr/bin/wezterm")]),
-            Some(Graphics::Iterm)
-        );
-        assert_eq!(
-            probe(&[("TERM_PROGRAM", "WarpTerminal")]),
-            Some(Graphics::Iterm)
-        );
-        assert_eq!(probe(&[("TERM_PROGRAM", "mintty")]), Some(Graphics::Iterm));
-        assert_eq!(probe(&[("TERM_PROGRAM", "rio")]), Some(Graphics::Iterm));
-        assert_eq!(probe(&[("TERM_PROGRAM", "Tabby")]), Some(Graphics::Iterm));
-        assert_eq!(probe(&[("TERM_PROGRAM", "Blink")]), Some(Graphics::Iterm));
-    }
-
-    #[test]
-    fn graphics_sixel_family() {
-        assert_eq!(probe(&[("WT_SESSION", "abc")]), Some(Graphics::Sixel));
-        assert_eq!(
-            probe(&[("KONSOLE_VERSION", "240400")]),
-            Some(Graphics::Sixel)
-        );
-        assert_eq!(probe(&[("TERM", "foot")]), Some(Graphics::Sixel));
-        assert_eq!(probe(&[("TERM", "mlterm")]), Some(Graphics::Sixel));
-        assert_eq!(probe(&[("TERM", "contour")]), Some(Graphics::Sixel));
-        assert_eq!(
-            probe(&[("ALACRITTY_WINDOW_ID", "1")]),
-            Some(Graphics::Sixel)
-        );
-        assert_eq!(probe(&[("TERM", "eat-truecolor")]), Some(Graphics::Sixel));
-        assert_eq!(probe(&[("TERM", "yaft")]), Some(Graphics::Sixel));
-    }
-
-    #[test]
-    fn graphics_skips_hosts_that_would_print_garbage() {
-        assert_eq!(
-            probe(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "vscode")]),
-            None
-        );
-        assert_eq!(
-            probe(&[
+    fn apple_terminal_and_multiplexers_without_colorterm_get_256_colors() {
+        for pairs in [
+            &[
                 ("TERM", "xterm-256color"),
-                ("TERM_PROGRAM", "Apple_Terminal")
-            ]),
-            None
-        );
-        assert_eq!(
-            probe(&[("TERM", "xterm-256color"), ("VTE_VERSION", "7600")]),
-            None
-        );
-        assert_eq!(probe(&[("TERM", "xterm-256color")]), None);
-        assert_eq!(probe(&[("TERM", "linux")]), None);
-        assert_eq!(probe(&[("TERM", "dumb")]), None);
-        assert_eq!(probe(&[("ZELLIJ", "0"), ("KITTY_WINDOW_ID", "1")]), None);
-        assert_eq!(
-            probe(&[("STY", "123.pts"), ("TERM", "screen-256color")]),
-            None
-        );
-        assert_eq!(probe(&[("NVIM", "1"), ("TERM", "xterm-kitty")]), None);
-        assert_eq!(
-            probe(&[
-                ("TERMINAL_EMULATOR", "JetBrains-JediTerm"),
-                ("TERM", "xterm-256color")
-            ]),
-            None
-        );
-        assert_eq!(probe(&[("MSYSTEM", "MINGW64"), ("TERM", "xterm")]), None);
-    }
-
-    #[test]
-    fn graphics_tmux_still_detects_outer_terminal() {
-        assert_eq!(
-            probe(&[
+                ("TERM_PROGRAM", "Apple_Terminal"),
+            ][..],
+            &[("TERM", "xterm-256color"), ("SSH_CONNECTION", "1 2 3 4")][..],
+            &[
+                ("TERM", "tmux-256color"),
                 ("TMUX", "/tmp/tmux-1/default,1,0"),
-                ("KITTY_WINDOW_ID", "1")
-            ]),
-            Some(Graphics::Kitty)
+            ][..],
+            &[("TERM", "screen-256color"), ("STY", "1.pts")][..],
+        ] {
+            let mut full = pairs.to_vec();
+            full.push(UTF8);
+            let got = caps(&full, true, 100, 30);
+            assert_caps(
+                got,
+                Driver::Fullscreen,
+                ColorDepth::C256,
+                GlyphSet::Unicode,
+                Layout::Full,
+                3,
+            );
+        }
+    }
+
+    #[test]
+    fn linux_console_and_plain_xterm_get_16_colors() {
+        for term in ["linux", "xterm", "screen"] {
+            let got = caps(&[("TERM", term), UTF8], true, 80, 25);
+            assert_caps(
+                got,
+                Driver::Fullscreen,
+                ColorDepth::C16,
+                GlyphSet::Unicode,
+                Layout::Full,
+                3,
+            );
+        }
+    }
+
+    #[test]
+    fn no_color_keeps_the_block_logo_and_drops_color() {
+        let pairs = [
+            ("TERM", "xterm-256color"),
+            ("COLORTERM", "truecolor"),
+            ("NO_COLOR", "1"),
+            UTF8,
+        ];
+        let got = caps(&pairs, true, 100, 30);
+        assert_caps(
+            got,
+            Driver::Fullscreen,
+            ColorDepth::None,
+            GlyphSet::Unicode,
+            Layout::Full,
+            3,
         );
+        assert_eq!(got.mark(), TUI_MARK_LINES);
+        let empty = [("TERM", "xterm"), ("NO_COLOR", ""), UTF8];
         assert_eq!(
-            probe(&[("TMUX", "1"), ("ITERM_SESSION_ID", "w0t0p0")]),
-            Some(Graphics::Iterm)
-        );
-        assert_eq!(
-            probe(&[("TMUX", "1"), ("WT_SESSION", "abc")]),
-            Some(Graphics::Sixel)
+            caps(&empty, true, 100, 30).color,
+            ColorDepth::None,
+            "set but empty still counts"
         );
     }
 
     #[test]
-    fn graphics_override_env() {
-        assert_eq!(
-            probe(&[("ANYR_GRAPHICS", "off"), ("KITTY_WINDOW_ID", "1")]),
-            None
+    fn anyr_ascii_draws_the_ascii_logo_at_the_depth_of_the_terminal() {
+        let got = caps(
+            &[
+                ("TERM", "xterm-256color"),
+                ("COLORTERM", "truecolor"),
+                ("ANYR_ASCII", "1"),
+                UTF8,
+            ],
+            true,
+            100,
+            30,
         );
-        assert_eq!(
-            probe(&[("ANYR_GRAPHICS", "sixel"), ("TERM_PROGRAM", "vscode")]),
-            Some(Graphics::Sixel)
+        assert_caps(
+            got,
+            Driver::Fullscreen,
+            ColorDepth::True,
+            GlyphSet::Ascii,
+            Layout::Full,
+            4,
         );
+        assert_eq!(got.mark(), MARK_ASCII_LINES);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_locale_that_is_not_utf8_draws_ascii() {
+        let base = [("TERM", "xterm-256color")];
+        let at = |extra: &[(&str, &str)]| {
+            let mut pairs = base.to_vec();
+            pairs.extend_from_slice(extra);
+            caps(&pairs, true, 100, 30).glyphs
+        };
+        assert_eq!(at(&[("LANG", "C")]), GlyphSet::Ascii);
+        assert_eq!(at(&[("LANG", "POSIX")]), GlyphSet::Ascii);
+        assert_eq!(at(&[("LANG", "en_US.ISO-8859-1")]), GlyphSet::Ascii);
+        assert_eq!(at(&[("LANG", "en_US.UTF-8")]), GlyphSet::Unicode);
+        assert_eq!(at(&[("LANG", "C.utf8")]), GlyphSet::Unicode);
+        // The first non-empty of LC_ALL, LC_CTYPE, LANG decides.
+        assert_eq!(at(&[("LC_ALL", "C"), UTF8]), GlyphSet::Ascii);
         assert_eq!(
-            probe(&[("ANYR_GRAPHICS", "kitty"), ("TERM", "dumb")]),
-            Some(Graphics::Kitty)
+            at(&[("LC_ALL", "en_US.UTF-8"), ("LANG", "C")]),
+            GlyphSet::Unicode
         );
-        assert_eq!(probe(&[("ANYR_GRAPHICS", "iterm")]), Some(Graphics::Iterm));
+        assert_eq!(at(&[("LC_CTYPE", "C"), UTF8]), GlyphSet::Ascii);
+        assert_eq!(at(&[("LC_ALL", ""), ("LANG", "C")]), GlyphSet::Ascii);
+        assert_eq!(at(&[("LC_ALL", ""), UTF8]), GlyphSet::Unicode);
+        // No locale variable at all: nothing says the terminal cannot take Unicode.
+        assert_eq!(at(&[]), GlyphSet::Unicode);
     }
 
     #[test]
-    fn tmux_passthrough_doubles_esc() {
-        let wrapped = tmux_passthrough("\x1b_Gok\x1b\\");
-        assert!(wrapped.starts_with("\x1bPtmux;"), "{wrapped:?}");
-        assert!(wrapped.contains("\x1b\x1b_Gok\x1b\x1b\\"), "{wrapped:?}");
-        assert!(wrapped.ends_with("\x1b\\"), "{wrapped:?}");
+    fn small_windows_keep_the_fullscreen_driver_with_a_one_line_mark() {
+        let pairs = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), UTF8];
+        for (cols, rows) in [(59, 30), (100, 17), (28, 8), (40, 16)] {
+            let got = caps(&pairs, true, cols, rows);
+            assert_caps(
+                got,
+                Driver::Fullscreen,
+                ColorDepth::True,
+                GlyphSet::Unicode,
+                Layout::Compact,
+                1,
+            );
+            assert_eq!(got.mark(), [MARK_LINE], "{cols}x{rows}");
+        }
+        let got = caps(&pairs, true, 60, 18);
+        assert_caps(
+            got,
+            Driver::Fullscreen,
+            ColorDepth::True,
+            GlyphSet::Unicode,
+            Layout::Full,
+            3,
+        );
+        let ascii = [("TERM", "xterm"), ("ANYR_ASCII", "1")];
+        let got = caps(&ascii, true, 40, 16);
+        assert_eq!(got.mark(), [MARK_LINE_ASCII]);
+    }
+
+    #[test]
+    fn a_dumb_terminal_gets_the_line_driver_plain_and_ascii() {
+        // dumb wins over every sign of a capable terminal.
+        let pairs = [
+            ("TERM", "dumb"),
+            ("COLORTERM", "truecolor"),
+            ("WT_SESSION", "1"),
+            UTF8,
+        ];
+        let got = caps(&pairs, true, 120, 40);
+        assert_caps(
+            got,
+            Driver::Line,
+            ColorDepth::None,
+            GlyphSet::Ascii,
+            Layout::Line,
+            1,
+        );
+        assert_eq!(got.mark(), [MARK_LINE_ASCII]);
+    }
+
+    #[test]
+    fn anyr_tui_off_picks_the_line_driver_and_keeps_color_and_unicode() {
+        for off in ["0", "false", "no"] {
+            let pairs = [("TERM", "xterm-256color"), ("ANYR_TUI", off), UTF8];
+            let got = caps(&pairs, true, 120, 40);
+            assert_caps(
+                got,
+                Driver::Line,
+                ColorDepth::C256,
+                GlyphSet::Unicode,
+                Layout::Line,
+                1,
+            );
+            assert_eq!(got.mark(), [MARK_LINE]);
+        }
+        let on = caps(&[("TERM", "xterm"), ("ANYR_TUI", "1"), UTF8], true, 120, 40);
+        assert_eq!(on.driver, Driver::Fullscreen);
+    }
+
+    #[test]
+    fn windows_below_28_columns_or_8_rows_get_the_line_driver() {
+        let pairs = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), UTF8];
+        for (cols, rows) in [(27, 30), (100, 7), (20, 5)] {
+            let got = caps(&pairs, true, cols, rows);
+            assert_caps(
+                got,
+                Driver::Line,
+                ColorDepth::True,
+                GlyphSet::Unicode,
+                Layout::Line,
+                1,
+            );
+        }
+    }
+
+    #[test]
+    fn a_pipe_draws_nothing_and_colors_nothing() {
+        let pairs = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), UTF8];
+        let got = caps(&pairs, false, 100, 30);
+        assert_caps(
+            got,
+            Driver::None,
+            ColorDepth::None,
+            GlyphSet::Unicode,
+            Layout::Line,
+            0,
+        );
+        #[cfg(unix)]
+        {
+            let c = caps(&[("LANG", "C")], false, 0, 0);
+            assert_eq!(
+                (c.driver, c.glyphs, c.mark().len()),
+                (Driver::None, GlyphSet::Ascii, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn ascii_fold_leaves_no_byte_above_0x7f() {
+        let text = "↵ launch · m model … ❯ ● ○ ‹ ↑ 3 more — é 日本 ▲";
+        let out = GlyphSet::Ascii.fold(text);
+        assert!(out.is_ascii(), "{out:?}");
+        assert_eq!(GlyphSet::Ascii.fold("a … b · c"), "a ... b - c");
+        assert_eq!(GlyphSet::Ascii.fold("↵ é"), "? ?");
+        assert_eq!(GlyphSet::Ascii.fold("plain text 123"), "plain text 123");
+        assert_eq!(GlyphSet::Unicode.fold(text), text);
+    }
+
+    #[test]
+    fn the_ascii_glyphs_and_marks_are_ascii() {
+        let g = GLYPHS_ASCII;
+        for s in [g.cursor, g.dots, g.rule, g.up, g.down, g.ellipsis] {
+            assert!(s.is_ascii(), "{s:?}");
+        }
+        assert_eq!(GlyphSet::Ascii.glyphs(), &GLYPHS_ASCII);
+        assert_eq!(GlyphSet::Unicode.glyphs(), &GLYPHS_UNICODE);
+        for line in MARK_ASCII_LINES {
+            assert!(line.is_ascii(), "{line:?}");
+        }
+        assert!(MARK_LINE_ASCII.is_ascii());
+        assert!(MARK_LINE.contains('▲') && MARK_LINE_ASCII.starts_with('^'));
+    }
+
+    #[test]
+    fn every_mark_row_fits_the_narrowest_full_layout() {
+        for line in TUI_MARK_LINES.iter().chain(MARK_ASCII_LINES.iter()) {
+            assert!(text_width(line) <= 12, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn color_depths_are_ordered_by_how_much_they_show() {
+        assert!(ColorDepth::None < ColorDepth::C16);
+        assert!(ColorDepth::C16 < ColorDepth::C256);
+        assert!(ColorDepth::C256 < ColorDepth::True);
+        assert!(ColorDepth::None.palette().is_none());
+    }
+
+    #[test]
+    fn the_truecolor_palette_keeps_every_color_the_screens_were_drawn_in() {
+        let old = [
+            (MAGENTA, "\x1b[38;2;187;154;247m"),
+            (BLUE, "\x1b[38;2;122;162;247m"),
+            (TEAL, "\x1b[38;2;58;149;171m"),
+            (SUCCESS, "\x1b[38;2;158;206;106m"),
+            (BRAND, "\x1b[38;2;246;130;31m"),
+            (ORANGE, "\x1b[38;2;246;130;31m"),
+            (Hue::Accent, "\x1b[38;2;230;160;60m"),
+            (YELLOW, "\x1b[38;2;224;175;104m"),
+            (DANGER, "\x1b[38;2;247;118;142m"),
+            (WHITE, "\x1b[38;2;225;225;225m"),
+            (MUTED, "\x1b[38;2;108;108;108m"),
+            (LABEL, "\x1b[38;2;200;200;200m"),
+        ];
+        for (hue, sgr) in old {
+            let got = format!("\x1b[{}m", PALETTE_TRUECOLOR.hue(hue).fg_params());
+            assert_eq!(got, sgr, "{hue:?}");
+        }
+        assert_eq!(PALETTE_TRUECOLOR.selected_bg, Some(Color::Rgb(46, 46, 51)));
+    }
+
+    #[test]
+    fn the_16_color_palette_has_only_named_colors() {
+        for hue in Hue::ALL {
+            assert!(
+                matches!(PALETTE_16.hue(hue), Color::Ansi(n) if n < 16),
+                "{hue:?}"
+            );
+        }
+        assert_eq!(PALETTE_16.selected_bg, None);
+        assert_eq!(ColorDepth::C16.palette(), Some(&PALETTE_16));
+    }
+
+    #[test]
+    fn the_256_color_palette_has_no_rgb() {
+        for hue in Hue::ALL {
+            assert!(matches!(PALETTE_256.hue(hue), Color::Indexed(_)), "{hue:?}");
+        }
+        assert!(matches!(PALETTE_256.selected_bg, Some(Color::Indexed(_))));
+        assert_eq!(ColorDepth::C256.palette(), Some(&PALETTE_256));
+    }
+
+    #[test]
+    fn every_depth_draws_the_hues_apart_that_the_truecolor_palette_does() {
+        // brand orange vs yellow warning must stay distinct from muted text.
+        for depth in [ColorDepth::C16, ColorDepth::C256, ColorDepth::True] {
+            let p = depth.palette().unwrap();
+            assert_ne!(p.brand, p.muted, "{depth:?}");
+            assert_ne!(p.success, p.danger, "{depth:?}");
+            assert_ne!(p.white, p.muted, "{depth:?}");
+        }
+    }
+
+    #[test]
+    fn colors_become_the_escape_each_depth_understands() {
+        assert_eq!(Color::Rgb(1, 2, 3).fg_params(), "38;2;1;2;3");
+        assert_eq!(Color::Indexed(208).fg_params(), "38;5;208");
+        assert_eq!(Color::Ansi(3).fg_params(), "33");
+        assert_eq!(Color::Ansi(7).fg_params(), "37");
+        assert_eq!(Color::Ansi(8).fg_params(), "90");
+        assert_eq!(Color::Ansi(15).fg_params(), "97");
     }
 }

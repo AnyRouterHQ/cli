@@ -148,7 +148,7 @@ Everyday
   {bin} login                     Sign in (browser; --device on a server)
   {bin} chat \"<prompt>\"           Ask a model; --json for scripts
   {bin} models                    Browse models; `models use <id>` sets the default
-  {bin} claude                    Launch Claude Code (also codex, grok, opencode, pi, pool)
+  {bin} claude                    Launch Claude Code (also opencode, pi, fx, grok, pool)
   {bin} relay                     Serve this machine's local models
   {bin} artifact publish <file>   Publish a page or folder to a URL
   {bin} usage                     Credits remaining
@@ -227,7 +227,10 @@ pub fn commands_help() -> String {
 
 /// Lines tagged `@claude ` in the body only apply to Claude Code; other agents
 /// do not get them.
-fn launch_help(bin: &str, id: &str, label: &str) -> String {
+fn launch_help(bin: &str, agent: &crate::agents::Agent) -> String {
+    let id = agent.id;
+    // The opencode page has always named the agent in lower case.
+    let label = if id == "opencode" { id } else { agent.name };
     let body: String = doc("launch_help_body")
         .lines()
         .filter_map(|line| match line.strip_prefix("@claude ") {
@@ -236,22 +239,11 @@ fn launch_help(bin: &str, id: &str, label: &str) -> String {
         })
         .map(|line| format!("{line}\n"))
         .collect();
-    let example = match id {
-        "pi" => "--tools read,grep",
-        "codex" => "--search",
-        "grok" => "--no-plan",
-        "opencode" | "kilo" => "--print-logs",
-        "pool" => "--worktree",
-        "aider" => "--architect",
-        "goose" => "session --name work",
-        "qwen" | "crush" => "--debug",
-        _ => "--verbose",
-    };
     let body = body
         .replace("{portable}", &crate::cmd::portable::help_lines(id, label))
         .replace("{bin}", bin)
         .replace("{id}", id)
-        .replace("{example}", example);
+        .replace("{example}", agent.help_example);
     format!(
         "{bin} {id} — launch {label} through AnyRouter\n\nUsage:\n  {bin} {id} [options] [{id} flags and args] [-- <raw {id} args>]\n\n{body}"
     )
@@ -325,15 +317,12 @@ fn is_page(topic: &str) -> bool {
 pub fn command_help(command: &str) -> Option<String> {
     let bin = invoked_bin();
     let canonical = match command {
-        "cc" => "claude",
-        "poolside" => "pool",
-        "status" => "whoami",
         "update" => "upgrade",
         "setup" => "login",
         "implement" => "impl",
         "decisions" | "systemone" => "decision",
         "gen" => "generation",
-        other => other,
+        other => crate::spawn::canonical_tool(other),
     };
     Some(match canonical {
         topic if is_page(topic) => page(&bin, topic),
@@ -349,7 +338,7 @@ pub fn command_help(command: &str) -> Option<String> {
         ),
         "menu" => fill(
             &bin,
-            "{bin} menu — fullscreen launcher (default on a TTY)\n\nUsage:\n  {bin}                 Same as `{bin} menu` on a TTY\n  {bin} menu [--dump-tui]\n\nAccount, model, credits in a header. Launch agents, configure, quit.\n↑↓ / j k move, ↵ select (signs in and installs if needed), q/esc quit.\nSet ANYR_TUI=0 for inline HUD.\n\n`--dump-tui` / ANYR_TUI_DUMP=1 prints one plain frame and exits.\n",
+            "{bin} menu — fullscreen launcher (default on a TTY)\n\nUsage:\n  {bin}                 Same as `{bin} menu` on a TTY\n  {bin} menu [--dump-tui]\n\nHome lists every agent with the model it launches with. ↵ launches, m picks a\nmodel, c configures the agent, a shows the account, s opens settings, l signs\nin, ? lists every key. Signed out, ↵ signs in first and then launches.\nANYR_TUI=0 or TERM=dumb uses numbered lines instead. NO_COLOR turns color off\nand ANYR_ASCII=1 draws plain ASCII.\n\nOff a terminal, `{bin} menu` prints the agent list as plain text.\n`--dump-tui` / ANYR_TUI_DUMP=1 prints one plain frame and exits.\nANYR_TUI_SCREEN=home|agent:<id>|account|settings|login picks the screen.\n",
         ),
         "commands" => commands_help(),
         "api" => crate::api::help(),
@@ -362,27 +351,16 @@ pub fn command_help(command: &str) -> Option<String> {
         "onboard" | "impl" | "plan" | "fix" | "deploy" | "cp" => {
             crate::onboard::usage_hint(&bin)
         }
-        "claude" => launch_help(&bin, "claude", "Claude Code"),
-        "codex" => launch_help(&bin, "codex", "Codex"),
-        "grok" => launch_help(&bin, "grok", "Grok Build"),
-        "opencode" => launch_help(&bin, "opencode", "opencode"),
-        "pi" => launch_help(&bin, "pi", "Pi"),
-        "qwen" => launch_help(&bin, "qwen", "Qwen Code"),
-        "goose" => launch_help(&bin, "goose", "Goose"),
-        "aider" => launch_help(&bin, "aider", "Aider"),
-        "crush" => launch_help(&bin, "crush", "Crush"),
-        "kilo" => launch_help(&bin, "kilo", "Kilo Code"),
-        "fx" => launch_help(&bin, "fx", "fx"),
         "pool" => format!(
             "{}\n{}",
             page(&bin, "pool"),
-            launch_help(&bin, "pool", "Poolside")
+            launch_help(&bin, crate::agents::agent("pool")?)
         ),
         "cursor" | "cline" | "windsurf" => format!(
             "{bin} {canonical} — not a launch target yet.\n\
 Print a key with `{bin} auth token` and the base URL with `{bin} onboard impl`.\n"
         ),
-        _ => return None,
+        other => launch_help(&bin, crate::agents::agent(other)?),
     })
 }
 

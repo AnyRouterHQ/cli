@@ -5,6 +5,8 @@ Usage:
   {bin} config --pick          Open the settings TUI (TTY)
   {bin} config get [--json]    Same dump; `--json` for scripts
   {bin} config path            Print the config file path
+  {bin} config edit            Edit the file in $VISUAL or $EDITOR (TTY)
+  {bin} config open            Open the file with the system opener
   {bin} config use <account>   Switch the active account
   {bin} config get <key>       Print one setting (exit 1 when unset)
   {bin} config set <key> <v>   Save one setting
@@ -15,12 +17,19 @@ Settings:
   launcher.<agent>.model       Model that agent launches with
   launcher.<agent>.args        Flags passed to that agent on every launch
   launcher.<agent>.yolo        Always skip that agent's permission prompts
+  launcher.<agent>.account     Account that agent signs in with (else the active one)
+  launcher.<agent>.exacto      true: route to providers that follow tool calls exactly
+  launcher.<agent>.tools       true: only providers that support tools
+  launcher.<agent>.context_1m  true: only models with a 1M-token context
   launcher.claude.<tier>       Claude haiku / sonnet / opus / fable model
   launcher.mcp_auto            false: never wire the MCP gateway in
   update.auto, update.channel  Auto-update on/off; stable or beta
 
-  {bin} config set launcher.codex.model openai/gpt-5.5
+  {bin} config set launcher.opencode.model openai/gpt-5.5
   {bin} config set launcher.claude.args -- --verbose
+
+`edit` creates a missing file (mode 0600). With no $VISUAL or $EDITOR it uses
+`open -t` on macOS, notepad on Windows, else sensible-editor, nano or vi.
 
 Values that start with `-` go after `--`. `{bin} models --pick` chooses a
 model. `--dump-tui` prints one settings frame and exits. Off a terminal the

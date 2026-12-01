@@ -1,10 +1,6 @@
 //! Aligned picker columns, laid out once per frame by terminal width.
 
-use super::state::Tone;
-use crate::term::{text_width, truncate};
-
-/// Styled text: pieces of one line, each with its own tone.
-pub type Styled = Vec<(String, Tone)>;
+use crate::term::{text_width, truncate, Styled, Tone};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {

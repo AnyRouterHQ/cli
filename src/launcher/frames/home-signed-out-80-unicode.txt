@@ -1,0 +1,17 @@
+    ▄▄ ▄▄▄     anyr 0.1.46
+  ▄█▀▀█▄▄█▀    not signed in
+ ▀▀    ▀▀▀▀    press l to sign in
+
+❯ claude     Claude Code   anyrouter/auto · work
+  opencode   OpenCode      anyrouter/auto
+  pi         Pi            deepseek/deepseek-v4-flash · work
+  fx         fx            anyrouter/auto
+  grok       Grok Build    anyrouter/free · exacto
+  pool       Poolside      not installed
+  qwen       Qwen Code     not installed
+  goose      Goose         not installed
+  aider      Aider         not installed
+  crush      Crush         not installed
+  kilo       Kilo Code     not installed
+
+↵ sign in and launch   l sign in   m model   c configure   ? keys   q quit

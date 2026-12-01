@@ -6,7 +6,6 @@ use crate::config::{write_config, Profile};
 use crate::http::{
     fetch_credits, fetch_intelligence, fetch_models, format_models_list, CatalogModel,
 };
-use crate::install::KNOWN_AGENTS;
 use crate::key::{load_config_if_present, no_key_error, resolve_api_key, resolve_base_url};
 use crate::launch_cache::{catalog_with, now_secs, scores_with, Fetch, ScoresFetch};
 use crate::parse::{get_string_flag, ParsedArgs};
@@ -337,16 +336,14 @@ pub(crate) fn flag_agent(parsed: &ParsedArgs) -> Option<String> {
 }
 
 pub(crate) fn known_agent(name: &str) -> Result<String, String> {
-    let id = canonical_tool(name);
-    if KNOWN_AGENTS.iter().any(|(k, _)| *k == id) {
-        Ok(id.to_string())
-    } else {
-        let known: Vec<&str> = KNOWN_AGENTS.iter().map(|(k, _)| *k).collect();
-        Err(format!(
-            "Unknown coding agent \"{name}\". Known: {}.",
-            known.join(", ")
-        ))
-    }
+    crate::agents::agent(name)
+        .map(|a| a.id.to_string())
+        .ok_or_else(|| {
+            format!(
+                "Unknown coding agent \"{name}\". Known: {}.",
+                crate::agents::IDS.join(", ")
+            )
+        })
 }
 
 pub(crate) fn save_agent_model(path: &Path, agent: &str, id: &str) -> Result<i32, String> {
@@ -409,47 +406,6 @@ pub(crate) fn clear_agent_account(path: &Path, agent: &str) -> Result<i32, Strin
             )))
         );
     }
-    Ok(0)
-}
-
-pub(crate) fn palette_bind_detail(agent: &str) -> String {
-    format!("for {agent}")
-}
-
-pub(crate) fn routing_toggle_detail(on: bool, agent: &str) -> String {
-    format!("{} · for {agent}", if on { "on" } else { "off" })
-}
-
-pub(crate) fn toggle_agent_routing_field(
-    path: &std::path::Path,
-    agent: &str,
-    field: RoutingField,
-) -> Result<i32, String> {
-    let agent = known_agent(agent)?;
-    let mut cfg = load_config_if_present(path).unwrap_or_default();
-    let routing = &mut cfg.agent_binding_mut(&agent).routing;
-    let on = match field {
-        RoutingField::Exacto => {
-            routing.set_exacto(!routing.wants_exacto());
-            routing.wants_exacto()
-        }
-        RoutingField::Tools => {
-            routing.set_require_tools(!routing.requires_tools());
-            routing.requires_tools()
-        }
-        RoutingField::MinContext => {
-            routing.set_require_1m(!routing.requires_1m_context());
-            routing.requires_1m_context()
-        }
-    };
-    cfg.prune_empty_agents();
-    write_config(&cfg, path)?;
-    println!(
-        "{}  {agent} {} {}",
-        term::ok("Saved"),
-        field.label(),
-        if on { "on" } else { "off" }
-    );
     Ok(0)
 }
 
@@ -558,7 +514,7 @@ pub(crate) fn run_models(
     if sub == Some("use") || has_alias_flags {
         if agent.is_some() {
             return Err(hint(
-                "Usage: {bin} models use <id> --agent <claude|codex|grok|opencode|pi|pool>",
+                "Usage: {bin} models use <id> --agent <claude|opencode|pi|fx|grok|pool>",
             ));
         }
         let mut assigned = false;
@@ -678,32 +634,6 @@ pub(crate) fn format_usage_compact(credits: &serde_json::Value, bin: &str) -> St
         line.push_str(&format!("    top  {}", term::model_id(&top)));
     }
     format!("{line}\n")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RoutingField {
-    Exacto,
-    Tools,
-    MinContext,
-}
-
-impl RoutingField {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            RoutingField::Exacto => "exacto",
-            RoutingField::Tools => "tools",
-            RoutingField::MinContext => "1M ctx",
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn action_kind(self) -> &'static str {
-        match self {
-            RoutingField::Exacto => "exacto",
-            RoutingField::Tools => "tools",
-            RoutingField::MinContext => "1m",
-        }
-    }
 }
 
 #[cfg(test)]

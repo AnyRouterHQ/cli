@@ -102,7 +102,7 @@ fn error_set() -> impl Iterator<Item = &'static str> {
 }
 
 fn agent_set() -> impl Iterator<Item = &'static str> {
-    crate::registry::LAUNCHERS.iter().copied()
+    crate::agents::IDS.iter().copied()
 }
 
 /// One UTC day of counts, kept as the JSON object it is sent as (`commands`,

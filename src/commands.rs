@@ -147,6 +147,14 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
     }
     if !known_command(command) {
         let bin = crate::help::invoked_bin();
+        if command == "codex" {
+            return usage_fail(&format!(
+                "{} {bin} no longer launches codex\n{} use one of: {}",
+                term::err("error:"),
+                term::dim("hint:"),
+                crate::agents::IDS.join(", ")
+            ));
+        }
         let hint = match suggest_command(command) {
             Some(near) => format!("did you mean `{bin} {near}`?"),
             None => format!("run `{bin} --help`"),
@@ -387,7 +395,7 @@ fn dispatch(
             }
         }
         "pool" if is_pool_subcommand(parsed) => run_pool(parsed, env),
-        c if crate::registry::LAUNCHERS.contains(&c) => run_launch(command, parsed, env),
+        c if crate::agents::IDS.contains(&c) => run_launch(command, parsed, env),
         "chat" => {
             #[cfg(feature = "native")]
             {

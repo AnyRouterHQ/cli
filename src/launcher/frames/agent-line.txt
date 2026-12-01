@@ -1,0 +1,16 @@
+< claude - Claude Code
+
+  1   model    anyrouter/auto
+  2   account  work *
+  3   args     --verbose *
+  4   yolo     off
+  5   exacto   off
+  6   tools    off
+  7   1M ctx   off
+  8   haiku    anyrouter/free
+  9   sonnet   anyrouter/free
+  10  opus     anyrouter/free
+  11  fable    anyrouter/free
+  12  install  npm install -g @anthropic-ai/claude-code
+
+number edit, x<n> reset, esc back, ? keys

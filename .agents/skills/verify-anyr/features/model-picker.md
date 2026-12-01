@@ -11,8 +11,8 @@ The inline model picker lets a user select the `anyrouter/auto` preset without f
 ## How to get to it (user POV)
 
 - Run `anyr models --dump-tui` (or `anyr models --pick --dump-tui`) to print the picker frame.
-- From the launcher, choose `model…` (same inline picker; TTY).
-- From settings, edit the default model row (same inline picker; TTY).
+- From the launcher, press `m` on an agent (same inline picker; TTY).
+- From settings (`s`), edit the `model` row (same inline picker; TTY).
 - Run `anyr models use anyrouter/auto` to pin the preset from the CLI.
 - Type `anyrouter/auto` in the picker search to select the preset.
 

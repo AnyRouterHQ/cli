@@ -1,0 +1,11 @@
+< Sign in
+
+Open in any browser:
+https://anyrouter.dev/cli/device
+
+Code: ABCD-EFGH
+
+Waiting. Expires in 9:41.
+Press Enter after you approve.
+
+p paste a key, esc cancel, ? keys

@@ -18,7 +18,7 @@ use crate::parse::{get_string_flag, ParsedArgs};
 use crate::spawn::{catalog_model_id, display_model_id, session_model_label};
 use crate::term;
 
-const DASHBOARD_URL: &str = "https://anyrouter.dev/dashboard";
+pub(crate) const DASHBOARD_URL: &str = "https://anyrouter.dev/dashboard";
 
 /// Account lookups must not hang an offline `status`: it answers within 5 s
 /// even when the gateway never replies. Measured on prod, `/v1/key` answers in
@@ -262,7 +262,7 @@ pub(crate) fn render_signed_out() -> String {
     format!(
         "Not signed in.\n{}\n",
         term::dim(&format!(
-            "Run `{} auth login` to sign in.",
+            "Run `{} login` to sign in.",
             crate::help::invoked_bin()
         ))
     )

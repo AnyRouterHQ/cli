@@ -19,7 +19,6 @@ const KEY: &str = "sk-ar-v1-testkey0123456789";
 /// binary. Each still gets its error path checked by a usage case below.
 const SKIP: &[&str] = &[
     "claude",
-    "codex",
     "grok",
     "opencode",
     "pi",
@@ -41,6 +40,10 @@ const SKIP: &[&str] = &[
     "relay logs",
     "delegate",
     "task",
+    // Hands the config file to the system opener; on Windows that is `start`,
+    // which would open a real app or dialog. `config open --json` is checked
+    // in tests/cli.rs, where the file is missing so nothing opens.
+    "config open",
 ];
 
 /// Answer every request with 200 `{}` until the test ends.
@@ -309,7 +312,7 @@ fn skipped_commands_still_return_json_usage_errors() {
     // still fail before that, as JSON with exit 2. Launchers forward unknown
     // flags to the agent, so they get anyr's `--model` without a value.
     let base = serve_ok();
-    let launchers = anyr_cli::registry::LAUNCHERS;
+    let launchers = anyr_cli::agents::IDS;
     for name in SKIP {
         let mut args: Vec<&str> = name.split(' ').collect();
         args.push(if launchers.contains(name) {

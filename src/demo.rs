@@ -106,7 +106,7 @@ fn demo_argv(argv: Vec<String>) -> Result<String, String> {
             .to_string());
     }
     match command {
-        c if crate::registry::LAUNCHERS.contains(&c) => demo_launch(command, &parsed),
+        c if crate::agents::IDS.contains(&c) => demo_launch(command, &parsed),
         "models" => Ok(demo_models(parsed.flag_true("json"))),
         "usage" => Ok(demo_usage(parsed.flag_true("json"))),
         "whoami" | "status" => Ok(demo_whoami()),
@@ -153,8 +153,8 @@ fn demo_launch(tool: &str, parsed: &crate::parse::ParsedArgs) -> Result<String, 
         model_map: None,
     });
     let mut args = Vec::new();
-    args.extend(provider_args_for(tool, &profile));
-    args.extend(model_args_for(tool, &model, model_mode, None));
+    args.extend(provider_args_for(tool));
+    args.extend(model_args_for(tool, &model, model_mode));
     let lead: Vec<(&str, Option<String>)> =
         effort.map(|e| ("effort", Some(e))).into_iter().collect();
     let raw_from = parsed.raw_from.unwrap_or(parsed.passthrough.len());

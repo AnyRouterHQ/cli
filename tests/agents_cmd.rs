@@ -93,7 +93,7 @@ fn list_has_one_row_per_launcher_and_no_key() {
     assert_eq!(code, 0, "{err}");
     let rows: Vec<Value> = serde_json::from_str(&out).unwrap();
     let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, anyr_cli::registry::LAUNCHERS);
+    assert_eq!(ids, anyr_cli::agents::IDS);
     let claude = &rows[0];
     assert_eq!(claude["installed"], false, "PATH has no agents");
     assert_eq!(claude["key_source"], "profile");
@@ -161,7 +161,7 @@ fn key_stdin_is_stored_never_echoed_and_unset_by_key() {
     login(&h);
     let (code, out, err) = anyr(
         &h,
-        &["agents", "set", "codex", "--key-stdin", "--json"],
+        &["agents", "set", "opencode", "--key-stdin", "--json"],
         Some(&format!("{AGENT_KEY}\n")),
     );
     assert_eq!(code, 0, "{err}");
@@ -174,17 +174,17 @@ fn key_stdin_is_stored_never_echoed_and_unset_by_key() {
         "agent"
     );
     assert!(config(&h).contains(AGENT_KEY));
-    let (code, _, _) = anyr(&h, &["agents", "unset", "codex", "--key"], None);
+    let (code, _, _) = anyr(&h, &["agents", "unset", "opencode", "--key"], None);
     assert_eq!(code, 0);
     assert!(!config(&h).contains(AGENT_KEY));
     // A key in argv is refused: it would land in `ps` and shell history.
-    let (code, _, _) = anyr(&h, &["agents", "set", "codex", "--key", AGENT_KEY], None);
+    let (code, _, _) = anyr(&h, &["agents", "set", "opencode", "--key", AGENT_KEY], None);
     assert_eq!(code, 2);
     // A malformed key is refused before anything is written.
     let before = config(&h);
     let (code, _, _) = anyr(
         &h,
-        &["agents", "set", "codex", "--key-stdin"],
+        &["agents", "set", "opencode", "--key-stdin"],
         Some("nope\n"),
     );
     assert_ne!(code, 0);
@@ -202,7 +202,7 @@ fn unknown_agent_and_unknown_profile_exit_3_with_a_hint() {
         v["error"]["hint"]
             .as_str()
             .unwrap()
-            .contains("claude, codex"),
+            .contains("claude, opencode"),
         "{err}"
     );
     let before = config(&h);

@@ -423,7 +423,7 @@ mod native {
                 let base = key.rsplit(['/', '\\']).next().unwrap_or_default();
                 let base = base.strip_suffix(".exe").unwrap_or(base);
                 if let (Some(name), Some(major)) = (
-                    crate::registry::LAUNCHERS.iter().find(|l| **l == base),
+                    crate::agents::IDS.iter().find(|l| **l == base),
                     row.get("major").and_then(Value::as_u64),
                 ) {
                     agents.insert(name.to_string(), json!(major));

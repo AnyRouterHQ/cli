@@ -36,7 +36,6 @@ fn text(o: &Output) -> (i32, String, String) {
 fn dry_run_argv_per_target_and_key_redacted() {
     let cases = [
         ("claude", r#"["-p","fix the bug"]"#),
-        ("codex", r#""exec","fix the bug"]"#),
         // `--standalone` is added only when the machine has OpenCode 2.x (#181).
         ("opencode", r#""run","#),
     ];
@@ -63,7 +62,7 @@ fn model_flag_reaches_the_agent() {
         .args([
             "delegate",
             "--to",
-            "codex",
+            "opencode",
             "t",
             "--model",
             "z-ai/glm-4.7-flash",
@@ -115,15 +114,15 @@ fn second_hop_is_refused() {
 fn missing_agent_binary_is_a_clear_error() {
     let h = home("missing");
     let out = anyr(&h)
-        .env("ANYROUTER_CODEX_PATH", "/nonexistent/anyr-fake-codex")
-        .args(["delegate", "--to", "codex", "t", "--yes"])
+        .env("ANYROUTER_OPENCODE_PATH", "/nonexistent/anyr-fake-opencode")
+        .args(["delegate", "--to", "opencode", "t", "--yes"])
         .args(GW)
         .output()
         .unwrap();
     let (code, _, stderr) = text(&out);
     assert_ne!(code, 0);
     assert!(
-        stderr.contains("anyr-fake-codex") || stderr.to_lowercase().contains("install"),
+        stderr.contains("anyr-fake-opencode") || stderr.to_lowercase().contains("install"),
         "{stderr}"
     );
 }
