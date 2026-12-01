@@ -1,9 +1,12 @@
 //! `anyr chat [prompt]` — minimal streaming chat over `POST /v1/chat/completions`.
 //! One-shot with a prompt argument (or piped stdin); a REPL on a terminal.
 //!
-//! Slash commands in the REPL (`/help`, `/model`, `/login`, …) are handled in
-//! `slash`.
+//! The REPL reads keys itself (see `line` and `repl`): word motion, word
+//! deletion, Home/End, Ctrl-A/E/U/K/L and Up/Down history, without adding a
+//! line-editor crate. Slash commands (`/help`, `/model`, `/login`, …) are
+//! handled in `slash`.
 
+mod line;
 mod repl;
 mod slash;
 
@@ -24,6 +27,7 @@ use crate::parse::{get_string_flag, ParsedArgs};
 use crate::spawn::{catalog_model_id, REASONING_LEVELS};
 use crate::term;
 
+use line::LineEditor;
 use repl::Input;
 
 /// What the gateway reported on one stream chunk. Fields the chunk did not
@@ -460,7 +464,8 @@ impl Thought {
 
 const CHAT_USAGE: &str = "Usage: {bin} chat [\"<prompt>\"|-] [--model <id>] [--system <text>] \
 [--effort <level>] [--footer ephemeral|persistent|off] [--json|--no-stream]\n\
-  With no prompt on a terminal, opens a REPL; /help lists its commands.";
+  With no prompt on a terminal, opens an editing REPL: arrows, Alt/Ctrl+word \
+motion and deletion, Ctrl-A/E/U/K/L, Up/Down history, and /help for commands.";
 
 /// The prompt from the words after `chat`. A lone `-` stands for stdin, so
 /// `git diff | anyr chat "review this" -` sends both. `None`: no words.
@@ -934,7 +939,7 @@ pub(crate) fn run_chat(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
     run_repl(&mut session, parsed, env, &path, &base)
 }
 
-/// The interactive loop. Owns footer erasure and slash commands.
+/// The interactive loop. Owns footer erasure, history and slash commands.
 fn run_repl(
     session: &mut Session,
     parsed: &ParsedArgs,
@@ -942,6 +947,7 @@ fn run_repl(
     config_path: &std::path::Path,
     base: &str,
 ) -> Result<i32, String> {
+    let use_editor = repl::can_use_editor(parsed, env);
     if session.key.is_none() {
         eprintln!(
             "{}",
@@ -965,19 +971,38 @@ fn run_repl(
         profile: session.profile.clone(),
     };
 
+    let mut editor = LineEditor::new();
     let mut footer_up: Option<FooterMark> = None;
+    // Ctrl-C on an empty line asks again before it quits.
+    let mut interrupted = false;
     loop {
         // Input typed while the reply streamed was echoed by the tty before
         // the next prompt drew, so the screen no longer matches the footer's
         // assumed position. Check before the read consumes it.
         let pending = footer_up.is_some() && stdin_has_pending();
-        let line = match repl::read_plain(&mut io::stdin().lock(), &mut io::stderr()) {
+        let input = if use_editor {
+            repl::read_with_editor(&mut editor, &mut io::stderr())
+        } else {
+            // The fallback treats Ctrl-C as an empty line, which the REPL
+            // ignores.
+            Ok(repl::read_plain(&mut io::stdin().lock(), &mut io::stderr()))
+        }?;
+        let line = match input {
             Input::Eof => {
                 eprintln!();
                 return Ok(0);
             }
+            Input::Interrupt => {
+                if interrupted {
+                    return Ok(0);
+                }
+                interrupted = true;
+                eprintln!("{}", term::dim("(press Ctrl-C again, or Ctrl-D, to exit)"));
+                continue;
+            }
             Input::Line(line) => line,
         };
+        interrupted = false;
         if let Some(mark) = footer_up.take() {
             if session.footer == FooterMode::Ephemeral {
                 if let Some(rows) = erase_rows(mark, terminal_size(), &line, pending) {
@@ -995,13 +1020,18 @@ fn run_repl(
         }
         if slash::is_slash(line) {
             match slash::parse(line) {
-                Ok(command) => match slash::run(session, &command, &ctx, &mut io::stderr()) {
-                    Ok(slash::Outcome::Exit) => return Ok(0),
-                    Ok(slash::Outcome::Continue | slash::Outcome::NotACommand) => {}
-                    Err(e) => {
-                        eprintln!("{} {}", term::err("error:"), term::dim(&mask_secrets(&e)))
+                Ok(command) => {
+                    if command.name != "exit" {
+                        editor.remember(line);
                     }
-                },
+                    match slash::run(session, &command, &ctx, &mut io::stderr()) {
+                        Ok(slash::Outcome::Exit) => return Ok(0),
+                        Ok(slash::Outcome::Continue | slash::Outcome::NotACommand) => {}
+                        Err(e) => {
+                            eprintln!("{} {}", term::err("error:"), term::dim(&mask_secrets(&e)))
+                        }
+                    }
+                }
                 Err(_) => eprintln!(
                     "{} A lone \"/\" is not a command. Type /help.",
                     term::err("error:")
@@ -1009,6 +1039,7 @@ fn run_repl(
             }
             continue;
         }
+        editor.remember(line);
         // A failed turn must not end the session.
         match session.turn(line) {
             Ok(mark) => footer_up = mark,

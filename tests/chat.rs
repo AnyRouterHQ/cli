@@ -457,6 +457,112 @@ mod stream {
 
     #[cfg(unix)]
     #[test]
+    fn the_prompt_accepts_editing_keys_and_submits_the_edited_line() {
+        let (base, _rx) = serve(vec![(200, COMPLETION.into()), (200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        // Type "hxllo", jump to the start, step past `h`, delete the `x`,
+        // then type `e` -> "hello".
+        repl.send("hxllo");
+        repl.wait_for("hxllo", 0);
+        repl.send("\x01"); // Ctrl-A -> Home
+        repl.send("\x1b[C"); // Right, now between `h` and `x`
+        repl.send("\x1b[3~"); // Delete removes `x`
+        repl.send("e");
+        repl.wait_for("hello", 0);
+        repl.send("\n");
+        // The server saw exactly the edited text.
+        let seen = _rx.recv().unwrap();
+        let body: Value = serde_json::from_str(&seen.body).unwrap();
+        assert_eq!(body["messages"][0]["content"], "hello", "{body}");
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_a_ctrl_e_and_word_chords_edit_the_prompt() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        // "hello world", Ctrl-A to start, Alt-F twice to jump past both
+        // words, then insert a marker at the end.
+        repl.send("hello world");
+        repl.wait_for("hello world", 0);
+        repl.send("\x01"); // Ctrl-A -> Home
+        repl.send("\x1bf"); // Alt-F -> forward a word
+        repl.send("\x1bf"); // Alt-F -> forward a word (now at the end)
+        repl.send("!");
+        repl.wait_for("hello world!", 0);
+        // Ctrl-W deletes the `world!` word, leaving "hello " (trimmed on send).
+        repl.send("\x17");
+        repl.wait_for("hello", 0);
+        repl.send("\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(body["messages"][0]["content"], "hello", "{body}");
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wrapped_prompt_redraws_in_place_and_leaves_the_text_above_alone() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into())]);
+        let mut repl = Repl::start_with(&base, 20, &[], &[]);
+        repl.wait_for("> ", 0);
+        let typed = "abcdefghij klmnopqrst uvwxyz";
+        repl.send(typed);
+        repl.wait_for("uvwxyz", 0);
+        // Ctrl-A puts the caret back on the first row of a two-row prompt; the
+        // next redraw must start from there, not from the last row.
+        repl.send("\x01");
+        repl.send("X");
+        repl.wait_for("Xabc", 0);
+        repl.send("\x05"); // Ctrl-E
+        repl.send("Y");
+        repl.wait_for("xyzY", 0);
+        repl.send("\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(body["messages"][0]["content"], format!("X{typed}Y"));
+        repl.wait_for("req_", 0);
+        let screen = repl.screen(20);
+        assert!(
+            screen.starts_with("z-ai/glm-4.7-flash"),
+            "the banner above the prompt survived: {screen:?}"
+        );
+        assert!(
+            screen.replace('\n', "").contains("Ctrl-D to quit)"),
+            "the last row of the banner survived: {screen:?}"
+        );
+        assert_eq!(
+            screen.replace('\n', "").matches("Xabcdefghij").count(),
+            1,
+            "the submitted line is on screen once: {screen:?}"
+        );
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn up_and_down_recall_previous_prompts() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into()), (200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        repl.send("first prompt\n");
+        let at = repl.wait_for("first prompt", 0);
+        let _ = at;
+        let _ = rx.recv().unwrap();
+        let at = repl.wait_for("> ", 0);
+        // Up recalls "first prompt"; Enter sends it again.
+        repl.send("\x1b[A");
+        repl.wait_for("first prompt", at);
+        repl.send("\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(body["messages"][0]["content"], "first prompt");
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn slash_help_lists_commands_without_talking_to_the_model() {
         let (base, rx) = serve(vec![]);
         let mut repl = repl_answering(&base);
@@ -536,6 +642,43 @@ mod stream {
             rx.recv_timeout(Duration::from_millis(200)).is_err(),
             "local commands must not call the model"
         );
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_c_clears_the_line_and_a_second_one_on_an_empty_prompt_exits() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        repl.send("draft");
+        repl.wait_for("draft", 0);
+        repl.send("\x03"); // clears the draft, keeps the session
+        repl.send("kept\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(body["messages"][0]["content"], "kept", "{body}");
+        let at = repl.wait_for("req_", 0);
+        let at = repl.wait_for("> ", at);
+        repl.send("\x03");
+        let at = repl.wait_for("press Ctrl-C again", at);
+        repl.send("\x03");
+        repl.wait_for("^C", at);
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_line_typed_between_two_ctrl_cs_resets_the_exit_warning() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        repl.send("\x03");
+        let at = repl.wait_for("press Ctrl-C again", 0);
+        repl.send("again\n");
+        let _ = rx.recv().unwrap();
+        let at = repl.wait_for("req_", at);
+        let at = repl.wait_for("> ", at);
+        repl.send("\x03");
+        repl.wait_for("press Ctrl-C again", at);
         repl.send("/exit\n");
         assert!(repl.finish().success());
     }

@@ -140,6 +140,11 @@ and the stats line under each answer reports reasoning tokens and cost;
 `--footer persistent` keeps those lines in your scrollback instead of erasing
 them.
 
+The prompt supports the usual line editing (`Alt`/`Ctrl`+`←`/`→` by word,
+`Alt`/`Ctrl`+`Backspace` and `Ctrl-W` delete a word, `Ctrl-A`/`E` jump to the
+start/end, `Ctrl-U`/`K` delete to the start/end), and `Up`/`Down` recall
+earlier prompts. `Ctrl-C` clears the line; twice on an empty line it exits.
+
 More first steps:
 
 ```bash

@@ -2,7 +2,7 @@
           [--footer MODE] [--json | --no-stream]
 
 Ask a model through /v1/chat/completions. With a prompt (or piped stdin) it
-answers once; in a terminal with no prompt it opens a REPL (/help lists its commands).
+answers once; in a terminal with no prompt it opens an editing REPL.
 
 Input:
   {bin} chat "Summarise this"            the prompt as words
@@ -21,6 +21,13 @@ Options:
                     (`id` works with `{bin} generation <id>`)
 
 Interactive REPL (no prompt in a terminal):
+  Line editing  Left/Right by character; Alt/Ctrl+Left/Right by word
+                Alt/Ctrl+Backspace and Ctrl-W delete a word back; Alt-d a
+                word forward; Home/End or Ctrl-A/E; Ctrl-U/K delete to the
+                start/end; Ctrl-L clears the screen; Ctrl-C clears the line
+                (twice on an empty line exits, once during a reply stops it);
+                Ctrl-D on an empty line exits.
+  History       Up/Down recall earlier prompts.
   Commands      /help  /model  /models  /reasoning  /login  /logout  /whoami
                 /clear  /system  /usage  /save  /copy  /footer  /exit
                 (type /help for what each does)
