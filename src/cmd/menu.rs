@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::agents::Agent;
@@ -12,7 +13,7 @@ use crate::cmd::dispatch::{
     CreditsCache,
 };
 use crate::cmd::launch::run_launch;
-use crate::cmd::login::run_login;
+use crate::cmd::login::save_login;
 use crate::cmd::models::{models_for_picker, pick_list, pick_model, save_model_slot};
 use crate::cmd::settings::{self, Setting};
 use crate::config::{set_active_profile, write_config, Config};
@@ -21,7 +22,7 @@ use crate::key::{
     load_config_if_present, mask_api_key, no_key_error, resolve_api_key, resolve_base_url,
 };
 use crate::launcher::view::{listing, view};
-use crate::launcher::{Effect, Facts, Flow, Host, Launcher, Msg, Remote, Screen, Seen};
+use crate::launcher::{Device, Effect, Facts, Flow, Host, Launcher, Msg, Remote, Screen, Seen};
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::term::{self, Caps};
 
@@ -62,6 +63,9 @@ pub(crate) fn run_launcher(
         cache: Arc::new(Mutex::new(CreditsCache::fresh())),
         seen: 0,
         equivalent: None,
+        inbox: Arc::new(Mutex::new(Vec::new())),
+        login: None,
+        tick: 0,
     };
     let facts = host.gather();
     if tui_wants_dump(parsed, env) {
@@ -112,6 +116,26 @@ struct LauncherHost<'a> {
     seen: u64,
     /// The command for the last change, printed on the way out.
     equivalent: Option<String>,
+    /// What the login worker reports, picked up by `poll`.
+    inbox: Arc<Mutex<Vec<Msg>>>,
+    /// The cancel flag of the login in progress.
+    login: Option<Arc<AtomicBool>>,
+    /// The second the last `Tick` named.
+    tick: u64,
+}
+
+/// What a login worker checks before it saves the key.
+enum LoginJob {
+    /// A device login against `base`, opening a browser when `browser`.
+    Device { base: String, browser: bool },
+    /// A pasted key.
+    Paste(String),
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// `~/…` for a path under the home directory.
@@ -305,6 +329,49 @@ impl LauncherHost<'_> {
         Err(format!("Edit {} in your editor.", self.path.display()))
     }
 
+    fn cancel_login(&mut self) {
+        if let Some(cancel) = self.login.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Run a login `job` for `account` on a worker, replacing any login in
+    /// progress. The worker reports through `inbox` unless it was cancelled.
+    fn login_worker(&mut self, job: LoginJob, account: Option<String>) {
+        self.cancel_login();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.login = Some(cancel.clone());
+        let (inbox, parsed, env) = (self.inbox.clone(), self.parsed.clone(), self.env.clone());
+        std::thread::spawn(move || {
+            let send = |msg: Msg| {
+                if !cancel.load(Ordering::SeqCst) {
+                    if let Ok(mut queue) = inbox.lock() {
+                        queue.push(msg);
+                    }
+                }
+            };
+            let key = match job {
+                LoginJob::Paste(key) => Ok(key),
+                LoginJob::Device { base, browser } => crate::auth::start_device_flow(&base, None)
+                    .and_then(|start| {
+                        let opened = browser && crate::auth::open_url(&start.verification_uri);
+                        send(Msg::DeviceStarted(Device {
+                            uri: start.verification_uri.clone(),
+                            code: start.user_code.clone(),
+                            opened,
+                            expires_at: unix_now() + start.expires_in,
+                        }));
+                        crate::auth::poll_device_token(&base, &start, Some(&cancel))
+                            .map(|token| token.api_key)
+                    }),
+            };
+            let done = key
+                .and_then(|key| save_login(&parsed, &env, &key, account.as_deref()))
+                .map(|saved| saved.account);
+            send(Msg::DeviceDone(done));
+        });
+    }
+
     fn open(&mut self, target: &str, what: &str) -> Vec<Msg> {
         let note = if crate::auth::open_url(target) {
             format!("Opened {what}.")
@@ -332,7 +399,26 @@ impl Host for LauncherHost<'_> {
             Effect::PickAccount(agent) => self.pick_account(agent),
             Effect::Set(setting, value) => self.set(&setting, value.as_deref()),
             Effect::SwitchAccount(name) => self.switch_account(&name),
-            Effect::StartLogin => run_login(self.parsed, self.env).map(|_| Vec::new()),
+            Effect::StartLogin { account } => {
+                let base = self.key_and_base(&self.config()).1;
+                let browser = crate::auth::browser_likely_available(self.env);
+                self.login_worker(LoginJob::Device { base, browser }, account);
+                Ok(Vec::new())
+            }
+            Effect::CancelLogin => {
+                self.cancel_login();
+                Ok(Vec::new())
+            }
+            Effect::PasteKey { key, account } => {
+                self.login_worker(LoginJob::Paste(key), account);
+                Ok(Vec::new())
+            }
+            Effect::Logout(name) => {
+                crate::cmd::account::clear_keys(&self.path, Some(name)).map(|_| {
+                    self.equivalent = Some(format!("{} logout", self.bin()));
+                    Vec::new()
+                })
+            }
             Effect::Refresh => {
                 self.kick();
                 Ok(Vec::new())
@@ -361,6 +447,40 @@ impl Host for LauncherHost<'_> {
     }
 
     fn poll(&mut self) -> Vec<Msg> {
+        let mut msgs = Vec::new();
+        let now = unix_now();
+        if now != self.tick {
+            self.tick = now;
+            msgs.push(Msg::Tick(now));
+        }
+        let reports: Vec<Msg> = self
+            .inbox
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        for msg in reports {
+            let signed_in = matches!(msg, Msg::DeviceDone(Ok(_)));
+            if matches!(msg, Msg::DeviceDone(_)) {
+                self.login = None;
+            }
+            msgs.push(msg);
+            if signed_in {
+                self.equivalent = Some(format!("{} login", self.bin()));
+                self.kick();
+                msgs.extend([
+                    Msg::Reloaded(self.gather()),
+                    Msg::Identity(Remote::Loading),
+                    Msg::Credits(Remote::Loading),
+                ]);
+            }
+        }
+        msgs.extend(self.credits_report());
+        msgs
+    }
+}
+
+impl LauncherHost<'_> {
+    fn credits_report(&mut self) -> Vec<Msg> {
         let Ok(cache) = self.cache.lock() else {
             return Vec::new();
         };

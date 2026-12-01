@@ -126,6 +126,31 @@ impl Sandbox {
     }
 }
 
+impl Sandbox {
+    /// A saved profile with the gateway but no key, as before a first login.
+    fn signed_out(base: &str) -> Self {
+        let sandbox = Sandbox::new(base);
+        std::fs::write(
+            sandbox.config(),
+            format!("active_profile: default\nprofiles:\n  default:\n    base_url: {base}\n"),
+        )
+        .unwrap();
+        sandbox
+    }
+
+    fn config(&self) -> PathBuf {
+        self.home.join(".anyrouter/config.yaml")
+    }
+
+    /// The launcher with only the saved key: no ANYROUTER_API_KEY, and CI set
+    /// so a login never opens a real browser.
+    fn launcher(&self, shell: &Path) -> Command {
+        let mut cmd = self.command(shell, &script(""), &[("CI", "1")]);
+        cmd.env_remove("ANYROUTER_API_KEY");
+        cmd
+    }
+}
+
 impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.home);
@@ -684,4 +709,143 @@ fn config_edit_runs_visual_over_editor_and_creates_a_missing_file() {
     assert!(!body.contains("# plain-editor"), "{body}");
     let mode = std::fs::metadata(&config).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "a new config file must be private");
+}
+
+const DEVICE_KEY: &str = "sk-ar-v1-devicekey0123456789";
+const PASTED_KEY: &str = "sk-ar-v1-pastedkey0123456789";
+
+const TOKEN_PATH: &str = "/api/v1/auth/cli/device/token";
+
+/// A gateway with the device login routes. The token poll stays pending, or
+/// with `approve` answers the key on the second poll.
+fn device_server(approve: bool) -> (String, common::Hits) {
+    let pending = (400, r#"{"error":"authorization_pending"}"#.to_string());
+    let mut token = vec![pending.clone()];
+    token.push(if approve {
+        (200, format!(r#"{{"key":"{DEVICE_KEY}"}}"#))
+    } else {
+        pending
+    });
+    common::serve_scripted(vec![
+        (
+            "/api/v1/auth/cli/device/start",
+            vec![(
+                200,
+                r#"{"device_code":"dev-1","user_code":"ABCD-EFGH","verification_uri":"https://anyrouter.dev/cli/device","interval":1,"expires_in":600}"#.into(),
+            )],
+        ),
+        (TOKEN_PATH, token),
+        ("/api/v1/me", vec![(200, ME.into())]),
+        ("/api/v1/credits", vec![(200, r#"{"balance":133.83}"#.into())]),
+    ])
+}
+
+fn polls(hits: &common::Hits) -> usize {
+    hits.lock().unwrap().get(TOKEN_PATH).copied().unwrap_or(0)
+}
+
+#[test]
+fn enter_signed_out_signs_in_on_the_launcher_then_launches_the_agent() {
+    let (base, _) = device_server(true);
+    let sandbox = Sandbox::signed_out(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 80, ROWS);
+    pty.wait_for(&["not signed in", "sign in and launch"]);
+    pty.send(b"\r");
+    pty.wait_for(&[
+        "‹ Sign in",
+        "ABCD-EFGH",
+        "https://anyrouter.dev/cli/device?code=ABCD-EFGH",
+    ]);
+    // WHY: once approved, the launch the user asked for goes on by itself.
+    let screen = pty.wait_for(&["anyr claude"]);
+    assert!(
+        screen.contents().lines().any(|l| l.trim() == "anyr claude"),
+        "{}",
+        dump(&screen)
+    );
+    let raw = pty.raw();
+    pty.finish();
+    let saved = std::fs::read_to_string(sandbox.config()).unwrap();
+    assert!(saved.contains(DEVICE_KEY), "{saved}");
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(sandbox.config())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(
+        !String::from_utf8_lossy(&raw).contains(DEVICE_KEY),
+        "the new key reached the terminal"
+    );
+}
+
+#[test]
+fn esc_during_a_device_login_returns_home_and_stops_polling() {
+    let (base, hits) = device_server(false);
+    let sandbox = Sandbox::signed_out(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 80, ROWS);
+    pty.wait_for(&["not signed in"]);
+    pty.send(b"l");
+    pty.wait_for(&["ABCD-EFGH", "esc cancel"]);
+    pty.send(b"\x1b");
+    pty.wait_for(&["press l to sign in", "q quit"]);
+    let after_cancel = polls(&hits);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(
+        polls(&hits),
+        after_cancel,
+        "the gateway was polled after the login was cancelled"
+    );
+    pty.send(b"q");
+    pty.finish();
+    assert!(!std::fs::read_to_string(sandbox.config())
+        .unwrap()
+        .contains("api_key"));
+}
+
+#[test]
+fn a_pasted_key_signs_in_without_showing_the_key() {
+    let (base, _) = device_server(false);
+    let sandbox = Sandbox::signed_out(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 80, ROWS);
+    pty.wait_for(&["not signed in"]);
+    pty.send(b"l");
+    pty.wait_for(&["p paste a key"]);
+    pty.send(b"p");
+    pty.wait_for(&["key  _"]);
+    pty.send(PASTED_KEY.as_bytes());
+    pty.wait_for(&["key  ****"]);
+    pty.send(b"\r");
+    pty.wait_for(&["duyet · me@example.com", "$133.83 credits"]);
+    pty.send(b"q");
+    let raw = pty.raw();
+    pty.finish();
+    assert!(
+        !String::from_utf8_lossy(&raw).contains(PASTED_KEY),
+        "the pasted key was echoed"
+    );
+    assert!(std::fs::read_to_string(sandbox.config())
+        .unwrap()
+        .contains(PASTED_KEY));
+}
+
+#[test]
+fn log_out_on_the_account_screen_clears_the_key_and_says_signed_out() {
+    let sandbox = Sandbox::new(&server());
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 80, ROWS);
+    pty.wait_for(&["$133.83"]);
+    pty.send(b"a");
+    pty.wait_for(&["o log out"]);
+    pty.send(b"o");
+    pty.wait_for(&["Log out of default?"]);
+    pty.send(b"y");
+    pty.wait_for(&["not signed in", "press l to sign in"]);
+    pty.send(b"q");
+    pty.finish();
+    let saved = std::fs::read_to_string(sandbox.config()).unwrap();
+    assert!(!saved.contains("api_key"), "{saved}");
 }

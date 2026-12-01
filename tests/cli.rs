@@ -3840,3 +3840,66 @@ fn config_open_json_reports_the_path_and_whether_it_opened() {
     assert_eq!(json["opened"], false);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn device_login(replies: Vec<(u16, String)>) -> (i32, String, String, std::path::PathBuf) {
+    let (base, _seen) = common::serve(replies);
+    let dir = temp_home();
+    let out = anyr()
+        .args(["login", "--device", "--base-url", &base])
+        .env("ANYROUTER_HOME", &dir)
+        .env("CI", "1")
+        .env("ANYR_TELEMETRY", "0")
+        .env_remove("ANYROUTER_API_KEY")
+        .stdin(Stdio::null())
+        .output()
+        .expect("device login");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        dir.join("config.yaml"),
+    )
+}
+
+const DEVICE_START: &str = r#"{"device_code":"dev-1","user_code":"ABCD-EFGH","verification_uri":"https://anyrouter.dev/cli/device","interval":1,"expires_in":600}"#;
+
+#[test]
+fn device_login_off_a_terminal_saves_the_key_privately_and_prints_it_masked() {
+    let key = "sk-ar-v1-devicecmd0123456789";
+    let (code, stdout, stderr, config) = device_login(vec![
+        (200, DEVICE_START.into()),
+        (400, r#"{"error":"authorization_pending"}"#.into()),
+        (200, format!(r#"{{"key":"{key}"}}"#)),
+        (200, r#"{"balance":1}"#.into()),
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    // WHY: off a terminal the URL and the code are the whole login.
+    assert!(
+        stderr.contains("https://anyrouter.dev/cli/device?code=ABCD-EFGH"),
+        "{stderr}"
+    );
+    assert!(
+        !format!("{stdout}{stderr}").contains(key),
+        "the full key was printed"
+    );
+    assert!(stdout.contains("sk-ar-v1-devic"), "{stdout}");
+    assert!(std::fs::read_to_string(&config).unwrap().contains(key));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&config).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn a_denied_or_expired_device_login_fails_and_saves_nothing() {
+    for error in ["access_denied", "expired_token"] {
+        let (code, stdout, stderr, config) = device_login(vec![
+            (200, DEVICE_START.into()),
+            (400, format!(r#"{{"error":"{error}"}}"#)),
+        ]);
+        assert_ne!(code, 0, "{error}: {stdout}{stderr}");
+        assert!(!config.exists(), "{error}: a failed login wrote the config");
+    }
+}

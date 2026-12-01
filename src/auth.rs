@@ -271,12 +271,24 @@ fn poll_action(
 }
 
 #[cfg(not(feature = "native"))]
-pub fn poll_device_token(_base_url: &str, _start: &DeviceStart) -> Result<DeviceToken, String> {
+pub fn poll_device_token(
+    _base_url: &str,
+    _start: &DeviceStart,
+    _cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<DeviceToken, String> {
     Err("device login is not available in the browser demo".into())
 }
 
+/// Poll until the login is approved, refused or expired. `cancelled` is
+/// read between polls, so a cancel sends no further request; a caller
+/// that can cancel draws its own screen, so retries stay silent for it.
 #[cfg(feature = "native")]
-pub fn poll_device_token(base_url: &str, start: &DeviceStart) -> Result<DeviceToken, String> {
+pub fn poll_device_token(
+    base_url: &str,
+    start: &DeviceStart,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<DeviceToken, String> {
+    let is_cancelled = || cancelled.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst));
     let url = join_api(base_url, "/v1/auth/cli/device/token");
     let payload = serde_json::json!({ "device_code": start.device_code }).to_string();
     let mut interval_ms = start.interval.saturating_mul(1000).max(1000);
@@ -284,7 +296,16 @@ pub fn poll_device_token(base_url: &str, start: &DeviceStart) -> Result<DeviceTo
     let mut net_errors: u32 = 0;
     let expires_secs = start.expires_in.max(60);
     loop {
-        thread::sleep(Duration::from_millis(interval_ms));
+        let wake = std::time::Instant::now() + Duration::from_millis(interval_ms);
+        while std::time::Instant::now() < wake {
+            if is_cancelled() {
+                return Err("Cancelled.".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if is_cancelled() {
+            return Err("Cancelled.".into());
+        }
         let outcome = http_post(&url, None, Some(&payload))
             .map(|(status, body)| parse_device_token(status, &body))
             .map_err(|_| ());
@@ -300,7 +321,12 @@ pub fn poll_device_token(base_url: &str, start: &DeviceStart) -> Result<DeviceTo
                 match poll_action(&other, elapsed, consecutive_net_errors, expires_secs) {
                     PollAction::Continue => {
                         if other.is_err() {
-                            eprintln!("{}", term::warn("Network error while polling. Retrying…"));
+                            if cancelled.is_none() {
+                                eprintln!(
+                                    "{}",
+                                    term::warn("Network error while polling. Retrying…")
+                                );
+                            }
                             net_errors = consecutive_net_errors;
                         } else {
                             net_errors = 0;
@@ -335,7 +361,7 @@ pub fn login_via_device(
     let start = start_device_flow(base_url, tool)?;
     let opened = open_browser && open_url(&start.verification_uri);
     print_device_block(&start, opened);
-    poll_device_token(base_url, &start)
+    poll_device_token(base_url, &start, None)
 }
 
 #[derive(Debug, Clone)]

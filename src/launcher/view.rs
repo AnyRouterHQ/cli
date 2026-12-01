@@ -3,8 +3,8 @@
 //! `--dump-tui` print them.
 
 use super::{
-    bindings, on_off, AgentRow, Facts, Field, Launcher, Modal, Pref, Remote, Screen, Show, Value,
-    PREFS,
+    bindings, on_off, AgentRow, Facts, Field, InputField, Launcher, Login, Modal, Pref, Remote,
+    Screen, Show, Value, PREFS,
 };
 use crate::agents::Agent;
 use crate::term::{text_width, Caps, GlyphSet, Glyphs, Layout, Styled, Tone};
@@ -54,16 +54,22 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         Screen::Agent(agent) => agent_page(m, agent, caps.layout, g, cols),
         Screen::Account => account(m, caps.layout, g),
         Screen::Settings => settings(m, caps.layout, g),
+        Screen::Login => login(m, caps.layout, g, cols),
     };
     match &m.modal {
         Some(Modal::Help) => page.body = help(m, g),
         Some(Modal::Confirm { question, .. }) => {
             page.body = vec![vec![piece(question.clone(), Tone::Warn)]];
         }
-        Some(Modal::Input { text, .. }) => {
+        Some(Modal::Input { field, text }) => {
+            let (label, shown) = match field {
+                InputField::Args(_) => ("args", text.clone()),
+                InputField::Key => ("key", "*".repeat(text.chars().count())),
+                InputField::AccountName => ("account name", text.clone()),
+            };
             page.body = vec![vec![
-                piece("args  ", Tone::Muted),
-                piece(format!("{text}_"), Tone::Normal),
+                piece(format!("  {label}  "), Tone::Muted),
+                piece(format!("{shown}_"), Tone::Normal),
             ]];
         }
         None => {}
@@ -711,6 +717,77 @@ fn settings(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
         body,
         cursor: Some(m.cursor),
         command,
+    }
+}
+
+fn login(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Page {
+    let full = layout == Layout::Full;
+    let indent = if full { "  " } else { "" };
+    let line = |text: String, tone: Tone| vec![piece(text, tone)];
+    let body = match &m.login {
+        Login::Starting => vec![line(
+            format!("{indent}Contacting AnyRouter{}", g.ellipsis),
+            Tone::Muted,
+        )],
+        Login::Failed(err) => vec![line(format!("{indent}Sign-in failed: {err}"), Tone::Warn)],
+        Login::Waiting(d) => {
+            let wait = if m.now == 0 {
+                String::new()
+            } else {
+                let left = d.expires_at.saturating_sub(m.now);
+                format!(" Expires in {}:{:02}.", left / 60, left % 60)
+            };
+            let page = d.uri.split('?').next().unwrap_or(&d.uri).to_string();
+            if full {
+                // The joined link only when it fits on one line; the code
+                // shows below either way.
+                let link = if text_width(&d.uri) + 5 <= cols {
+                    d.uri.clone()
+                } else {
+                    page
+                };
+                let mut body = vec![
+                    line("  1. Open this page in any browser".into(), Tone::Normal),
+                    Vec::new(),
+                    line(format!("     {link}"), Tone::Model),
+                    Vec::new(),
+                    line("  2. Check that it shows this code".into(), Tone::Normal),
+                    Vec::new(),
+                    line(format!("     {}", d.code), Tone::Brand),
+                    Vec::new(),
+                    line(format!("  Waiting for approval.{wait}"), Tone::Muted),
+                ];
+                if d.opened {
+                    body.push(line(
+                        "  A browser was opened on this machine.".into(),
+                        Tone::Muted,
+                    ));
+                }
+                body
+            } else {
+                let mut body = vec![
+                    line("Open in any browser:".into(), Tone::Normal),
+                    line(page, Tone::Model),
+                    Vec::new(),
+                    vec![
+                        piece("Code: ", Tone::Normal),
+                        piece(d.code.clone(), Tone::Brand),
+                    ],
+                    Vec::new(),
+                    line(format!("Waiting.{wait}"), Tone::Muted),
+                ];
+                if layout == Layout::Line {
+                    body.push(line("Press Enter after you approve.".into(), Tone::Normal));
+                }
+                body
+            }
+        }
+    };
+    Page {
+        header: vec![title(g, "Sign in")],
+        body,
+        cursor: None,
+        command: Some(format!("$ {} login --device", m.facts.bin)),
     }
 }
 

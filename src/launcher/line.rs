@@ -5,7 +5,7 @@
 use std::io::{BufRead, Write};
 
 use super::view::view;
-use super::{feed, Host, Key, Launcher, Modal, Msg};
+use super::{feed, Host, InputField, Key, Launcher, Login, Modal, Msg, Screen};
 use crate::term::{Caps, Layout};
 
 pub fn run(
@@ -27,17 +27,41 @@ pub fn run(
                 return Ok(code);
             }
         }
+        // A device login reports its code from a worker; wait a little for
+        // it, since a typed line cannot redraw when it arrives.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while m.screen == Screen::Login
+            && m.login == Login::Starting
+            && std::time::Instant::now() < until
+        {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            for msg in host.poll() {
+                if let Some(code) = feed(m, host, msg, &mut || {})? {
+                    return Ok(code);
+                }
+            }
+        }
         let prompt = match &m.modal {
             Some(Modal::Confirm { .. }) => "y/n> ",
-            Some(Modal::Input { .. }) => "args> ",
+            Some(Modal::Input {
+                field: InputField::Key,
+                ..
+            }) => "key> ",
             _ => "> ",
         };
-        write!(out, "{}{prompt}", view(m, &caps, cols, usize::MAX).plain()).map_err(io)?;
-        out.flush().map_err(io)?;
-        let mut line = String::new();
-        if input.read_line(&mut line).map_err(io)? == 0 {
-            return Ok(0);
-        }
+        write!(out, "{}", view(m, &caps, cols, usize::MAX).plain()).map_err(io)?;
+        let line = if prompt == "key> " {
+            // A pasted key is read with echo off, so it never reaches the screen.
+            crate::term::prompt_secret(prompt)?
+        } else {
+            write!(out, "{prompt}").map_err(io)?;
+            out.flush().map_err(io)?;
+            let mut line = String::new();
+            if input.read_line(&mut line).map_err(io)? == 0 {
+                return Ok(0);
+            }
+            line
+        };
         writeln!(out).map_err(io)?;
         for key in keys_for(m, line.trim()) {
             if let Some(code) = feed(m, host, Msg::Key(key), &mut || {})? {

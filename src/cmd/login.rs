@@ -12,12 +12,22 @@ use crate::term;
 use crate::cmd::dispatch::{canonical_command, config_path};
 use crate::cmd::key_audit::{offer_revoke_previous, previous_device_key};
 
-pub(crate) fn persist_login(
+/// What a login wrote.
+pub(crate) struct Saved {
+    pub path: std::path::PathBuf,
+    pub account: String,
+    pub base: String,
+    pub previous_key: Option<String>,
+}
+
+/// Check the key with the gateway and store it as the account's key, the
+/// active account from now on. Prints nothing, so the launcher can call it.
+pub(crate) fn save_login(
     parsed: &ParsedArgs,
     env: &BTreeMap<String, String>,
     key: &str,
-    source: &str,
-) -> Result<i32, String> {
+    account: Option<&str>,
+) -> Result<Saved, String> {
     let path = config_path(parsed, env);
     let existing = load_config_if_present(&path);
     let stored = existing
@@ -26,12 +36,15 @@ pub(crate) fn persist_login(
     let base = resolve_base_url(&parsed.flags, stored);
     validate_key(&base, key)?;
     let key = key.to_string();
-    let name = get_string_flag(&parsed.flags, "profile").unwrap_or_else(|| {
-        existing
-            .as_ref()
-            .map(|c| c.active_profile.clone())
-            .unwrap_or_else(|| DEFAULT_PROFILE.into())
-    });
+    let name = account
+        .map(str::to_string)
+        .or_else(|| get_string_flag(&parsed.flags, "profile"))
+        .unwrap_or_else(|| {
+            existing
+                .as_ref()
+                .map(|c| c.active_profile.clone())
+                .unwrap_or_else(|| DEFAULT_PROFILE.into())
+        });
     let previous_key = existing
         .as_ref()
         .and_then(|c| c.profiles.get(&name))
@@ -70,15 +83,30 @@ pub(crate) fn persist_login(
         is_launch_command(&parsed.command).then(|| canonical_command(&parsed.command).to_string());
     apply_first_run_defaults(&mut cfg, &name, launch_tool);
     write_config(&cfg, &path)?;
+    Ok(Saved {
+        path,
+        account: name,
+        base,
+        previous_key,
+    })
+}
+
+pub(crate) fn persist_login(
+    parsed: &ParsedArgs,
+    env: &BTreeMap<String, String>,
+    key: &str,
+    source: &str,
+) -> Result<i32, String> {
+    let saved = save_login(parsed, env, key, None)?;
     println!(
         "{}  {}  {}",
         term::ok("Signed in."),
         term::dim(&format!("via {source}")),
-        term::dim(&format!("key {}", mask_api_key(Some(&key))))
+        term::dim(&format!("key {}", mask_api_key(Some(key))))
     );
-    println!("{}  {}", term::dim("Saved"), path.display());
+    println!("{}  {}", term::dim("Saved"), saved.path.display());
     if matches!(source, "browser" | "device code") {
-        offer_revoke_after_relogin(parsed, env, &base, previous_key.as_deref(), &key);
+        offer_revoke_after_relogin(parsed, env, &saved.base, saved.previous_key.as_deref(), key);
     }
     if login_next_hint(&parsed.command) {
         println!(

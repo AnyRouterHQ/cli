@@ -8,4 +8,4 @@
   1  * default  ...6789
   2  o work     ...3210
 
-number switch, r refresh, d dashboard, esc back, ? keys
+number switch, n add account, o log out, r refresh, d dashboard, esc back, ?...

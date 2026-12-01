@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::view::{view, Frame};
-use super::{Facts, Key, Launcher, Msg, Remote, Screen, Seen};
+use super::{Device, Facts, Key, Launcher, Login, Msg, Remote, Screen, Seen};
 use crate::cmd::settings::{self, Setting};
 use crate::config::{Config, Profile};
 use crate::http::MeInfo;
@@ -142,6 +142,18 @@ fn screens() -> Vec<(&'static str, Launcher)> {
         ),
         ("account", at(Screen::Account)),
         ("settings", at(Screen::Settings)),
+        ("login", {
+            let mut m = fixture(false);
+            m.screen = Screen::Login;
+            m.login = Login::Waiting(Device {
+                uri: "https://anyrouter.dev/cli/device?code=ABCD-EFGH".into(),
+                code: "ABCD-EFGH".into(),
+                opened: true,
+                expires_at: 1_000_581,
+            });
+            m.now = 1_000_000;
+            m
+        }),
     ]
 }
 

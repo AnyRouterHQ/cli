@@ -15,20 +15,9 @@ pub(crate) fn run_logout(
     env: &BTreeMap<String, String>,
 ) -> Result<i32, String> {
     let path = config_path(parsed, env);
-    let Some(mut cfg) = load_config_if_present(&path) else {
+    let Some(name) = clear_keys(&path, get_string_flag(&parsed.flags, "profile"))? else {
         return already_signed_out(parsed);
     };
-    let name =
-        get_string_flag(&parsed.flags, "profile").unwrap_or_else(|| cfg.active_profile.clone());
-    let Some(profile) = cfg.profiles.get_mut(&name) else {
-        return Err(format!("Account \"{name}\" was not found."));
-    };
-    if profile.api_key.is_none() && profile.management_key.is_none() {
-        return already_signed_out(parsed);
-    }
-    profile.api_key = None;
-    profile.management_key = None;
-    write_config(&cfg, &path)?;
     if parsed.flag_true("json") {
         println!("{}", serde_json::json!({ "logged_out": name }));
         return Ok(0);
@@ -39,6 +28,28 @@ pub(crate) fn run_logout(
         term::accent(&name)
     );
     Ok(0)
+}
+
+/// Remove the keys of `account` (the active one when None). Some(name) when
+/// a key was removed, None when there was nothing to remove.
+pub(crate) fn clear_keys(
+    path: &std::path::Path,
+    account: Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(mut cfg) = load_config_if_present(path) else {
+        return Ok(None);
+    };
+    let name = account.unwrap_or_else(|| cfg.active_profile.clone());
+    let Some(profile) = cfg.profiles.get_mut(&name) else {
+        return Err(format!("Account \"{name}\" was not found."));
+    };
+    if profile.api_key.is_none() && profile.management_key.is_none() {
+        return Ok(None);
+    }
+    profile.api_key = None;
+    profile.management_key = None;
+    write_config(&cfg, path)?;
+    Ok(Some(name))
 }
 
 fn already_signed_out(parsed: &ParsedArgs) -> Result<i32, String> {

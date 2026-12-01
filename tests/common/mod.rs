@@ -171,3 +171,53 @@ pub fn serve_routes_after(
     });
     base
 }
+
+/// Hits per path, from `serve_scripted`.
+pub type Hits = std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, usize>>>;
+
+/// Serve each request by its path from a script of replies: one per request,
+/// the last one repeating. A path with no route gets a 404. Counts the
+/// requests to each path, so a test can check that polling stopped.
+pub fn serve_scripted(routes: Vec<(&'static str, Vec<(u16, String)>)>) -> (String, Hits) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/api", listener.local_addr().unwrap());
+    let hits: Hits = Default::default();
+    let seen = hits.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let mut len = 0usize;
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let _ = reader.read_exact(&mut vec![0u8; len]);
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            let n = {
+                let mut hits = seen.lock().unwrap();
+                let n = hits.entry(path.clone()).or_insert(0);
+                *n += 1;
+                *n
+            };
+            let (status, body) = routes
+                .iter()
+                .find(|(p, _)| *p == path)
+                .and_then(|(_, replies)| replies.get(n - 1).or(replies.last()).cloned())
+                .unwrap_or((404, r#"{"error":{"message":"not found"}}"#.into()));
+            let resp = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    (base, hits)
+}

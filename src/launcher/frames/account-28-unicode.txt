@@ -8,4 +8,4 @@
 ❯ ● default  …6789
   ○ work     …3210
 
-esc back  ? keys
+o log out  esc back  ? keys

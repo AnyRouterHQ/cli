@@ -38,6 +38,26 @@ pub enum Screen {
     Agent(&'static Agent),
     Account,
     Settings,
+    Login,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Login {
+    Starting,
+    Waiting(Device),
+    Failed(String),
+}
+
+/// A device login the gateway started: what to open and what to check.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Device {
+    /// The page, with the code already in it.
+    pub uri: String,
+    pub code: String,
+    /// A browser was opened on this machine.
+    pub opened: bool,
+    /// Unix seconds.
+    pub expires_at: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +67,7 @@ pub enum ScreenKind {
     Agent,
     Account,
     Settings,
+    Login,
 }
 
 impl Screen {
@@ -56,6 +77,7 @@ impl Screen {
             Screen::Agent(_) => ScreenKind::Agent,
             Screen::Account => ScreenKind::Account,
             Screen::Settings => ScreenKind::Settings,
+            Screen::Login => ScreenKind::Login,
         }
     }
 
@@ -65,6 +87,7 @@ impl Screen {
             "home" => Some(Screen::Home),
             "account" => Some(Screen::Account),
             "settings" => Some(Screen::Settings),
+            "login" => Some(Screen::Login),
             other => other
                 .strip_prefix("agent:")
                 .and_then(crate::agents::agent)
@@ -83,6 +106,9 @@ pub enum Modal {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InputField {
     Args(&'static Agent),
+    /// A pasted API key, never drawn.
+    Key,
+    AccountName,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -183,12 +209,21 @@ impl Facts {
         let default_model = crate::spawn::display_model_id(
             profile.map_or(crate::config::DEFAULT_MODEL, |p| p.default_model()),
         );
-        let mut rows: Vec<AgentRow> = AGENTS
+        let all: Vec<AgentRow> = AGENTS
             .iter()
             .map(|agent| agent_row(cfg, agent, installed(agent), &default_model))
             .collect();
         let preferred = seen.preferred.as_deref();
-        rows.sort_by_key(|r| (r.path.is_none(), Some(r.agent.id) != preferred));
+        let rank = |r: &AgentRow| match (&r.path, Some(r.agent.id) == preferred) {
+            (None, _) => 2,
+            (Some(_), true) => 0,
+            (Some(_), false) => 1,
+        };
+        // Three passes keep table order within each group without a sort.
+        let mut rows = Vec::with_capacity(all.len());
+        for want in 0..3 {
+            rows.extend(all.iter().filter(|r| rank(r) == want).cloned());
+        }
         Facts {
             version: crate::VERSION.to_string(),
             bin: seen.bin,
@@ -375,6 +410,11 @@ pub enum Msg {
     Identity(Remote<MeInfo>),
     Credits(Remote<String>),
     Notice(String),
+    /// Unix seconds, for the login countdown.
+    Tick(u64),
+    DeviceStarted(Device),
+    /// The account a login saved, or why it failed.
+    DeviceDone(Result<String, String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -388,7 +428,17 @@ pub enum Effect {
     PickAccount(&'static Agent),
     Set(Setting, Option<String>),
     SwitchAccount(String),
-    StartLogin,
+    /// Start a device login on a worker; None signs in the active account.
+    StartLogin {
+        account: Option<String>,
+    },
+    CancelLogin,
+    /// A pasted key, for the account the login is for.
+    PasteKey {
+        key: String,
+        account: Option<String>,
+    },
+    Logout(String),
     Refresh,
     EditConfig,
     OpenConfig,
@@ -404,7 +454,6 @@ impl Effect {
                 | Effect::Install(_)
                 | Effect::PickModel(_)
                 | Effect::PickAccount(_)
-                | Effect::StartLogin
                 | Effect::EditConfig
                 | Effect::OpenConfig
         )
@@ -417,12 +466,19 @@ pub struct Launcher {
     pub modal: Option<Modal>,
     pub cursor: usize,
     pub home_cursor: usize,
-    pub facts: Facts,
+    /// Shared, so the footer's dry runs of each key copy no rows.
+    pub facts: std::rc::Rc<Facts>,
     pub identity: Remote<MeInfo>,
     pub credits: Remote<String>,
     /// The agent to launch once sign-in succeeds.
     pub resume: Option<&'static Agent>,
+    /// The account the login in progress is for; None is the active one.
+    pub login_for: Option<String>,
+    /// Where the login screen is.
+    pub login: Login,
     pub notice: Option<String>,
+    /// Unix seconds, from the host.
+    pub now: u64,
 }
 
 impl Launcher {
@@ -432,11 +488,14 @@ impl Launcher {
             modal: None,
             cursor: 0,
             home_cursor: 0,
-            facts,
+            facts: std::rc::Rc::new(facts),
             identity: Remote::Loading,
             credits: Remote::Loading,
             resume: None,
+            login_for: None,
+            login: Login::Starting,
             notice: None,
+            now: 0,
         }
     }
 
@@ -446,6 +505,7 @@ impl Launcher {
             Screen::Agent(agent) => Field::for_agent(agent).len(),
             Screen::Account => self.facts.accounts.len(),
             Screen::Settings => PREFS.len(),
+            Screen::Login => 0,
         }
     }
 
@@ -482,6 +542,13 @@ impl Launcher {
         };
         self.screen = screen;
         Some(Effect::None)
+    }
+
+    fn sign_in(&mut self, account: Option<String>) -> Option<Effect> {
+        self.go(Screen::Login);
+        self.login = Login::Starting;
+        self.login_for = account.clone();
+        Some(Effect::StartLogin { account })
     }
 
     fn ask(&mut self, question: String, yes: Effect) -> Option<Effect> {
@@ -711,7 +778,7 @@ pub static KEYS: &[Binding] = &[
         |m| {
             let agent = installed(m).filter(|_| !m.facts.signed_in)?;
             m.resume = Some(agent);
-            Some(Effect::StartLogin)
+            m.sign_in(None)
         },
     ),
     bind(S::Home, ENTER, "↵", "install", Show::Always, true, |m| {
@@ -725,7 +792,12 @@ pub static KEYS: &[Binding] = &[
         "sign in",
         Show::Always,
         false,
-        |m| (!m.facts.signed_in).then_some(Effect::StartLogin),
+        |m| {
+            if m.facts.signed_in {
+                return None;
+            }
+            m.sign_in(None)
+        },
     ),
     bind(
         S::Home,
@@ -793,6 +865,39 @@ pub static KEYS: &[Binding] = &[
     ),
     bind(
         S::Account,
+        &[Char('n')],
+        "n",
+        "add account",
+        Show::Full,
+        false,
+        |m| {
+            m.modal = Some(Modal::Input {
+                field: InputField::AccountName,
+                text: String::new(),
+            });
+            Some(Effect::None)
+        },
+    ),
+    bind(
+        S::Account,
+        &[Char('o')],
+        "o",
+        "log out",
+        Show::Always,
+        false,
+        |m| {
+            if !m.facts.signed_in {
+                return None;
+            }
+            let active = m.facts.active.clone();
+            m.ask(
+                format!("Log out of {active}? Its key is removed from this machine."),
+                Effect::Logout(active),
+            )
+        },
+    ),
+    bind(
+        S::Account,
         &[Char('r')],
         "r",
         "refresh",
@@ -845,6 +950,41 @@ pub static KEYS: &[Binding] = &[
         false,
         |_| Some(Effect::OpenConfig),
     ),
+    bind(
+        S::Login,
+        ENTER,
+        "↵",
+        "try again",
+        Show::Always,
+        false,
+        |m| {
+            if !matches!(m.login, Login::Failed(_)) {
+                return None;
+            }
+            let account = m.login_for.clone();
+            m.sign_in(account)
+        },
+    ),
+    bind(
+        S::Login,
+        &[Char('p')],
+        "p",
+        "paste a key",
+        Show::Always,
+        false,
+        |m| {
+            m.modal = Some(Modal::Input {
+                field: InputField::Key,
+                text: String::new(),
+            });
+            Some(Effect::None)
+        },
+    ),
+    bind(S::Login, BACK, "esc", "cancel", Show::Always, false, |m| {
+        m.resume = None;
+        m.go(Screen::Home);
+        Some(Effect::CancelLogin)
+    }),
     bind(S::Agent, BACK, "esc", "back", Show::Always, false, |m| {
         m.go(Screen::Home)
     }),
@@ -920,10 +1060,15 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
         }
         Msg::Reloaded(facts) => {
             let was = m.facts.signed_in;
-            m.facts = facts;
+            m.facts = std::rc::Rc::new(facts);
             m.clamp();
             if !m.facts.signed_in {
-                m.resume = None;
+                if was {
+                    m.go(Screen::Home);
+                }
+                if m.screen != Screen::Login {
+                    m.resume = None;
+                }
                 return Effect::None;
             }
             if let Some(agent) = m.resume.take() {
@@ -945,6 +1090,27 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
         }
         Msg::Notice(text) => {
             m.notice = Some(text);
+            Effect::None
+        }
+        Msg::Tick(now) => {
+            m.now = now;
+            Effect::None
+        }
+        Msg::DeviceStarted(device) => {
+            if m.screen == Screen::Login {
+                m.login = Login::Waiting(device);
+            }
+            Effect::None
+        }
+        Msg::DeviceDone(done) => {
+            if m.screen == Screen::Login {
+                match done {
+                    Ok(_) => {
+                        m.go(Screen::Home);
+                    }
+                    Err(err) => m.login = Login::Failed(err),
+                }
+            }
             Effect::None
         }
     }
@@ -971,6 +1137,27 @@ fn on_modal(m: &mut Launcher, modal: Modal, key: Key) -> Effect {
         (Modal::Input { field, text }, Key::Enter) => match field {
             InputField::Args(agent) => {
                 Effect::Set(Setting::Args(agent.id.into()), nonempty(Some(&text)))
+            }
+            InputField::Key => match nonempty(Some(&text)) {
+                Some(key) => {
+                    m.login = Login::Starting;
+                    Effect::PasteKey {
+                        key,
+                        account: m.login_for.clone(),
+                    }
+                }
+                None => Effect::None,
+            },
+            InputField::AccountName => {
+                let name = text.trim().to_string();
+                if crate::config::valid_account_name(&name) {
+                    m.sign_in(Some(name)).unwrap_or(Effect::None)
+                } else {
+                    m.notice = Some(format!(
+                        "\"{name}\" is not an account name: use letters, digits, - and _."
+                    ));
+                    Effect::None
+                }
             }
         },
         (Modal::Input { .. }, Key::Esc) => Effect::None,
@@ -1091,27 +1278,140 @@ mod tests {
     fn enter_signed_out_signs_in_then_launches_that_agent() {
         let mut m = fixture(false);
         press(&mut m, Key::Down);
-        assert_eq!(press(&mut m, Key::Enter), Effect::StartLogin);
+        assert_eq!(
+            press(&mut m, Key::Enter),
+            Effect::StartLogin { account: None }
+        );
+        assert_eq!((m.screen, &m.login), (Screen::Login, &Login::Starting));
         assert_eq!(m.resume, Some(agent("opencode")));
-        let signed_in = fixture(true).facts;
+        let device = Device {
+            uri: "https://anyrouter.dev/cli/device?code=ABCD-EFGH".into(),
+            code: "ABCD-EFGH".into(),
+            opened: false,
+            expires_at: 600,
+        };
+        update(&mut m, Msg::DeviceStarted(device.clone()));
+        assert_eq!(m.login, Login::Waiting(device));
+        update(&mut m, Msg::DeviceDone(Ok("default".into())));
+        assert_eq!(m.screen, Screen::Home);
+        let signed_in = (*fixture(true).facts).clone();
         assert_eq!(
             update(&mut m, Msg::Reloaded(signed_in.clone())),
             Effect::Launch(agent("opencode"))
         );
         assert_eq!(m.resume, None);
         let mut m = fixture(false);
-        assert_eq!(press(&mut m, Char('l')), Effect::StartLogin);
+        assert_eq!(
+            press(&mut m, Char('l')),
+            Effect::StartLogin { account: None }
+        );
+        update(&mut m, Msg::DeviceDone(Ok("default".into())));
         assert_eq!(update(&mut m, Msg::Reloaded(signed_in)), Effect::Refresh);
         assert_eq!(m.credits, Remote::Loading);
     }
 
     #[test]
-    fn a_failed_sign_in_forgets_the_agent_it_was_for() {
+    fn a_failed_or_cancelled_sign_in_forgets_the_agent_it_was_for() {
         let mut m = fixture(false);
         press(&mut m, Key::Enter);
-        let still_out = m.facts.clone();
-        assert_eq!(update(&mut m, Msg::Reloaded(still_out)), Effect::None);
-        assert_eq!(m.resume, None);
+        update(
+            &mut m,
+            Msg::DeviceDone(Err("Device login was denied.".into())),
+        );
+        assert_eq!(
+            (m.screen, &m.login),
+            (
+                Screen::Login,
+                &Login::Failed("Device login was denied.".into())
+            )
+        );
+        assert_eq!(
+            press(&mut m, Key::Enter),
+            Effect::StartLogin { account: None },
+            "enter tries again"
+        );
+        assert_eq!(press(&mut m, Key::Esc), Effect::CancelLogin);
+        assert_eq!((m.screen, m.resume), (Screen::Home, None));
+        let late = Device {
+            uri: String::new(),
+            code: "LATE".into(),
+            opened: false,
+            expires_at: 0,
+        };
+        update(&mut m, Msg::DeviceStarted(late));
+        assert_eq!(
+            m.screen,
+            Screen::Home,
+            "a late report does not reopen the login"
+        );
+    }
+
+    #[test]
+    fn a_pasted_key_is_submitted_and_never_kept_on_screen() {
+        let mut m = fixture(false);
+        press(&mut m, Char('l'));
+        press(&mut m, Char('p'));
+        for c in "sk-ar-v1-pasted".chars() {
+            press(&mut m, Char(c));
+        }
+        let caps = crate::term::Caps::detect(&Default::default(), true, 80, 24);
+        let frame = view::view(&m, &caps, 80, 24).plain();
+        assert!(!frame.contains("pasted"), "{frame}");
+        assert_eq!(
+            press(&mut m, Key::Enter),
+            Effect::PasteKey {
+                key: "sk-ar-v1-pasted".into(),
+                account: None
+            }
+        );
+        assert_eq!((m.screen, &m.login), (Screen::Login, &Login::Starting));
+    }
+
+    #[test]
+    fn add_account_checks_the_name_then_signs_it_in() {
+        let mut m = on(Screen::Account);
+        press(&mut m, Char('n'));
+        for c in "two words".chars() {
+            press(&mut m, Char(c));
+        }
+        assert_eq!(press(&mut m, Key::Enter), Effect::None);
+        assert!(m.notice.is_some());
+        press(&mut m, Char('n'));
+        for c in "team".chars() {
+            press(&mut m, Char(c));
+        }
+        assert_eq!(
+            press(&mut m, Key::Enter),
+            Effect::StartLogin {
+                account: Some("team".into())
+            }
+        );
+        assert_eq!(m.login_for.as_deref(), Some("team"));
+        // WHY: a key pasted after the device login failed is still for team,
+        // never the active account's key.
+        update(&mut m, Msg::DeviceDone(Err("Device login expired.".into())));
+        press(&mut m, Char('p'));
+        press(&mut m, Char('k'));
+        assert_eq!(
+            press(&mut m, Key::Enter),
+            Effect::PasteKey {
+                key: "k".into(),
+                account: Some("team".into())
+            }
+        );
+    }
+
+    #[test]
+    fn log_out_asks_first_and_returns_home_signed_out() {
+        let mut m = on(Screen::Account);
+        assert_eq!(press(&mut m, Char('o')), Effect::None);
+        assert_eq!(press(&mut m, Char('y')), Effect::Logout("default".into()));
+        update(&mut m, Msg::Reloaded((*fixture(false).facts).clone()));
+        assert_eq!(m.screen, Screen::Home);
+        let mut out = fixture(false);
+        out.screen = Screen::Account;
+        press(&mut out, Char('o'));
+        assert_eq!(out.modal, None, "signed out: nothing to log out of");
     }
 
     #[test]
@@ -1264,14 +1564,20 @@ mod tests {
         // would advertise a dead key.
         let mut states = Vec::new();
         let mut pinned = fixture(true);
-        pinned.facts.channel = Some("beta".into());
+        std::rc::Rc::make_mut(&mut pinned.facts).channel = Some("beta".into());
         for base in [fixture(true), fixture(false), pinned] {
-            let mut screens = vec![Screen::Home, Screen::Account, Screen::Settings];
+            let mut screens = vec![
+                Screen::Home,
+                Screen::Account,
+                Screen::Settings,
+                Screen::Login,
+            ];
             screens.extend(AGENTS.iter().map(Screen::Agent));
             for screen in screens {
                 let mut m = base.clone();
                 m.screen = screen;
-                for cursor in 0..m.len() {
+                m.login = Login::Failed("refused".into());
+                for cursor in 0..m.len().max(1) {
                     m.cursor = cursor;
                     states.push(m.clone());
                 }
