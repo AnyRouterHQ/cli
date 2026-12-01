@@ -521,3 +521,33 @@ fn a_launch_from_the_launcher_prints_its_command_on_exit() {
     );
     pty.finish();
 }
+
+#[test]
+fn config_edit_runs_visual_over_editor_and_creates_a_missing_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new(&server());
+    let config = sandbox.home.join(".anyrouter/config.yaml");
+    std::fs::remove_file(&config).unwrap();
+    let editor = |name: &str| {
+        let p = sandbox.bin.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\necho '# {name}' >> \"$1\"\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.display().to_string()
+    };
+    let (visual, plain) = (editor("visual-editor"), editor("plain-editor"));
+    let shell = PathBuf::from("/bin/sh");
+    let cmd = sandbox.command(
+        &shell,
+        &script("config edit"),
+        &[("VISUAL", visual.as_str()), ("EDITOR", plain.as_str())],
+    );
+    let mut pty = Pty::spawn(cmd, 80, ROWS);
+    pty.wait_for(&["Saved", "Active account"]);
+    pty.finish();
+    let body = std::fs::read_to_string(&config).unwrap();
+    // WHY: VISUAL is the full-screen editor; EDITOR is the fallback.
+    assert!(body.contains("# visual-editor"), "{body}");
+    assert!(!body.contains("# plain-editor"), "{body}");
+    let mode = std::fs::metadata(&config).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "a new config file must be private");
+}

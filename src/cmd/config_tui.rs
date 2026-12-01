@@ -1240,6 +1240,8 @@ pub(crate) fn run_config(
                 .ok_or_else(|| hint("Usage: {bin} config use <account>"))?;
             run_account_use(parsed, env, &name)
         }
+        #[cfg(feature = "native")]
+        Some(verb @ ("edit" | "open")) => crate::cmd::config_file::run(verb, parsed, env),
         Some(verb @ ("set" | "unset")) => crate::cmd::settings::run(verb, parsed, env),
         Some("get") if parsed.passthrough.len() > 1 => {
             crate::cmd::settings::run("get", parsed, env)
@@ -1298,7 +1300,7 @@ pub(crate) fn run_config(
             Ok(0)
         }
         Some(other) => Err(hint(&format!(
-            "Unknown config command \"{other}\". Try: {{bin}} config · {{bin}} config get|set|unset <key> · {{bin}} config path · {{bin}} config use <account>"
+            "Unknown config command \"{other}\". Try: {{bin}} config · {{bin}} config get|set|unset <key> · {{bin}} config path · {{bin}} config edit|open · {{bin}} config use <account>"
         ))),
     }
 }

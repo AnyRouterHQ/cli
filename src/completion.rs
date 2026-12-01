@@ -62,6 +62,8 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
         "config" => &[
             ("get", "Print current settings"),
             ("path", "Print the config file path"),
+            ("edit", "Edit the config file in your editor"),
+            ("open", "Open the config file with the system opener"),
             ("use", "Switch the active account"),
         ],
         "telemetry" => &[

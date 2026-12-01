@@ -94,7 +94,7 @@ pub fn subcommands(canonical: &str) -> &'static [&'static str] {
         "logs" => &["sessions"],
         "credits" => &["balance", "history"],
         "stats" => crate::cmd::stats::SUBCOMMANDS,
-        "config" => &["get", "path", "use"],
+        "config" => &["get", "path", "edit", "open", "use"],
         "relay" => &[
             "start", "stop", "status", "logs", "models", "devices", "pool", "pair", "rename",
             "unpair", "doctor",
@@ -377,6 +377,8 @@ pub const SPECS: &[Spec] = &[
     edit("auth rename", &["<old>", "<new>"]),
     edit("auth remove", &["<name>"]),
     local("config", &[]),
+    edit("config edit", &[]),
+    local("config open", &[]),
     edit("config use", &["<name>"]),
     local("menu", &[]),
     local("onboard", &[]),

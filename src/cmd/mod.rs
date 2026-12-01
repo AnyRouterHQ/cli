@@ -5,6 +5,8 @@ pub(crate) mod agents;
 pub(crate) mod auth;
 pub(crate) mod byok;
 pub(crate) mod catalog;
+#[cfg(feature = "native")]
+pub(crate) mod config_file;
 pub(crate) mod config_tui;
 pub(crate) mod decision;
 #[cfg(feature = "native")]

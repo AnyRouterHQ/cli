@@ -3704,3 +3704,124 @@ fn codex_is_not_launchable_or_advertised() {
         );
     }
 }
+
+#[test]
+fn config_path_prints_the_file_under_anyrouter_home_without_a_terminal() {
+    let dir = temp_home();
+    let out = anyr()
+        .args(["config", "path"])
+        .env("ANYROUTER_HOME", &dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("config path");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        dir.join("config.yaml").to_str().unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn config_edit_without_a_terminal_exits_2_and_names_the_file() {
+    let dir = temp_home();
+    let out = anyr()
+        .args(["config", "edit"])
+        .env("ANYROUTER_HOME", &dir)
+        .env("EDITOR", "true")
+        .stdin(Stdio::null())
+        .output()
+        .expect("config edit");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(dir.join("config.yaml").to_str().unwrap()),
+        "{stderr}"
+    );
+    // WHY: a script that cannot edit must not leave a blank file behind.
+    assert!(!dir.join("config.yaml").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `anyr config open` with only `bin` on PATH, so no real opener or browser
+/// can start. Each fake opener appends its argument to `opened.log`.
+#[cfg(unix)]
+fn config_open(openers: &[(&str, i32)]) -> (i32, String, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_home();
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("opened.log");
+    for (name, exit) in openers {
+        let script = bin.join(name);
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"{name} $1\" >> '{}'\nexit {exit}\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let config = dir.join("config.yaml");
+    std::fs::write(&config, "active_profile: default\n").unwrap();
+    let out = anyr()
+        .args(["config", "open"])
+        .env_clear()
+        .env("PATH", &bin)
+        .env("ANYROUTER_HOME", &dir)
+        .env("ANYR_NO_UPDATE", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("config open");
+    let opened = std::fs::read_to_string(&log).unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = config.display().to_string();
+    (
+        out.status.code().unwrap_or(1),
+        stdout,
+        opened.replace(&config, "<config>"),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn config_open_hands_the_config_path_to_the_system_opener() {
+    let (code, stdout, opened) = config_open(&[("xdg-open", 0), ("open", 0)]);
+    assert_eq!(code, 0, "{stdout}");
+    // WHY: the opener must get the file itself, not its folder or a URL.
+    assert!(
+        opened == "xdg-open <config>\n" || opened == "open <config>\n",
+        "{opened}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn config_open_without_a_working_opener_prints_the_path_and_exits_0() {
+    for openers in [&[][..], &[("xdg-open", 1), ("open", 1)][..]] {
+        let (code, stdout, _) = config_open(openers);
+        assert_eq!(code, 0, "{stdout}");
+        assert!(stdout.contains("config.yaml"), "{stdout}");
+        assert!(stdout.contains("config edit"), "{stdout}");
+    }
+}
+
+#[test]
+fn config_open_json_reports_the_path_and_whether_it_opened() {
+    let dir = temp_home();
+    let out = anyr()
+        .args(["config", "open", "--json"])
+        .env_clear()
+        .env("PATH", &dir)
+        .env("ANYROUTER_HOME", &dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("config open --json");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(json["path"], dir.join("config.yaml").to_str().unwrap());
+    assert_eq!(json["opened"], false);
+    let _ = std::fs::remove_dir_all(&dir);
+}
