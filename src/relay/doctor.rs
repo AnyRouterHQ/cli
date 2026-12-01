@@ -50,7 +50,7 @@ pub(super) enum Auth {
     Unverified(String),
 }
 
-pub(super) trait Probe {
+pub(super) trait Probe: Sync {
     fn is_mac(&self) -> bool;
     fn macos_major(&self) -> Option<u32>;
     /// None = not listening; else fm serve's own model ids (system, pcc).
@@ -114,7 +114,34 @@ fn absent_check(
     for_model(check(name, Level::Warn, detail, fix), model, why.name())
 }
 
+/// What the slow probes found: the Decider app, other local servers, the
+/// cloud and the credential.
+struct Probed {
+    decider: bool,
+    others: Vec<String>,
+    network: Result<(), String>,
+    auth: Auth,
+}
+
+/// Run the probes that wait on a socket side by side. Each has its own
+/// timeout, but run one after another they add up: refused loopback
+/// connections alone take seconds on Windows, and the doctor must end in about
+/// the longest single timeout, not their sum.
+fn probe_slow(p: &dyn Probe) -> Probed {
+    let ((decider, others), (network, auth)) = crate::cmd::launch::both(
+        || crate::cmd::launch::both(|| p.decider(), || p.other_servers()),
+        || crate::cmd::launch::both(|| p.network(), || p.auth()),
+    );
+    Probed {
+        decider,
+        others,
+        network,
+        auth,
+    }
+}
+
 pub(super) fn run_checks(p: &dyn Probe, bin: &str) -> Vec<Check> {
+    let slow = probe_slow(p);
     let mut out = Vec::new();
     let mac = p.is_mac();
     let major = p.macos_major();
@@ -202,7 +229,7 @@ pub(super) fn run_checks(p: &dyn Probe, bin: &str) -> Vec<Check> {
         });
     }
 
-    let decider = p.decider();
+    let decider = slow.decider;
     let dm = OnDeviceModel::DeciderFlash;
     out.push(if decider {
         for_model(
@@ -218,7 +245,7 @@ pub(super) fn run_checks(p: &dyn Probe, bin: &str) -> Vec<Check> {
         absent_check("Decider app", dm, Absent::NotInstalled, bin, off_mac_fix)
     });
 
-    let others = p.other_servers();
+    let others = slow.others;
     if !others.is_empty() {
         out.push(check("Local servers", Level::Ok, others.join(", "), ""));
     }
@@ -231,7 +258,7 @@ pub(super) fn run_checks(p: &dyn Probe, bin: &str) -> Vec<Check> {
         ));
     }
 
-    out.push(match p.network() {
+    out.push(match slow.network {
         Ok(()) => check("Network", Level::Ok, "anyrouter.dev reachable", ""),
         Err(e) => check(
             "Network",
@@ -244,7 +271,7 @@ pub(super) fn run_checks(p: &dyn Probe, bin: &str) -> Vec<Check> {
         ),
     });
 
-    out.push(match p.auth() {
+    out.push(match slow.auth {
         Auth::None => check(
             "Auth",
             Level::Fail,
