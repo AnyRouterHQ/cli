@@ -733,6 +733,8 @@ anyr config get launcher.agent --json             # {"key":"launcher.agent","val
 | `launcher.<agent>.model` | Model that agent launches with (`auto` clears it) |
 | `launcher.<agent>.args` | Flags passed to that agent on every launch, space separated. They go after the portable switches and before your own flags, so yours win |
 | `launcher.<agent>.yolo` | `true`: always skip that agent's permission prompts |
+| `launcher.<agent>.account` | Account that agent signs in with; unset follows the active account |
+| `launcher.<agent>.exacto`, `.tools`, `.context_1m` | `true`: route that agent only to providers that follow tool calls exactly, support tools, or serve a 1M-token context |
 | `launcher.claude.{haiku,sonnet,opus,fable}` | Claude Code's model for each tier |
 | `launcher.mcp_auto` | `false`: never wire the MCP gateway into a launched agent |
 | `update.auto`, `update.channel` | Auto-update on or off; `stable` or `beta` |

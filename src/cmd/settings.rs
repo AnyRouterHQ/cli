@@ -36,6 +36,14 @@ pub(crate) enum Setting {
     Args(String),
     /// `launcher.<agent>.yolo` → `tools.<id>.yolo`
     Yolo(String),
+    /// `launcher.<agent>.account` → `agents.<id>.profile`
+    Account(String),
+    /// `launcher.<agent>.exacto` → `agents.<id>.provider.sort`
+    Exacto(String),
+    /// `launcher.<agent>.tools` → `agents.<id>.provider.require_params`
+    Tools(String),
+    /// `launcher.<agent>.context_1m` → `agents.<id>.provider.min_context`
+    Context1m(String),
     /// `launcher.claude.<tier>` → `profiles.<active>.claude_<tier>`
     ClaudeTier(Tier),
     /// `launcher.mcp_auto` → `mcp.auto`
@@ -47,8 +55,9 @@ pub(crate) enum Setting {
 }
 
 const KEYS_HELP: &str = "launcher.agent, launcher.<agent>.model, launcher.<agent>.args, \
-launcher.<agent>.yolo, launcher.claude.{haiku,sonnet,opus,fable}, launcher.mcp_auto, \
-update.auto, update.channel";
+launcher.<agent>.yolo, launcher.<agent>.account, launcher.<agent>.exacto, \
+launcher.<agent>.tools, launcher.<agent>.context_1m, launcher.claude.{haiku,sonnet,opus,fable}, \
+launcher.mcp_auto, update.auto, update.channel";
 
 fn known_agent(id: &str) -> Option<String> {
     crate::agents::agent(id).map(|a| a.id.to_string())
@@ -80,6 +89,10 @@ pub(crate) fn parse_key(key: &str) -> Result<Setting, String> {
                 "model" => Setting::Model(id),
                 "args" => Setting::Args(id),
                 "yolo" => Setting::Yolo(id),
+                "account" => Setting::Account(id),
+                "exacto" => Setting::Exacto(id),
+                "tools" => Setting::Tools(id),
+                "context_1m" => Setting::Context1m(id),
                 _ => return Err(unknown()),
             }
         }
@@ -120,6 +133,10 @@ pub(crate) fn get(cfg: &Config, setting: &Setting) -> Option<String> {
             .get(id.as_str())
             .filter(|t| t.extra.contains_key("yolo"))
             .map(|t| t.extra_flag("yolo").to_string()),
+        Setting::Account(id) => nonempty(cfg.agent_binding(id).and_then(|b| b.profile.as_deref())),
+        Setting::Exacto(id) => routing_on(cfg, id, |r| r.wants_exacto()),
+        Setting::Tools(id) => routing_on(cfg, id, |r| r.requires_tools()),
+        Setting::Context1m(id) => routing_on(cfg, id, |r| r.requires_1m_context()),
         Setting::ClaudeTier(tier) => {
             let mut p = profile.cloned()?;
             tier_slot(&mut p, *tier)
@@ -130,6 +147,16 @@ pub(crate) fn get(cfg: &Config, setting: &Setting) -> Option<String> {
         Setting::UpdateAuto => cfg.auto_update.map(|on| on.to_string()),
         Setting::UpdateChannel => nonempty(cfg.channel.as_deref()),
     }
+}
+
+fn routing_on(
+    cfg: &Config,
+    id: &str,
+    on: impl Fn(&crate::config::RoutingConstraints) -> bool,
+) -> Option<String> {
+    cfg.agent_binding(id)
+        .filter(|b| on(&b.routing))
+        .map(|_| "true".to_string())
 }
 
 fn parse_bool(key: &str, value: &str) -> Result<bool, String> {
@@ -160,9 +187,11 @@ pub(crate) fn set(
             cfg.profiles.entry(active).or_default().default_tool = agent;
         }
         Setting::Model(id) => {
+            // WHY: `set` pins what the user typed, auto included, so an agent can
+            // opt out of a shared default. Only `unset` returns to inheriting.
             let model = value
-                .map(crate::spawn::catalog_model_id)
-                .filter(|m| !m.is_empty() && !crate::spawn::is_auto_model(m));
+                .filter(|m| !crate::spawn::catalog_model_id(m).is_empty())
+                .map(crate::spawn::display_model_id);
             cfg.agent_binding_mut(id).default_model = model;
         }
         Setting::Args(id) => {
@@ -181,6 +210,47 @@ pub(crate) fn set(
                 None => {
                     tool.extra.remove("yolo");
                 }
+            }
+        }
+        Setting::Account(id) => {
+            if let Some(name) = value {
+                if !cfg.profiles.contains_key(name) {
+                    let known: Vec<&str> = cfg.profiles.keys().map(String::as_str).collect();
+                    return Err(hint(&format!(
+                        "account \"{name}\" was not found; accounts: {}",
+                        known.join(", ")
+                    )));
+                }
+            }
+            cfg.agent_binding_mut(id).profile = value.map(str::to_string);
+        }
+        // Turning a field off clears only what it turns on, so a hand-written
+        // `sort: price` or `min_context: 500000` survives `exacto false`.
+        Setting::Exacto(id) => {
+            let on = value
+                .map(|v| parse_bool(key, v))
+                .transpose()?
+                .unwrap_or(false);
+            let routing = &mut cfg.agent_binding_mut(id).routing;
+            if on || routing.wants_exacto() {
+                routing.set_exacto(on);
+            }
+        }
+        Setting::Tools(id) => {
+            let on = value
+                .map(|v| parse_bool(key, v))
+                .transpose()?
+                .unwrap_or(false);
+            cfg.agent_binding_mut(id).routing.set_require_tools(on);
+        }
+        Setting::Context1m(id) => {
+            let on = value
+                .map(|v| parse_bool(key, v))
+                .transpose()?
+                .unwrap_or(false);
+            let routing = &mut cfg.agent_binding_mut(id).routing;
+            if on || routing.requires_1m_context() {
+                routing.set_require_1m(on);
             }
         }
         Setting::ClaudeTier(tier) => {
@@ -277,6 +347,15 @@ pub(crate) fn launcher_rows(cfg: &Config) -> Vec<(String, String)> {
     rows
 }
 
+/// Why `config get` exits 1: a script reads the exit code, a person this line.
+fn not_set_sentence(key: &str, setting: &Setting) -> String {
+    match setting {
+        Setting::Model(id) => format!("{key} is not set; {id} uses the shared default model."),
+        Setting::Account(id) => format!("{key} is not set; {id} uses the active account."),
+        _ => format!("{key} is not set."),
+    }
+}
+
 /// `anyr config get <key>`, `set <key> <value>`, `unset <key>`.
 pub(crate) fn run(
     verb: &str,
@@ -307,7 +386,10 @@ pub(crate) fn run(
                 println!("{v}");
                 Ok(0)
             }
-            None => Ok(1),
+            None => Err(crate::exit::tag(
+                crate::exit::ERROR,
+                not_set_sentence(&key, &setting),
+            )),
         };
     }
     let value = match verb {
@@ -361,6 +443,22 @@ mod tests {
         assert_eq!(
             parse_key("launcher.claude.opus"),
             Ok(Setting::ClaudeTier(Tier::Opus))
+        );
+        assert_eq!(
+            parse_key("launcher.cc.account"),
+            Ok(Setting::Account("claude".into()))
+        );
+        assert_eq!(
+            parse_key("launcher.grok.exacto"),
+            Ok(Setting::Exacto("grok".into()))
+        );
+        assert_eq!(
+            parse_key("launcher.grok.tools"),
+            Ok(Setting::Tools("grok".into()))
+        );
+        assert_eq!(
+            parse_key("launcher.grok.context_1m"),
+            Ok(Setting::Context1m("grok".into()))
         );
         assert_eq!(parse_key("launcher.mcp_auto"), Ok(Setting::McpAuto));
         assert_eq!(parse_key("update.channel"), Ok(Setting::UpdateChannel));
@@ -421,12 +519,19 @@ mod tests {
     }
 
     #[test]
-    fn unset_clears_and_auto_model_means_no_pin() {
+    fn set_pins_auto_too_and_only_unset_clears() {
         let mut c = cfg();
         let key = "launcher.pi.model";
         set(&mut c, key, &parse_key(key).unwrap(), Some("a/b")).unwrap();
         assert_eq!(launch_model(&c, "pi"), ("a/b".to_string(), "agent"));
+        // WHY: an agent must be able to pin auto while the shared default is
+        // something else, so "set here" means set here.
         set(&mut c, key, &parse_key(key).unwrap(), Some("auto")).unwrap();
+        assert_eq!(
+            launch_model(&c, "pi"),
+            ("anyrouter/auto".to_string(), "agent")
+        );
+        set(&mut c, key, &parse_key(key).unwrap(), None).unwrap();
         assert_eq!(launch_model(&c, "pi").1, "default");
         assert!(c.agents.is_empty(), "an empty binding is pruned");
         set(&mut c, "launcher.agent", &Setting::DefaultAgent, Some("pi")).unwrap();

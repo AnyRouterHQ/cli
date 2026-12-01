@@ -17,6 +17,10 @@ Settings:
   launcher.<agent>.model       Model that agent launches with
   launcher.<agent>.args        Flags passed to that agent on every launch
   launcher.<agent>.yolo        Always skip that agent's permission prompts
+  launcher.<agent>.account     Account that agent signs in with (else the active one)
+  launcher.<agent>.exacto      true: route to providers that follow tool calls exactly
+  launcher.<agent>.tools       true: only providers that support tools
+  launcher.<agent>.context_1m  true: only models with a 1M-token context
   launcher.claude.<tier>       Claude haiku / sonnet / opus / fable model
   launcher.mcp_auto            false: never wire the MCP gateway in
   update.auto, update.channel  Auto-update on/off; stable or beta
