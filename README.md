@@ -122,8 +122,8 @@ anyr claude --ok      # same, skipping the confirmation prompts
 anyr opencode --ok    # also: pi, fx, grok, pool, qwen, goose, aider, crush, kilo
 ```
 
-With no command on a terminal, `anyr` opens a launcher that confirms account,
-model and agent, then starts it. To send one request without an agent, use
+With no command on a terminal, `anyr` opens the launcher: pick an agent and press
+Enter ([Launcher](#launcher)). To send one request without an agent, use
 `anyr chat`. Add `--json` when a script reads the result:
 
 ```bash
@@ -182,8 +182,8 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 auth, 5 rate limited,
 
 ### Launch without a terminal
 
-Every launcher screen has a flag or a command, so a script or an agent can do
-what the HUD does. This is the walk `tests/launcher_noninteractive.rs` runs:
+Every launcher action is also a command, so a script or an agent can do what
+the launcher does ([Launcher](#launcher)). This is the walk `tests/launcher_noninteractive.rs` runs:
 
 ```bash
 printf '%s\n' "$ANYROUTER_KEY" | anyr login --key-stdin   # the key never goes in argv
@@ -194,8 +194,8 @@ anyr claude                       # agent missing: exit 3, names `anyr claude --
 anyr                              # no TTY: prints help, exit 0, never prompts
 ```
 
-On a terminal, the HUD prints the same command when you leave it (for
-example `anyr agents set claude --model z-ai/glm-4.7` or `anyr claude`).
+On a terminal, the launcher prints the same command when you leave it (for
+example `anyr claude`).
 
 `anyr agents` reads and writes the same `agents.<id>.*` fields as
 `anyr config set launcher.<agent>.*` and `anyr keys set --agent`:
@@ -607,9 +607,6 @@ The command uses the active AnyRouter profile (or `--key`, `--profile`, and
 chat-agent launchers refuse known Decisions models; use `anyr decision` for
 `typesafe/jev`, `fastino/gliner2.5-multi-v1`, and `anyrouter/decision`.
 
-On a terminal, bare `anyr` / `anyr menu` opens the Ratatui launcher by default.
-Pipes and CI still get `--help` (or `anyr menu --dump-tui` for a plain frame).
-
 Release size is tracked on every PR (`scripts/bench.py`): stripped
 `anyr-linux-x86_64` must stay ≤ 3,579,931 bytes,
 and `--version`, `--help`, `account --json` and `claude --dry-run --json` must
@@ -622,8 +619,97 @@ python scripts/bench.py measure --bin target/release/anyr \
   --asset anyr-linux-x86_64 --kind native --out /tmp/anyr-bench.json
 ```
 
-Interactive `menu` / `config` draw plain text from the top left with thin lines,
-no frame and no centering. `anyr menu --dump-tui` prints one ANSI-free frame for CI.
+## Launcher
+
+On a terminal, `anyr` (or `anyr menu`) opens the launcher. It has a logo, who
+you are and your credits at the top, then one list of coding agents. Every
+screen ends with a one-line key hint, and `?` lists all keys for that screen.
+Pipes and CI get `--help` instead, and never a prompt.
+
+```text
+    ▄▄ ▄▄▄     anyr 0.1.45
+  ▄█▀▀█▄▄█▀    ada · ada@example.com
+ ▀▀    ▀▀▀▀    $133.83 credits
+
+❯ claude     Claude Code   anyrouter/auto
+  opencode   OpenCode      anyrouter/auto
+  pi         Pi            deepseek/deepseek-v4-flash · work
+  grok       Grok Build    anyrouter/free · exacto
+  pool       Poolside      not installed
+
+↵ launch   m model   c configure   a account   s settings   ? keys   q quit
+```
+
+| Screen | Keys | What it does |
+|--------|------|--------------|
+| Home | `↵` launch · `m` model · `c` or `→` configure · `a` account · `s` settings · `l` sign in (signed out) · `q` quit | Pick an agent and launch it. Signed out, `↵` signs you in first and then launches. An agent that is not installed offers its install command |
+| Agent | `↵` edit · `x` reset to the shared default · `esc` back | Model, account, args, yolo, exacto, tools and 1M context for one agent. A row says `default` or `set here`. The last line is the command for the focused row |
+| Account | `↵` switch · `n` add account · `o` log out · `r` refresh · `d` dashboard | Who you are, plan, credits, masked key, gateway and every saved account |
+| Settings | `↵` edit · `e` edit file · `o` open file · `x` reset | Default model and agent, auto-update, channel, MCP gateway, and the config file path |
+| Login | `p` paste a key · `esc` cancel | Shows the verification URL and the code, then waits for approval. A key you paste is never echoed |
+
+`↑` `↓` `j` `k` move on every screen. `Ctrl-C` quits. There is no mouse
+capture, so the login URL and the config path stay selectable. Keys are always
+masked (`sk-ar-v1-testk…6789`).
+
+### One config, per-agent overrides
+
+Settings you change on the Home or Settings screen are shared. An agent keeps
+its own value only when you set one on its screen, and `x` goes back to the
+shared one. Both levels live in `~/.anyrouter/config.yaml`, so the launcher
+and `anyr config set` write the same fields. Defaults are not written to the
+file, so a new login adds a few lines only.
+
+```bash
+anyr config path    # the file, with or without a terminal
+anyr config edit    # $VISUAL, then $EDITOR, then open -t, notepad, sensible-editor, nano or vi
+anyr config open    # hand the file to the system opener; no opener prints the path
+```
+
+`config edit` needs a terminal (exit 2 with the path otherwise), creates a
+missing file with mode 0600, and prints `Saved <path>` when the editor exits.
+
+### Every action is a command
+
+| In the launcher | Command |
+|-----------------|---------|
+| Launch, preview | `anyr <agent> [--model M] [-- args]`, `anyr <agent> --dry-run [--json]` |
+| List, install | `anyr agents list [--json]`, `anyr agents install <agent>` |
+| Agent model, args, yolo | `anyr config set launcher.<agent>.model\|args\|yolo` |
+| Agent account | `anyr config set launcher.<agent>.account <name>`, or `anyr account use <name> --agent <agent>` |
+| Exacto, tools, 1M context | `anyr config set launcher.<agent>.exacto\|tools\|context_1m on\|off` |
+| Claude tiers | `anyr config set launcher.claude.<tier>` |
+| Default model, default agent | `anyr models use <id>`, `anyr config set launcher.agent <agent>` |
+| Updates, MCP gateway | `anyr config set update.auto\|update.channel\|launcher.mcp_auto` |
+| Sign in | `anyr login` (browser), `anyr login --device` (headless), `anyr login --paste`, `echo $KEY \| anyr login --key -` |
+| Switch, add, log out | `anyr account use <name>`, `anyr account add`, `anyr logout` (safe to repeat) |
+| Who, credits | `anyr whoami`, `anyr credits` |
+| Config file | `anyr config path\|edit\|open` |
+
+`anyr menu` with no terminal prints the Home list as plain text, one real
+command per row. `anyr menu --dump-tui` prints one frame and exits;
+`ANYR_TUI_SCREEN=home|agent:<id>|account|settings|login` picks the screen.
+`anyr config --pick` opens Settings. `anyr codex` exits 2: anyr no longer
+launches Codex, and an existing `codex` entry in your config file is kept.
+
+### Terminals
+
+The launcher picks its look from the environment. Nothing needs a setting.
+
+| Terminal | Driver | Color | Glyphs |
+|----------|--------|-------|--------|
+| kitty, iTerm2, Ghostty, WezTerm, Alacritty, VS Code, Windows Terminal | Fullscreen | 24-bit | Unicode |
+| Apple Terminal, `xterm-256color` over SSH, tmux or screen without `COLORTERM` | Fullscreen | 256 | Unicode |
+| Linux console, `TERM=xterm` | Fullscreen | 16 | Unicode |
+| `NO_COLOR=1` | Fullscreen | none | Unicode |
+| `LANG=C` or `ANYR_ASCII=1` | Fullscreen | by depth | ASCII |
+| Under 60 columns or 18 rows | Fullscreen, compact (one-line logo) | by depth | by locale |
+| `TERM=dumb`, `ANYR_TUI=0`, under 28 columns or 8 rows | Numbered lines: `3` launches row 3, `m3` picks its model | none for dumb | ASCII for dumb |
+| Pipe, CI, `--json` | None | none | by locale |
+
+The color depth for Apple Terminal, the Linux console and Windows Terminal
+comes from their documentation, not from a test run. A list longer than the
+screen shows `↑ n more` and `↓ n more`.
 
 ## Launchers
 
@@ -711,7 +797,7 @@ keeps it in sync:
 | `--no-tools, --tools-off` | `--tools=` | no | `--no-tools` | no | no | no | no | no | no | no | no |
 | `--no-skills, --skills-off` | `--disable-slash-commands` | no | `--no-skills` | no | no | no | no | no | no | no | no |
 
-Checked against each agent's `--help`: claude 2.1.310, grok 1.0.52, opencode 2.0.24, pi 0.73.1, qwen 0.26.1, goose 1.56.0, aider 0.86.2, crush 0.98.2, kilo 7.8.17, fx 0.0.14. † hidden from `--help`; the agent's parser accepts it. * from docs.poolside.ai (v1.0.16), not run. "no": the agent has no such flag, so anyr drops it with a one-line note. Goose takes these flags only on `goose session` or `goose run`, and its `--system` adds to the default prompt. Crush `-y` works on the interactive command only. Qwen's `-p` is deprecated but listed. fx takes `--add-dir` only on the interactive command and `--system` only on `fx ask`.
+Checked against each agent's `--help`: claude 2.1.310, grok 1.0.97, opencode 2.0.24, pi 0.73.1, qwen 0.26.1, goose 1.56.0, aider 0.86.2, crush 0.98.2, kilo 7.8.17, fx 0.0.14. † hidden from `--help`; the agent's parser accepts it. * from docs.poolside.ai (v1.0.16), not run. "no": the agent has no such flag, so anyr drops it with a one-line note. Goose takes these flags only on `goose session` or `goose run`, and its `--system` adds to the default prompt. Crush `-y` works on the interactive command only. Qwen's `-p` is deprecated but listed. fx takes `--add-dir` only on the interactive command and `--system` only on `fx ask`.
 <!-- portable-flags:end -->
 
 ## Launcher settings: `anyr config`

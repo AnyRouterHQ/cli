@@ -10,7 +10,7 @@ use crate::cmd::dispatch::launch_flags;
 #[cfg(test)]
 pub(crate) const CHECKED: [(&str, &str); 11] = [
     ("claude", "2.1.310"),
-    ("grok", "1.0.52"),
+    ("grok", "1.0.97"),
     ("opencode", "2.0.24"),
     ("pi", "0.73.1"),
     ("pool", "docs v1.0.16"),

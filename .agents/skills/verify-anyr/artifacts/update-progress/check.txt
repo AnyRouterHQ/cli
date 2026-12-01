@@ -1,6 +1,6 @@
-current: 0.1.11 (built 2026-09-03 06:05:55)
+current: 0.1.45 (built 2026-12-02 06:03:53)
 latest:  0.2.0-beta.1
 channel: beta
-asset:   https://github.com/anyrouter-dev/cli/releases/download/v0.2.0-beta.1/anyr-linux-x86_64
-status:  update available  0.1.11 -> 0.2.0-beta.1
+asset:   https://github.com/AnyRouterHQ/cli/releases/download/v0.2.0-beta.1/anyr-linux-x86_64
+status:  update available  0.1.45 -> 0.2.0-beta.1
 run:     anyr update

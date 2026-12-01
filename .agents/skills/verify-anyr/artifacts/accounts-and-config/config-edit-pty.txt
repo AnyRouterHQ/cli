@@ -1,0 +1,2 @@
+[38;2;158;206;106mSaved[0m /tmp/anyr-verify-20261202-060525-1516917/home/config.yaml
+Active account  default

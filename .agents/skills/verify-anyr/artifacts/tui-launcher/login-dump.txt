@@ -1,0 +1,6 @@
+‹ Sign in
+
+  Contacting AnyRouter…
+
+p paste a key   esc cancel   ? keys
+$ anyr login --device

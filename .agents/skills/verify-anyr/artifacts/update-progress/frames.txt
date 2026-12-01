@@ -1,7 +1,7 @@
-bytes=419
+bytes=610
 cr_count=10
 distinct_frames=6
-frames=⠋⠙⠹⠸⠼⠴
+frames=⠋⠙⠴⠸⠹⠼
 has_updating=True
 has_beta_channel=True
 has_from_to=True

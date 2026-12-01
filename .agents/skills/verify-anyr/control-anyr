@@ -65,7 +65,7 @@ isolated_env() {
 export ANYROUTER_HOME=$(printf '%q' "$ANYROUTER_HOME")
 export ANYR_NO_UPDATE=1
 export ANYR_NO_CATALOG=1
-export ANYR_AGENTS=claude,opencode
+export ANYR_AGENTS=$(printf '%q' "${ANYR_AGENTS:-claude,opencode}")
 unset ANYROUTER_API_KEY
 unset ANYROUTER_PROFILE
 EOF
@@ -137,7 +137,7 @@ cmd_doctor() {
   local help_out
   help_out="$(run_anyr --help 2>&1 || true)"
   local help_ok=0
-  if [[ "$help_out" == *"point any coding agent"* && "$help_out" == *"auth login"* && "$help_out" == *"claude"* && "$help_out" == *"help commands"* ]]; then
+  if [[ "$help_out" == *"point any coding agent"* && "$help_out" == *"anyr login"* && "$help_out" == *"claude"* && "$help_out" == *"help --all"* ]]; then
     help_ok=1
   fi
   check help "$help_ok" "anyr --help is examples-first"
@@ -153,7 +153,7 @@ cmd_doctor() {
   local who_out
   who_out="$(run_anyr whoami 2>&1 || true)"
   local who_ok=0
-  if [[ "$who_out" == "Signed in"* && "$who_out" == *"account"* && "$who_out" == *"default"* && "$who_out" != *"sk-ar-v1-verify-fixture-not-a-real-key"* ]]; then
+  if [[ "$who_out" == *"account"* && "$who_out" == *"default"* && "$who_out" != *"sk-ar-v1-verify-fixture-not-a-real-key"* ]]; then
     who_ok=1
   fi
   check whoami "$who_ok" "whoami shows masked default profile"

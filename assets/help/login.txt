@@ -11,7 +11,9 @@ Non-interactive: pipe the key (`echo $KEY | {bin} auth login --key -`) or set
 ANYROUTER_API_KEY. A literal `--key sk-...` works but is visible in `ps` and
 shell history.
 
-After login, `{bin} claude` starts Claude Code (the default agent).
+After login, `{bin} claude` starts Claude Code (the default agent). The
+launcher (`{bin}`) runs the same flow: pick an agent while signed out, or press
+`l`. It shows the URL and code, and `p` pastes a key instead.
 
 Options:
   --key -                  Read the API key from stdin (safest non-interactive)

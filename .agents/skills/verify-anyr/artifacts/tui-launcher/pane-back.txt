@@ -1,0 +1,17 @@
+    ▄▄ ▄▄▄     anyr 0.1.45
+  ▄█▀▀█▄▄█▀    default
+ ▀▀    ▀▀▀▀    credits unavailable
+
+❯ claude     Claude Code   stealth/ox-alpha
+  opencode   OpenCode      anyrouter/auto
+  pi         Pi            not installed
+  fx         fx            not installed
+  grok       Grok Build    not installed
+  pool       Poolside      not installed
+  qwen       Qwen Code     not installed
+  goose      Goose         not installed
+  aider      Aider         not installed
+  crush      Crush         not installed
+  kilo       Kilo Code     not installed
+
+↵ launch   m model   c configure   a account   s settings   ? keys   q quit

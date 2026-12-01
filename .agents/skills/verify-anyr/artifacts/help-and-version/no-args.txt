@@ -1,36 +1,20 @@
-        ▄█▄▀█████████▄  AnyRouter CLI v0.1.11  https://anyrouter.dev
-      ▄█████▄       ███  One key. Every coding agent. Interactive TUI by default.
-    ▄███▀  ▀██▄ ▄▄▄███▀
-  ▄███▀      ▀██▄▀███▄
-▄███▀          ▀██▄▀███▄
+anyr – point any coding agent at AnyRouter
 
-USAGE
-  anyr                  Open the interactive TUI (TTY)
-  anyr <command> [flags]
+Everyday
+  anyr login                     Sign in (browser; --device on a server)
+  anyr chat "<prompt>"           Ask a model; --json for scripts
+  anyr models                    Browse models; `models use <id>` sets the default
+  anyr claude                    Launch Claude Code (also opencode, pi, fx, grok, pool)
+  anyr relay                     Serve this machine's local models
+  anyr artifact publish <file>   Publish a page or folder to a URL
+  anyr usage                     Credits remaining
+
+Examples
+  $ anyr claude --model anyrouter/free[1m]
+  $ git diff | anyr chat "Review this" -
+  $ anyr models --free
+
+More
+  anyr help --all        every command, grouped
+  anyr help agents       for scripts and agents: --json, exit codes
   anyr <command> --help
-
-CORE COMMANDS
-  menu:       Interactive TUI launcher (default on a TTY)
-  auth:       Authenticate with AnyRouter
-  config:     Interactive settings (key, credits, model)
-  keys:       Manage API keys
-  models:     List catalog and set the default
-  usage:      Credits remaining
-  onboard:    Paste-ready prompts for coding agents
-  impl|plan|fix|deploy|cp
-              Shortcuts for onboard modes
-
-LAUNCH
-  claude    Claude Code
-  cc        Alias of claude
-  codex     Codex
-  grok      Grok Build
-  opencode  OpenCode
-  pi        Pi
-  pool      Poolside
-  poolside  Alias of pool
-
-  anyr                 Sign in if needed, then open the TUI launcher
-  anyr auth login      Sign in
-  anyr onboard impl    Agent paste prompt to wire AnyRouter
-  anyr claude          Launch Claude Code

@@ -1,0 +1,17 @@
+‹ claude · Claude Code                                       ~/.local/bin/claude
+
+❯ model        stealth/ox-alpha                  set here
+  account      default                           default
+  args         none                              default
+  yolo         off                               default
+  exacto       off
+  tools        off
+  1M ctx       off
+  haiku        anyrouter/free                    default
+  sonnet       anyrouter/free                    default
+  opus         anyrouter/free                    default
+  fable        anyrouter/free                    default
+  install      npm install -g @anthropic-ai/claude-code
+
+↵ edit   x reset   esc back   ? keys
+$ anyr config set launcher.claude.model <id>

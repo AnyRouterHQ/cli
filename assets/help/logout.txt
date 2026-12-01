@@ -3,6 +3,7 @@ Log out of an AnyRouter account.
 Usage:
   {bin} auth logout [flags]
 
-Removes stored keys for the active account (or --profile).
+Removes stored keys for the active account (or --profile). Safe to repeat: with
+no config file or no key it prints `Already signed out.` and exits 0.
 
 Also available as `{bin} logout`.

@@ -1,21 +1,27 @@
 command: claude
 args: []
 env:
+ANTHROPIC_API_KEY=sk-ar-...-key
 ANTHROPIC_AUTH_TOKEN=sk-ar-...-key
-ANTHROPIC_BASE_URL=https://anyrouter.dev/api
-ANTHROPIC_DEFAULT_FABLE_MODEL=anthropic/claude-fable-5
+ANTHROPIC_BASE_URL=http://127.0.0.1:9/api
+ANTHROPIC_CUSTOM_HEADERS=X-AnyRouter-Source: claude-code
+X-AnyRouter-Title: Claude Code via anyr CLI
+ANTHROPIC_DEFAULT_FABLE_MODEL=anyrouter/free
 ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION=Fable alias + fallback
-ANTHROPIC_DEFAULT_HAIKU_MODEL=anthropic/claude-haiku-4.5
+ANTHROPIC_DEFAULT_HAIKU_MODEL=anyrouter/free
 ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION=Background & subagents
-ANTHROPIC_DEFAULT_OPUS_MODEL=anthropic/claude-opus-4.6
+ANTHROPIC_DEFAULT_OPUS_MODEL=anyrouter/free
 ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION=Opus alias
-ANTHROPIC_DEFAULT_SONNET_MODEL=anthropic/claude-sonnet-4.6
+ANTHROPIC_DEFAULT_SONNET_MODEL=anyrouter/free
 ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION=Sonnet alias
-ANTHROPIC_MODEL=anyrouter/auto
-ANYROUTER_EXTRA_BODY={"min_context":1000000,"provider":{"sort":"exacto"},"require_params":["tools"]}
+ANTHROPIC_MODEL=anyrouter/auto[1m]
+ANYROUTER_EXTRA_BODY={"provider":{"min_context":1000000,"sort":"exacto"},"require_params":["tools"]}
 ANYROUTER_MODEL_MODE=auto
 ANYROUTER_PINNED_PRESET=@preset/coding-stack
+ANYR_LAUNCHER_CHILD=1
 API_TIMEOUT_MS=3000000
-CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
-CLAUDE_CODE_EXTRA_BODY={"min_context":1000000,"provider":{"sort":"exacto"},"require_params":["tools"]}
-CLAUDE_CODE_SUBAGENT_MODEL=anthropic/claude-haiku-4.5
+CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000
+CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=0
+CLAUDE_CODE_EXTRA_BODY={"provider":{"min_context":1000000,"sort":"exacto"},"require_params":["tools"]}
+CLAUDE_CODE_SUBAGENT_MODEL=anyrouter/free
+mcp: not checked (--dry-run does not ask the gateway; a launch connects the gateway or its artifact tools unless the workspace turned auto-connect off)

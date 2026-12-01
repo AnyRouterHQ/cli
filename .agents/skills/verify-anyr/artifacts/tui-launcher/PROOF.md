@@ -1,43 +1,24 @@
-# Proof: tui-launcher (#36 pick-agent-then-settings)
+# Proof: tui-launcher
 
 Feature: `tui-launcher`
-Entry points driven: `anyr menu --dump-tui`, empty-agents dump, `anyr config --dump-tui`, `anyr claude --dry-run --yes`, PTY `anyr menu`
+Entry points driven: `menu --dump-tui` (Home, ASCII, `agent:claude`, `account`, `login`), `config --dump-tui`, `menu` with no TTY, `claude --dry-run`, PTY `menu` (`a`, esc, `q`)
 Harness: `.agents/skills/verify-anyr/control-anyr` (`launch`, `doctor`, `cli`, `pty`, `cleanup`)
-Binary: `target/debug/anyr` from this checkout (`0.1.11`)
-Isolated home: `/tmp/anyr-verify-20260903-060828-7216/home` (removed by cleanup)
-
-## Commands
-
-```bash
-.agents/skills/verify-anyr/control-anyr launch
-.agents/skills/verify-anyr/control-anyr doctor
-.agents/skills/verify-anyr/control-anyr cli --out artifacts/tui-launcher/menu-dump.txt -- menu --dump-tui
-# empty-agents: helper always exports ANYR_AGENTS=claude,codex; drive the
-# isolated binary directly with ANYR_AGENTS=none
-ANYR_AGENTS=none ANYROUTER_HOME=… "$BIN" menu --dump-tui > artifacts/tui-launcher/menu-empty.txt
-.agents/skills/verify-anyr/control-anyr cli --out artifacts/tui-launcher/config-dump.txt -- config --dump-tui
-.agents/skills/verify-anyr/control-anyr cli --out artifacts/tui-launcher/claude-dry-run.txt -- claude --dry-run --yes --key sk-ar-v1-fixture-key-0001
-.agents/skills/verify-anyr/control-anyr pty start -- menu
-.agents/skills/verify-anyr/control-anyr pty capture --path artifacts/tui-launcher/pane.txt
-.agents/skills/verify-anyr/control-anyr pty send Down
-.agents/skills/verify-anyr/control-anyr pty capture --path artifacts/tui-launcher/pane-focus-codex.txt
-.agents/skills/verify-anyr/control-anyr pty send Escape
-.agents/skills/verify-anyr/control-anyr cleanup
-```
+Binary: `target/debug/anyr` from this checkout (`0.1.45`)
+Isolated home: `/tmp/anyr-verify-20261202-060525-1516917/home` (removed by cleanup). Its seed profiles use `base_url: http://127.0.0.1:9/api`, so no run reached a real gateway.
 
 ## Results
 
 | Artifact | Exit | Observable |
 | --- | --- | --- |
-| `menu-dump.txt` | 0 | Compact 3-row mark (`▄▄ ▄▄▄` / `▄█▀▀█▄▄█▀`). `LAUNCH` and `CONFIGURE · CLAUDE` on the same frame. Claude row: `stealth/ox-alpha · default ·` masked key. Codex row: `auto`. `model…` / `account…` / `key…` say `for claude`. `MORE` holds install/config/quit. No `verify-fixture-not-a-real-key`. |
-| `menu-empty.txt` | 0 | `install an agent…`, `none detected`; launch list still present (not replaced by configure). |
-| `config-dump.txt` | 0 | `ACCOUNT`, `MODEL`, `AGENT`, `GENERAL`, `auto-update`, `update channel`. |
-| `claude-dry-run.txt` | 0 | `command: claude`, `ANTHROPIC_MODEL=stealth/ox-alpha[1m]`, key redacted. Did not spawn Claude. |
-| `pane.txt` | PTY | Live home: `LAUNCH` + `CONFIGURE · CLAUDE` together. Highlight on claude. |
-| `pane-focus-codex.txt` | PTY | Down moves highlight to codex. `CONFIGURE · CODEX` / `for codex`. Launch list still visible. Claude still shows `stealth/ox-alpha`. |
+| `menu-dump.txt` | 0 | Block mark, `anyr 0.1.45`, a `❯ claude` row with `stealth/ox-alpha`, one row per agent, `not installed` for agents off `ANYR_AGENTS`, hint `↵ launch   m model …`. No fixture key. |
+| `menu-ascii.txt` | 0 | `ANYR_ASCII=1`: ASCII mark, `> claude`, `enter launch`. |
+| `agent-dump.txt` | 0 | `‹ claude · Claude Code`, rows with `set here` / `default`, the four tiers, `$ anyr config set launcher.claude.model <id>`. |
+| `account-dump.txt` | 0 | `‹ Account`, masked key, `default` and `work`, `$ anyr whoami`. |
+| `login-dump.txt` | 0 | `‹ Sign in`, `$ anyr login --device`. The dump makes no network call. |
+| `config-dump.txt` | 0 | `‹ Settings`, `auto-update`, `MCP gateway`, the config path. |
+| `menu-plain.txt` | 0 | No TTY: `account` line, one `anyr <agent>` command per row. |
+| `claude-dry-run.txt` | 0 | `command: claude`, key redacted. Did not spawn Claude. |
+| `pane.txt`, `pane-account.txt`, `pane-back.txt` | PTY | Home, then the Account screen after `a`, then Home again after esc. |
+| `config-after.txt` | — | Config unchanged by browsing. |
 
-No `anyr claude` without `--dry-run`. No paid tokens. Model catalog / `anyrouter/auto` most-used dump not exercised (#37).
-
-## Cleanup
-
-`control-anyr cleanup` removed the isolated workdir and left this `artifacts/tui-launcher/` tree in place.
+No agent was launched without `--dry-run`. No paid tokens. Regenerated for the new launcher; `control-anyr cleanup` leaves this tree in place.

@@ -1,5 +1,11 @@
-▲ Default model
+Default model
 search: 
-────────────────────────────────────────────────
-◆ anyrouter/auto
-type to search    ↑↓  move    ↵  select    esc  cancel
+────────────────────────────────────────────────────────────
+  model           input  output  smart  context
+❯ anyrouter/auto      —       —      —        —
+
+anyrouter/auto
+input —   cached input —   output —   context —
+
+$ per 1M tokens  ·  smart AA index  ·  free $0  new 14 days  sale below list
+type to search  ·  ↑↓ select  ·  ↵ confirm  ·  esc cancel
