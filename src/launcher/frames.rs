@@ -221,3 +221,29 @@ fn credits_show_a_mark_while_loading_and_say_when_they_failed() {
         .plain()
         .contains("credits unavailable"));
 }
+
+#[test]
+fn a_long_config_path_keeps_its_start_and_its_file_name() {
+    let long = format!("~/{}/deep/config.yaml", "projects".repeat(12));
+    let mut facts = fixture_facts(&fixture_config(), true);
+    facts.config_path = long.clone();
+    let m = Launcher::new(facts, Screen::Settings);
+    for (ascii, cols, rows) in [(false, 40, 14), (false, 80, 24), (true, 60, 20)] {
+        let caps = caps(ascii, false, cols, rows);
+        let text = view(&m, &caps, cols, rows).plain();
+        let row = text.lines().find(|l| l.contains("config")).unwrap();
+        // WHY: the user needs this path to find the file, so a path that does
+        // not fit loses its middle and never its file name.
+        assert!(
+            row.ends_with("/deep/config.yaml") || row.ends_with("/config.yaml"),
+            "{row}"
+        );
+        assert!(row.contains("~/projects"), "{row}");
+        assert!(text_width(row) <= cols, "{row}");
+    }
+    let wide = view(&m, &caps(false, false, 200, 24), 200, 24).plain();
+    assert!(
+        wide.contains(&long),
+        "a path that fits is shown whole:\n{wide}"
+    );
+}

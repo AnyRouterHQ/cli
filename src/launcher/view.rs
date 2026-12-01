@@ -53,7 +53,7 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         Screen::Home => home(m, caps, g),
         Screen::Agent(agent) => agent_page(m, agent, caps.layout, g, cols),
         Screen::Account => account(m, caps.layout, g),
-        Screen::Settings => settings(m, caps.layout, g),
+        Screen::Settings => settings(m, caps, g, cols),
         Screen::Login => login(m, caps.layout, g, cols),
     };
     match &m.modal {
@@ -679,7 +679,44 @@ fn pref_row(f: &Facts, pref: Pref, full: bool) -> (&'static str, String) {
     }
 }
 
-fn settings(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
+/// Fit a file path into `room` columns: the whole path when it fits, else its
+/// start, an ellipsis, and its last component, so `…/config.yaml` still names
+/// the file. A name too long for the room keeps its end.
+fn shorten_path(path: &str, room: usize, ellipsis: &str) -> String {
+    use unicode_width::UnicodeWidthChar;
+    if text_width(path) <= room {
+        return path.to_string();
+    }
+    let split = path
+        .rfind(['/', '\\'])
+        .filter(|&i| i > 0)
+        .unwrap_or(path.len());
+    let (dir, name) = path.split_at(split);
+    let mut left = room.saturating_sub(text_width(ellipsis));
+    let mut tail: Vec<char> = Vec::new();
+    for c in name.chars().rev() {
+        let w = c.width().unwrap_or(0);
+        if w > left {
+            break;
+        }
+        left -= w;
+        tail.push(c);
+    }
+    let tail: String = tail.into_iter().rev().collect();
+    let mut head = String::new();
+    for c in dir.chars() {
+        let w = c.width().unwrap_or(0);
+        if w > left {
+            break;
+        }
+        left -= w;
+        head.push(c);
+    }
+    format!("{head}{ellipsis}{tail}")
+}
+
+fn settings(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
+    let layout = caps.layout;
     let f = &m.facts;
     let full = layout == Layout::Full;
     let label_w = if full { 13 } else { 9 };
@@ -687,14 +724,21 @@ fn settings(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
         .iter()
         .enumerate()
         .map(|(i, &pref)| {
-            let (label, value) = pref_row(f, pref, full);
+            let (label, mut value) = pref_row(f, pref, full);
+            let lead = lead(layout, g, i, m.cursor, PREFS.len());
+            if pref == Pref::ConfigFile {
+                // WHY: the user needs this path to find the file, so a long one
+                // loses its middle, never its file name.
+                let room = cols.saturating_sub(text_width(&lead.0) + label_w);
+                value = shorten_path(&caps.glyphs.fold(&value), room, g.ellipsis);
+            }
             let tone = if pref == Pref::Model {
                 Tone::Model
             } else {
                 Tone::Normal
             };
             vec![
-                lead(layout, g, i, m.cursor, PREFS.len()),
+                lead,
                 piece(pad(label, label_w), Tone::Muted),
                 piece(value, tone),
             ]

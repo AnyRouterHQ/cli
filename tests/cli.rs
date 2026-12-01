@@ -2088,9 +2088,10 @@ profiles:
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn config_dump_tui_prints_the_settings_screen() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-config-dump-{}", std::process::id()));
+/// `anyr config --dump-tui` for a config file in a fresh directory named
+/// `dir_name`, at `cols` columns. Returns the screen and the file's path.
+fn config_dump(dir_name: &str, cols: &str) -> (String, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(dir_name);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2104,13 +2105,26 @@ profiles:
 ",
     )
     .unwrap();
+    // WHY: a temp dir under the real home would be shown as `~/…`.
+    let nowhere = dir.join("no-home");
     let out = anyr()
         .args(["config", "--dump-tui", "--config", path.to_str().unwrap()])
+        .env("HOME", &nowhere)
+        .env("USERPROFILE", &nowhere)
+        .env("COLUMNS", cols)
         .output()
         .expect("config dump");
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+    (stdout, path)
+}
+
+#[test]
+fn config_dump_tui_prints_the_settings_screen() {
+    let name = format!("anyr-cli-config-dump-{}", std::process::id());
+    let (stdout, path) = config_dump(&name, "400");
     assert!(
         !stdout.contains('\u{1b}'),
         "dump must be ANSI-free: {stdout}"
@@ -2140,7 +2154,25 @@ profiles:
         !stdout.contains("config-dump-secret-value"),
         "dump must not leak full secret: {stdout}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_config_path_too_long_for_the_screen_keeps_its_file_name() {
+    // WHY: a long path loses its middle, never the file the user is looking for.
+    let name = format!(
+        "anyr-cli-config-dump-long-{}-{}",
+        std::process::id(),
+        "x".repeat(100)
+    );
+    let (stdout, path) = config_dump(&name, "80");
+    let row = stdout
+        .lines()
+        .find(|l| l.contains("config file"))
+        .unwrap_or_else(|| panic!("no config file row in:\n{stdout}"));
+    assert!(row.ends_with("config.yaml"), "{row}");
+    assert!(row.contains('…'), "{row}");
+    assert!(!stdout.contains(path.to_str().unwrap()), "{stdout}");
+    assert!(row.chars().count() <= 80, "{row}");
 }
 
 #[test]

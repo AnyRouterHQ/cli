@@ -1,1 +1,3 @@
 tests/fixtures/key-audit-cases.json text eol=lf
+# Golden frames are compared byte for byte; a CRLF checkout breaks them on Windows.
+src/launcher/frames/*.txt text eol=lf

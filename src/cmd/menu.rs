@@ -140,10 +140,15 @@ fn unix_now() -> u64 {
 
 /// `~/…` for a path under the home directory.
 fn tilde(path: &Path, env: &BTreeMap<String, String>) -> String {
-    let shown = path.display().to_string();
-    match env.get("HOME").filter(|h| !h.is_empty()) {
-        Some(home) if shown.starts_with(home.as_str()) => format!("~{}", &shown[home.len()..]),
-        _ => shown,
+    let home = ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(|k| env.get(*k))
+        .find(|h| !h.is_empty());
+    // `strip_prefix` matches whole components, so `/home/ab` is not `/home/abc`.
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
     }
 }
 

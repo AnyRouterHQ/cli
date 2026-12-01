@@ -5,6 +5,6 @@
   update   on
   channel  stable
   MCP      follow workspace
-  config   ~/.anyrouter/con…
+  config   ~/.a…/config.yaml
 
 ↵ edit  esc back  ? keys
