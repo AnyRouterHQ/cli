@@ -6,9 +6,11 @@
 //! line-editor crate. Slash commands (`/help`, `/model`, `/login`, …) are
 //! handled in `slash`.
 
+mod agent;
 mod line;
 mod repl;
 mod slash;
+mod tools;
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
@@ -27,6 +29,7 @@ use crate::parse::{get_string_flag, ParsedArgs};
 use crate::spawn::{catalog_model_id, REASONING_LEVELS};
 use crate::term;
 
+use agent::Agent;
 use line::LineEditor;
 use repl::Input;
 
@@ -57,6 +60,25 @@ impl ChunkMeta {
     }
 }
 
+/// One streamed fragment of a tool call (`delta.tool_calls[]`). Fragments of
+/// the same `index` are joined: the name and id arrive once, the JSON
+/// arguments in pieces.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct ToolDelta {
+    index: usize,
+    id: Option<String>,
+    name: Option<String>,
+    arguments: String,
+}
+
+/// A tool call the model finished asking for.
+#[derive(Debug, Clone, PartialEq)]
+struct ToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
 /// One decoded server-sent-event line.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Sse {
@@ -64,6 +86,7 @@ pub(crate) enum Sse {
         delta: Option<String>,
         /// `choices[0].delta.reasoning_content` — a thinking model's scratchpad.
         reasoning: Option<String>,
+        tool_calls: Vec<ToolDelta>,
         meta: ChunkMeta,
     },
     Done,
@@ -88,6 +111,28 @@ pub(crate) fn parse_sse_line(line: &str) -> Sse {
     let reasoning = text("/choices/0/delta/reasoning_content")
         .or_else(|| text("/choices/0/delta/reasoning"))
         .filter(|t| !t.is_empty());
+    let tool_calls = v
+        .pointer("/choices/0/delta/tool_calls")
+        .and_then(Value::as_array)
+        .map(|calls| {
+            calls
+                .iter()
+                .map(|c| ToolDelta {
+                    index: c.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    id: c.get("id").and_then(Value::as_str).map(str::to_string),
+                    name: c
+                        .pointer("/function/name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    arguments: c
+                        .pointer("/function/arguments")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let usage = match (
         tokens("/usage/prompt_tokens"),
         tokens("/usage/completion_tokens"),
@@ -106,6 +151,7 @@ pub(crate) fn parse_sse_line(line: &str) -> Sse {
     Sse::Chunk {
         delta,
         reasoning,
+        tool_calls,
         meta: ChunkMeta {
             model: text("/model"),
             request_id: text("/anyrouter_metadata/requestId"),
@@ -122,6 +168,7 @@ enum Event {
     Delta(String),
     /// A thinking model's reasoning stream, kept apart from the answer.
     Reasoning(String),
+    ToolCall(ToolDelta),
     Meta(ChunkMeta),
     End,
     Failed(String),
@@ -141,10 +188,12 @@ fn read_events(reader: impl BufRead, mut on: impl FnMut(Event) -> bool) {
             Sse::Chunk {
                 delta,
                 reasoning,
+                tool_calls,
                 meta,
             } => {
                 reasoning.is_none_or(|t| on(Event::Reasoning(t)))
                     && delta.is_none_or(|t| on(Event::Delta(t)))
+                    && tool_calls.into_iter().all(|t| on(Event::ToolCall(t)))
                     && on(Event::Meta(meta))
             }
             Sse::Done => {
@@ -182,7 +231,7 @@ pub(crate) fn stream_reply_usage(
                 let _ = write!(out, "{t}");
                 let _ = out.flush();
             }
-            Event::Reasoning(_) => {}
+            Event::Reasoning(_) | Event::ToolCall(_) => {}
             Event::Meta(m) => meta.absorb(m),
             Event::End => {}
             Event::Failed(e) => failure = Some(e),
@@ -210,6 +259,8 @@ pub(crate) struct TurnStats {
     /// USD, as the gateway reported it.
     pub cost: Option<f64>,
     pub request_id: Option<String>,
+    /// Requests the prompt took; above 1 when tools ran.
+    pub rounds: usize,
 }
 
 impl TurnStats {
@@ -237,6 +288,7 @@ impl TurnStats {
                 .or(meta.request_id)
                 .or_else(|| header("x-request-id"))
                 .or(meta.chunk_id),
+            rounds: 1,
         }
     }
 
@@ -244,6 +296,9 @@ impl TurnStats {
     pub fn footer(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         parts.extend(self.model.clone());
+        if self.rounds > 1 {
+            parts.push(format!("{} turns", self.rounds));
+        }
         if let (Some(p), Some(c)) = (self.prompt_tokens, self.completion_tokens) {
             parts.push(match self.reasoning_tokens.filter(|r| *r > 0) {
                 Some(r) => format!("{p}→{c} tokens ({r} reasoning)"),
@@ -332,6 +387,7 @@ struct Streamed {
     reply: String,
     /// The reasoning stream (thinking models), assembled separately.
     reasoning: String,
+    tool_calls: Vec<ToolCall>,
     meta: ChunkMeta,
     ttft: Option<Duration>,
     cancelled: bool,
@@ -355,10 +411,12 @@ fn stream_live(
     let mut s = Streamed {
         reply: String::new(),
         reasoning: String::new(),
+        tool_calls: Vec::new(),
         meta: ChunkMeta::default(),
         ttft: None,
         cancelled: false,
     };
+    let mut pending: BTreeMap<usize, ToolCall> = BTreeMap::new();
     let mut thought = Thought::default();
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -381,6 +439,17 @@ fn stream_live(
                 let _ = write!(out, "{t}");
                 let _ = out.flush();
             }
+            Ok(Event::ToolCall(d)) => {
+                s.ttft.get_or_insert_with(|| start.elapsed());
+                let call = pending.entry(d.index).or_insert_with(|| ToolCall {
+                    id: String::new(),
+                    name: String::new(),
+                    arguments: String::new(),
+                });
+                call.id.push_str(d.id.as_deref().unwrap_or_default());
+                call.name.push_str(d.name.as_deref().unwrap_or_default());
+                call.arguments.push_str(&d.arguments);
+            }
             Ok(Event::Meta(m)) => s.meta.absorb(m),
             Ok(Event::Failed(e)) => {
                 thought.close(out);
@@ -388,6 +457,15 @@ fn stream_live(
             }
             Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 thought.close(out);
+                s.tool_calls = pending
+                    .into_iter()
+                    .map(|(i, mut c)| {
+                        if c.id.is_empty() {
+                            c.id = format!("call_{i}");
+                        }
+                        c
+                    })
+                    .collect();
                 return Ok(s);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -406,7 +484,7 @@ fn thinking(text: &str) -> String {
 }
 
 /// The dim box a thinking model's reasoning streams into, closed when the
-/// answer starts:
+/// answer (or a tool call) starts:
 ///
 /// ```text
 /// ╭─ Thought ─────
@@ -463,7 +541,8 @@ impl Thought {
 }
 
 const CHAT_USAGE: &str = "Usage: {bin} chat [\"<prompt>\"|-] [--model <id>] [--system <text>] \
-[--effort <level>] [--footer ephemeral|persistent|off] [--json|--no-stream]\n\
+[--effort <level>] [--footer ephemeral|persistent|off] [--yolo|--auto-approve] [--no-tools] [--max-turns <n>] \
+[--json|--no-stream]\n\
   With no prompt on a terminal, opens an editing REPL: arrows, Alt/Ctrl+word \
 motion and deletion, Ctrl-A/E/U/K/L, Up/Down history, and /help for commands.";
 
@@ -604,6 +683,8 @@ pub(crate) struct Session {
     pub footer: FooterMode,
     pub usage: Usage,
     last_reply: Option<String>,
+    /// Tool use; `None` is plain chat.
+    agent: Option<Agent>,
     /// Ctrl-C stops the reply and keeps the session (the REPL).
     cancellable: bool,
 }
@@ -617,6 +698,9 @@ impl Session {
         if stream {
             body["stream"] = json!(true);
             body["stream_options"] = json!({"include_usage": true});
+            if self.agent.is_some() {
+                body["tools"] = tools::definitions();
+            }
         } else {
             body["stream"] = json!(false);
         }
@@ -660,54 +744,105 @@ impl Session {
     }
 
     /// Send one user turn, stream the answer to stdout, remember both sides.
-    /// `Ok(Some(mark))` when a footer was printed under the reply and can be
-    /// erased later (see `erase_rows`).
+    /// With tools on, a reply that asks for tools runs them and asks again, up
+    /// to `--max-turns` times (`agent::DEFAULT_MAX_ROUNDS` unless set). `Ok(Some(mark))` when a footer was
+    /// printed under the reply and can be erased later (see `erase_rows`).
     fn turn(&mut self, user: &str) -> Result<Option<FooterMark>, String> {
         let key = self.require_key()?;
         let checkpoint = self.messages.len();
         self.messages.push(json!({"role": "user", "content": user}));
         let _guard = self.cancellable.then(CancelOnCtrlC::arm);
         let start = Instant::now();
-        let body = self.request_body(true);
-        let (status, headers, mut reader) =
-            match http_post_stream_headers(&self.url, &key, &body.to_string()) {
-                Ok(r) => r,
+        let mut rounds = 0;
+        let mut spent = ChunkMeta::default();
+        let mut first_token = None;
+        let (headers, streamed) = loop {
+            rounds += 1;
+            let body = self.request_body(true);
+            let round = Instant::now();
+            let show_reasoning = self.prints_to_terminal();
+            let (status, headers, mut reader) =
+                match http_post_stream_headers(&self.url, &key, &body.to_string()) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        self.messages.truncate(checkpoint);
+                        return Err(e);
+                    }
+                };
+            if !(200..300).contains(&status) {
+                self.messages.truncate(checkpoint);
+                let mut text = String::new();
+                let _ = reader.read_to_string(&mut text);
+                return Err(crate::http::status_error(status, &text));
+            }
+            let reader = io::BufReader::new(reader);
+            let streamed = stream_live(
+                reader,
+                &mut io::stdout().lock(),
+                round,
+                &CANCEL,
+                show_reasoning,
+            );
+            let mut streamed = match streamed {
+                Ok(s) => s,
                 Err(e) => {
+                    println!();
                     self.messages.truncate(checkpoint);
                     return Err(e);
                 }
             };
-        if !(200..300).contains(&status) {
-            self.messages.truncate(checkpoint);
-            let mut text = String::new();
-            let _ = reader.read_to_string(&mut text);
-            return Err(crate::http::status_error(status, &text));
-        }
-        let streamed = stream_live(
-            io::BufReader::new(reader),
-            &mut io::stdout().lock(),
-            start,
-            &CANCEL,
-            self.prints_to_terminal(),
-        );
-        let streamed = match streamed {
-            Ok(s) => s,
-            Err(e) => {
-                println!();
+            println!();
+            if streamed.cancelled {
                 self.messages.truncate(checkpoint);
-                return Err(e);
+                println!("{}", term::dim("(stopped)"));
+                return Ok(None);
             }
+            if first_token.is_none() {
+                first_token = streamed.ttft.map(|t| round.duration_since(start) + t);
+            }
+            // Tokens and cost add up over the rounds; the rest is the last round's.
+            let meta = std::mem::take(&mut streamed.meta);
+            spent.usage = match (spent.usage, meta.usage) {
+                (Some(a), Some(b)) => Some((a.0 + b.0, a.1 + b.1)),
+                (a, b) => b.or(a),
+            };
+            spent.reasoning_tokens = sum_opt(spent.reasoning_tokens, meta.reasoning_tokens);
+            spent.cost = match (spent.cost, meta.cost) {
+                (Some(a), Some(b)) => Some(a + b),
+                (a, b) => b.or(a),
+            };
+            spent.model = meta.model.or(spent.model.take());
+            spent.request_id = meta.request_id.or(spent.request_id.take());
+            spent.chunk_id = meta.chunk_id.or(spent.chunk_id.take());
+
+            if streamed.tool_calls.is_empty() || self.agent.is_none() {
+                break (headers, streamed);
+            }
+            let max_rounds = self.agent.as_ref().map_or(0, |a| a.max_rounds);
+            if rounds >= max_rounds {
+                self.messages.truncate(checkpoint);
+                return Err(format!(
+                    "Stopped after {max_rounds} rounds of tool calls without a final answer. \
+Raise --max-turns to allow more."
+                ));
+            }
+            self.messages.push(Agent::assistant_message(
+                &streamed.reply,
+                &streamed.tool_calls,
+            ));
+            let agent = self.agent.as_mut().expect("checked above");
+            let results = agent.run_calls(
+                &streamed.tool_calls,
+                &mut io::stdin().lock(),
+                &mut io::stdout().lock(),
+            );
+            self.messages.extend(results);
         };
-        println!();
-        if streamed.cancelled {
-            self.messages.truncate(checkpoint);
-            println!("{}", term::dim("(stopped)"));
-            return Ok(None);
-        }
         self.messages
             .push(json!({"role": "assistant", "content": streamed.reply}));
         self.last_reply = Some(streamed.reply.clone());
-        let stats = TurnStats::new(&headers, streamed.meta, streamed.ttft, start.elapsed());
+        let mut stats = TurnStats::new(&headers, spent, first_token, start.elapsed());
+        stats.rounds = rounds;
         self.usage.add(&stats);
         if self.footer == FooterMode::Off {
             return Ok(None);
@@ -740,8 +875,16 @@ impl Session {
             footer: FooterMode::Ephemeral,
             usage: Usage::default(),
             last_reply: None,
+            agent: None,
             cancellable: false,
         }
+    }
+}
+
+fn sum_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
     }
 }
 
@@ -874,6 +1017,17 @@ pub(crate) fn run_chat(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
         None => FooterMode::Off,
     };
 
+    let yolo = parsed.flag_true("yolo") || parsed.flag_true("auto-approve");
+    let max_rounds = match get_string_flag(&parsed.flags, "max-turns") {
+        None => agent::DEFAULT_MAX_ROUNDS,
+        Some(n) => n.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(|| {
+            format!(
+                "{}Invalid --max-turns \"{n}\". Expected a positive number.",
+                crate::cmd::dispatch::USAGE
+            )
+        })?,
+    };
+    let buffered_early = parsed.flag_true("json") || parsed.flag_true("no-stream");
     let mut session = Session {
         url: join_api(&base, "/v1/chat/completions"),
         key,
@@ -885,6 +1039,10 @@ pub(crate) fn run_chat(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
         footer,
         usage: Usage::default(),
         last_reply: None,
+        // Tools need someone to approve them (a terminal) or `--yolo`; machine
+        // output and `--no-tools` keep plain chat.
+        agent: (!buffered_early && !parsed.flag_true("no-tools") && (interactive || yolo))
+            .then(|| Agent::new(yolo, max_rounds)),
         cancellable: false,
     };
     if let Some(effort) = session.reasoning_effort.clone() {
@@ -1108,6 +1266,24 @@ mod tests {
             panic!("expected a chunk");
         };
         assert_eq!(delta, None);
+    }
+
+    #[test]
+    fn tool_call_fragments_parse_with_their_index() {
+        let Sse::Chunk { tool_calls, .. } = parse_sse_line(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c","function":{"name":"bash","arguments":"{\"co"}}]}}]}"#,
+        ) else {
+            panic!("not a chunk")
+        };
+        assert_eq!(
+            tool_calls,
+            vec![ToolDelta {
+                index: 1,
+                id: Some("c".into()),
+                name: Some("bash".into()),
+                arguments: "{\"co".into()
+            }]
+        );
     }
 
     #[test]

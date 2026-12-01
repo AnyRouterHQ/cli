@@ -145,6 +145,11 @@ The prompt supports the usual line editing (`Alt`/`Ctrl`+`←`/`→` by word,
 start/end, `Ctrl-U`/`K` delete to the start/end), and `Up`/`Down` recall
 earlier prompts. `Ctrl-C` clears the line; twice on an empty line it exits.
 
+On a terminal (or with `--yolo`) the model can also use tools: `bash`,
+`read_file`, `write_file`, `edit_file` and `list_dir`. The read-only ones run at
+once; the others ask `[y/N/always/skip]` first. `--no-tools` keeps plain chat
+and `--max-turns <n>` caps the rounds one prompt may take (default 25).
+
 More first steps:
 
 ```bash

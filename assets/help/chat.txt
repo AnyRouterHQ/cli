@@ -1,5 +1,6 @@
 {bin} chat [prompt] [--model ID] [--system TEXT] [--effort LEVEL]
-          [--footer MODE] [--json | --no-stream]
+          [--footer MODE] [--yolo] [--no-tools] [--max-turns N]
+          [--json | --no-stream]
 
 Ask a model through /v1/chat/completions. With a prompt (or piped stdin) it
 answers once; in a terminal with no prompt it opens an editing REPL.
@@ -16,6 +17,9 @@ Options:
   --footer <mode>   ephemeral (default) | persistent | off
                     ephemeral erases the stats line on your next prompt;
                     persistent keeps it in the scrollback; off prints none.
+  --yolo            Run tool calls without asking (alias: --auto-approve)
+  --no-tools        Plain chat: send no tools to the model
+  --max-turns <n>   Most request rounds one prompt may take (default 25)
   --no-stream       Wait for the whole answer, then print it
   --json            One JSON object: id, model, content, finish_reason, usage
                     (`id` works with `{bin} generation <id>`)
@@ -35,6 +39,14 @@ Interactive REPL (no prompt in a terminal):
 Reasoning models stream their thinking into a dim box above the answer, and the
 stats line under each answer reports reasoning tokens when the gateway sends
 them.
+
+Tools (a terminal, or --yolo):
+  The model can call bash, read_file, write_file, edit_file and list_dir, then
+  answer from what they return. read_file and list_dir run at once; bash,
+  write_file and edit_file ask first: y runs it, N (or Enter) refuses it and
+  tells the model, always stops asking for this session, skip passes over that
+  call. Long output is folded on screen; the model still gets all of it. With
+  no terminal and no --yolo, chat sends no tools.
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 auth, 5 rate limited,
 6 needs --yes, 7 network, 8 payment required.

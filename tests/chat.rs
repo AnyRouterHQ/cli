@@ -873,6 +873,54 @@ mod stream {
 
     #[cfg(unix)]
     #[test]
+    fn on_a_terminal_a_mutating_tool_waits_for_a_yes_and_a_no_tells_the_model() {
+        let call = |cmd: &str| {
+            let args = serde_json::json!({ "command": cmd }).to_string();
+            let tc = serde_json::json!({"index":0,"id":"c1","function":{"name":"bash","arguments":args}});
+            format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                serde_json::json!({"choices":[{"delta":{"tool_calls":[tc]}}]})
+            )
+        };
+        let done = "data: {\"choices\":[{\"delta\":{\"content\":\"fin\"}}]}\n\ndata: [DONE]\n\n";
+        let (base, rx) = serve(vec![
+            (200, call("echo first-run")),
+            (200, done.into()),
+            (200, call("echo second-run")),
+            (200, done.into()),
+        ]);
+        let mut repl = repl_answering(&base);
+        repl.send("do it\n");
+        let at = repl.wait_for("Run it? [y/N/always/skip]", 0);
+        let _ = rx.recv().unwrap();
+        repl.send("n\n");
+        let at = repl.wait_for("fin", at);
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        let tool = &body["messages"][2];
+        assert_eq!(tool["role"], "tool", "{body}");
+        assert_eq!(tool["content"], "Command aborted by user", "{body}");
+        assert!(
+            !repl.text().contains("│ first-run"),
+            "a refused command never runs"
+        );
+        let at = repl.wait_for("> ", at);
+        repl.send("again\n");
+        let at = repl.wait_for("Run it? [y/N/always/skip]", at);
+        let _ = rx.recv().unwrap();
+        repl.send("y\n");
+        repl.wait_for("fin", at);
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        let tool = body["messages"].as_array().unwrap().last().unwrap().clone();
+        assert!(
+            tool["content"].as_str().unwrap().contains("second-run"),
+            "{body}"
+        );
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_thinking_model_streams_its_reasoning_in_a_box_and_the_footer_counts_it() {
         let sse = concat!(
             "data: {\"model\":\"r/x\",\"choices\":[{\"delta\":{\"reasoning_content\":\"weigh the options\"}}]}\n\n",
@@ -997,4 +1045,159 @@ mod stream {
             )
         }
     }
+}
+
+#[test]
+fn yolo_runs_a_streamed_tool_call_and_sends_its_result_back() {
+    let dir = std::env::temp_dir().join(format!("anyr-chat-tool-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("note.txt");
+    std::fs::write(&file, "alpha\nbeta\n").unwrap();
+    let args = serde_json::json!({"path": file}).to_string();
+    // The call arrives in pieces, as a real stream sends it: id and name once,
+    // the JSON arguments split across chunks.
+    let (a, b) = args.split_at(args.len() / 2);
+    let chunk = |tc: Value| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"delta":{"tool_calls":[tc]}}]})
+        )
+    };
+    let first = [
+        chunk(serde_json::json!({"index":0,"id":"call_9","function":{"name":"read_file","arguments":a}})),
+        chunk(serde_json::json!({"index":0,"function":{"arguments":b}})),
+        "data: [DONE]\n\n".to_string(),
+    ]
+    .concat();
+    let second = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"it says alpha\"}}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (base, rx) = serve(vec![(200, first), (200, second.into())]);
+    let (code, out, err) = run(&base, &["chat", "read the note", "--yolo"], None);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("read_file") && out.contains("it says alpha"),
+        "{out}"
+    );
+
+    let one: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    assert_eq!(one["tools"].as_array().unwrap().len(), 5, "{one}");
+    let two: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    let msgs = two["messages"].as_array().unwrap();
+    assert_eq!(msgs[1]["tool_calls"][0]["id"], "call_9");
+    assert_eq!(msgs[2]["role"], "tool");
+    assert_eq!(msgs[2]["tool_call_id"], "call_9");
+    assert_eq!(msgs[2]["content"], "1 | alpha\n2 | beta");
+}
+
+#[test]
+fn without_yolo_or_a_terminal_chat_offers_no_tools() {
+    let (base, rx) = serve(vec![(200, "data: [DONE]\n\n".into())]);
+    let (code, _, err) = run(&base, &["chat", "hi"], None);
+    assert_eq!(code, 0, "{err}");
+    let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    assert!(body.get("tools").is_none(), "{body}");
+}
+
+fn tool_call_stream(id: &str, name: &str, args: &str) -> String {
+    let tc = serde_json::json!({"index":0,"id":id,"function":{"name":name,"arguments":args}});
+    format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({"choices":[{"delta":{"tool_calls":[tc]}}]})
+    )
+}
+
+const FINAL: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n";
+
+#[test]
+fn no_tools_keeps_plain_chat_even_with_yolo() {
+    let (base, rx) = serve(vec![(200, FINAL.into())]);
+    let (code, _, err) = run(&base, &["chat", "hi", "--yolo", "--no-tools"], None);
+    assert_eq!(code, 0, "{err}");
+    let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    assert!(body.get("tools").is_none(), "{body}");
+}
+
+#[test]
+fn a_failing_tool_goes_back_to_the_model_as_an_error_and_the_loop_goes_on() {
+    let args = serde_json::json!({"path": "/no/such/file/anyr"}).to_string();
+    let (base, rx) = serve(vec![
+        (200, tool_call_stream("c1", "read_file", &args)),
+        (200, FINAL.into()),
+    ]);
+    let (code, out, err) = run(&base, &["chat", "go", "--yolo"], None);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("done"), "{out}");
+    let _first = rx.recv().unwrap();
+    let two: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    let tool = &two["messages"][2];
+    assert_eq!(tool["role"], "tool");
+    assert!(
+        tool["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Error: Could not read"),
+        "{tool}"
+    );
+}
+
+#[test]
+fn broken_tool_arguments_are_reported_to_the_model_not_a_crash() {
+    let (base, rx) = serve(vec![
+        (200, tool_call_stream("c1", "bash", "{not json")),
+        (200, FINAL.into()),
+    ]);
+    let (code, _, err) = run(&base, &["chat", "go", "--yolo"], None);
+    assert_eq!(code, 0, "{err}");
+    let _first = rx.recv().unwrap();
+    let two: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    assert!(two["messages"][2]["content"]
+        .as_str()
+        .unwrap()
+        .contains("not valid JSON"));
+}
+
+#[test]
+fn a_model_that_never_stops_calling_tools_is_cut_off_with_an_error() {
+    let args = serde_json::json!({"command": "true"}).to_string();
+    let replies = (0..30)
+        .map(|_| (200, tool_call_stream("c", "bash", &args)))
+        .collect();
+    let (base, _rx) = serve(replies);
+    let (code, _, err) = run(&base, &["chat", "loop", "--yolo"], None);
+    assert_ne!(code, 0);
+    assert!(err.contains("Stopped after 25 rounds"), "{err}");
+}
+
+#[test]
+fn max_turns_sets_how_many_rounds_a_prompt_may_take_and_rejects_nonsense() {
+    let args = serde_json::json!({"command": "true"}).to_string();
+    let replies = (0..5)
+        .map(|_| (200, tool_call_stream("c", "bash", &args)))
+        .collect();
+    let (base, rx) = serve(replies);
+    let (code, _, err) = run(&base, &["chat", "loop", "--yolo", "--max-turns", "3"], None);
+    assert_ne!(code, 0);
+    assert!(err.contains("Stopped after 3 rounds"), "{err}");
+    assert_eq!(rx.try_iter().count(), 3, "exactly three requests were made");
+    for bad in ["0", "many", "-1"] {
+        let (code, _, err) = run(&base, &["chat", "x", "--yolo", "--max-turns", bad], None);
+        assert_eq!(code, 2, "{bad}: {err}");
+        assert!(err.contains("--max-turns"), "{err}");
+    }
+}
+
+#[test]
+fn a_tool_that_writes_runs_under_yolo_and_the_file_is_there() {
+    let dir = std::env::temp_dir().join(format!("anyr-chat-write-{}", std::process::id()));
+    let path = dir.join("out/new.txt");
+    let args = serde_json::json!({"path": path, "content": "hello"}).to_string();
+    let (base, _rx) = serve(vec![
+        (200, tool_call_stream("w1", "write_file", &args)),
+        (200, FINAL.into()),
+    ]);
+    let (code, _, err) = run(&base, &["chat", "write it", "--yolo"], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");
 }
