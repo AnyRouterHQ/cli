@@ -5,7 +5,7 @@
 //! backdrop, no logo, no centering. All plain_* dumps stay ANSI-free for CI
 //! and show the same lines the live screen draws.
 
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
@@ -37,23 +37,30 @@ fn title_line(title: &str) -> Line<'static> {
     Line::from(Span::styled(title.to_string(), theme::title()))
 }
 
+/// Stack `rows` heights down `area`; row `grow` also takes the spare
+/// height. On a short screen it keeps its own height first and the other
+/// rows share what is left, top down.
 fn split(area: Rect, rows: &[u16], grow: usize) -> Vec<Rect> {
-    let constraints: Vec<Constraint> = rows
-        .iter()
+    let fixed = rows.iter().sum::<u16>() - rows[grow];
+    let list = area
+        .height
+        .saturating_sub(fixed)
+        .max(rows[grow])
+        .min(area.height);
+    let mut left = area.height - list;
+    let mut y = area.y;
+    rows.iter()
         .enumerate()
-        .map(|(i, h)| {
-            if i == grow {
-                Constraint::Min(*h)
-            } else {
-                Constraint::Length(*h)
+        .map(|(i, &h)| {
+            let height = if i == grow { list } else { h.min(left) };
+            if i != grow {
+                left -= height;
             }
+            let row = Rect { y, height, ..area };
+            y += height;
+            row
         })
-        .collect();
-    Layout::default()
-        .direction(Direction::Vertical)
-        .constraints(constraints)
-        .split(area)
-        .to_vec()
+        .collect()
 }
 
 // Picker: title, header, search, line, list, gap, hint.
@@ -405,6 +412,50 @@ mod tests {
             assert!(indent <= 4, "indented {indent}: {line:?}\n{frame}");
             for c in ['╭', '╮', '╰', '╯', '│', '├', '┤'] {
                 assert!(!line.contains(c), "frame char {c} in {line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_row_takes_the_spare_height_and_keeps_its_own_on_a_short_screen() {
+        // WHY: the picker list grows with the terminal while every other row
+        // keeps its height; a short screen still shows a list row, and no row
+        // draws past the area.
+        let area = Rect::new(0, 2, 80, 10);
+        let heights = |rows: Vec<Rect>| rows.iter().map(|r| (r.y, r.height)).collect::<Vec<_>>();
+        assert_eq!(
+            heights(split(area, &[2, 1, 1, 1, 1], 2)),
+            [(2, 2), (4, 1), (5, 5), (10, 1), (11, 1)],
+        );
+        assert_eq!(
+            heights(split(Rect::new(0, 0, 80, 3), &[2, 1, 1, 1], 2)),
+            [(0, 2), (2, 0), (2, 1), (3, 0)],
+        );
+    }
+
+    #[test]
+    fn pickers_draw_at_every_short_height() {
+        use crate::term::Tone;
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let cell = |t: &str| Some(vec![(t.to_string(), Tone::Normal)]);
+        let plain = PickerState::new("Model", vec!["a".into(), "b".into()], Some(0));
+        let mut tabled = plain.clone();
+        tabled.table = Some(PickTable {
+            columns: vec![table::Column {
+                title: "model",
+                align: table::Align::Left,
+                drop_rank: 0,
+            }],
+            cells: vec![vec![cell("a")], vec![cell("b")]],
+            details: vec![vec![vec![("detail".into(), Tone::Normal)]]; 2],
+            legend: Styled::new(),
+            keys: "",
+        });
+        for state in [plain, tabled] {
+            for rows in 0..16 {
+                let mut term = Terminal::new(TestBackend::new(40, rows)).unwrap();
+                term.draw(|f| render_picker(f, &state)).unwrap();
             }
         }
     }
