@@ -40,6 +40,10 @@ const SKIP: &[&str] = &[
     "relay logs",
     "delegate",
     "task",
+    // Hands the config file to the system opener; on Windows that is `start`,
+    // which would open a real app or dialog. `config open --json` is checked
+    // in tests/cli.rs, where the file is missing so nothing opens.
+    "config open",
 ];
 
 /// Answer every request with 200 `{}` until the test ends.

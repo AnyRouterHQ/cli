@@ -164,13 +164,27 @@ fn spawn_opener(program: &str, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+/// Start the opener and leave it running: true when it started. Windows
+/// `start` can sit on a dialog (no app for the file, a locked-down session),
+/// and nothing here needs its exit code, so a run never waits for it.
+#[cfg(feature = "native")]
+fn spawn_detached(program: &str, args: &[&str]) -> bool {
+    Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
 #[cfg(feature = "native")]
 pub fn open_url(url: &str) -> bool {
     if cfg!(target_os = "macos") {
         return spawn_opener("open", &[url]);
     }
     if cfg!(target_os = "windows") {
-        return spawn_opener("cmd", &["/C", "start", "", url]);
+        return spawn_detached("cmd", &["/C", "start", "", url]);
     }
     spawn_opener("xdg-open", &[url])
         || spawn_opener("gio", &["open", url])
