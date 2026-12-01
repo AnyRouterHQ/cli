@@ -5,6 +5,7 @@ pub static VALUE_FLAGS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     HashSet::from([
         "model",
         "effort",
+        "footer",
         "schema",
         "fields",
         "prompt",

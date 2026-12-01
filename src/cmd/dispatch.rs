@@ -404,6 +404,8 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
         "chat" => &[
             "model",
             "system",
+            "effort",
+            "footer",
             "key",
             "profile",
             "base-url",

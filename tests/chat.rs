@@ -116,6 +116,7 @@ fn a_server_error_that_echoes_the_key_is_masked() {
 
 mod stream {
     use super::common::KEY;
+    use super::{serve, COMPLETION};
     use serde_json::Value;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -127,6 +128,10 @@ mod stream {
         r#"data: {"id":"gen-1","model":"cohere/x","choices":[{"delta":{"content":"AAA"}}]}"#;
     const CHUNK_B: &str =
         r#"data: {"id":"gen-1","model":"cohere/x","choices":[{"delta":{"content":"BBB"}}]}"#;
+    /// A streamed reply that says "ok" (the `COMPLETION` body above is not SSE, so
+    /// streaming it yields an empty answer).
+    const SSE_OK: &str =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
     const USAGE: &str = r#"data: {"id":"gen-1","model":"cohere/x","choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":11,"cost":0.0005}}"#;
     const META: &str = r#"data: {"id":"req_abcdef0123456789","model":"cohere/x","choices":[],"anyrouter_metadata":{"requestId":"req_abcdef0123456789"}}"#;
 
@@ -307,17 +312,33 @@ mod stream {
     #[cfg(unix)]
     impl Repl {
         fn start(base: &str) -> Repl {
+            Repl::start_with(base, 120, &[], &[])
+        }
+
+        /// A REPL on a `cols`-wide pty. `envs` replace the defaults, so a test
+        /// can give it a home with a config file or no API key at all; `args`
+        /// follow `chat --model z-ai/glm-4.7-flash`.
+        fn start_with(base: &str, cols: u16, args: &[&str], envs: &[(&str, &str)]) -> Repl {
             let (master, slave) = pty();
-            resize(&master, 120);
-            let child = Command::new(env!("CARGO_BIN_EXE_anyr"))
-                .env("ANYR_NO_UPDATE", "1")
+            resize(&master, cols);
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
+            cmd.env("ANYR_NO_UPDATE", "1")
                 .env("NO_COLOR", "1")
                 .env("ANYROUTER_API_KEY", KEY)
                 .env(
                     "ANYROUTER_HOME",
                     std::env::temp_dir().join("anyr-common-test-empty"),
-                )
+                );
+            for (k, v) in envs {
+                if v.is_empty() {
+                    cmd.env_remove(k);
+                } else {
+                    cmd.env(k, v);
+                }
+            }
+            let child = cmd
                 .args(["chat", "--model", "z-ai/glm-4.7-flash"])
+                .args(args)
                 .args(["--base-url", base])
                 .stdin(Stdio::from(slave.try_clone().unwrap()))
                 .stdout(Stdio::from(slave.try_clone().unwrap()))
@@ -357,6 +378,13 @@ mod stream {
 
         fn text(&self) -> String {
             String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned()
+        }
+
+        /// What a terminal `cols` wide would show of everything written so far.
+        fn screen(&self, cols: u16) -> String {
+            let mut parser = vt100::Parser::new(40, cols, 0);
+            parser.process(&self.output.lock().unwrap());
+            parser.screen().contents()
         }
 
         fn send(&mut self, s: &str) {
@@ -416,6 +444,373 @@ mod stream {
         repl.send("/exit\n");
         assert!(repl.finish().success());
         assert!(repl.text().contains(ERASE_LINE), "{:?}", repl.text());
+    }
+
+    /// A REPL that talks to a server which answers every turn the same way,
+    /// so slash-command and editing tests need no SSE choreography.
+    #[cfg(unix)]
+    fn repl_answering(base: &str) -> Repl {
+        let repl = Repl::start(base);
+        repl.wait_for("> ", 0);
+        repl
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slash_help_lists_commands_without_talking_to_the_model() {
+        let (base, rx) = serve(vec![]);
+        let mut repl = repl_answering(&base);
+        repl.send("/help\n");
+        let at = repl.wait_for("Commands:", 0);
+        for name in [
+            "/model",
+            "/reasoning",
+            "/login",
+            "/footer",
+            "/usage",
+            "/exit",
+        ] {
+            repl.wait_for(name, at);
+        }
+        // Nothing reached the server.
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a slash command must not call the model"
+        );
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_bare_words_exit_and_quit_still_leave() {
+        let (base, rx) = serve(vec![]);
+        for word in ["exit", "quit"] {
+            let mut repl = repl_answering(&base);
+            repl.send(&format!("{word}\n"));
+            assert!(repl.finish().success());
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "the words are not sent to the model"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slash_model_switches_without_dropping_the_conversation() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into()), (200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        repl.send("hi\n");
+        let _ = rx.recv().unwrap();
+        let at = repl.wait_for("> ", 0);
+        repl.send("/model some/other-model\n");
+        repl.wait_for("Switched model to some/other-model", at);
+        let at = repl.text().len();
+        repl.send("second\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(body["model"], "some/other-model");
+        // The first user turn is still in the history.
+        assert_eq!(body["messages"][0]["content"], "hi", "{body}");
+        assert_eq!(body["messages"].as_array().unwrap().len(), 3, "{body}");
+        let _ = at;
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slash_usage_and_footer_are_answered_locally() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        repl.send("hi\n");
+        let _ = rx.recv().unwrap();
+        let at = repl.wait_for("> ", 0);
+        repl.send("/usage\n");
+        let at = repl.wait_for("1 turn", at);
+        repl.send("/footer persistent\n");
+        let at = repl.wait_for("Footer set to persistent", at);
+        repl.send("/footer\n");
+        repl.wait_for("Footer: persistent", at);
+        assert!(
+            rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "local commands must not call the model"
+        );
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    fn config_home(key: Option<&str>) -> (std::path::PathBuf, std::path::PathBuf) {
+        let home = super::common::unique_temp_dir("anyr-chat-home");
+        let cfg = home.join("config.yaml");
+        let stored = key.map_or(String::new(), |k| format!("    api_key: {k}\n"));
+        std::fs::write(
+            &cfg,
+            format!("active_profile: default\nprofiles:\n  default:\n{stored}    default_model: stored/model\n"),
+        )
+        .unwrap();
+        (home, cfg)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slash_whoami_masks_the_key_and_logout_forgets_it_until_login() {
+        let base = super::common::serve_routes(vec![(
+            "/api/v1/me",
+            200,
+            r#"{"id":"u1","email":"me@example.com","balance":133.83}"#.into(),
+        )]);
+        let key = "sk-ar-v1-abcdefghijklmnopqrstuvwxyz0123";
+        let (home, cfg) = config_home(Some(key));
+        let mut repl = Repl::start_with(
+            &base,
+            120,
+            &[],
+            &[
+                ("ANYROUTER_API_KEY", ""),
+                ("ANYROUTER_HOME", home.to_str().unwrap()),
+            ],
+        );
+        repl.wait_for("> ", 0);
+        repl.send("/whoami\n");
+        let at = repl.wait_for("Balance", 0);
+        let shown = repl.text();
+        assert!(shown.contains("sk-ar-v1-abcde"), "{shown}");
+        assert!(!shown.contains(key), "the key is printed in full: {shown}");
+        repl.send("/logout\n");
+        let at = repl.wait_for("Signed out", at);
+        let saved = std::fs::read_to_string(&cfg).unwrap();
+        assert!(!saved.contains(key), "{saved}");
+        assert!(
+            saved.contains("stored/model"),
+            "only the keys are cleared: {saved}"
+        );
+        repl.send("hello\n");
+        repl.wait_for("No API key configured", at);
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chat_opens_without_a_key_and_slash_login_signs_in_without_restarting() {
+        const START: &str = r#"{"device_code":"dc_1","user_code":"ABCD-EFGH","verification_uri":"https://anyrouter.dev/cli/device","interval":1,"expires_in":600}"#;
+        let key = "sk-ar-v1-loginloginloginloginlogin9999";
+        let base = super::common::serve_routes(vec![
+            ("/api/v1/auth/cli/device/start", 200, START.into()),
+            (
+                "/api/v1/auth/cli/device/token",
+                200,
+                format!(r#"{{"key":"{key}"}}"#),
+            ),
+            ("/api/v1/credits", 200, r#"{"balance":1.5}"#.into()),
+            ("/api/v1/chat/completions", 200, SSE_OK.into()),
+        ]);
+        let (home, cfg) = config_home(None);
+        // CI=1 keeps the login from opening a browser on the machine running the test.
+        let mut repl = Repl::start_with(
+            &base,
+            120,
+            &[],
+            &[
+                ("ANYROUTER_API_KEY", ""),
+                ("ANYROUTER_HOME", home.to_str().unwrap()),
+                ("CI", "1"),
+            ],
+        );
+        let at = repl.wait_for("No API key configured. Type /login", 0);
+        repl.send("hi\n");
+        let at = repl.wait_for("error: No API key configured", at);
+        repl.send("/login\n");
+        let at = repl.wait_for("Ready to chat", at);
+        let at = repl.wait_for("> ", at);
+        assert!(
+            std::fs::read_to_string(&cfg).unwrap().contains(key),
+            "the key is saved for the next run"
+        );
+        assert!(!repl.text().contains(key), "the key is masked on screen");
+        // The same session now answers: it holds the new key.
+        repl.send("hello\n");
+        repl.wait_for("ok", at);
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slash_reasoning_and_system_shape_the_next_request_and_off_takes_them_back() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into()), (200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        repl.send("/reasoning high\n");
+        let at = repl.wait_for("Reasoning effort set to high", 0);
+        repl.send("/system be brief\n");
+        let at = repl.wait_for("System prompt set", at);
+        repl.send("hi\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(body["reasoning_effort"], "high", "{body}");
+        assert_eq!(body["thinking"]["type"], "enabled", "{body}");
+        assert_eq!(body["messages"][0]["role"], "system", "{body}");
+        assert_eq!(body["messages"][0]["content"], "be brief", "{body}");
+        let at = repl.wait_for("req_", at);
+        let at = repl.wait_for("> ", at);
+        repl.send("/reasoning off\n");
+        let at = repl.wait_for("Reasoning effort disabled", at);
+        repl.send("/reasoning loud\n");
+        repl.wait_for("Invalid reasoning effort", at);
+        repl.send("again\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert!(body.get("reasoning_effort").is_none(), "{body}");
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slash_clear_save_and_usage_work_on_the_conversation() {
+        let (base, rx) = serve(vec![(200, SSE_OK.into()), (200, SSE_OK.into())]);
+        let dir = super::common::unique_temp_dir("anyr-chat-save");
+        let mut repl = repl_answering(&base);
+        repl.send("hi\n");
+        let _ = rx.recv().unwrap();
+        let at = repl.wait_for("> ", 0);
+        let md = dir.join("t.md");
+        repl.send(&format!("/save {}\n", md.display()));
+        let at = repl.wait_for("Saved to", at);
+        let text = std::fs::read_to_string(&md).unwrap();
+        assert!(
+            text.contains("## You\n\nhi") && text.contains("## Assistant\n\nok"),
+            "{text}"
+        );
+        let js = dir.join("t.json");
+        repl.send(&format!("/save {}\n", js.display()));
+        let at = repl.wait_for("Saved to", at);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+        assert_eq!(saved["messages"].as_array().unwrap().len(), 2, "{saved}");
+        repl.send("/clear\n");
+        let at = repl.wait_for("Conversation cleared", at);
+        repl.send("again\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(
+            body["messages"].as_array().unwrap().len(),
+            1,
+            "history was dropped: {body}"
+        );
+        let at = repl.wait_for("> ", at);
+        repl.send("/usage\n");
+        repl.wait_for("2 turns", at);
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slash_models_lists_the_catalog_and_a_model_id_after_it_switches() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into())]);
+        let mut repl = Repl::start_with(
+            &base,
+            120,
+            &[],
+            &[("ANYR_NO_CATALOG", "1"), ("ANYR_TUI_DUMP", "1")],
+        );
+        repl.wait_for("> ", 0);
+        repl.send("/model\n");
+        let at = repl.wait_for("Provider: z-ai", 0);
+        repl.send("/models\n");
+        let at = repl.wait_for("anyrouter/auto", at);
+        repl.send("/models acme/small\n");
+        let at = repl.wait_for("Switched model to acme/small", at);
+        let _ = at;
+        repl.send("go\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(body["model"], "acme/small");
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_thinking_model_streams_its_reasoning_in_a_box_and_the_footer_counts_it() {
+        let sse = concat!(
+            "data: {\"model\":\"r/x\",\"choices\":[{\"delta\":{\"reasoning_content\":\"weigh the options\"}}]}\n\n",
+            "data: {\"model\":\"r/x\",\"choices\":[{\"delta\":{\"content\":\"forty-two\"}}]}\n\n",
+            "data: {\"model\":\"r/x\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":40,\"completion_tokens_details\":{\"reasoning_tokens\":32}}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let (base, _rx) = serve(vec![(200, sse.into())]);
+        let mut repl = repl_answering(&base);
+        repl.send("meaning?\n");
+        let at = repl.wait_for("forty-two", 0);
+        repl.wait_for("5→40 tokens (32 reasoning)", at);
+        let screen = repl.screen(120);
+        let thought = screen.find("╭─ Thought").expect("the box opens");
+        let said = screen
+            .find("│ weigh the options")
+            .expect("the reasoning is boxed");
+        let closed = screen.find("╰─").expect("the box closes");
+        let answer = screen.find("forty-two").unwrap();
+        assert!(
+            thought < said && said < closed && closed < answer,
+            "{screen}"
+        );
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_persistent_footer_is_not_erased_on_the_next_prompt() {
+        let (base, release, _seen) = serve_sse();
+        release.send(()).unwrap();
+        let (master, slave) = pty();
+        resize(&master, 120);
+        let child = Command::new(env!("CARGO_BIN_EXE_anyr"))
+            .env("ANYR_NO_UPDATE", "1")
+            .env("NO_COLOR", "1")
+            .env("ANYROUTER_API_KEY", KEY)
+            .env(
+                "ANYROUTER_HOME",
+                std::env::temp_dir().join("anyr-common-test-empty"),
+            )
+            .args([
+                "chat",
+                "--model",
+                "z-ai/glm-4.7-flash",
+                "--footer",
+                "persistent",
+            ])
+            .args(["--base-url", &base])
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave))
+            .spawn()
+            .unwrap();
+        let input = std::fs::File::from(master);
+        let mut reader = input.try_clone().unwrap();
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = output.clone();
+        let (drained_tx, drained) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                sink.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+            let _ = drained_tx.send(());
+        });
+        let mut repl = Repl {
+            child,
+            input,
+            output,
+            drained,
+        };
+        let at = repl.wait_for("> ", 0);
+        repl.send("hi\n");
+        let at = repl.wait_for("req_abcdef01", at);
+        repl.wait_for("> ", at);
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+        // Persistent keeps the footer in scrollback: no erase sequence.
+        assert!(!repl.text().contains(ERASE_LINE), "{:?}", repl.text());
     }
 
     #[cfg(unix)]

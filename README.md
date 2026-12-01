@@ -132,6 +132,14 @@ git diff | anyr chat "Review this" -
 anyr chat "Reply with ok" --json
 ```
 
+Run `anyr chat` with no prompt on a terminal for an interactive session. Type
+`/help` for the session commands: `/model`, `/models`, `/reasoning`, `/login`,
+`/logout`, `/whoami`, `/clear`, `/system`, `/usage`, `/save`, `/copy`, `/footer`
+and `/exit`. A thinking model's reasoning streams into a dim box above the answer,
+and the stats line under each answer reports reasoning tokens and cost;
+`--footer persistent` keeps those lines in your scrollback instead of erasing
+them.
+
 More first steps:
 
 ```bash
@@ -1015,3 +1023,4 @@ Skip one commit: `ANYR_SKIP_COAUTHORS=1 git commit`
 ## License
 
 MIT — Duyet Le
+
