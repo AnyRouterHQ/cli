@@ -3519,6 +3519,10 @@ fn run_relay_unpair(
     Ok(0)
 }
 
+/// Each cloud probe of `relay doctor` gives up after this, so the command
+/// ends in about twice this even when the cloud accepts and never answers.
+const DOCTOR_CLOUD_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The real probes behind `relay doctor`.
 struct SystemProbe<'a> {
     parsed: &'a crate::parse::ParsedArgs,
@@ -3567,8 +3571,8 @@ impl doctor::Probe for SystemProbe<'_> {
             .collect()
     }
     fn network(&self) -> Result<(), String> {
-        match ureq::get(&format!("{DEFAULT_API_BASE}/health"))
-            .timeout(Duration::from_secs(5))
+        match ureq::get(&format!("{}/health", relay_api_base(self.parsed, self.env)))
+            .timeout(DOCTOR_CLOUD_TIMEOUT)
             .call()
         {
             Ok(_) | Err(ureq::Error::Status(_, _)) => Ok(()),
@@ -3582,7 +3586,8 @@ impl doctor::Probe for SystemProbe<'_> {
                 None => doctor::Auth::None,
             };
         };
-        match crate::http::http_get(&format!("{DEFAULT_API_BASE}/relay/devices"), Some(&key)) {
+        let url = format!("{}/relay/devices", relay_api_base(self.parsed, self.env));
+        match crate::http::http_get_timeout(&url, Some(&key), DOCTOR_CLOUD_TIMEOUT) {
             Ok((s, _)) if (200..300).contains(&s) => doctor::Auth::KeyOk,
             Ok((s @ (401 | 403), _)) => doctor::Auth::KeyRejected(s),
             Ok((s, _)) => doctor::Auth::Unverified(format!("HTTP {s}")),
