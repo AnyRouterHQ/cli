@@ -87,7 +87,7 @@ fn signed_out_prints_the_login_hint_and_exits_4() {
     // WHY: scripts branch on exit 4 (auth) to decide whether to log in.
     assert_eq!(out.status.code(), Some(4), "{stdout}");
     assert!(stdout.contains("Not signed in"), "{stdout}");
-    assert!(stdout.contains("anyr auth login"), "{stdout}");
+    assert!(stdout.contains("anyr login"), "{stdout}");
     let _ = std::fs::remove_dir_all(&home);
 }
 

@@ -13,7 +13,6 @@ use std::time::Duration;
 
 #[cfg(feature = "native")]
 use crate::http::{http_post, join_api};
-use crate::key::no_key_error;
 use crate::parse::{get_string_flag, FlagValue};
 use crate::term;
 
@@ -359,6 +358,19 @@ fn key_from_flag(
     )
 }
 
+/// Exits 4 (auth). Without a terminal the device flow and a piped key still work.
+fn no_terminal_login_error() -> String {
+    let bin = crate::help::invoked_bin();
+    crate::exit::tag(
+        crate::exit::AUTH,
+        format!(
+            "not signed in, and there is no terminal to ask for a key\n{} run `{bin} login --device`, \
+pipe a key with `{bin} login --key -`, or set ANYROUTER_API_KEY",
+            term::dim("hint:")
+        ),
+    )
+}
+
 /// Priority: --key / ANYROUTER_API_KEY → --device → TTY paste / auto device.
 pub fn acquire_api_key(
     flags: &std::collections::HashMap<String, FlagValue>,
@@ -400,7 +412,7 @@ pub fn acquire_api_key(
         && !matches!(flags.get("yes"), Some(FlagValue::Bool(true)))
         && !term::machine_output_flags(flags, env);
     if !interactive {
-        return Err(no_key_error());
+        return Err(no_terminal_login_error());
     }
 
     eprintln!();

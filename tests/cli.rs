@@ -1632,6 +1632,88 @@ profiles:
 }
 
 #[test]
+fn logout_is_repeatable_and_leaves_other_accounts_alone() {
+    let dir = temp_home();
+    let path = dir.join("config.yaml");
+    std::fs::write(
+        &path,
+        "\
+active_profile: default
+profiles:
+  default:
+    api_key: sk-ar-v1-default-key
+  work:
+    api_key: sk-ar-v1-work-key
+",
+    )
+    .unwrap();
+    let logout = || {
+        let out = anyr()
+            .args(["logout", "--config", path.to_str().unwrap()])
+            .stdin(Stdio::null())
+            .output()
+            .expect("logout");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let (code, stdout) = logout();
+    assert_eq!(code, Some(0), "{stdout}");
+    let once = std::fs::read_to_string(&path).unwrap();
+    assert!(!once.contains("sk-ar-v1-default-key"), "{once}");
+    assert!(once.contains("sk-ar-v1-work-key"), "{once}");
+
+    // WHY: a script that logs out twice must not fail, and the second run
+    // must not rewrite or widen what the first one did.
+    let (code, stdout) = logout();
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(stdout.contains("Already signed out."), "{stdout}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), once);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logout_without_a_config_file_is_already_signed_out() {
+    let dir = temp_home();
+    let out = anyr()
+        .arg("logout")
+        .env("ANYROUTER_HOME", &dir)
+        .env_remove("ANYROUTER_API_KEY")
+        .stdin(Stdio::null())
+        .output()
+        .expect("logout");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains("Already signed out."), "{stdout}");
+    assert!(
+        !dir.join("config.yaml").exists(),
+        "logout must not create a config"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn login_without_a_terminal_or_key_names_the_flags_that_work() {
+    let dir = temp_home();
+    let out = anyr()
+        .arg("login")
+        .env("ANYROUTER_HOME", &dir)
+        .env_remove("ANYROUTER_API_KEY")
+        .stdin(Stdio::null())
+        .output()
+        .expect("login");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    // WHY: the old hint said "run `anyr login`", which is the command that failed.
+    assert!(
+        stderr.contains("anyr login --device") && stderr.contains("anyr login --key -"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn install_flag_is_known_on_launch() {
     let (code, stdout, stderr) = run(&[
         "claude",

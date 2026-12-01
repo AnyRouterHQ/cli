@@ -262,7 +262,7 @@ pub(crate) fn render_signed_out() -> String {
     format!(
         "Not signed in.\n{}\n",
         term::dim(&format!(
-            "Run `{} auth login` to sign in.",
+            "Run `{} login` to sign in.",
             crate::help::invoked_bin()
         ))
     )
