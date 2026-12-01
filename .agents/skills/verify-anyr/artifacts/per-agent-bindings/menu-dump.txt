@@ -1,17 +1,24 @@
-    ▄▄ ▄▄▄     anyr 0.1.45
-  ▄█▀▀█▄▄█▀    default
- ▀▀    ▀▀▀▀    … credits
-
-❯ claude     Claude Code   stealth/ox-alpha · work
-  grok       Grok Build    grok-4
-  opencode   OpenCode      not installed
-  pi         Pi            not installed
-  fx         fx            not installed
-  pool       Poolside      not installed
-  qwen       Qwen Code     not installed
-  goose      Goose         not installed
-  aider      Aider         not installed
-  crush      Crush         not installed
-  kilo       Kilo Code     not installed
-
-↵ launch   m model   c configure   a account   s settings   ? keys   q quit
+    ╭ anyr ────────────────────────────────────────────────────────────────╮
+    │        ▄█▄▀█████████▄    account  default                            │
+    │      ▄█████▄       ███   key      sk-ar-v1-verif…-key                │
+    │    ▄███▀  ▀██▄ ▄▄▄███▀   model    auto  ·  most used                 │
+    │  ▄███▀      ▀██▄▀███▄    agent    claude                             │
+    │▄███▀          ▀██▄▀███▄  credits  -                                  │
+    ├──────────────────────────────────────────────────────────────────────┤
+    │❯ █                                                                   │
+    ├──────────────────────────────────────────────────────────────────────┤
+    │  LAUNCH                                                              │
+    │◆ ⚡ claude                                           stealth/ox-alpha │
+    │  ⚡ codex                                                       Codex │
+    │                                                                      │
+    │  CONFIGURE                                                           │
+    │  ◆  model…                                        per agent · claude │
+    │  ⚡ agent…                                       switch default agent │
+    │  ⇄  account…                                      per agent · claude │
+    │  🔑 key…                                           per agent · claude │
+    │  ⬇  install…                                  install a coding agent │
+    │  ⚙  config…                                  accounts · keys · agent │
+    │  ✕  quit                                               esc works too │
+    ├──────────────────────────────────────────────────────────────────────┤
+    │type to filter    ↑↓  move    ↵  run    esc  quit                     │
+    ╰──────────────────────────────────────────────────────────────────────╯

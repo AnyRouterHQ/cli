@@ -1,1 +1,0 @@
-launcher.claude.context_1m = true

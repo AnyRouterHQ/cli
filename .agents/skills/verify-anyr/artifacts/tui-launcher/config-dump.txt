@@ -1,11 +1,26 @@
-‹ Settings
-
-❯ model        anyrouter/auto
-  agent        last used
-  auto-update  off
-  channel      stable
-  MCP gateway  follow workspace
-  config file  /tmp/anyr-verify-20261202-060525-1516917/home/config.yaml
-
-↵ edit   e editor   o open   esc back   ? keys
-$ anyr models use <id>
+      ╭ ▲ Config ────────────────────────────────────────────────────────╮
+      │account  default                                                  │
+      │credits  -                                                        │
+      │file     /tmp/anyr-verify-20260903-060828-7216/home/config.yaml   │
+      │                                                                  │
+      │[general]  claude  codex  grok  opencode  pi  pool                │
+      │                                                                  │
+      ├──────────────────────────────────────────────────────────────────┤
+      │                                                                  │
+      │  ACCOUNT                                                         │
+      │◆ account                                                default  │
+      │  api key                                    sk-ar-v1-verif…-key  │
+      │                                                                  │
+      │  MODEL                                                           │
+      │  default                                     auto  ·  most used  │
+      │                                                                  │
+      │  AGENT                                                           │
+      │  coding agent                                            claude  │
+      │  on PATH                                          claude, codex  │
+      │                                                                  │
+      │  GENERAL                                                         │
+      │  auto-update                                           disabled  │
+      │  update channel                                          stable  │
+      ├──────────────────────────────────────────────────────────────────┤
+      │tab  agent    ↑↓  move    ↵  edit    x  reset    q  close         │
+      ╰──────────────────────────────────────────────────────────────────╯

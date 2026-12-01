@@ -1,20 +1,17 @@
 anyr – point any coding agent at AnyRouter
 
-Everyday
-  anyr login                     Sign in (browser; --device on a server)
-  anyr chat "<prompt>"           Ask a model; --json for scripts
-  anyr models                    Browse models; `models use <id>` sets the default
-  anyr claude                    Launch Claude Code (also opencode, pi, fx, grok, pool)
-  anyr relay                     Serve this machine's local models
-  anyr artifact publish <file>   Publish a page or folder to a URL
-  anyr usage                     Credits remaining
+Start
+  $ curl -fsSL https://anyrouter.dev/cli.sh | bash
+  $ anyr auth login
+  $ anyr claude
 
-Examples
-  $ anyr claude --model anyrouter/free[1m]
-  $ git diff | anyr chat "Review this" -
-  $ anyr models --free
+Swap the model, keep the agent
+  $ anyr claude --model z-ai/glm-4.7-flash
+  $ anyr claude --model auto --effort high
 
-More
-  anyr help --all        every command, grouped
-  anyr help agents       for scripts and agents: --json, exit codes
-  anyr <command> --help
+Same key, other agents
+  $ anyr codex --model anthropic/claude-sonnet-4.6
+  $ anyr grok --effort high
+
+Preflight: bare anyr confirms account / model / agent, then launches.
+anyr help commands for the full map.

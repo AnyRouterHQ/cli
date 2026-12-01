@@ -1,2 +1,1 @@
-error: unknown command "nope"
-hint: run `anyr --help`
+Unknown command "nope". Run "anyr --help".

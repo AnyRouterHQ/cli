@@ -1,17 +1,10 @@
-    ▄▄ ▄▄▄     anyr 0.1.45
-  ▄█▀▀█▄▄█▀    default
- ▀▀    ▀▀▀▀    … credits
+anyr  ● default  ·  anyrouter/auto  ·  claude  ·  -
 
-❯ claude     Claude Code   stealth/ox-alpha
-  opencode   OpenCode      anyrouter/auto
-  pi         Pi            not installed
-  fx         fx            not installed
-  grok       Grok Build    not installed
-  pool       Poolside      not installed
-  qwen       Qwen Code     not installed
-  goose      Goose         not installed
-  aider      Aider         not installed
-  crush      Crush         not installed
-  kilo       Kilo Code     not installed
+What do you want to do?
+  1. Launch claude
+  2. Launch codex
+  3. Config
+  4. Models
+  5. Quit
 
-↵ launch   m model   c configure   a account   s settings   ? keys   q quit
+# no fullscreen. works over SSH, scriptable with --ok

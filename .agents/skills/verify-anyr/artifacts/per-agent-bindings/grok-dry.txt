@@ -1,12 +1,8 @@
 command: grok
-args: ["-m","grok-4"]
+args: []
 env:
-ANYROUTER_API_KEY=sk-ar-...dddd
 ANYROUTER_MODEL_MODE=concrete
 ANYROUTER_PINNED_PRESET=@preset/coding-stack
-ANYR_LAUNCHER_CHILD=1
 API_TIMEOUT_MS=3000000
-GROK_AUTH_PROVIDER_COMMAND=sh -c ...EY"'
-GROK_HOME=/tmp/anyr-verify-20261202-060525-1516917/home/grok
-GROK_MODELS_BASE_URL=http://127.0.0.1:9/api/v1
-mcp: not checked (--dry-run does not ask the gateway; a launch connects the gateway or its artifact tools unless the workspace turned auto-connect off)
+GROK_CODE_XAI_API_KEY=sk-ar-...dddd
+GROK_MODELS_BASE_URL=https://anyrouter.dev/api/v1

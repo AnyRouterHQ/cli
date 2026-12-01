@@ -1,23 +1,18 @@
 Log in to an AnyRouter account.
 
-Usage:
+USAGE
   anyr auth login [flags]
 
 Interactive (TTY): opens a login URL with the code already in it (browser
 when one is reachable). Falls back to printing that URL over SSH / CI.
 Force a route with --device or --paste.
 
-Non-interactive: pipe the key (`echo $KEY | anyr auth login --key -`) or set
-ANYROUTER_API_KEY. A literal `--key sk-...` works but is visible in `ps` and
-shell history.
+Non-interactive: pass --key or set ANYROUTER_API_KEY.
 
-After login, `anyr claude` starts Claude Code (the default agent). The
-launcher (`anyr`) runs the same flow: pick an agent while signed out, or press
-`l`. It shows the URL and code, and `p` pastes a key instead.
+After login, `anyr claude` starts Claude Code (the default agent).
 
-Options:
-  --key -                  Read the API key from stdin (safest non-interactive)
-  --key sk-ar-v1-...       AnyRouter API key as an argument (warns: visible in argv)
+FLAGS
+  --key sk-ar-v1-...       AnyRouter API key (skips the prompt)
   --device, --device-code  Force the device-code flow (headless / SSH)
   --paste                  Force the paste-a-key flow
 

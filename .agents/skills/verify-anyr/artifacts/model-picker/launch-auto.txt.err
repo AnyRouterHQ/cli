@@ -1,1 +1,0 @@
-warning: --key puts the secret in your process list and shell history; prefer `--key -` (stdin), ANYROUTER_API_KEY, or --paste.

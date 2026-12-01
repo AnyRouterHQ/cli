@@ -1,9 +1,0 @@
-account   default (name and email unavailable (offline))
-credits   —
-────────────────────────────────────────────────────────────
-key       sk-ar-v1-verif…-key
-scopes    unavailable (offline)
-profile   default
-model     anyrouter/auto
-base url  http://127.0.0.1:9/api
-config    /tmp/anyr-verify-20261202-060525-1516917/home/config.yaml

@@ -1,20 +1,14 @@
 Authenticate with AnyRouter.
 
-Usage:
+USAGE
   anyr auth <command> [flags]
 
-Commands:
+AVAILABLE COMMANDS
   login:       Log in to an AnyRouter account
   logout:      Log out of an AnyRouter account
   status:      View authentication status
   switch:      Switch the active account
   token:       Print the API key
-  list:        List saved accounts (same as account list)
-  add:         Sign in to another account
-  rename:      Rename an account
-  remove:      Remove an account
 
-  status --local [--json]   Every saved account from config.yaml, no network
-
-Options:
+FLAGS
   -h, --help   Show help for command

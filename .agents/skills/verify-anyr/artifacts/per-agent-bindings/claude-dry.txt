@@ -1,25 +1,20 @@
 command: claude
 args: []
 env:
-ANTHROPIC_API_KEY=sk-ar-...cccc
 ANTHROPIC_AUTH_TOKEN=sk-ar-...cccc
-ANTHROPIC_BASE_URL=http://127.0.0.1:9/api
-ANTHROPIC_CUSTOM_HEADERS=X-AnyRouter-Source: claude-code
-X-AnyRouter-Title: Claude Code via anyr CLI
-ANTHROPIC_DEFAULT_FABLE_MODEL=stealth/ox-alpha
+ANTHROPIC_BASE_URL=https://anyrouter.dev/api
+ANTHROPIC_DEFAULT_FABLE_MODEL=stealth/ox-alpha[1m]
 ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION=Fable alias + fallback
-ANTHROPIC_DEFAULT_HAIKU_MODEL=stealth/ox-alpha
+ANTHROPIC_DEFAULT_HAIKU_MODEL=stealth/ox-alpha[1m]
 ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION=Background & subagents
-ANTHROPIC_DEFAULT_OPUS_MODEL=stealth/ox-alpha
+ANTHROPIC_DEFAULT_OPUS_MODEL=stealth/ox-alpha[1m]
 ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION=Opus alias
-ANTHROPIC_DEFAULT_SONNET_MODEL=stealth/ox-alpha
+ANTHROPIC_DEFAULT_SONNET_MODEL=stealth/ox-alpha[1m]
 ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION=Sonnet alias
-ANTHROPIC_MODEL=stealth/ox-alpha
+ANTHROPIC_MODEL=stealth/ox-alpha[1m]
 ANYROUTER_MODEL_MODE=concrete
 ANYROUTER_PINNED_PRESET=@preset/coding-stack
-ANYR_LAUNCHER_CHILD=1
 API_TIMEOUT_MS=3000000
 CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000
 CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
-CLAUDE_CODE_SUBAGENT_MODEL=stealth/ox-alpha
-mcp: not checked (--dry-run does not ask the gateway; a launch connects the gateway or its artifact tools unless the workspace turned auto-connect off)
+CLAUDE_CODE_SUBAGENT_MODEL=stealth/ox-alpha[1m]
