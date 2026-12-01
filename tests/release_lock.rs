@@ -226,7 +226,7 @@ fn workflow_files_exist_and_do_not_auto_merge() {
         "ubuntu-24.04-arm",
         "windows-latest",
         "wasm32-unknown-unknown",
-        "scripts/bench.py",
+        "--bench bench",
         "anyr-bench-report",
         "cargo nextest run --locked --all-targets",
         "cargo llvm-cov nextest --locked --all-targets",
@@ -298,7 +298,7 @@ fn wrapper_and_install_scripts_exist() {
     must_exist("scripts/install.sh");
     must_exist("scripts/install-hooks.sh");
     must_exist("scripts/check-coauthors.sh");
-    must_exist("scripts/bench.py");
+    must_exist("benches/bench.rs");
     must_exist("scripts/release_notes.py");
     must_exist("tests/release_notes_test.py");
     let notes = read("scripts/release_notes.py");
@@ -311,14 +311,14 @@ fn wrapper_and_install_scripts_exist() {
         ci.contains("tests/release_notes_test.py"),
         "ci.yml must run release notes tests"
     );
-    let bench = read("scripts/bench.py");
+    let bench = read("benches/bench.rs");
     assert!(
-        bench.contains("def measure"),
-        "bench.py must measure size/startup"
+        bench.contains("fn measure"),
+        "bench.rs must measure size/startup"
     );
     assert!(
-        bench.contains("def report"),
-        "bench.py must fold JSON into markdown"
+        bench.contains("fn report"),
+        "bench.rs must fold JSON into markdown"
     );
     must_exist("LICENSE");
     must_exist("CHANGELOG.md");

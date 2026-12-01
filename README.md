@@ -607,15 +607,14 @@ The command uses the active AnyRouter profile (or `--key`, `--profile`, and
 chat-agent launchers refuse known Decisions models; use `anyr decision` for
 `typesafe/jev`, `fastino/gliner2.5-multi-v1`, and `anyrouter/decision`.
 
-Release size is tracked on every PR (`scripts/bench.py`): stripped
+Release size is tracked on every PR (`benches/bench.rs`, run with `cargo bench`): stripped
 `anyr-linux-x86_64` must stay ≤ 3,579,931 bytes,
 and `--version`, `--help`, `account --json` and `claude --dry-run --json` must
 each start in ≤ 5 ms median. Locally:
 
 ```bash
 cargo build --release
-strip -s target/release/anyr 2>/dev/null || true
-python scripts/bench.py measure --bin target/release/anyr \
+cargo bench --bench bench -- measure --bin target/release/anyr \
   --asset anyr-linux-x86_64 --kind native --out /tmp/anyr-bench.json
 ```
 
