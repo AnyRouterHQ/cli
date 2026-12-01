@@ -124,37 +124,53 @@ impl ToolConfig {
         }
     }
 
-    pub fn to_yaml_lines(&self) -> Vec<String> {
-        let mut lines = vec![
-            format!("    command: {}", self.command),
-            format!("    base_url_env: {}", self.base_url_env),
-            format!("    auth_env: {}", self.auth_env),
-            format!(
+    /// The `tools.<id>` lines that differ from `base`, the agent table's row
+    /// (or an empty config for an id the table does not know). A key left out
+    /// reads back as `base`, so a default is never frozen into the file.
+    pub fn to_yaml_lines(&self, base: &ToolConfig) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.command != base.command {
+            lines.push(format!("    command: {}", self.command));
+        }
+        if self.base_url_env != base.base_url_env {
+            lines.push(format!("    base_url_env: {}", self.base_url_env));
+        }
+        if self.auth_env != base.auth_env {
+            lines.push(format!("    auth_env: {}", self.auth_env));
+        }
+        if self.model_env != base.model_env {
+            lines.push(format!(
                 "    model_env: {}",
                 self.model_env.as_deref().unwrap_or("null")
-            ),
-            format!(
-                "    base_suffix: {}",
-                if self.base_suffix.is_empty() {
-                    "\"\"".into()
-                } else {
-                    self.base_suffix.clone()
-                }
-            ),
-            format!(
+            ));
+        }
+        if self.base_suffix != base.base_suffix {
+            let suffix = if self.base_suffix.is_empty() {
+                "\"\""
+            } else {
+                &self.base_suffix
+            };
+            lines.push(format!("    base_suffix: {suffix}"));
+        }
+        if self.enable_gateway_model_discovery != base.enable_gateway_model_discovery {
+            lines.push(format!(
                 "    enable_gateway_model_discovery: {}",
                 self.enable_gateway_model_discovery
-            ),
-            format!(
+            ));
+        }
+        if self.shadow_env != base.shadow_env {
+            lines.push(format!(
                 "    shadow_env: {}",
                 self.shadow_env.as_deref().unwrap_or("null")
-            ),
-        ];
-        for (key, value) in &self.extra {
-            lines.push(format!(
-                "    {key}: {}",
-                crate::config::yaml_scalar_value(value)
             ));
+        }
+        for (key, value) in &self.extra {
+            if base.extra.get(key) != Some(value) {
+                lines.push(format!(
+                    "    {key}: {}",
+                    crate::config::yaml_scalar_value(value)
+                ));
+            }
         }
         lines
     }
@@ -176,7 +192,7 @@ impl From<&crate::agents::Agent> for ToolConfig {
     }
 }
 
-fn builtin(id: &str) -> Option<ToolConfig> {
+pub(crate) fn builtin(id: &str) -> Option<ToolConfig> {
     crate::agents::AGENTS
         .iter()
         .find(|a| a.id == id)
@@ -2938,7 +2954,7 @@ mod tests {
         map.insert("yolo".into(), YamlValue::Bool(true));
         tool.apply_yaml(&map);
         assert!(tool.extra_flag("yolo"));
-        let yaml = tool.to_yaml_lines().join("\n");
+        let yaml = tool.to_yaml_lines(&builtin("claude").unwrap()).join("\n");
         assert!(yaml.contains("yolo: true"), "{yaml}");
         let parsed = crate::config::parse_config(
             "active_profile: default\nprofiles:\n  default:\n    api_key: x\ntools:\n  claude:\n    yolo: true\n",

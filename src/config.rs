@@ -921,10 +921,21 @@ pub fn serialize_config(config: &Config) -> String {
             }
         }
     }
-    lines.push("tools:".into());
-    for (name, tool) in &config.tools {
-        lines.push(format!("  {name}:"));
-        lines.extend(tool.to_yaml_lines());
+    let tools: Vec<(&String, Vec<String>)> = config
+        .tools
+        .iter()
+        .map(|(name, tool)| {
+            let base = crate::spawn::builtin(name).unwrap_or_default();
+            (name, tool.to_yaml_lines(&base))
+        })
+        .filter(|(_, changed)| !changed.is_empty())
+        .collect();
+    if !tools.is_empty() {
+        lines.push("tools:".into());
+        for (name, changed) in tools {
+            lines.push(format!("  {name}:"));
+            lines.extend(changed);
+        }
     }
     format!("{}\n", lines.join("\n"))
 }
@@ -1039,6 +1050,100 @@ profiles:
             again.profiles.get("default").unwrap().api_key.as_deref(),
             Some("sk-ar-v1-test")
         );
+    }
+
+    /// The `tools:` block 0.1.45 wrote: every field of every agent in the
+    /// table, plus the `tools.codex` an older release left behind.
+    fn legacy_tools_block() -> String {
+        let mut out = String::from("tools:\n");
+        for agent in crate::agents::AGENTS {
+            let t = ToolConfig::from(agent);
+            out.push_str(&format!(
+                "  {}:\n    command: {}\n    base_url_env: {}\n    auth_env: {}\n    model_env: {}\n    base_suffix: {}\n    enable_gateway_model_discovery: {}\n    shadow_env: {}\n",
+                agent.id,
+                t.command,
+                t.base_url_env,
+                t.auth_env,
+                t.model_env.as_deref().unwrap_or("null"),
+                if t.base_suffix.is_empty() { "\"\"" } else { &t.base_suffix },
+                t.enable_gateway_model_discovery,
+                t.shadow_env.as_deref().unwrap_or("null"),
+            ));
+        }
+        out.push_str(
+            "  codex:\n    command: /opt/codex/bin/codex\n    base_url_env: OPENAI_BASE_URL\n",
+        );
+        out
+    }
+
+    const ONE_ACCOUNT: &str =
+        "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-test\n";
+
+    #[test]
+    fn a_default_config_writes_no_tools_block() {
+        // WHY: a saved default outranks a better one in a later release.
+        let out = serialize_config(&parse_config(ONE_ACCOUNT));
+        assert!(!out.contains("tools:"), "{out}");
+        assert!(out.lines().count() < 10, "{out}");
+    }
+
+    #[test]
+    fn a_changed_tool_command_writes_only_that_key() {
+        let src = format!("{ONE_ACCOUNT}tools:\n  claude:\n    command: /opt/claude/bin/claude\n");
+        let out = serialize_config(&parse_config(&src));
+        assert!(
+            out.ends_with("tools:\n  claude:\n    command: /opt/claude/bin/claude\n"),
+            "{out}"
+        );
+        assert_eq!(parse_config(&out), parse_config(&src));
+    }
+
+    #[test]
+    fn writing_the_config_again_changes_nothing() {
+        let src = format!(
+            "{ONE_ACCOUNT}tools:\n  claude:\n    command: c\n    base_suffix: \"\"\n    yolo: true\n  codex:\n    command: /opt/codex/bin/codex\n"
+        );
+        let once = serialize_config(&parse_config(&src));
+        assert_eq!(serialize_config(&parse_config(&once)), once);
+    }
+
+    #[test]
+    fn a_file_written_by_0_1_45_reads_the_same_and_is_rewritten_short() {
+        let legacy = format!(
+            "{ONE_ACCOUNT}{}",
+            legacy_tools_block().replacen(
+                "  claude:\n    command: claude",
+                "  claude:\n    command: /opt/claude",
+                1
+            )
+        );
+        let cfg = parse_config(&legacy);
+        let short = serialize_config(&cfg);
+        assert_eq!(parse_config(&short), cfg, "{short}");
+        assert!(
+            short.lines().count() < legacy.lines().count() / 4,
+            "{short}"
+        );
+        // WHY: the TypeScript CLI shares the file; codex keys must survive.
+        assert!(
+            short.contains(
+                "  codex:\n    command: /opt/codex/bin/codex\n    base_url_env: OPENAI_BASE_URL"
+            ),
+            "{short}"
+        );
+        assert!(short.contains("command: /opt/claude"), "{short}");
+        assert!(!short.contains("shadow_env"), "{short}");
+    }
+
+    #[test]
+    fn an_override_back_to_empty_is_kept() {
+        // A builtin `base_suffix: /v1` that the user cleared must stay cleared.
+        let src =
+            format!("{ONE_ACCOUNT}tools:\n  pi:\n    base_suffix: \"\"\n    model_env: null\n");
+        let cfg = parse_config(&src);
+        let out = serialize_config(&cfg);
+        assert!(out.contains("base_suffix: \"\""), "{out}");
+        assert_eq!(parse_config(&out), cfg);
     }
 
     #[test]
