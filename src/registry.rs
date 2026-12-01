@@ -54,7 +54,9 @@ pub const ENV: &[(&str, &str)] = &[
 pub fn group(canonical: &str) -> &'static str {
     match canonical {
         "login" | "logout" | "auth" | "whoami" | "account" => "auth",
-        "chat" | "models" | "embed" | "eval" | "decision" | "task" | "delegate" => "chat",
+        "chat" | "models" | "embed" | "extract" | "eval" | "decision" | "task" | "delegate" => {
+            "chat"
+        }
         "agents" => "launch",
         c if crate::agents::IDS.contains(&c) => "launch",
         "relay" => "relay",
@@ -331,6 +333,7 @@ pub const SPECS: &[Spec] = &[
     read("stats burn", Auth::None, &[]),
     read("chat", Sk, &["[prompt|-]"]),
     read("embed", Sk, &["[text…]"]),
+    read("extract", Sk, &["<path>…"]),
     read("eval", Sk, &["[prompt]"]),
     guarded("task", Sk, &["<request>"]),
     write("delegate", Sk, &["<task>"]),
@@ -735,6 +738,7 @@ mod tests {
             "credits",
             "stats",
             "embed",
+            "extract",
             "generation",
             "presets",
             "mcp",

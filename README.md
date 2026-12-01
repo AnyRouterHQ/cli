@@ -157,7 +157,7 @@ for one command.
 | Group | Commands |
 |-------|----------|
 | Sign in | `login`, `logout`, `whoami`, `account`, `auth` |
-| Chat and models | `chat`, `models`, `embed`, `eval`, `task`, `delegate`, `decision` |
+| Chat and models | `chat`, `models`, `embed`, `extract`, `eval`, `task`, `delegate`, `decision` |
 | Launch | `claude`, `opencode`, `pi`, `fx`, `grok`, `pool`, and more ([Launchers](#launchers)); `agents` |
 | Relay | `relay` |
 | Publish | `publish`, `apps`, `artifact` |
@@ -454,6 +454,21 @@ anyr embed --json hi | jq '.data[0].embedding | length'
 
 Prints model, input count, dimensions, tokens, cost and a truncated vector per
 input. `--json` prints the full response body.
+
+### Structured extraction: `anyr extract`
+
+```bash
+anyr extract invoice.txt                         # any JSON the model finds
+anyr extract invoice.txt --fields vendor,total   # a flat object with those keys
+anyr extract a.txt b.txt --schema shape.json     # one object keyed by path
+anyr extract notes.md --prompt "Dates are ISO 8601" --model openai/gpt-5-mini
+```
+
+Sends each text file to the chat model and prints the JSON it returns (always
+JSON, so `--json` is accepted and changes nothing). `--schema` constrains the
+reply with a JSON Schema; `--fields` is the short form, a flat object whose
+values are strings or null. A file that is missing, not UTF-8 or over 256 KiB
+fails the run, naming the file, before any request is sent.
 
 ### Bring your own provider keys: `anyr byok`
 
