@@ -60,6 +60,62 @@ fn json(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON ({e}):\n{text}"))
 }
 
+/// Free models worth asking, from the live catalog and never a fixed id: a
+/// model can leave the free tier or its upstream (poolside/laguna-s-2.1 went
+/// BYOK-only, cohere/north-mini-code lost its upstream). The catalog also
+/// lists embedding models and ids with no route, so keep only text models
+/// that route and are not gated off the free tier.
+fn free_candidates(home: &Path, key: &str) -> Vec<String> {
+    let (_, listed, _) = anyr(home, key, &["models", "--free", "--json"]);
+    serde_json::from_str::<Value>(&listed)
+        .ok()
+        .map(|v| {
+            v["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| m["can_route"].as_bool() != Some(false))
+                .filter(|m| matches!(m["category"].as_str(), None | Some("text" | "multimodal")))
+                .filter(|m| {
+                    m["access"]
+                        .as_array()
+                        .is_none_or(|a| a.is_empty() || a.iter().any(|x| x == "free"))
+                })
+                .filter_map(|m| m["id"].as_str())
+                .filter(|id| !id.starts_with("anyrouter/") && !id.starts_with("apple/"))
+                .filter(|id| !id.starts_with('@'))
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The first `want` free models that answer a plain chat right now. A model
+/// the catalog lists can still fail upstream, and the agents below must not
+/// inherit that.
+fn answering_free_models(home: &Path, key: &str, want: usize) -> Vec<String> {
+    let mut found = Vec::new();
+    for model in free_candidates(home, key).into_iter().take(8) {
+        let (code, out, _) = anyr(
+            home,
+            key,
+            &[
+                "chat",
+                "Reply with the single word: pong",
+                "--model",
+                &model,
+            ],
+        );
+        if code == 0 && !out.trim().is_empty() {
+            found.push(model);
+            if found.len() == want {
+                break;
+            }
+        }
+    }
+    found
+}
+
 #[test]
 fn live_whoami_and_usage_accept_the_key() {
     let Some(key) = key() else { return };
@@ -99,20 +155,8 @@ fn live_chat_answers_on_a_free_model() {
     let home = temp_home("chat");
     // Free pools can be saturated for a moment: try the free router, then a
     // few listed free models, and pass on the first answer.
-    let (_, out, _) = anyr(&home, &key, &["models", "--free", "--json"]);
     let mut candidates = vec!["anyrouter/free".to_string()];
-    if let Ok(v) = serde_json::from_str::<Value>(&out) {
-        candidates.extend(
-            v["data"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|m| m["id"].as_str())
-                .filter(|id| !id.starts_with("anyrouter/") && !id.starts_with("apple/"))
-                .take(3)
-                .map(String::from),
-        );
-    }
+    candidates.extend(free_candidates(&home, &key).into_iter().take(3));
     let mut failures = Vec::new();
     for model in &candidates {
         let (code, out, err) = anyr(
@@ -214,28 +258,11 @@ fn live_real_agents_answer_through_anyr() {
         return;
     };
     let prompt = "Reply with exactly the single word: pong";
-    // Chosen from the live free list, never a fixed id: a model can move to
-    // BYOK-only (poolside/laguna-s-2.1 did) and fail every agent at once.
-    let (_, listed, _) = anyr(
-        &temp_home("agent-models"),
-        &key,
-        &["models", "--free", "--json"],
-    );
-    let free: Vec<String> = serde_json::from_str::<Value>(&listed)
-        .ok()
-        .map(|v| {
-            v["data"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|m| m["id"].as_str())
-                .filter(|id| !id.starts_with("anyrouter/") && !id.starts_with("apple/"))
-                .take(2)
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
-    assert!(!free.is_empty(), "no free model listed:\n{listed}");
+    // Chosen from the live free list and checked with a plain chat, never a
+    // fixed id: a model can move to BYOK-only or lose its upstream and fail
+    // every agent at once.
+    let free = answering_free_models(&temp_home("agent-models"), &key, 2);
+    assert!(!free.is_empty(), "no free model answered a plain chat");
     let mut failures = Vec::new();
     for entry in list.split(';').map(str::trim).filter(|e| !e.is_empty()) {
         let mut parts = entry.splitn(3, '=');
@@ -276,7 +303,7 @@ fn live_real_agents_answer_through_anyr() {
             );
             eprintln!("{label}: {:?}", started.elapsed());
             let text = format!(
-                "exit {:?}\nstdout: {}\nstderr: {}",
+                "model {model}\nexit {:?}\nstdout: {}\nstderr: {}",
                 out.status.code(),
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr)
