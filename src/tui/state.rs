@@ -743,7 +743,7 @@ mod tests {
             vec!["account  duyet".into()],
             vec![
                 PaletteEntry::new("claude", "stealth/ox-alpha", "launch", "Launch claude"),
-                PaletteEntry::new("codex", "gpt-5.5", "launch", "Launch codex"),
+                PaletteEntry::new("opencode", "gpt-5.5", "launch", "Launch opencode"),
                 PaletteEntry::new("model…", "switch sonnet alias", "configure", "Switch model"),
                 PaletteEntry::new("quit", "", "configure", "Quit"),
             ],
@@ -764,8 +764,8 @@ mod tests {
         for c in "cod".chars() {
             s.apply(Action::Char(c));
         }
-        // Codex ranks first. model… may also match once focus retargets
-        // its detail to "for codex".
+        // OpenCode ranks first. model… may also match once focus retargets
+        // its detail to "for opencode".
         assert_eq!(s.filtered()[0], 1);
         assert_eq!(s.apply(Action::Enter), Outcome::Selected(1));
     }
@@ -840,7 +840,7 @@ mod tests {
                     "launch",
                     "Launch claude",
                 ),
-                PaletteEntry::new("codex", "anyrouter/free", "launch", "Launch codex"),
+                PaletteEntry::new("opencode", "anyrouter/free", "launch", "Launch opencode"),
                 PaletteEntry::new(
                     "model…",
                     "for claude",
@@ -871,37 +871,37 @@ mod tests {
         assert!(s.entries.iter().any(|e| e.group.starts_with("configure")));
         let exacto = s.entries.iter().find(|e| e.label == "exacto").unwrap();
         assert_eq!(exacto.detail, "on · for claude");
-        s.apply(Action::Down); // codex — flags come from that agent's launch row
-        assert_eq!(s.focused_agent.as_deref(), Some("codex"));
+        s.apply(Action::Down); // opencode — flags come from that agent's launch row
+        assert_eq!(s.focused_agent.as_deref(), Some("opencode"));
         let exacto = s.entries.iter().find(|e| e.label == "exacto").unwrap();
-        assert_eq!(exacto.action, "Toggle exacto codex");
-        assert_eq!(exacto.detail, "off · for codex");
+        assert_eq!(exacto.action, "Toggle exacto opencode");
+        assert_eq!(exacto.detail, "off · for opencode");
         let tools = s.entries.iter().find(|e| e.label == "tools").unwrap();
-        assert_eq!(tools.detail, "off · for codex");
+        assert_eq!(tools.detail, "off · for opencode");
         let ctx = s.entries.iter().find(|e| e.label == "1M ctx").unwrap();
-        assert_eq!(ctx.detail, "off · for codex");
+        assert_eq!(ctx.detail, "off · for opencode");
         assert!(s.entries.iter().any(|e| e.action == "Launch claude"));
-        assert!(s.entries.iter().any(|e| e.action == "Launch codex"));
+        assert!(s.entries.iter().any(|e| e.action == "Launch opencode"));
     }
 
     #[test]
     fn palette_moving_to_grok_retargets_model_without_dropping_launch() {
         let mut s = sample_palette();
         s.apply(Action::Down);
-        assert_eq!(s.focused_agent.as_deref(), Some("codex"));
-        assert_eq!(s.entries[2].action, "Switch model codex");
+        assert_eq!(s.focused_agent.as_deref(), Some("opencode"));
+        assert_eq!(s.entries[2].action, "Switch model opencode");
         assert!(s.entries.iter().any(|e| e.action == "Launch claude"));
-        assert!(s.entries.iter().any(|e| e.action == "Launch codex"));
+        assert!(s.entries.iter().any(|e| e.action == "Launch opencode"));
         assert_eq!(s.entries[0].group, "launch");
     }
 
     #[test]
     fn palette_configure_row_keeps_highlighted_agent() {
         let mut s = sample_palette();
-        s.apply(Action::Down); // codex
+        s.apply(Action::Down); // opencode
         s.apply(Action::Down); // model…
-        assert_eq!(s.focused_agent.as_deref(), Some("codex"));
+        assert_eq!(s.focused_agent.as_deref(), Some("opencode"));
         assert_eq!(s.apply(Action::Enter), Outcome::Selected(2));
-        assert_eq!(s.entries[2].action, "Switch model codex");
+        assert_eq!(s.entries[2].action, "Switch model opencode");
     }
 }

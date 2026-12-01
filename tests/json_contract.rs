@@ -19,7 +19,6 @@ const KEY: &str = "sk-ar-v1-testkey0123456789";
 /// binary. Each still gets its error path checked by a usage case below.
 const SKIP: &[&str] = &[
     "claude",
-    "codex",
     "grok",
     "opencode",
     "pi",

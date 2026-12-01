@@ -40,8 +40,6 @@ const CACHE_FILE: &str = "mcp-config-cache.json";
 pub(crate) enum Strategy {
     /// `claude --mcp-config=<inline JSON>`: this session only.
     ClaudeInline,
-    /// `codex -c mcp_servers.anyrouter.*=…`: this session only.
-    CodexOverrides,
     /// An `mcp` entry in the inline `OPENCODE_CONFIG_CONTENT` (Kilo:
     /// `KILO_CONFIG_CONTENT`): this session only.
     OpencodeInline,
@@ -505,10 +503,6 @@ pub(crate) fn apply(
             args.push(format!("--mcp-config={}", claude_config(url)));
             "--mcp-config"
         }
-        Strategy::CodexOverrides => {
-            args.extend(codex_args(url));
-            "-c mcp_servers.anyrouter"
-        }
         Strategy::OpencodeInline => {
             let var = crate::spawn::inline_config_env(tool).unwrap_or("OPENCODE_CONFIG_CONTENT");
             let current = child_env.get(var).map(String::as_str).unwrap_or("{}");
@@ -600,15 +594,6 @@ pub(crate) fn claude_config(url: &str) -> String {
     .to_string()
 }
 
-pub(crate) fn codex_args(url: &str) -> Vec<String> {
-    vec![
-        "-c".into(),
-        format!("mcp_servers.{SERVER_NAME}.url={}", toml_string(url)),
-        "-c".into(),
-        format!("mcp_servers.{SERVER_NAME}.bearer_token_env_var=\"{KEY_ENV}\""),
-    ]
-}
-
 /// Add `mcp.anyrouter` to opencode's inline config, keeping what is there.
 pub(crate) fn opencode_config(current: &str, url: &str) -> String {
     let mut config = serde_json::from_str::<serde_json::Value>(current)
@@ -693,17 +678,17 @@ mod tests {
     #[test]
     fn the_workspace_setting_decides_and_failures_launch_without_mcp() {
         assert_eq!(
-            decide_with(&input("codex", None), &on),
+            decide_with(&input("opencode", None), &on),
             Decision::On { url: URL.into() }
         );
         let off = |_: &str, _: &str| Ok(Setting::Off);
         assert!(matches!(
-            decide_with(&input("codex", None), &off),
+            decide_with(&input("opencode", None), &off),
             Decision::Off(_)
         ));
         let err = |_: &str, _: &str| Err("timeout".to_string());
         assert!(matches!(
-            decide_with(&input("codex", None), &err),
+            decide_with(&input("opencode", None), &err),
             Decision::Off(_)
         ));
     }
@@ -771,7 +756,7 @@ mod tests {
         );
 
         let search = |_: &str, _: &str| Ok(Setting::Search);
-        for tool in ["claude", "codex", "opencode"] {
+        for tool in ["claude", "opencode"] {
             assert_eq!(
                 decide_with(&input(tool, None), &search),
                 Decision::On {
@@ -788,7 +773,7 @@ mod tests {
             ..Config::default()
         };
         assert!(matches!(
-            decide_with(&input("codex", Some(&cfg)), &search),
+            decide_with(&input("opencode", Some(&cfg)), &search),
             Decision::Off(_)
         ));
 
@@ -948,21 +933,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_gets_per_launch_overrides_naming_the_env_var() {
-        let (args, env, _) = wire("codex", &[]);
-        assert_eq!(
-            &args[1..],
-            &[
-                "-c",
-                &format!("mcp_servers.anyrouter.url=\"{URL}\""),
-                "-c",
-                "mcp_servers.anyrouter.bearer_token_env_var=\"ANYROUTER_API_KEY\"",
-            ]
-        );
-        assert_eq!(env.get(KEY_ENV).map(String::as_str), Some(KEY));
-    }
-
-    #[test]
     fn opencode_keeps_the_provider_config_and_adds_mcp() {
         let provider = r#"{"$schema":"https://opencode.ai/config.json","provider":{"anyrouter":{"name":"AnyRouter"}},"model":"anyrouter/z-ai/glm-4.7"}"#;
         let (args, env, _) = wire("opencode", &[("OPENCODE_CONFIG_CONTENT", provider)]);
@@ -980,7 +950,7 @@ mod tests {
 
     #[test]
     fn off_changes_nothing_for_per_launch_agents() {
-        for tool in ["claude", "codex", "opencode"] {
+        for tool in ["claude", "opencode"] {
             let mut args = vec![];
             let mut child = BTreeMap::new();
             let decision = Decision::Off("--no-mcp".into());

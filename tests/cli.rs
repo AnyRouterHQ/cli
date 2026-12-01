@@ -377,7 +377,6 @@ fn documented_commands_are_known_not_unknown() {
         "usage",
         "whoami",
         "claude",
-        "codex",
         "grok",
         "opencode",
         "pi",
@@ -468,7 +467,7 @@ fn spawn_targets_dry_run_inject_gateway_and_redact_key() {
             "ANTHROPIC_BASE_URL",
         ),
         (
-            &["codex", "--dry-run", "--yes", "--key", key],
+            &["qwen", "--dry-run", "--yes", "--key", key],
             "OPENAI_BASE_URL",
         ),
         (
@@ -870,33 +869,6 @@ fn claude_yolo_with_ox_alpha_1m_still_works() {
 }
 
 #[test]
-fn codex_yolo_flag_maps_to_codex_bypass_flag() {
-    let key = "sk-ar-v1-fixture-key-0001";
-    let (code, stdout, stderr) = {
-        let out = anyr()
-            .args(["codex", "--dry-run", "--yes", "--key", key, "--yolo"])
-            .env("ANYROUTER_HOME", temp_home())
-            .env_remove("ANYROUTER_API_KEY")
-            .output()
-            .expect("dry-run");
-        (
-            out.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
-    };
-    assert_eq!(code, 0, "stderr={stderr}");
-    assert!(
-        stdout.contains("\"--dangerously-bypass-approvals-and-sandbox\""),
-        "--yolo should map to codex's own bypass flag:\n{stdout}"
-    );
-    assert!(
-        !stdout.contains("--dangerously-skip-permissions"),
-        "{stdout}"
-    );
-}
-
-#[test]
 fn claude_dry_run_fable_flag_beats_pinned_model() {
     let key = "sk-ar-v1-fixture-key-0001";
     let (code, stdout, stderr) = {
@@ -1046,7 +1018,7 @@ fn launch_remembers_explicit_model_as_session_default() {
         .expect("launch");
     assert_eq!(out.status.code().unwrap_or(1), 0);
 
-    // A Claude `[1m]` suffix must not be written into config (Pi/Codex 404 on it).
+    // A Claude `[1m]` suffix must not be written into config (Pi 404s on it).
     let home_suffix = temp_home();
     let out = anyr()
         .args([
@@ -1915,14 +1887,14 @@ profiles:
 agents:
   claude:
     default_model: stealth/ox-alpha
-  codex:
+  opencode:
     default_model: auto
 ",
     )
     .unwrap();
     let out = anyr()
         .args(["menu", "--dump-tui", "--config", path.to_str().unwrap()])
-        .env("ANYR_AGENTS", "claude,codex")
+        .env("ANYR_AGENTS", "claude,opencode")
         .output()
         .expect("menu dump");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1935,7 +1907,7 @@ agents:
     assert!(stdout.contains("anyr"), "{stdout}");
     assert!(stdout.contains("What do you want to do?"), "{stdout}");
     assert!(stdout.contains("Launch claude"), "{stdout}");
-    assert!(stdout.contains("Launch codex"), "{stdout}");
+    assert!(stdout.contains("Launch opencode"), "{stdout}");
     assert!(stdout.contains("Config"), "{stdout}");
     assert!(stdout.contains("Models"), "{stdout}");
     assert!(stdout.contains("Quit"), "{stdout}");
@@ -2086,7 +2058,7 @@ profiles:
         "update channel",
         "[general]",
         "claude",
-        "codex",
+        "opencode",
     ] {
         assert!(stdout.contains(row), "missing row \"{row}\" in:\n{stdout}");
     }
@@ -3335,7 +3307,7 @@ fn dash_key_with_empty_stdin_fails_on_non_login_commands() {
 
 #[test]
 fn launch_help_lists_claude_only_flags_for_claude_alone() {
-    // WHY: `codex --help` used to advertise --haiku/--hub, which only Claude
+    // WHY: `opencode --help` used to advertise --haiku/--hub, which only Claude
     // Code honours, so users tried flags that silently did nothing. --yolo is
     // portable, so each help names what it maps to.
     let (_, claude, _) = run(&["claude", "--help"]);
@@ -3343,7 +3315,6 @@ fn launch_help_lists_claude_only_flags_for_claude_alone() {
         assert!(claude.contains(flag), "claude help lacks {flag}:\n{claude}");
     }
     for (agent, yolo) in [
-        ("codex", "passes --dangerously-bypass-approvals-and-sandbox"),
         ("grok", "passes --always-approve"),
         ("opencode", "passes --auto"),
         ("pi", "No effect: Pi has no flag to skip permission prompts"),
@@ -3589,4 +3560,65 @@ fn auth_status_json_reports_identity_error_when_the_server_never_answers() {
     );
     assert_eq!(v["default_model"], "poolside/laguna-s-2.1");
     drop(listener);
+}
+
+#[test]
+fn codex_is_not_launchable_or_advertised() {
+    // WHY: anyr dropped Codex. If it stays reachable or listed, users run an
+    // agent anyr no longer wires up, and a stale id hides in help and completion.
+    let home = temp_home();
+    let out = anyr()
+        .arg("codex")
+        .env("ANYROUTER_HOME", &home)
+        .output()
+        .expect("spawn anyr");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("anyr no longer launches codex"), "{stderr}");
+    for id in ["claude", "opencode", "pi", "fx", "grok", "pool"] {
+        assert!(stderr.contains(id), "hint should name {id}: {stderr}");
+    }
+
+    let agents = |args: &[&str]| {
+        let out = anyr()
+            .args(args)
+            .env("ANYROUTER_HOME", &home)
+            .output()
+            .expect("spawn anyr");
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let list: serde_json::Value =
+        serde_json::from_str(&agents(&["agents", "list", "--json"])).unwrap();
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 11, "{ids:?}");
+    assert!(!ids.contains(&"codex"), "{ids:?}");
+
+    let mut surfaces = vec![
+        agents(&["commands", "--json"]),
+        agents(&["--help"]),
+        agents(&["help", "--all"]),
+        agents(&["help", "agents"]),
+    ];
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        surfaces.push(agents(&["completion", shell]));
+    }
+    for id in &ids {
+        surfaces.push(agents(&[id, "--help"]));
+    }
+    let help_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/help");
+    for page in std::fs::read_dir(help_dir).unwrap() {
+        surfaces.push(std::fs::read_to_string(page.unwrap().path()).unwrap());
+    }
+    for text in surfaces {
+        assert!(
+            !text.to_lowercase().contains("codex"),
+            "a shipped surface still names codex:\n{text}"
+        );
+    }
 }

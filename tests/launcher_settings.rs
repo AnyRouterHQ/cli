@@ -32,27 +32,27 @@ fn stdout(o: &Output) -> String {
 #[test]
 fn set_get_unset_round_trip_with_scriptable_exit_codes() {
     let h = home("roundtrip");
-    let unset = anyr(&h, &["config", "get", "launcher.codex.model"]);
+    let unset = anyr(&h, &["config", "get", "launcher.opencode.model"]);
     assert_eq!(
         (unset.status.code(), stdout(&unset)),
         (Some(1), String::new())
     );
     let set = anyr(
         &h,
-        &["config", "set", "launcher.codex.model", "openai/gpt-5.5"],
+        &["config", "set", "launcher.opencode.model", "openai/gpt-5.5"],
     );
     assert_eq!(set.status.code(), Some(0));
-    let got = anyr(&h, &["config", "get", "launcher.codex.model", "--json"]);
+    let got = anyr(&h, &["config", "get", "launcher.opencode.model", "--json"]);
     let v: serde_json::Value = serde_json::from_str(&stdout(&got)).unwrap();
     assert_eq!(v["value"], "openai/gpt-5.5");
     assert_eq!(
-        anyr(&h, &["config", "unset", "launcher.codex.model"])
+        anyr(&h, &["config", "unset", "launcher.opencode.model"])
             .status
             .code(),
         Some(0)
     );
     assert_eq!(
-        anyr(&h, &["config", "get", "launcher.codex.model"])
+        anyr(&h, &["config", "get", "launcher.opencode.model"])
             .status
             .code(),
         Some(1)
@@ -156,4 +156,104 @@ fn saved_args_come_before_a_delegated_task() {
         text.contains(r#"args: ["--verbose","-p","fix the bug"]"#),
         "saved args, then the headless task:\n{text}"
     );
+}
+
+const CODEX_FULL: &str = "\
+active_profile: default
+last_tool: codex
+profiles:
+  default:
+    api_key: sk-ar-v1-settingstest0123
+    default_tool: codex
+agents:
+  codex:
+    default_model: openai/gpt-5.5
+tools:
+  codex:
+    command: /opt/codex/bin/codex
+    base_url_env: OPENAI_BASE_URL
+    auth_env: OPENAI_API_KEY
+    base_suffix: /v1
+";
+
+const CODEX_COMMAND_ONLY: &str = "\
+active_profile: default
+last_tool: codex
+profiles:
+  default:
+    api_key: sk-ar-v1-settingstest0123
+    default_tool: codex
+agents:
+  codex:
+    default_model: openai/gpt-5.5
+tools:
+  codex:
+    command: /opt/codex/bin/codex
+";
+
+#[test]
+fn codex_keys_from_another_cli_are_read_and_written_back_unchanged() {
+    // WHY: the TypeScript CLI shares this file and still knows codex. anyr no
+    // longer launches it, but must neither crash on its keys nor drop them.
+    for (tag, file, kept) in [
+        (
+            "codex-full",
+            CODEX_FULL,
+            vec![
+                "command: /opt/codex/bin/codex",
+                "base_url_env: OPENAI_BASE_URL",
+                "auth_env: OPENAI_API_KEY",
+                "base_suffix: /v1",
+            ],
+        ),
+        (
+            "codex-command",
+            CODEX_COMMAND_ONLY,
+            vec!["command: /opt/codex/bin/codex"],
+        ),
+    ] {
+        let h = home(tag);
+        let path = h.join("config.yaml");
+        std::fs::write(&path, file).unwrap();
+
+        let get = anyr(&h, &["config", "get", "launcher.claude.model", "--json"]);
+        assert!(
+            get.status.success(),
+            "{tag}: {}",
+            String::from_utf8_lossy(&get.stderr)
+        );
+        let menu = anyr(&h, &["menu"]);
+        assert!(
+            menu.status.success(),
+            "{tag}: {}",
+            String::from_utf8_lossy(&menu.stderr)
+        );
+        let agents = anyr(&h, &["agents", "list", "--json"]);
+        assert!(agents.status.success(), "{tag}");
+        let rows: serde_json::Value = serde_json::from_str(&stdout(&agents)).unwrap();
+        assert!(
+            rows.as_array().unwrap().iter().all(|r| r["last"] == false),
+            "{tag}: a saved id anyr does not launch is no preference: {rows}"
+        );
+
+        let set = anyr(&h, &["config", "set", "update.auto", "false"]);
+        assert!(
+            set.status.success(),
+            "{tag}: {}",
+            String::from_utf8_lossy(&set.stderr)
+        );
+        let after = std::fs::read_to_string(&path).unwrap();
+        for line in [
+            "last_tool: codex",
+            "default_tool: codex",
+            "default_model: openai/gpt-5.5",
+        ] {
+            assert!(after.contains(line), "{tag}: lost `{line}`:\n{after}");
+        }
+        assert!(after.contains("agents:\n  codex:"), "{tag}:\n{after}");
+        assert!(after.contains("tools:"), "{tag}:\n{after}");
+        for line in kept {
+            assert!(after.contains(line), "{tag}: lost `{line}`:\n{after}");
+        }
+    }
 }

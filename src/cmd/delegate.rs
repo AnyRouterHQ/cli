@@ -8,12 +8,12 @@ use crate::cmd::launch::{launch, Headless};
 use crate::parse::{get_string_flag, ParsedArgs};
 
 const USAGE_LINE: &str =
-    "Usage: {bin} delegate --to claude|codex|opencode \"<task>\" [--model <id>] [--yes] [--dry-run]";
+    "Usage: {bin} delegate --to claude|opencode \"<task>\" [--model <id>] [--yes] [--dry-run]";
 
 /// Set on the child so a delegated agent cannot delegate again.
 pub(crate) const DEPTH_ENV: &str = "ANYROUTER_DELEGATE_DEPTH";
 const FROM_ENV: &str = "ANYROUTER_DELEGATE_FROM";
-const TARGETS: [&str; 3] = ["claude", "codex", "opencode"];
+const TARGETS: [&str; 2] = ["claude", "opencode"];
 
 pub(crate) fn run_delegate(
     parsed: &ParsedArgs,

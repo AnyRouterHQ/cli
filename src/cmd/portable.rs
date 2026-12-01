@@ -8,9 +8,8 @@ use crate::cmd::dispatch::launch_flags;
 /// Poolside is not installed where this was written; its cells cite
 /// docs.poolside.ai/cli/cli-reference (v1.0.16).
 #[cfg(test)]
-pub(crate) const CHECKED: [(&str, &str); 12] = [
+pub(crate) const CHECKED: [(&str, &str); 11] = [
     ("claude", "2.1.310"),
-    ("codex", "0.133.0"),
     ("grok", "1.0.52"),
     ("opencode", "2.0.24"),
     ("pi", "0.73.1"),
@@ -52,8 +51,6 @@ pub(crate) struct Argv {
     pub(crate) sub: Option<&'static str>,
     /// When the user runs this subcommand, `argv` must follow it.
     pub(crate) after: Option<&'static str>,
-    /// Global flag: placed right before this subcommand, not after it.
-    pub(crate) before: Option<&'static str>,
     /// With a value-less alias under this subcommand: use these tokens
     /// instead (empty: drop, and say so when `note` is set).
     pub(crate) under: Option<Under>,
@@ -89,7 +86,6 @@ const fn argv(argv: &'static [&'static str], same: &'static [&'static str]) -> A
         bare: None,
         sub: None,
         after: None,
-        before: None,
         under: None,
         same,
         levels: None,
@@ -113,12 +109,6 @@ impl Argv {
     const fn after(self, after: &'static str) -> Self {
         Self {
             after: Some(after),
-            ..self
-        }
-    }
-    const fn before(self, before: &'static str) -> Self {
-        Self {
-            before: Some(before),
             ..self
         }
     }
@@ -155,7 +145,7 @@ pub(crate) struct Alias {
     /// Every use is forwarded, even next to the agent's own spelling.
     pub(crate) repeatable: bool,
     pub(crate) about: &'static str,
-    pub(crate) agents: [(&'static str, Native); 12],
+    pub(crate) agents: [(&'static str, Native); 11],
 }
 
 impl Alias {
@@ -167,13 +157,11 @@ impl Alias {
     }
 }
 
-const CODEX_LEVELS: &[&str] = &["minimal", "low", "medium", "high"];
 const PI_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
 /// From grok 1.0.52's own error for `--reasoning-effort bogus`.
 const GROK_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
 
-/// Registry order is also subcommand order: codex `--print --continue` is
-/// `exec resume --last`.
+/// Registry order is also subcommand order.
 pub(crate) const ALIASES: &[Alias] = &[
     Alias {
         name: "yolo",
@@ -190,18 +178,6 @@ pub(crate) const ALIASES: &[Alias] = &[
                 )
                 .native(),
             ),
-            (
-                "codex",
-                argv(
-                    &["--dangerously-bypass-approvals-and-sandbox"],
-                    &["--dangerously-bypass-approvals-and-sandbox"],
-                )
-                .native(),
-            ),
-            (
-                "grok",
-                argv(&["--always-approve"], &["--always-approve"]).native(),
-            ),
             // `--auto` before `run` did not reach the run (#181).
             (
                 "opencode",
@@ -210,6 +186,12 @@ pub(crate) const ALIASES: &[Alias] = &[
             (
                 "pi",
                 Native::Unsupported("no flag to skip permission prompts"),
+            ),
+            // `--yolo` is a flag of `ask` only; fx reads its mode from the environment.
+            ("fx", Native::EnvSet("FX_PERMISSION_MODE", "full-access")),
+            (
+                "grok",
+                argv(&["--always-approve"], &["--always-approve"]).native(),
             ),
             (
                 "pool",
@@ -232,8 +214,6 @@ pub(crate) const ALIASES: &[Alias] = &[
                     .native(),
             ),
             ("kilo", argv(&["--auto"], &["--auto"]).after("run").native()),
-            // `--yolo` is a flag of `ask` only; fx reads its mode from the environment.
-            ("fx", Native::EnvSet("FX_PERMISSION_MODE", "full-access")),
         ],
     },
     Alias {
@@ -244,26 +224,23 @@ pub(crate) const ALIASES: &[Alias] = &[
         about: "Reasoning effort: minimal | low | medium | high | xhigh | max",
         agents: [
             ("claude", Native::Env("MAX_THINKING_TOKENS")),
-            (
-                "codex",
-                argv(
-                    &["-c", "model_reasoning_effort=\"{}\""],
-                    &["model_reasoning_effort"],
-                )
-                .levels(CODEX_LEVELS)
-                .native(),
-            ),
-            (
-                "grok",
-                argv(&["--reasoning-effort", "{}"], &["--reasoning-effort"])
-                    .levels(GROK_LEVELS)
-                    .native(),
-            ),
             ("opencode", Native::Unsupported("no reasoning-effort flag")),
             (
                 "pi",
                 argv(&["--thinking", "{}"], &["--thinking"])
                     .levels(PI_LEVELS)
+                    .native(),
+            ),
+            // fx sends no reasoning effort on a custom connection, which is
+            // the only way anyr launches it; `--effort` is accepted and dropped.
+            (
+                "fx",
+                Native::Unsupported("no reasoning effort over a custom connection"),
+            ),
+            (
+                "grok",
+                argv(&["--reasoning-effort", "{}"], &["--reasoning-effort"])
+                    .levels(GROK_LEVELS)
                     .native(),
             ),
             ("pool", Native::Unsupported("no reasoning-effort flag")),
@@ -283,12 +260,6 @@ pub(crate) const ALIASES: &[Alias] = &[
                 "kilo",
                 Native::Unsupported("a reasoning-effort flag only on `kilo run`"),
             ),
-            // fx sends no reasoning effort on a custom connection, which is
-            // the only way anyr launches it; `--effort` is accepted and dropped.
-            (
-                "fx",
-                Native::Unsupported("no reasoning effort over a custom connection"),
-            ),
         ],
     },
     Alias {
@@ -299,11 +270,11 @@ pub(crate) const ALIASES: &[Alias] = &[
         about: "Answer the prompt that follows it without the UI, then exit",
         agents: [
             ("claude", argv(&["-p"], &["-p", "--print"]).native()),
-            ("codex", argv(&[], &[]).sub("exec").native()),
-            // `--single <PROMPT>`: the prompt must come right after --print.
-            ("grok", argv(&["--single"], &["-p", "--single"]).native()),
             ("opencode", argv(&[], &[]).sub("run").native()),
             ("pi", argv(&["-p"], &["-p", "--print"]).native()),
+            ("fx", argv(&[], &[]).sub("ask").native()),
+            // `--single <PROMPT>`: the prompt must come right after --print.
+            ("grok", argv(&["--single"], &["-p", "--single"]).native()),
             (
                 "pool",
                 Native::Unsupported("no one-shot flag that takes the prompt as an argument"),
@@ -320,7 +291,6 @@ pub(crate) const ALIASES: &[Alias] = &[
             ),
             ("crush", argv(&[], &[]).sub("run").native()),
             ("kilo", argv(&[], &[]).sub("run").native()),
-            ("fx", argv(&[], &[]).sub("ask").native()),
         ],
     },
     Alias {
@@ -335,23 +305,22 @@ pub(crate) const ALIASES: &[Alias] = &[
                 argv(&["--continue"], &["-c", "--continue"]).native(),
             ),
             (
-                "codex",
-                argv(&["--last"], &["--last"])
-                    .sub("resume")
-                    .after("exec")
-                    .native(),
-            ),
-            (
-                "grok",
-                argv(&["--continue"], &["-c", "--continue"]).native(),
-            ),
-            (
                 "opencode",
                 argv(&["--continue"], &["-c", "--continue"])
                     .after("run")
                     .native(),
             ),
             ("pi", argv(&["--continue"], &["-c", "--continue"]).native()),
+            (
+                "fx",
+                argv(&["--continue"], &["-c", "--continue"])
+                    .under("ask", &["--resume", "last"], None)
+                    .native(),
+            ),
+            (
+                "grok",
+                argv(&["--continue"], &["-c", "--continue"]).native(),
+            ),
             (
                 "pool",
                 Native::Unsupported("no flag to continue an interactive session"),
@@ -378,12 +347,6 @@ pub(crate) const ALIASES: &[Alias] = &[
                     .after("run")
                     .native(),
             ),
-            (
-                "fx",
-                argv(&["--continue"], &["-c", "--continue"])
-                    .under("ask", &["--resume", "last"], None)
-                    .native(),
-            ),
         ],
     },
     Alias {
@@ -400,22 +363,6 @@ pub(crate) const ALIASES: &[Alias] = &[
                     .native(),
             ),
             (
-                "codex",
-                // `exec resume` with no id or `--last` reads the prompt from stdin.
-                argv(&["{}"], &[])
-                    .bare(&[])
-                    .under("exec", &["--last"], None)
-                    .sub("resume")
-                    .after("exec")
-                    .native(),
-            ),
-            (
-                "grok",
-                argv(&["--resume", "{}"], &["-r", "--resume"])
-                    .bare(&["--resume"])
-                    .native(),
-            ),
-            (
                 "opencode",
                 argv(&["--session", "{}"], &["-s", "--session"])
                     .after("run")
@@ -424,6 +371,19 @@ pub(crate) const ALIASES: &[Alias] = &[
             (
                 "pi",
                 argv(&["--session", "{}"], &["--session", "-r", "--resume"])
+                    .bare(&["--resume"])
+                    .native(),
+            ),
+            (
+                "fx",
+                argv(&["--resume", "{}"], &["--resume", "--resume-last"])
+                    .bare(&["--resume"])
+                    .under("ask", &["--resume", "last"], None)
+                    .native(),
+            ),
+            (
+                "grok",
+                argv(&["--resume", "{}"], &["-r", "--resume"])
                     .bare(&["--resume"])
                     .native(),
             ),
@@ -461,13 +421,6 @@ pub(crate) const ALIASES: &[Alias] = &[
                     .after("run")
                     .native(),
             ),
-            (
-                "fx",
-                argv(&["--resume", "{}"], &["--resume", "--resume-last"])
-                    .bare(&["--resume"])
-                    .under("ask", &["--resume", "last"], None)
-                    .native(),
-            ),
         ],
     },
     Alias {
@@ -481,7 +434,18 @@ pub(crate) const ALIASES: &[Alias] = &[
                 "claude",
                 argv(&["--system-prompt", "{}"], &["--system-prompt"]).native(),
             ),
-            ("codex", Native::Unsupported("no system-prompt flag")),
+            ("opencode", Native::Unsupported("no system-prompt flag")),
+            (
+                "pi",
+                argv(&["--system-prompt", "{}"], &["--system-prompt"]).native(),
+            ),
+            // `fx ask --system` replaces the prompt; the interactive session has no flag.
+            (
+                "fx",
+                argv(&["--system", "{}"], &["--system"])
+                    .after("ask")
+                    .native(),
+            ),
             (
                 "grok",
                 argv(
@@ -489,11 +453,6 @@ pub(crate) const ALIASES: &[Alias] = &[
                     &["--system-prompt-override", "--system-prompt"],
                 )
                 .native(),
-            ),
-            ("opencode", Native::Unsupported("no system-prompt flag")),
-            (
-                "pi",
-                argv(&["--system-prompt", "{}"], &["--system-prompt"]).native(),
             ),
             ("pool", Native::Unsupported("no system-prompt flag")),
             (
@@ -505,13 +464,6 @@ pub(crate) const ALIASES: &[Alias] = &[
             ("aider", Native::Unsupported("no system-prompt flag")),
             ("crush", Native::Unsupported("no system-prompt flag")),
             ("kilo", Native::Unsupported("no system-prompt flag")),
-            // `fx ask --system` replaces the prompt; the interactive session has no flag.
-            (
-                "fx",
-                argv(&["--system", "{}"], &["--system"])
-                    .after("ask")
-                    .native(),
-            ),
         ],
     },
     Alias {
@@ -529,8 +481,6 @@ pub(crate) const ALIASES: &[Alias] = &[
                 )
                 .native(),
             ),
-            ("codex", Native::Unsupported("no system-prompt flag")),
-            ("grok", argv(&["--rules", "{}"], &["--rules"]).native()),
             ("opencode", Native::Unsupported("no system-prompt flag")),
             (
                 "pi",
@@ -540,6 +490,11 @@ pub(crate) const ALIASES: &[Alias] = &[
                 )
                 .native(),
             ),
+            (
+                "fx",
+                Native::Unsupported("no flag to append to the system prompt"),
+            ),
+            ("grok", argv(&["--rules", "{}"], &["--rules"]).native()),
             ("pool", Native::Unsupported("no system-prompt flag")),
             (
                 "qwen",
@@ -553,10 +508,6 @@ pub(crate) const ALIASES: &[Alias] = &[
             ("aider", Native::Unsupported("no system-prompt flag")),
             ("crush", Native::Unsupported("no system-prompt flag")),
             ("kilo", Native::Unsupported("no system-prompt flag")),
-            (
-                "fx",
-                Native::Unsupported("no flag to append to the system prompt"),
-            ),
         ],
     },
     Alias {
@@ -571,17 +522,12 @@ pub(crate) const ALIASES: &[Alias] = &[
                 argv(&["--add-dir", "{}"], &["--add-dir"]).native(),
             ),
             (
-                "codex",
-                argv(&["--add-dir", "{}"], &["--add-dir"])
-                    .before("resume")
-                    .native(),
-            ),
-            ("grok", Native::Unsupported("no flag to add a directory")),
-            (
                 "opencode",
                 Native::Unsupported("no flag to add a directory"),
             ),
             ("pi", Native::Unsupported("no flag to add a directory")),
+            ("fx", argv(&["--add-dir", "{}"], &["--add-dir"]).native()),
+            ("grok", Native::Unsupported("no flag to add a directory")),
             ("pool", Native::Unsupported("no flag to add a directory")),
             // `=` form: yargs reads `--add-dir` as an array and would take the prompt.
             (
@@ -592,7 +538,6 @@ pub(crate) const ALIASES: &[Alias] = &[
             ("aider", Native::Unsupported("no flag to add a directory")),
             ("crush", Native::Unsupported("no flag to add a directory")),
             ("kilo", Native::Unsupported("no flag to add a directory")),
-            ("fx", argv(&["--add-dir", "{}"], &["--add-dir"]).native()),
         ],
     },
     Alias {
@@ -603,15 +548,10 @@ pub(crate) const ALIASES: &[Alias] = &[
         about: "Working directory for the session",
         agents: [
             ("claude", Native::Unsupported("no working-directory flag")),
-            (
-                "codex",
-                argv(&["--cd", "{}"], &["-C", "--cd"])
-                    .before("resume")
-                    .native(),
-            ),
-            ("grok", argv(&["--cwd", "{}"], &["--cwd"]).native()),
             ("opencode", Native::Unsupported("no working-directory flag")),
             ("pi", Native::Unsupported("no working-directory flag")),
+            ("fx", Native::Unsupported("no working-directory flag")),
+            ("grok", argv(&["--cwd", "{}"], &["--cwd"]).native()),
             (
                 "pool",
                 argv(&["--directory", "{}"], &["-C", "-d", "--directory"])
@@ -623,7 +563,6 @@ pub(crate) const ALIASES: &[Alias] = &[
             ("aider", Native::Unsupported("no working-directory flag")),
             ("crush", argv(&["--cwd", "{}"], &["-c", "--cwd"]).native()),
             ("kilo", Native::Unsupported("no working-directory flag")),
-            ("fx", Native::Unsupported("no working-directory flag")),
         ],
     },
     Alias {
@@ -639,13 +578,13 @@ pub(crate) const ALIASES: &[Alias] = &[
                     .check(Check::Probe)
                     .native(),
             ),
-            ("codex", Native::Unsupported("no turn-limit flag")),
+            ("opencode", Native::Unsupported("no turn-limit flag")),
+            ("pi", Native::Unsupported("no turn-limit flag")),
+            ("fx", Native::Unsupported("no turn-limit flag")),
             (
                 "grok",
                 argv(&["--max-turns", "{}"], &["--max-turns"]).native(),
             ),
-            ("opencode", Native::Unsupported("no turn-limit flag")),
-            ("pi", Native::Unsupported("no turn-limit flag")),
             ("pool", Native::Unsupported("no turn-limit flag")),
             (
                 "qwen",
@@ -659,7 +598,6 @@ pub(crate) const ALIASES: &[Alias] = &[
             ("aider", Native::Unsupported("no turn-limit flag")),
             ("crush", Native::Unsupported("no turn-limit flag")),
             ("kilo", Native::Unsupported("no turn-limit flag")),
-            ("fx", Native::Unsupported("no turn-limit flag")),
         ],
     },
     Alias {
@@ -671,17 +609,16 @@ pub(crate) const ALIASES: &[Alias] = &[
         agents: [
             // `=` form: Commander's variadic `--tools <tools...>` would take the prompt.
             ("claude", argv(&["--tools="], &["--tools"]).native()),
-            ("codex", Native::Unsupported("no tools switch")),
-            ("grok", Native::Unsupported("no tools switch")),
             ("opencode", Native::Unsupported("no tools switch")),
             ("pi", argv(&["--no-tools"], &["--no-tools", "-nt"]).native()),
+            ("fx", Native::Unsupported("no tools switch")),
+            ("grok", Native::Unsupported("no tools switch")),
             ("pool", Native::Unsupported("no tools switch")),
             ("qwen", Native::Unsupported("no tools switch")),
             ("goose", Native::Unsupported("no tools switch")),
             ("aider", Native::Unsupported("no tools switch")),
             ("crush", Native::Unsupported("no tools switch")),
             ("kilo", Native::Unsupported("no tools switch")),
-            ("fx", Native::Unsupported("no tools switch")),
         ],
     },
     Alias {
@@ -696,20 +633,19 @@ pub(crate) const ALIASES: &[Alias] = &[
                 "claude",
                 argv(&["--disable-slash-commands"], &["--disable-slash-commands"]).native(),
             ),
-            ("codex", Native::Unsupported("no skills switch")),
-            ("grok", Native::Unsupported("no skills switch")),
             ("opencode", Native::Unsupported("no skills switch")),
             (
                 "pi",
                 argv(&["--no-skills"], &["--no-skills", "-ns"]).native(),
             ),
+            ("fx", Native::Unsupported("no skills switch")),
+            ("grok", Native::Unsupported("no skills switch")),
             ("pool", Native::Unsupported("no skills switch")),
             ("qwen", Native::Unsupported("no skills switch")),
             ("goose", Native::Unsupported("no skills switch")),
             ("aider", Native::Unsupported("no skills switch")),
             ("crush", Native::Unsupported("no skills switch")),
             ("kilo", Native::Unsupported("no skills switch")),
-            ("fx", Native::Unsupported("no skills switch")),
         ],
     },
 ];
@@ -746,8 +682,6 @@ enum Anchor {
     Sub(&'static str),
     /// After this subcommand when the alias came before it.
     After(&'static str),
-    /// Right before this subcommand, when it is there.
-    Before(&'static str),
 }
 
 /// Map portable aliases in an agent's args to the agent's own argv.
@@ -873,11 +807,7 @@ pub(crate) fn apply(
                 None => t.to_string(),
             })
             .collect();
-        let anchor = a
-            .sub
-            .map(Anchor::Sub)
-            .or(a.after.map(Anchor::After))
-            .or(a.before.map(Anchor::Before));
+        let anchor = a.sub.map(Anchor::Sub).or(a.after.map(Anchor::After));
         let under = a.under.filter(|_| value.is_none()).map(|u| (u, typed));
         pieces[at] = Piece::Mapped {
             tokens,
@@ -948,7 +878,7 @@ pub(crate) fn apply(
             ));
         }
     }
-    let target = |i: usize, p: &Piece| -> Option<(usize, bool)> {
+    let target = |i: usize, p: &Piece| -> Option<usize> {
         let Piece::Mapped {
             anchor: Some(anchor),
             ..
@@ -956,31 +886,25 @@ pub(crate) fn apply(
         else {
             return None;
         };
-        let (word, always, before) = match *anchor {
-            Anchor::Sub(s) => (s, true, false),
-            Anchor::After(s) => (s, false, false),
-            Anchor::Before(s) => (s, true, true),
+        let (word, always) = match *anchor {
+            Anchor::Sub(s) => (s, true),
+            Anchor::After(s) => (s, false),
         };
         let k = *chain.iter().find(|&&k| is_user(&pieces[k], word))?;
-        (always || i < k).then_some((k, before))
+        (always || i < k).then_some(k)
     };
-    let targets: Vec<Option<(usize, bool)>> = pieces
+    let targets: Vec<Option<usize>> = pieces
         .iter()
         .enumerate()
         .map(|(i, p)| target(i, p))
         .collect();
     let mut out = Vec::new();
     for (i, piece) in pieces.iter().enumerate() {
-        for (j, moved) in pieces.iter().enumerate() {
-            if targets[j] == Some((i, true)) {
-                push(&mut out, moved);
-            }
-        }
         if targets[i].is_none() {
             push(&mut out, piece);
         }
         for (j, moved) in pieces.iter().enumerate() {
-            if targets[j] == Some((i, false)) {
+            if targets[j] == Some(i) {
                 push(&mut out, moved);
             }
         }
@@ -1243,44 +1167,10 @@ mod tests {
     }
 
     #[test]
-    fn codex_print_and_continue_nest_as_exec_resume() {
-        assert_eq!(
-            run("codex", &["--continue", "--print", "fix it"]).args,
-            s(&["exec", "resume", "--last", "fix it"])
-        );
-        assert_eq!(
-            run("codex", &["exec", "--json", "--continue", "fix it"]).args,
-            s(&["exec", "resume", "--last", "--json", "fix it"])
-        );
-    }
-
-    #[test]
-    fn codex_resume_does_not_add_last_twice_when_user_typed_it() {
-        // WHY #221: --print --resume --last gave exec resume --last --last.
-        assert_eq!(
-            run("codex", &["--print", "--resume", "--last", "fix it"]).args,
-            s(&["exec", "resume", "--last", "fix it"])
-        );
-    }
-
-    #[test]
-    fn codex_session_id_lands_right_after_resume() {
-        assert_eq!(
-            run("codex", &["--print", "fix it", "--resume", "abc"]).args,
-            s(&["exec", "resume", "abc", "fix it"])
-        );
-        assert_eq!(run("codex", &["--resume"]).args, s(&["resume"]));
-    }
-
-    #[test]
     fn subcommand_the_user_typed_is_not_added_twice() {
         assert_eq!(
             run("opencode", &["run", "--print", "x"]).args,
             s(&["run", "x"])
-        );
-        assert_eq!(
-            run("codex", &["exec", "--print", "x"]).args,
-            s(&["exec", "x"])
         );
     }
 
@@ -1295,10 +1185,6 @@ mod tests {
     #[test]
     fn effort_clamps_to_the_agents_levels() {
         let lead = [("effort", Some("max".to_string()))];
-        assert_eq!(
-            apply("codex", &lead, &[], 0).unwrap().args,
-            s(&["-c", "model_reasoning_effort=\"high\""])
-        );
         assert_eq!(
             apply("pi", &lead, &[], 0).unwrap().args,
             s(&["--thinking", "xhigh"])
@@ -1362,8 +1248,8 @@ mod tests {
     #[test]
     fn native_effort_wins_over_anyr_effort() {
         let lead = [("effort", Some("low".to_string()))];
-        let args = s(&["-c", "model_reasoning_effort=\"high\""]);
-        assert_eq!(apply("codex", &lead, &args, 2).unwrap().args, args);
+        let args = s(&["--thinking", "high"]);
+        assert_eq!(apply("pi", &lead, &args, 2).unwrap().args, args);
     }
 
     const PI_HELP: &str = "  --no-tools, -nt   Disable all tools\n  --no-skills, -ns  Disable skills\n  --tools, -t <tools>  Allowlist\n";

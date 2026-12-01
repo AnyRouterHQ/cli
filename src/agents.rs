@@ -74,40 +74,6 @@ pub const AGENTS: &[Agent] = &[
         tint: Tint::Orange,
     },
     Agent {
-        id: "codex",
-        name: "Codex",
-        aliases: &[],
-        bin: "codex",
-        path_env: "ANYROUTER_CODEX_PATH",
-        install: "npm install -g @openai/codex",
-        docs: "https://github.com/openai/codex",
-        wire: Wire {
-            shadow_env: Some("OPENAI_API_KEY"),
-            ..OPENAI
-        },
-        mcp: Strategy::CodexOverrides,
-        help_example: "--search",
-        tint: Tint::Green,
-    },
-    Agent {
-        id: "grok",
-        name: "Grok Build",
-        aliases: &[],
-        bin: "grok",
-        path_env: "ANYROUTER_GROK_PATH",
-        install: "curl -fsSL https://x.ai/cli/install.sh | bash",
-        docs: "https://docs.x.ai/build/overview",
-        wire: Wire {
-            base_url_env: "GROK_MODELS_BASE_URL",
-            auth_env: "GROK_CODE_XAI_API_KEY",
-            model_env: None,
-            ..OPENAI
-        },
-        mcp: Strategy::GrokManaged,
-        help_example: "--no-plan",
-        tint: Tint::White,
-    },
-    Agent {
         id: "opencode",
         name: "OpenCode",
         aliases: &[],
@@ -136,6 +102,45 @@ pub const AGENTS: &[Agent] = &[
         mcp: Strategy::Unsupported("Pi has no MCP support"),
         help_example: "--tools read,grep",
         tint: Tint::Teal,
+    },
+    // fx only takes a custom endpoint as a named connection in
+    // ~/.fx/settings.json (`prepare_fx_settings`); FX_PROVIDER selects it
+    // for this process and the connection reads `$ANYROUTER_API_KEY`.
+    Agent {
+        id: "fx",
+        name: "fx",
+        aliases: &[],
+        bin: "fx",
+        path_env: "ANYROUTER_FX_PATH",
+        install: "curl -fsSL https://fx.sh/setup.sh | bash",
+        docs: "https://fx.sh/docs",
+        wire: Wire {
+            base_url_env: "ANYROUTER_BASE_URL",
+            auth_env: "ANYROUTER_API_KEY",
+            model_env: Some("FX_MODEL"),
+            ..OPENAI
+        },
+        mcp: Strategy::Unsupported("fx reads MCP servers from ~/.fx/mcp.json; add one with `fx mcp add`"),
+        help_example: "--verbose",
+        tint: Tint::White,
+    },
+    Agent {
+        id: "grok",
+        name: "Grok Build",
+        aliases: &[],
+        bin: "grok",
+        path_env: "ANYROUTER_GROK_PATH",
+        install: "curl -fsSL https://x.ai/cli/install.sh | bash",
+        docs: "https://docs.x.ai/build/overview",
+        wire: Wire {
+            base_url_env: "GROK_MODELS_BASE_URL",
+            auth_env: "GROK_CODE_XAI_API_KEY",
+            model_env: None,
+            ..OPENAI
+        },
+        mcp: Strategy::GrokManaged,
+        help_example: "--no-plan",
+        tint: Tint::White,
     },
     Agent {
         id: "pool",
@@ -251,27 +256,6 @@ pub const AGENTS: &[Agent] = &[
         mcp: Strategy::OpencodeInline,
         help_example: "--print-logs",
         tint: Tint::Blue,
-    },
-    // fx only takes a custom endpoint as a named connection in
-    // ~/.fx/settings.json (`prepare_fx_settings`); FX_PROVIDER selects it
-    // for this process and the connection reads `$ANYROUTER_API_KEY`.
-    Agent {
-        id: "fx",
-        name: "fx",
-        aliases: &[],
-        bin: "fx",
-        path_env: "ANYROUTER_FX_PATH",
-        install: "curl -fsSL https://fx.sh/setup.sh | bash",
-        docs: "https://fx.sh/docs",
-        wire: Wire {
-            base_url_env: "ANYROUTER_BASE_URL",
-            auth_env: "ANYROUTER_API_KEY",
-            model_env: Some("FX_MODEL"),
-            ..OPENAI
-        },
-        mcp: Strategy::Unsupported("fx reads MCP servers from ~/.fx/mcp.json; add one with `fx mcp add`"),
-        help_example: "--verbose",
-        tint: Tint::White,
     },
 ];
 

@@ -812,7 +812,6 @@ pub fn item_icon(label: &str) -> &'static str {
         || stem == "agent"
         || crate::agents::IDS.contains(&stem)
         || l.contains("claude")
-        || l.contains("codex")
     {
         "› "
     } else {
@@ -1097,7 +1096,7 @@ mod tests {
                     "launch",
                     "Launch claude",
                 ),
-                PaletteEntry::new("codex", "auto · …wxyz", "launch", "Launch codex"),
+                PaletteEntry::new("opencode", "auto · …wxyz", "launch", "Launch opencode"),
                 PaletteEntry::new("model…", "for claude", "configure · claude", "Switch model"),
                 PaletteEntry::new("quit", "esc works too", "more", "Quit"),
             ],
@@ -1166,7 +1165,10 @@ mod tests {
                 },
             ],
         )
-        .with_tabs(vec!["general".into(), "claude".into(), "codex".into()], 0);
+        .with_tabs(
+            vec!["general".into(), "claude".into(), "opencode".into()],
+            0,
+        );
         let frame = plain_settings_frame(&state, 80);
         assert_plain(&frame, 80);
         assert!(frame.starts_with("Config\n"), "{frame}");
@@ -1195,7 +1197,7 @@ mod tests {
             vec!["account  default".into(), "credits  -".into()],
             vec![
                 PaletteEntry::new("claude", "x", "launch", "Launch claude"),
-                PaletteEntry::new("codex", "y", "launch", "Launch codex"),
+                PaletteEntry::new("opencode", "y", "launch", "Launch opencode"),
                 PaletteEntry::new("model…", "z", "configure", "Switch model"),
             ],
         );

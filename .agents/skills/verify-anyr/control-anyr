@@ -65,7 +65,7 @@ isolated_env() {
 export ANYROUTER_HOME=$(printf '%q' "$ANYROUTER_HOME")
 export ANYR_NO_UPDATE=1
 export ANYR_NO_CATALOG=1
-export ANYR_AGENTS=claude,codex
+export ANYR_AGENTS=claude,opencode
 export ANYR_GRAPHICS=off
 unset ANYROUTER_API_KEY
 unset ANYROUTER_PROFILE
@@ -167,7 +167,7 @@ cmd_doctor() {
   fi
   check pty 1 "$pty_state"
 
-  check paid_guard 1 "do not run anyr claude/codex/… without --dry-run"
+  check paid_guard 1 "do not run anyr claude/opencode/… without --dry-run"
 
   if [[ "$failed" -ne 0 ]]; then
     die "doctor found a problem. Do not drive this instance."

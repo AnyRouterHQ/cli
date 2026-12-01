@@ -199,14 +199,14 @@ mod persist_login_tests {
     fn named_launch_pins_that_agent_and_relogin_keeps_it() {
         let mut cfg = Config::default();
         cfg.profiles.insert("default".into(), Profile::default());
-        apply_first_run_defaults(&mut cfg, "default", Some("codex".into()));
-        assert_eq!(cfg.last_tool.as_deref(), Some("codex"));
+        apply_first_run_defaults(&mut cfg, "default", Some("opencode".into()));
+        assert_eq!(cfg.last_tool.as_deref(), Some("opencode"));
         apply_first_run_defaults(&mut cfg, "default", Some("claude".into()));
         assert_eq!(
             cfg.profiles
                 .get("default")
                 .and_then(|p| p.default_tool.as_deref()),
-            Some("codex"),
+            Some("opencode"),
             "relogin must not overwrite an existing default_tool"
         );
     }
@@ -223,7 +223,7 @@ profiles:
     base_url: https://anyrouter.dev/api
     pinned_preset: \"@preset/coding-stack\"
     default_model: anthropic/claude-sonnet-4.6
-    default_tool: codex
+    default_tool: opencode
     claude_haiku: z/glm
     timeout_ms: 3000000
     relay_token: rk_device-token
@@ -282,7 +282,7 @@ profiles:
             p.default_model.as_deref(),
             Some("anthropic/claude-sonnet-4.6")
         );
-        assert_eq!(p.default_tool.as_deref(), Some("codex"));
+        assert_eq!(p.default_tool.as_deref(), Some("opencode"));
         assert_eq!(
             p.extra.get("future_field").and_then(|v| v.as_str()),
             Some("keep-me")

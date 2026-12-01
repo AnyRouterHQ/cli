@@ -98,7 +98,7 @@ impl Sandbox {
             format!("active_profile: default\nprofiles:\n  default:\n    api_key: {KEY}\n    base_url: {base}\n"),
         )
         .unwrap();
-        for agent in ["claude", "codex"] {
+        for agent in ["claude", "opencode"] {
             let p = bin.join(agent);
             std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
             use std::os::unix::fs::PermissionsExt;
@@ -486,7 +486,7 @@ fn launcher_renders_plain_from_the_top_left_in_every_shell_and_width() {
                 dump(&screen)
             );
             // The capabilities stay: account, credits, agents, configure, quit.
-            for want in ["account", "credits", "claude", "codex", "model…", "quit"] {
+            for want in ["account", "credits", "claude", "opencode", "model…", "quit"] {
                 assert!(
                     screen.contents().contains(want),
                     "{what}: {want} missing:\n{}",

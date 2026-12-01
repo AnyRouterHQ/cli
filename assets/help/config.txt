@@ -19,7 +19,7 @@ Settings:
   launcher.mcp_auto            false: never wire the MCP gateway in
   update.auto, update.channel  Auto-update on/off; stable or beta
 
-  {bin} config set launcher.codex.model openai/gpt-5.5
+  {bin} config set launcher.opencode.model openai/gpt-5.5
   {bin} config set launcher.claude.args -- --verbose
 
 Values that start with `-` go after `--`. `{bin} models --pick` chooses a

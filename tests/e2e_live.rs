@@ -273,7 +273,6 @@ fn live_real_agents_answer_through_anyr() {
         let tail: Vec<&str> = match tool {
             "pi" | "claude" | "grok" => vec!["--", "-p", prompt],
             "opencode" => vec!["--", "run", prompt],
-            "codex" => vec!["--", "exec", "--skip-git-repo-check", prompt],
             other => panic!("no non-interactive form for {other}"),
         };
         let home = temp_home(&format!("agent-{label}"));

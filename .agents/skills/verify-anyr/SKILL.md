@@ -13,7 +13,7 @@ There is no long-lived server. Launch builds the binary once, then each drive is
 
 Never point this skill at the operator's real `~/.anyrouter`. Two verification homes can exist on disk, but this helper allows only one active run. Refuse to drive an `anyr` process you did not start.
 
-Do **not** run `anyr claude`, `anyr codex`, or any other agent launch without `--dry-run`. `--yolo` / `--ok` / `--yes` without `--dry-run` starts a real coding agent and can burn paid tokens. `--yolo` is not a free path; it only adds `--dangerously-skip-permissions` to Claude. There is no documented free/yolo token path in this repo.
+Do **not** run `anyr claude`, `anyr opencode`, or any other agent launch without `--dry-run`. `--yolo` / `--ok` / `--yes` without `--dry-run` starts a real coding agent and can burn paid tokens. `--yolo` is not a free path; it only adds `--dangerously-skip-permissions` to Claude. There is no documented free/yolo token path in this repo.
 
 ## Launch
 
@@ -31,7 +31,7 @@ What launch does:
 1. `cargo build --locked --bin anyr` (debug binary at `target/debug/anyr`). Needs a recent stable Rust — CI uses `dtolnay/rust-toolchain@stable`. rustc 1.83 cannot parse crates in this lockfile (`edition2024`).
 2. Creates `$TMPDIR/anyr-verify-$RUN_ID/` with disposable `ANYROUTER_HOME=$WORKDIR/home`.
 3. Copies `.agents/skills/verify-anyr/seed-config.yaml` to `$ANYROUTER_HOME/config.yaml` (fixture keys, `auto_update: false`, profiles `default` and `work`).
-4. Sets `ANYR_NO_UPDATE=1`, `ANYR_NO_CATALOG=1`, `ANYR_AGENTS=claude,codex`, `ANYR_GRAPHICS=off`, and unsets `ANYROUTER_API_KEY`.
+4. Sets `ANYR_NO_UPDATE=1`, `ANYR_NO_CATALOG=1`, `ANYR_AGENTS=claude,opencode`, `ANYR_GRAPHICS=off`, and unsets `ANYROUTER_API_KEY`.
 
 Teardown:
 

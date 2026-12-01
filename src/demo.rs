@@ -153,8 +153,8 @@ fn demo_launch(tool: &str, parsed: &crate::parse::ParsedArgs) -> Result<String, 
         model_map: None,
     });
     let mut args = Vec::new();
-    args.extend(provider_args_for(tool, &profile));
-    args.extend(model_args_for(tool, &model, model_mode, None));
+    args.extend(provider_args_for(tool));
+    args.extend(model_args_for(tool, &model, model_mode));
     let lead: Vec<(&str, Option<String>)> =
         effort.map(|e| ("effort", Some(e))).into_iter().collect();
     let raw_from = parsed.raw_from.unwrap_or(parsed.passthrough.len());

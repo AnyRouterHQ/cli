@@ -939,10 +939,10 @@ mod hud_tests {
             Some(format!("{bin} agents unset claude --model").as_str())
         );
         let mut launched = before.clone();
-        launched.last_tool = Some("codex".into());
+        launched.last_tool = Some("opencode".into());
         assert_eq!(
-            equivalent_command("Launch codex", &before, &launched).as_deref(),
-            Some(format!("{bin} codex").as_str())
+            equivalent_command("Launch opencode", &before, &launched).as_deref(),
+            Some(format!("{bin} opencode").as_str())
         );
         assert_eq!(
             equivalent_command("Toggle exacto claude", &before, &before),
@@ -959,12 +959,12 @@ mod hud_tests {
             vec!["claude".to_string()]
         );
         assert_eq!(hud_launch_ids(&[], "", true), vec!["claude".to_string()]);
-        let present = [("codex", "Codex"), ("grok", "Grok")];
+        let present = [("opencode", "OpenCode"), ("grok", "Grok")];
         assert_eq!(
             hud_launch_ids(&present, "claude", true),
             vec![
                 "claude".to_string(),
-                "codex".to_string(),
+                "opencode".to_string(),
                 "grok".to_string()
             ]
         );

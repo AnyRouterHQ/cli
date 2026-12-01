@@ -13,7 +13,7 @@ use crate::parse::ParsedArgs;
 
 pub(crate) const SERVER_NAME: &str = "anyrouter";
 const KEY_ENV: &str = "ANYROUTER_API_KEY";
-const AGENTS: &[&str] = &["claude", "codex", "opencode", "cursor", "grok"];
+const AGENTS: &[&str] = &["claude", "opencode", "cursor", "grok"];
 
 /// How the bearer token appears in a snippet or config file.
 #[derive(Clone, Copy)]
@@ -85,16 +85,6 @@ fn claude_snippet(url: &str, token: Token) -> String {
     format!(
         "claude mcp add --transport http {SERVER_NAME} {url} --header \"Authorization: {auth}\""
     )
-}
-
-fn codex_block(url: &str, token: Token) -> String {
-    let auth = match token {
-        Token::Env => format!("bearer_token_env_var = \"{KEY_ENV}\""),
-        Token::Literal(key) => {
-            format!("http_headers = {{ Authorization = \"Bearer {key}\" }}")
-        }
-    };
-    format!("[mcp_servers.{SERVER_NAME}]\nurl = \"{url}\"\n{auth}\n")
 }
 
 fn opencode_entry(url: &str, token: Token) -> Value {
@@ -205,13 +195,6 @@ fn opencode_dir(env: &BTreeMap<String, String>) -> Result<PathBuf, String> {
     }
 }
 
-fn codex_path(env: &BTreeMap<String, String>) -> Result<PathBuf, String> {
-    match env.get("CODEX_HOME").filter(|v| !v.trim().is_empty()) {
-        Some(c) => Ok(PathBuf::from(c).join("config.toml")),
-        None => Ok(home(env)?.join(".codex").join("config.toml")),
-    }
-}
-
 /// Write `content` unless the file already holds it. Returns whether it changed.
 fn write_if_changed(path: &Path, existing: Option<&str>, content: &str) -> Result<bool, String> {
     if existing == Some(content) {
@@ -259,13 +242,6 @@ fn add(parsed: &ParsedArgs, env: &BTreeMap<String, String>, agent: &str) -> Resu
     }
 
     let (path, existing, content, snippet) = match agent {
-        "codex" => {
-            let path = codex_path(env)?;
-            let existing = read_existing(&path)?;
-            let block = codex_block(&url, token);
-            let content = merge_toml(existing.as_deref(), &block);
-            (path, existing, content, block)
-        }
         "opencode" => {
             let dir = opencode_dir(env)?;
             let jsonc = dir.join("opencode.jsonc");
@@ -503,19 +479,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_block_golden() {
-        assert_eq!(
-            codex_block(URL, Token::Env),
-            format!("[mcp_servers.anyrouter]\nurl = \"{URL}\"\nbearer_token_env_var = \"ANYROUTER_API_KEY\"\n")
-        );
-        let lit = codex_block(URL, Token::Literal(KEY));
-        assert!(lit.contains(&format!(
-            "http_headers = {{ Authorization = \"Bearer {KEY}\" }}"
-        )));
-        assert!(!lit.contains("bearer_token_env_var"));
-    }
-
-    #[test]
     fn opencode_and_cursor_entries_golden() {
         assert_eq!(
             opencode_entry(URL, Token::Env),
@@ -547,6 +510,10 @@ mod tests {
         assert!(merge_json(Some(r#"{"mcp":"x"}"#), "mcp", json!({}), None).is_err());
     }
 
+    fn toml_block() -> String {
+        format!("[mcp_servers.anyrouter]\nurl = \"{URL}\"\nbearer_token_env_var = \"ANYROUTER_API_KEY\"\n")
+    }
+
     #[test]
     fn toml_remove_drops_only_that_table() {
         let text = "model = \"m\"\n\n[mcp_servers.anyrouter]\nurl = \"u\"\n\n[profiles.x]\nmodel = \"y\"\n";
@@ -562,7 +529,7 @@ mod tests {
             ""
         );
         assert_eq!(remove_toml_table(text, "[nope]"), text);
-        let block = codex_block(URL, Token::Env);
+        let block = toml_block();
         let base = "model = \"m\"\n";
         assert_eq!(
             remove_toml_table(&merge_toml(Some(base), &block), "[mcp_servers.anyrouter]"),
@@ -572,7 +539,7 @@ mod tests {
 
     #[test]
     fn toml_merge_appends_replaces_and_is_idempotent() {
-        let block = codex_block(URL, Token::Env);
+        let block = toml_block();
         let fresh = merge_toml(None, &block);
         assert_eq!(fresh, block);
 

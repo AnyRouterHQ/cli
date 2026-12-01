@@ -11,8 +11,8 @@ Usage:
 
 Options:
   --yes            Skip confirmations
-  --agent <id>     Bind this account to a coding agent (claude, codex, opencode,
-                   grok, pi, ...); does not change the session default
+  --agent <id>     Bind this account to a coding agent (claude, opencode, pi,
+                   grok, ...); does not change the session default
   --clear          With --agent: drop the binding, so the agent uses the active account
 
 An agent's own key (`{bin} keys set --agent`) wins over its account.

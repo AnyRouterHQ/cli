@@ -1541,12 +1541,7 @@ fn write_pi_wrapper_files(
     Ok(())
 }
 
-pub fn model_args_for(
-    tool_name: &str,
-    model: &str,
-    model_mode: &str,
-    context_window: Option<i64>,
-) -> Vec<String> {
+pub fn model_args_for(tool_name: &str, model: &str, model_mode: &str) -> Vec<String> {
     if tool_name == "pi" {
         let id = pi_resolved_model(model);
         // Official AnyRouter Pi guide: `pi --provider anyrouter --model "<catalog-id>"`.
@@ -1589,16 +1584,7 @@ pub fn model_args_for(
         }
         return vec!["--model".into(), format!("anyrouter/{catalog}")];
     }
-    if tool_name != "codex" {
-        return vec![];
-    }
-    let mut args = vec!["-c".into(), format!("model=\"{catalog}\"")];
-    // Codex keys its metadata table by OpenAI ids; without this override an
-    // AnyRouter id falls back to Codex's default window.
-    if let Some(n) = context_window.filter(|n| *n > 0) {
-        args.extend(["-c".into(), format!("model_context_window={n}")]);
-    }
-    args
+    vec![]
 }
 
 /// The variable an OpenCode-style agent reads its inline JSON config from.
@@ -1699,31 +1685,11 @@ pub fn opencode_major_version(command: &str) -> Option<u32> {
     parse_opencode_major(&String::from_utf8_lossy(&out.stdout))
 }
 
-pub fn provider_args_for(tool_name: &str, profile: &Profile) -> Vec<String> {
+pub fn provider_args_for(tool_name: &str) -> Vec<String> {
     if tool_name == "pi" {
         return vec!["--provider".into(), "anyrouter".into()];
     }
-    if tool_name != "codex" {
-        return vec![];
-    }
-    let tool = builtin("codex").unwrap();
-    let base = tool_base_url(profile, &tool);
-    vec![
-        "-c".into(),
-        "model_provider=\"anyrouter\"".into(),
-        "-c".into(),
-        "model_providers.anyrouter.name=\"AnyRouter\"".into(),
-        "-c".into(),
-        format!("model_providers.anyrouter.base_url=\"{base}\""),
-        "-c".into(),
-        "model_providers.anyrouter.env_key=\"OPENAI_API_KEY\"".into(),
-        "-c".into(),
-        "model_providers.anyrouter.wire_api=\"responses\"".into(),
-        "-c".into(),
-        "model_providers.anyrouter.requires_openai_auth=false".into(),
-        "-c".into(),
-        "model_providers.anyrouter.http_headers={ \"X-AnyRouter-Source\" = \"codex\", \"X-AnyRouter-Title\" = \"Codex via anyr CLI\" }".into(),
-    ]
+    vec![]
 }
 
 pub fn redact_value(key: &str, value: &str) -> String {
@@ -1941,49 +1907,21 @@ mod tests {
     }
 
     #[test]
-    fn codex_gets_model_context_window_only_for_a_concrete_model() {
-        let args = model_args_for(
-            "codex",
-            "poolside/laguna-s-2.1",
-            "concrete",
-            Some(1_048_576),
-        );
-        assert_eq!(
-            args,
-            [
-                "-c",
-                "model=\"poolside/laguna-s-2.1\"",
-                "-c",
-                "model_context_window=1048576"
-            ]
-        );
-        // Unknown or zero window: omit rather than guess.
-        for none in [None, Some(0)] {
-            assert_eq!(
-                model_args_for("codex", "poolside/laguna-s-2.1", "concrete", none).len(),
-                2
-            );
-        }
-        // Auto: the gateway picks the model per request, so no single window.
-        assert!(model_args_for("codex", "anyrouter/auto", "auto", Some(200_000)).is_empty());
-    }
-
-    #[test]
     fn opencode_passes_catalog_model_through_cli_flag() {
         // OpenCode's `run` selects the model from `--model`; the injected
         // `OPENCODE_CONFIG_CONTENT` registers the provider but `run` does not
         // honour its top-level model, so pass the `anyrouter/<model>` ref.
         assert_eq!(
-            model_args_for("opencode", "claude-3-5-sonnet", "concrete", None),
+            model_args_for("opencode", "claude-3-5-sonnet", "concrete"),
             ["--model", "anyrouter/claude-3-5-sonnet"]
         );
         assert_eq!(
-            model_args_for("opencode", "deepseek/deepseek-v4-flash", "concrete", None),
+            model_args_for("opencode", "deepseek/deepseek-v4-flash", "concrete"),
             ["--model", "anyrouter/deepseek/deepseek-v4-flash"]
         );
         // Virtual presets are routed by the gateway per request, pin nothing.
-        assert!(model_args_for("opencode", "anyrouter/auto", "auto", None).is_empty());
-        assert!(model_args_for("opencode", "anyrouter/free", "concrete", None).is_empty());
+        assert!(model_args_for("opencode", "anyrouter/auto", "auto").is_empty());
+        assert!(model_args_for("opencode", "anyrouter/free", "concrete").is_empty());
     }
 
     use super::*;
@@ -2051,7 +1989,7 @@ mod tests {
             "stealth/ox-alpha"
         );
         assert_eq!(
-            model_id_for_tool("codex", "stealth/ox-alpha[1m]", Some(1_000_000)),
+            model_id_for_tool("opencode", "stealth/ox-alpha[1m]", Some(1_000_000)),
             "stealth/ox-alpha"
         );
         assert_eq!(model_id_for_tool("claude", "auto", None), "anyrouter/auto");
@@ -2328,15 +2266,15 @@ mod tests {
                 "{model}"
             );
         }
-        let args = model_args_for("kilo", "auto", "auto", None);
+        let args = model_args_for("kilo", "auto", "auto");
         assert_eq!(args, vec!["-m", "anyrouter/anyrouter/auto"]);
     }
 
     #[test]
-    fn build_tool_env_codex_base_ends_with_v1() {
-        let tool = builtin("codex").unwrap();
+    fn build_tool_env_qwen_base_ends_with_v1() {
+        let tool = builtin("qwen").unwrap();
         let env = build_tool_env(BuildToolEnvInput {
-            tool_name: "codex",
+            tool_name: "qwen",
             tool: &tool,
             profile: &profile(),
             api_key: "sk-ar-v1-secret",
@@ -2437,35 +2375,35 @@ mod tests {
         );
         assert!(!json.contains("sk-ar-v1-secret"), "{json}");
         assert_eq!(
-            provider_args_for("pi", &profile()),
+            provider_args_for("pi"),
             vec!["--provider".to_string(), "anyrouter".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "z-ai/glm-4.7-flash", "concrete", None),
+            model_args_for("pi", "z-ai/glm-4.7-flash", "concrete"),
             vec!["--model".to_string(), "z-ai/glm-4.7-flash".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "anyrouter/free", "concrete", None),
+            model_args_for("pi", "anyrouter/free", "concrete"),
             vec!["--model".to_string(), "anyrouter/free".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "stealth/ox-alpha", "concrete", None),
+            model_args_for("pi", "stealth/ox-alpha", "concrete"),
             vec!["--model".to_string(), "stealth/ox-alpha".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "stealth/ox-alpha[1m", "concrete", None),
+            model_args_for("pi", "stealth/ox-alpha[1m", "concrete"),
             vec!["--model".to_string(), "stealth/ox-alpha".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "stealth/ox-alpha[1m]", "concrete", None),
+            model_args_for("pi", "stealth/ox-alpha[1m]", "concrete"),
             vec!["--model".to_string(), "stealth/ox-alpha".to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "auto", "auto", None),
+            model_args_for("pi", "auto", "auto"),
             vec!["--model".to_string(), PI_DEFAULT_MODEL.to_string()]
         );
         assert_eq!(
-            model_args_for("pi", "anyrouter/auto", "auto", None),
+            model_args_for("pi", "anyrouter/auto", "auto"),
             vec!["--model".to_string(), PI_DEFAULT_MODEL.to_string()]
         );
     }
@@ -2708,10 +2646,6 @@ mod tests {
             crush["providers"]["anyrouter"]["extra_headers"]["X-AnyRouter-Title"],
             "Crush via anyr CLI"
         );
-        let codex_args = provider_args_for("codex", &profile());
-        let joined = codex_args.join(" ");
-        assert!(joined.contains("X-AnyRouter-Source"), "{joined}");
-        assert!(joined.contains("Codex via anyr CLI"), "{joined}");
         let tool = builtin("claude").unwrap();
         let env = build_tool_env(BuildToolEnvInput {
             tool_name: "claude",
@@ -3017,14 +2951,14 @@ mod tests {
     }
 
     #[test]
-    fn merge_command_only_overlay_keeps_codex_suffix() {
-        let mut t = builtin("codex").unwrap();
+    fn merge_command_only_overlay_keeps_opencode_suffix() {
+        let mut t = builtin("opencode").unwrap();
         let over = ToolConfig {
-            command: "/opt/codex".into(),
+            command: "/opt/opencode".into(),
             ..Default::default()
         };
         t.merge(&over);
-        assert_eq!(t.command, "/opt/codex");
+        assert_eq!(t.command, "/opt/opencode");
         assert_eq!(t.base_suffix, "/v1");
     }
 }
