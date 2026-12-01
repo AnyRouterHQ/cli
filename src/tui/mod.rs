@@ -23,7 +23,7 @@ pub use live::{
 };
 pub use state::{
     drive_menu, drive_palette, drive_picker, MenuState, Outcome, PaletteEntry, PaletteState,
-    PickerState, SettingRow, SettingsOutcome, SettingsState, Tone,
+    PickerState, SettingRow, SettingsOutcome, SettingsState,
 };
 
 /// Parse a tri-state boolean env var.

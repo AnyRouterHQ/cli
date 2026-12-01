@@ -2,7 +2,7 @@
 
 use super::keys::{hint_line, Action, Surface};
 use super::table::PickTable;
-use crate::term::rank_ids;
+use crate::term::{rank_ids, Tone};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -190,21 +190,6 @@ impl MenuState {
     pub fn hint(&self) -> &'static str {
         hint_line(Surface::Launcher)
     }
-}
-
-/// Color tone for a settings value — drives TUI color and dump annotations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    /// Plain white value.
-    Normal,
-    /// Green — enabled / healthy.
-    Good,
-    /// Teal — a model id.
-    Model,
-    /// Orange — needs attention.
-    Warn,
-    /// Dim — unset / default.
-    Muted,
 }
 
 /// One row of the settings screen: a section header, spacer, or editable entry.

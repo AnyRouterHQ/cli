@@ -18,20 +18,23 @@ impl Paint {
             s.to_string()
         }
     }
+    fn hue(self, hue: crate::term::Hue, s: &str) -> String {
+        self.wrap(&crate::term::sgr(hue), s)
+    }
     pub fn bold(self, s: &str) -> String {
         self.wrap(crate::term::BOLD, s)
     }
     pub fn dim(self, s: &str) -> String {
-        self.wrap(crate::term::MUTED, s)
+        self.hue(crate::term::MUTED, s)
     }
     pub fn ok(self, s: &str) -> String {
-        self.wrap(crate::term::SUCCESS, s)
+        self.hue(crate::term::SUCCESS, s)
     }
     pub fn warn(self, s: &str) -> String {
-        self.wrap(crate::term::YELLOW, s)
+        self.hue(crate::term::YELLOW, s)
     }
     pub fn bad(self, s: &str) -> String {
-        self.wrap(crate::term::DANGER, s)
+        self.hue(crate::term::DANGER, s)
     }
 }
 

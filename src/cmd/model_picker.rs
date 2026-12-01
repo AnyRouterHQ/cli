@@ -4,8 +4,8 @@
 use crate::cmd::models::PickerCatalog;
 use crate::http::ModelPricing;
 use crate::spawn::{catalog_model_id, is_auto_model};
-use crate::tui::table::{Align, Column, PickTable, Styled};
-use crate::tui::Tone;
+use crate::term::{Styled, Tone};
+use crate::tui::table::{Align, Column, PickTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tag {

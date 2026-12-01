@@ -31,7 +31,7 @@ What launch does:
 1. `cargo build --locked --bin anyr` (debug binary at `target/debug/anyr`). Needs a recent stable Rust — CI uses `dtolnay/rust-toolchain@stable`. rustc 1.83 cannot parse crates in this lockfile (`edition2024`).
 2. Creates `$TMPDIR/anyr-verify-$RUN_ID/` with disposable `ANYROUTER_HOME=$WORKDIR/home`.
 3. Copies `.agents/skills/verify-anyr/seed-config.yaml` to `$ANYROUTER_HOME/config.yaml` (fixture keys, `auto_update: false`, profiles `default` and `work`).
-4. Sets `ANYR_NO_UPDATE=1`, `ANYR_NO_CATALOG=1`, `ANYR_AGENTS=claude,opencode`, `ANYR_GRAPHICS=off`, and unsets `ANYROUTER_API_KEY`.
+4. Sets `ANYR_NO_UPDATE=1`, `ANYR_NO_CATALOG=1`, `ANYR_AGENTS=claude,opencode`, and unsets `ANYROUTER_API_KEY`.
 
 Teardown:
 

@@ -241,7 +241,8 @@ pub(crate) fn config_settings_frame(
     cache: &mut CreditsCache,
     tab: usize,
 ) -> (crate::tui::SettingsState, Vec<Option<SettingKind>>) {
-    use crate::tui::{SettingRow, SettingsState, Tone};
+    use crate::term::Tone;
+    use crate::tui::{SettingRow, SettingsState};
 
     let cfg = load_config_if_present(path).unwrap_or_default();
     let profile = cfg.profiles.get(&cfg.active_profile);
@@ -318,10 +319,11 @@ pub(crate) fn fill_general_settings(
     signed_in: bool,
     key: Option<&str>,
     account_value: String,
-    account_tone: crate::tui::Tone,
+    account_tone: crate::term::Tone,
     cfg: &crate::config::Config,
 ) {
-    use crate::tui::{SettingRow, Tone};
+    use crate::term::Tone;
+    use crate::tui::SettingRow;
     fn section(rows: &mut Vec<SettingRow>, kinds: &mut Vec<Option<SettingKind>>, name: &str) {
         if !rows.is_empty() {
             rows.push(SettingRow::Gap);
@@ -457,7 +459,8 @@ pub(crate) fn fill_agent_settings(
     id: &'static str,
     label: &str,
 ) {
-    use crate::tui::{SettingRow, Tone};
+    use crate::term::Tone;
+    use crate::tui::SettingRow;
     fn section(rows: &mut Vec<SettingRow>, kinds: &mut Vec<Option<SettingKind>>, name: &str) {
         if !rows.is_empty() {
             rows.push(SettingRow::Gap);

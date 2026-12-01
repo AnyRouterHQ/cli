@@ -10,12 +10,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 
-use super::state::{
-    MenuState, PaletteEntry, PaletteState, PickerState, SettingRow, SettingsState, Tone,
-};
-use super::table::{self, PickTable, Styled};
+use super::state::{MenuState, PaletteEntry, PaletteState, PickerState, SettingRow, SettingsState};
+use super::table::{self, PickTable};
 use super::theme;
-use crate::term::{label_lines, text_width, truncate, LabelLine};
+use crate::term::{label_lines, text_width, truncate, LabelLine, Styled, Tone};
 
 /// The thin line under the status rows is never wider than this.
 const RULE_MAX: usize = 60;
@@ -1145,7 +1143,8 @@ mod tests {
 
     #[test]
     fn dump_settings_is_plain_and_grouped() {
-        use super::super::state::{SettingRow, SettingsState, Tone};
+        use super::super::state::{SettingRow, SettingsState};
+        use crate::term::Tone;
         let state = SettingsState::new(
             "Config",
             vec!["account  duyet · me@example.co".into()],
