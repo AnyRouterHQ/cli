@@ -309,7 +309,7 @@ fn skipped_commands_still_return_json_usage_errors() {
     // still fail before that, as JSON with exit 2. Launchers forward unknown
     // flags to the agent, so they get anyr's `--model` without a value.
     let base = serve_ok();
-    let launchers = anyr_cli::registry::LAUNCHERS;
+    let launchers = anyr_cli::agents::IDS;
     for name in SKIP {
         let mut args: Vec<&str> = name.split(' ').collect();
         args.push(if launchers.contains(name) {

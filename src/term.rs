@@ -438,18 +438,15 @@ pub fn link(url: &str) -> String {
 }
 
 pub fn tool_color(tool: &str) -> &'static str {
-    match tool {
-        "claude" | "cc" => ORANGE,
-        "codex" => SUCCESS,
-        "grok" => WHITE,
-        "opencode" => BLUE,
-        "pi" => TEAL,
-        "pool" | "poolside" => MAGENTA,
-        "qwen" | "kilo" => BLUE,
-        "goose" | "aider" => SUCCESS,
-        "crush" => MAGENTA,
-        "fx" => WHITE,
-        _ => BRAND,
+    use crate::agents::Tint;
+    match crate::agents::agent(tool).map(|a| a.tint) {
+        Some(Tint::Orange) => ORANGE,
+        Some(Tint::Green) => SUCCESS,
+        Some(Tint::White) => WHITE,
+        Some(Tint::Blue) => BLUE,
+        Some(Tint::Teal) => TEAL,
+        Some(Tint::Magenta) => MAGENTA,
+        None => BRAND,
     }
 }
 

@@ -323,8 +323,7 @@ pub fn skip_reason(
     // A pipe or an agent shell: stay quiet unless explicitly allowed. A
     // launcher (`anyr claude` from an IDE task or a wrapper) still checks:
     // the check is detached and prints nothing off a terminal.
-    let launcher =
-        crate::registry::LAUNCHERS.contains(&crate::cmd::dispatch::canonical_command(command));
+    let launcher = crate::agents::IDS.contains(&crate::cmd::dispatch::canonical_command(command));
     if !ctx.tty && !launcher && env_flag(env, "ANYR_AUTO_UPDATE") != Some(true) {
         return Some("not a tty");
     }

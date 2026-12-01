@@ -26,12 +26,6 @@ pub const EVERYDAY: &[&str] = &[
     "login", "chat", "models", "claude", "relay", "artifact", "usage",
 ];
 
-/// Agents `anyr <agent>` launches.
-pub const LAUNCHERS: &[&str] = &[
-    "claude", "codex", "grok", "opencode", "pi", "pool", "qwen", "goose", "aider", "crush", "kilo",
-    "fx",
-];
-
 /// Flags every command accepts.
 pub const GLOBAL_FLAGS: &[(&str, &str)] = &[
     (
@@ -62,7 +56,7 @@ pub fn group(canonical: &str) -> &'static str {
         "login" | "logout" | "auth" | "whoami" | "account" => "auth",
         "chat" | "models" | "embed" | "eval" | "decision" | "task" | "delegate" => "chat",
         "agents" => "launch",
-        c if LAUNCHERS.contains(&c) => "launch",
+        c if crate::agents::IDS.contains(&c) => "launch",
         "relay" => "relay",
         "artifact" | "publish" | "apps" => "publish",
         "usage" | "credits" | "stats" | "keys" | "byok" | "presets" | "logs" | "generation"
@@ -130,7 +124,7 @@ pub fn subcommands(canonical: &str) -> &'static [&'static str] {
 
 /// Does `--json` print JSON on stdout (not only JSON errors)?
 pub fn has_json_output(canonical: &str) -> bool {
-    if LAUNCHERS.contains(&canonical) && canonical != "pool" {
+    if crate::agents::IDS.contains(&canonical) && canonical != "pool" {
         return false;
     }
     matches!(canonical, "commands" | "help" | "schema")
@@ -702,36 +696,6 @@ mod tests {
     use crate::cmd::dispatch::{cmd_kind, CmdKind};
 
     #[test]
-    fn every_launcher_is_wired_in_each_table() {
-        // A launcher is still listed in several tables; one missing entry
-        // means a launch that fails, a help page without the agent, or a
-        // missing-binary error with no install hint.
-        for id in LAUNCHERS {
-            assert_eq!(cmd_kind(id), Some(CmdKind::Implemented), "{id}");
-            assert!(
-                crate::spawn::resolve_tool(None, id).is_ok(),
-                "{id}: builtin"
-            );
-            assert!(crate::install::tool_hint(id).is_some(), "{id}: tool_hint");
-            assert!(
-                crate::install::KNOWN_AGENTS.iter().any(|(a, _)| a == id),
-                "{id}: KNOWN_AGENTS"
-            );
-            assert!(
-                crate::cmd::portable::alias("yolo").is_some_and(|a| a.native(id).is_some()),
-                "{id}: portable --yolo cell"
-            );
-            assert!(
-                crate::mcp_wiring::LAUNCHERS.iter().any(|(a, _)| a == id),
-                "{id}: MCP strategy"
-            );
-            let help = crate::help::command_help(id).unwrap_or_default();
-            assert!(help.contains("through AnyRouter"), "{id}: help\n{help}");
-            assert_eq!(group(id), "launch", "{id}");
-        }
-    }
-
-    #[test]
     fn every_implemented_command_is_in_the_tree() {
         // Drift guard: a command the dispatcher runs but `COMMANDS` omits is
         // invisible to completion, `help --all` and agents.
@@ -901,7 +865,7 @@ mod tests {
             );
         }
         for name in canonical_names() {
-            if !LAUNCHERS.contains(&name) {
+            if !crate::agents::IDS.contains(&name) {
                 assert!(SPECS.iter().any(|s| s.path == name), "{name}: no row");
             }
         }

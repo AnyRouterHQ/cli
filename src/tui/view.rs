@@ -810,7 +810,7 @@ pub fn item_icon(label: &str) -> &'static str {
     let stem = l.trim_end_matches('…').trim();
     if label.starts_with("Launch")
         || stem == "agent"
-        || crate::registry::LAUNCHERS.contains(&stem)
+        || crate::agents::IDS.contains(&stem)
         || l.contains("claude")
         || l.contains("codex")
     {

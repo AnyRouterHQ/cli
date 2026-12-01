@@ -150,7 +150,7 @@ pub(crate) fn apply_first_run_defaults(
 }
 
 pub(crate) fn is_launch_command(command: &str) -> bool {
-    crate::registry::LAUNCHERS.contains(&canonical_command(command))
+    crate::agents::IDS.contains(&canonical_command(command))
 }
 
 pub(crate) fn login_next_hint(command: &str) -> bool {

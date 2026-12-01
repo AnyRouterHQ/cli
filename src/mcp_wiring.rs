@@ -56,54 +56,11 @@ pub(crate) enum Strategy {
     Unsupported(&'static str),
 }
 
-/// Every launcher `anyr --help` lists, with how it takes MCP.
-pub(crate) const LAUNCHERS: &[(&str, Strategy)] = &[
-    ("claude", Strategy::ClaudeInline),
-    ("codex", Strategy::CodexOverrides),
-    ("opencode", Strategy::OpencodeInline),
-    ("grok", Strategy::GrokManaged),
-    (
-        "pi",
-        Strategy::Unsupported("Pi has no MCP support"),
-    ),
-    ("kilo", Strategy::OpencodeInline),
-    ("crush", Strategy::CrushPrivate),
-    (
-        "qwen",
-        Strategy::Unsupported(
-            "Qwen Code only reads MCP servers from its settings.json; add one with `qwen mcp add`",
-        ),
-    ),
-    (
-        "goose",
-        Strategy::Unsupported(
-            "Goose takes MCP servers as extensions in its config.yaml; add one with `goose configure`",
-        ),
-    ),
-    ("aider", Strategy::Unsupported("Aider has no MCP support")),
-    (
-        "fx",
-        Strategy::Unsupported(
-            "fx reads MCP servers from ~/.fx/mcp.json; add one with `fx mcp add`",
-        ),
-    ),
-    (
-        "pool",
-        Strategy::Unsupported(
-            "Poolside only reads MCP servers from its global settings.yaml; add one with `pool mcp add`",
-        ),
-    ),
-];
-
 pub(crate) fn strategy(tool: &str) -> Strategy {
-    let id = crate::spawn::canonical_tool(tool);
-    LAUNCHERS
-        .iter()
-        .find(|(name, _)| *name == id)
-        .map(|(_, s)| *s)
-        .unwrap_or(Strategy::Unsupported(
-            "anyr does not know how this agent takes MCP",
-        ))
+    crate::agents::agent(tool).map_or(
+        Strategy::Unsupported("anyr does not know how this agent takes MCP"),
+        |a| a.mcp,
+    )
 }
 
 /// Whether this launch gets the MCP server, and why not when it doesn't.
@@ -707,15 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn every_launcher_in_help_has_a_strategy() {
-        let aliases = ["cc", "poolside"];
-        for tool in crate::registry::LAUNCHERS.iter().chain(&aliases) {
-            let id = crate::spawn::canonical_tool(tool);
-            assert!(
-                LAUNCHERS.iter().any(|(n, _)| *n == id),
-                "{tool} has no MCP strategy"
-            );
-        }
+    fn strategy_follows_agent_aliases() {
         assert_eq!(strategy("cc"), Strategy::ClaudeInline);
         assert!(matches!(strategy("pi"), Strategy::Unsupported(_)));
     }

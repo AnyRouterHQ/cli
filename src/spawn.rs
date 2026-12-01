@@ -160,142 +160,41 @@ impl ToolConfig {
     }
 }
 
+impl From<&crate::agents::Agent> for ToolConfig {
+    fn from(agent: &crate::agents::Agent) -> Self {
+        let wire = &agent.wire;
+        ToolConfig {
+            command: agent.bin.into(),
+            base_url_env: wire.base_url_env.into(),
+            auth_env: wire.auth_env.into(),
+            model_env: wire.model_env.map(Into::into),
+            base_suffix: wire.base_suffix.into(),
+            enable_gateway_model_discovery: wire.gateway_discovery,
+            shadow_env: wire.shadow_env.map(Into::into),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
 fn builtin(id: &str) -> Option<ToolConfig> {
-    Some(match id {
-        "claude" => ToolConfig {
-            command: "claude".into(),
-            base_url_env: "ANTHROPIC_BASE_URL".into(),
-            auth_env: "ANTHROPIC_AUTH_TOKEN".into(),
-            model_env: Some("ANTHROPIC_MODEL".into()),
-            base_suffix: String::new(),
-            enable_gateway_model_discovery: true,
-            shadow_env: Some("ANTHROPIC_API_KEY".into()),
-            extra: BTreeMap::new(),
-        },
-        "codex" => ToolConfig {
-            command: "codex".into(),
-            base_url_env: "OPENAI_BASE_URL".into(),
-            auth_env: "OPENAI_API_KEY".into(),
-            model_env: Some("OPENAI_MODEL".into()),
-            base_suffix: "/v1".into(),
-            enable_gateway_model_discovery: false,
-            shadow_env: Some("OPENAI_API_KEY".into()),
-            extra: BTreeMap::new(),
-        },
-        "grok" => ToolConfig {
-            command: "grok".into(),
-            base_url_env: "GROK_MODELS_BASE_URL".into(),
-            auth_env: "GROK_CODE_XAI_API_KEY".into(),
-            model_env: None,
-            base_suffix: "/v1".into(),
-            enable_gateway_model_discovery: false,
-            shadow_env: None,
-            extra: BTreeMap::new(),
-        },
-        "opencode" => ToolConfig {
-            command: "opencode".into(),
-            base_url_env: "OPENAI_BASE_URL".into(),
-            auth_env: "OPENAI_API_KEY".into(),
-            model_env: Some("OPENAI_MODEL".into()),
-            base_suffix: "/v1".into(),
-            enable_gateway_model_discovery: false,
-            shadow_env: None,
-            extra: BTreeMap::new(),
-        },
-        "pool" => ToolConfig {
-            command: "pool".into(),
-            base_url_env: "POOLSIDE_STANDALONE_BASE_URL".into(),
-            auth_env: "POOLSIDE_API_KEY".into(),
-            model_env: Some("POOLSIDE_STANDALONE_MODEL".into()),
-            base_suffix: "/v1".into(),
-            enable_gateway_model_discovery: false,
-            shadow_env: Some("OPENAI_API_KEY".into()),
-            extra: BTreeMap::new(),
-        },
-        "pi" => ToolConfig {
-            command: "pi".into(),
-            base_url_env: "OPENAI_BASE_URL".into(),
-            auth_env: "ANYROUTER_API_KEY".into(),
-            model_env: None,
-            base_suffix: "/v1".into(),
-            enable_gateway_model_discovery: false,
-            shadow_env: None,
-            extra: BTreeMap::new(),
-        },
-        // Qwen Code reads OPENAI_* ahead of its own settings.json.
-        "qwen" => ToolConfig {
-            command: "qwen".into(),
-            base_url_env: "OPENAI_BASE_URL".into(),
-            auth_env: "OPENAI_API_KEY".into(),
-            model_env: Some("OPENAI_MODEL".into()),
-            base_suffix: "/v1".into(),
-            ..ToolConfig::default()
-        },
-        // Goose splits the endpoint into OPENAI_HOST + OPENAI_BASE_PATH; see
-        // `build_tool_env`. Environment beats its config.yaml.
-        "goose" => ToolConfig {
-            command: "goose".into(),
-            base_url_env: "OPENAI_HOST".into(),
-            auth_env: "OPENAI_API_KEY".into(),
-            model_env: Some("GOOSE_MODEL".into()),
-            ..ToolConfig::default()
-        },
-        // AIDER_* outranks `.aider.conf.yml`; plain OPENAI_* does not.
-        "aider" => ToolConfig {
-            command: "aider".into(),
-            base_url_env: "AIDER_OPENAI_API_BASE".into(),
-            auth_env: "AIDER_OPENAI_API_KEY".into(),
-            model_env: Some("AIDER_MODEL".into()),
-            base_suffix: "/v1".into(),
-            ..ToolConfig::default()
-        },
-        // Crush gets a private CRUSH_GLOBAL_CONFIG (`prepare_crush_config`)
-        // whose provider reads `$ANYROUTER_API_KEY`.
-        "crush" => ToolConfig {
-            command: "crush".into(),
-            base_url_env: "ANYROUTER_BASE_URL".into(),
-            auth_env: "ANYROUTER_API_KEY".into(),
-            base_suffix: "/v1".into(),
-            ..ToolConfig::default()
-        },
-        // fx only takes a custom endpoint as a named connection in
-        // ~/.fx/settings.json (`prepare_fx_settings`); FX_PROVIDER selects it
-        // for this process and the connection reads `$ANYROUTER_API_KEY`.
-        "fx" => ToolConfig {
-            command: "fx".into(),
-            base_url_env: "ANYROUTER_BASE_URL".into(),
-            auth_env: "ANYROUTER_API_KEY".into(),
-            model_env: Some("FX_MODEL".into()),
-            base_suffix: "/v1".into(),
-            ..ToolConfig::default()
-        },
-        // Kilo is an OpenCode fork: same inline config, its own variable.
-        "kilo" => ToolConfig {
-            command: "kilo".into(),
-            base_url_env: "OPENAI_BASE_URL".into(),
-            auth_env: "ANYROUTER_API_KEY".into(),
-            model_env: Some("OPENAI_MODEL".into()),
-            base_suffix: "/v1".into(),
-            ..ToolConfig::default()
-        },
-        _ => return None,
-    })
+    crate::agents::AGENTS
+        .iter()
+        .find(|a| a.id == id)
+        .map(ToolConfig::from)
 }
 
 pub fn create_default_tools() -> BTreeMap<String, ToolConfig> {
     crate::sort::map(
-        crate::registry::LAUNCHERS
+        crate::agents::AGENTS
             .iter()
-            .filter_map(|id| builtin(id).map(|t| (id.to_string(), t))),
+            .map(|a| (a.id.to_string(), ToolConfig::from(a))),
     )
 }
 
 pub fn canonical_tool(name: &str) -> &str {
     match name {
-        "cc" => "claude",
-        "poolside" => "pool",
         "status" => "whoami",
-        other => other,
+        other => crate::agents::agent(other).map_or(other, |a| a.id),
     }
 }
 
@@ -307,7 +206,7 @@ pub fn resolve_tool(
     let fallback = builtin(id).ok_or_else(|| {
         format!(
             "Unknown tool \"{name}\". Known tools: {}.",
-            crate::registry::LAUNCHERS.join(", ")
+            crate::agents::IDS.join(", ")
         )
     })?;
     if let Some(over) = config.and_then(|c| c.tools.get(id)) {
@@ -1864,7 +1763,7 @@ pub fn render_dry_run(command: &str, args: &[String], env: &BTreeMap<String, Str
 }
 
 pub fn env_command_path(tool: &str, env: &BTreeMap<String, String>) -> Option<String> {
-    let key = crate::install::tool_hint(tool)?.env;
+    let key = crate::agents::agent(tool)?.path_env;
     env.get(key)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())

@@ -227,7 +227,10 @@ pub fn commands_help() -> String {
 
 /// Lines tagged `@claude ` in the body only apply to Claude Code; other agents
 /// do not get them.
-fn launch_help(bin: &str, id: &str, label: &str) -> String {
+fn launch_help(bin: &str, agent: &crate::agents::Agent) -> String {
+    let id = agent.id;
+    // The opencode page has always named the agent in lower case.
+    let label = if id == "opencode" { id } else { agent.name };
     let body: String = doc("launch_help_body")
         .lines()
         .filter_map(|line| match line.strip_prefix("@claude ") {
@@ -236,22 +239,11 @@ fn launch_help(bin: &str, id: &str, label: &str) -> String {
         })
         .map(|line| format!("{line}\n"))
         .collect();
-    let example = match id {
-        "pi" => "--tools read,grep",
-        "codex" => "--search",
-        "grok" => "--no-plan",
-        "opencode" | "kilo" => "--print-logs",
-        "pool" => "--worktree",
-        "aider" => "--architect",
-        "goose" => "session --name work",
-        "qwen" | "crush" => "--debug",
-        _ => "--verbose",
-    };
     let body = body
         .replace("{portable}", &crate::cmd::portable::help_lines(id, label))
         .replace("{bin}", bin)
         .replace("{id}", id)
-        .replace("{example}", example);
+        .replace("{example}", agent.help_example);
     format!(
         "{bin} {id} — launch {label} through AnyRouter\n\nUsage:\n  {bin} {id} [options] [{id} flags and args] [-- <raw {id} args>]\n\n{body}"
     )
@@ -325,15 +317,12 @@ fn is_page(topic: &str) -> bool {
 pub fn command_help(command: &str) -> Option<String> {
     let bin = invoked_bin();
     let canonical = match command {
-        "cc" => "claude",
-        "poolside" => "pool",
-        "status" => "whoami",
         "update" => "upgrade",
         "setup" => "login",
         "implement" => "impl",
         "decisions" | "systemone" => "decision",
         "gen" => "generation",
-        other => other,
+        other => crate::spawn::canonical_tool(other),
     };
     Some(match canonical {
         topic if is_page(topic) => page(&bin, topic),
@@ -362,27 +351,16 @@ pub fn command_help(command: &str) -> Option<String> {
         "onboard" | "impl" | "plan" | "fix" | "deploy" | "cp" => {
             crate::onboard::usage_hint(&bin)
         }
-        "claude" => launch_help(&bin, "claude", "Claude Code"),
-        "codex" => launch_help(&bin, "codex", "Codex"),
-        "grok" => launch_help(&bin, "grok", "Grok Build"),
-        "opencode" => launch_help(&bin, "opencode", "opencode"),
-        "pi" => launch_help(&bin, "pi", "Pi"),
-        "qwen" => launch_help(&bin, "qwen", "Qwen Code"),
-        "goose" => launch_help(&bin, "goose", "Goose"),
-        "aider" => launch_help(&bin, "aider", "Aider"),
-        "crush" => launch_help(&bin, "crush", "Crush"),
-        "kilo" => launch_help(&bin, "kilo", "Kilo Code"),
-        "fx" => launch_help(&bin, "fx", "fx"),
         "pool" => format!(
             "{}\n{}",
             page(&bin, "pool"),
-            launch_help(&bin, "pool", "Poolside")
+            launch_help(&bin, crate::agents::agent("pool")?)
         ),
         "cursor" | "cline" | "windsurf" => format!(
             "{bin} {canonical} — not a launch target yet.\n\
 Print a key with `{bin} auth token` and the base URL with `{bin} onboard impl`.\n"
         ),
-        _ => return None,
+        other => launch_help(&bin, crate::agents::agent(other)?),
     })
 }
 

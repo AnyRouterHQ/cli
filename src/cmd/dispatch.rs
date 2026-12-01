@@ -266,7 +266,7 @@ pub(crate) fn launch_flags(command: &str) -> Option<&'static [&'static str]> {
     Some(match canonical_command(command) {
         "claude" => CLAUDE_LAUNCH_FLAGS,
         "pool" => POOL_FLAGS,
-        c if crate::registry::LAUNCHERS.contains(&c) => LAUNCH_FLAGS,
+        c if crate::agents::IDS.contains(&c) => LAUNCH_FLAGS,
         _ => return None,
     })
 }
@@ -282,13 +282,12 @@ pub(crate) fn cmd_kind(command: &str) -> Option<CmdKind> {
     let c = canonical_command(command);
     Some(match c {
         "setup" | "login" | "auth" | "agents" | "menu" | "models" | "config" | "keys"
-        | "whoami" | "status" | "logout" | "account" | "usage" | "claude" | "codex" | "grok"
-        | "opencode" | "pool" | "pi" | "qwen" | "goose" | "aider" | "crush" | "kilo" | "fx"
-        | "upgrade" | "onboard" | "impl" | "plan" | "fix" | "deploy" | "cp" | "relay"
-        | "decision" | "commands" | "api" | "completion" | "byok" | "publish" | "apps"
-        | "artifact" | "chat" | "logs" | "transactions" | "credits" | "stats" | "embed"
-        | "generation" | "presets" | "mcp" | "eval" | "task" | "delegate" | "schema"
-        | "telemetry" | "report" => CmdKind::Implemented,
+        | "whoami" | "status" | "logout" | "account" | "usage" | "upgrade" | "onboard" | "impl"
+        | "plan" | "fix" | "deploy" | "cp" | "relay" | "decision" | "commands" | "api"
+        | "completion" | "byok" | "publish" | "apps" | "artifact" | "chat" | "logs"
+        | "transactions" | "credits" | "stats" | "embed" | "generation" | "presets" | "mcp"
+        | "eval" | "task" | "delegate" | "schema" | "telemetry" | "report" => CmdKind::Implemented,
+        c if crate::agents::IDS.contains(&c) => CmdKind::Implemented,
         "cursor" | "cline" | "windsurf" => CmdKind::HelpOnly,
         "audit" | "skills" | "prompt" => CmdKind::Stub,
         _ => return None,
@@ -311,7 +310,9 @@ pub(crate) fn canonical_command(command: &str) -> &str {
 }
 
 /// Public command surface (name, one-line description). Drives shell
-/// completion; a test keeps it in sync with `cmd_kind`.
+/// completion; a test keeps it in sync with `cmd_kind`, and another keeps the
+/// launch rows in step with `agents::AGENTS`. A const, not built from the
+/// agent table at run time, which cost 3 KB of binary.
 pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("login", "Sign in to AnyRouter"),
     ("logout", "Remove the stored key"),
@@ -397,7 +398,7 @@ pub(crate) fn value_choices(flag: &str, env: &BTreeMap<String, String>) -> Vec<S
     let owned = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect();
     match flag {
         "effort" => owned(crate::spawn::REASONING_LEVELS),
-        "agent" | "tool" | "to" | "from" => owned(crate::registry::LAUNCHERS),
+        "agent" | "tool" | "to" | "from" => owned(crate::agents::IDS),
         "channel" => owned(&["stable", "beta"]),
         "model" | "haiku" | "sonnet" | "opus" | "fable" => owned(&["auto"]),
         "profile" => {
@@ -675,7 +676,7 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
             "check", "channel", "fixture", "dry-run", "yes", "auto", "force", "beta", "stable",
             "status", "rollback", "json",
         ],
-        c if crate::registry::LAUNCHERS.contains(&c) => return launch_flags(c),
+        c if crate::agents::IDS.contains(&c) => return launch_flags(c),
         "cursor" | "cline" | "windsurf" => &["profile", "key", "base-url", "config", "yes"],
         "byok" => &[
             "profile",

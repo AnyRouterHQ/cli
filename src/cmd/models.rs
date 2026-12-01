@@ -6,7 +6,6 @@ use crate::config::{write_config, Profile};
 use crate::http::{
     fetch_credits, fetch_intelligence, fetch_models, format_models_list, CatalogModel,
 };
-use crate::install::KNOWN_AGENTS;
 use crate::key::{load_config_if_present, no_key_error, resolve_api_key, resolve_base_url};
 use crate::launch_cache::{catalog_with, now_secs, scores_with, Fetch, ScoresFetch};
 use crate::parse::{get_string_flag, ParsedArgs};
@@ -337,16 +336,14 @@ pub(crate) fn flag_agent(parsed: &ParsedArgs) -> Option<String> {
 }
 
 pub(crate) fn known_agent(name: &str) -> Result<String, String> {
-    let id = canonical_tool(name);
-    if KNOWN_AGENTS.iter().any(|(k, _)| *k == id) {
-        Ok(id.to_string())
-    } else {
-        let known: Vec<&str> = KNOWN_AGENTS.iter().map(|(k, _)| *k).collect();
-        Err(format!(
-            "Unknown coding agent \"{name}\". Known: {}.",
-            known.join(", ")
-        ))
-    }
+    crate::agents::agent(name)
+        .map(|a| a.id.to_string())
+        .ok_or_else(|| {
+            format!(
+                "Unknown coding agent \"{name}\". Known: {}.",
+                crate::agents::IDS.join(", ")
+            )
+        })
 }
 
 pub(crate) fn save_agent_model(path: &Path, agent: &str, id: &str) -> Result<i32, String> {

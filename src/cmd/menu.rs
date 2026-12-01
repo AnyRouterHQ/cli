@@ -424,7 +424,7 @@ pub(crate) fn equivalent_command(
     if action.starts_with("Launch ") {
         return after.last_tool.as_ref().map(|t| format!("{bin} {t}"));
     }
-    for (id, _) in crate::install::KNOWN_AGENTS {
+    for id in crate::agents::IDS {
         let (b, a) = (before.agent_binding(id), after.agent_binding(id));
         let (mut set, mut unset) = (String::new(), String::new());
         for (flag, old, new) in [
@@ -626,8 +626,8 @@ pub(crate) fn install_agent_dialog(
     let labels: Vec<String> = missing
         .iter()
         .map(|(id, label)| {
-            let cmd = crate::install::tool_hint(id)
-                .map(|h| h.install.to_string())
+            let cmd = crate::agents::agent(id)
+                .map(|a| a.install.to_string())
                 .unwrap_or_default();
             format!("{id}  —  {label}    {cmd}")
         })

@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::cmd::dispatch::{config_path, hint, persist_tool_command, tool_command_for};
 use crate::cmd::settings::{self, Setting};
 use crate::config::{write_config, Config};
-use crate::install::{agent_available, ensure_tool_installed, Install, KNOWN_AGENTS};
+use crate::install::{agent_available, ensure_tool_installed, Install};
 use crate::key::{load_config_if_present, resolve_launch_key, KeySource};
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::term;
@@ -23,9 +23,9 @@ pub(crate) fn run(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result
     let verb = parsed.passthrough.first().map_or("list", String::as_str);
     if verb == "list" {
         let cfg = load_config_if_present(&path);
-        let rows: Vec<Value> = KNOWN_AGENTS
+        let rows: Vec<Value> = crate::agents::IDS
             .iter()
-            .map(|(id, _)| row(&path, cfg.as_ref(), id, env))
+            .map(|id| row(&path, cfg.as_ref(), id, env))
             .collect();
         if parsed.flag_true("json") {
             crate::cmd::view::print_json(&Value::Array(rows));
@@ -52,23 +52,17 @@ pub(crate) fn run(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result
 /// the ids as the hint.
 fn agent_id(parsed: &ParsedArgs) -> Result<&'static str, String> {
     let raw = parsed.passthrough.get(1).ok_or_else(|| hint(USAGE))?;
-    let id = crate::spawn::canonical_tool(raw);
-    KNOWN_AGENTS
-        .iter()
-        .find(|(k, _)| *k == id)
-        .map(|(k, _)| *k)
-        .ok_or_else(|| {
-            let ids: Vec<&str> = KNOWN_AGENTS.iter().map(|(k, _)| *k).collect();
-            crate::exit::tag(
-                crate::exit::NOT_FOUND,
-                format!(
-                    "Unknown agent \"{}\".\n{} agents: {}",
-                    crate::key::mask_secrets(raw),
-                    term::dim("hint:"),
-                    ids.join(", ")
-                ),
-            )
-        })
+    crate::agents::agent(raw).map(|a| a.id).ok_or_else(|| {
+        crate::exit::tag(
+            crate::exit::NOT_FOUND,
+            format!(
+                "Unknown agent \"{}\".\n{} agents: {}",
+                crate::key::mask_secrets(raw),
+                term::dim("hint:"),
+                crate::agents::IDS.join(", ")
+            ),
+        )
+    })
 }
 
 /// One agent's row for `list` / `get` (and the `set` / `unset` result).
@@ -88,10 +82,7 @@ fn row(path: &Path, cfg: Option<&Config>, id: &str, env: &BTreeMap<String, Strin
         Some(_) => "profile",
         None => "none",
     };
-    let name = KNOWN_AGENTS
-        .iter()
-        .find(|(k, _)| *k == id)
-        .map_or(id, |(_, n)| *n);
+    let name = crate::agents::agent(id).map_or(id, |a| a.name);
     json!({
         "id": id,
         "name": name,
@@ -273,7 +264,7 @@ fn install(
     let command =
         crate::spawn::env_command_path(id, env).unwrap_or_else(|| tool_command_for(path, id));
     if !agent_available(id, &command, env) {
-        let how = crate::install::tool_hint(id).map_or("", |h| h.install);
+        let how = crate::agents::agent(id).map_or("", |a| a.install);
         crate::api::confirm(parsed, &format!("Install {id} with `{how}`?"))?;
         let resolved = ensure_tool_installed(id, &command, Install::Yes)?;
         persist_tool_command(path, id, &resolved)?;

@@ -93,7 +93,7 @@ fn list_has_one_row_per_launcher_and_no_key() {
     assert_eq!(code, 0, "{err}");
     let rows: Vec<Value> = serde_json::from_str(&out).unwrap();
     let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, anyr_cli::registry::LAUNCHERS);
+    assert_eq!(ids, anyr_cli::agents::IDS);
     let claude = &rows[0];
     assert_eq!(claude["installed"], false, "PATH has no agents");
     assert_eq!(claude["key_source"], "profile");

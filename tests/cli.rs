@@ -137,7 +137,7 @@ fn help_lists_login_claude_account_and_spawn_targets() {
     for heading in ["SIGN IN", "CHAT AND MODELS", "LAUNCH", "ACCOUNT"] {
         assert!(map.contains(heading), "missing {heading} in:\n{map}");
     }
-    for target in anyr_cli::registry::LAUNCHERS {
+    for target in anyr_cli::agents::IDS {
         assert!(map.contains(target), "missing {target} in:\n{map}");
     }
     assert!(map.contains("▀█████████▄"), "{map}");

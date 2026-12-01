@@ -3,9 +3,7 @@ use std::path::Path;
 
 use crate::config::{valid_account_name, write_config, Profile};
 use crate::http::{fetch_credits, fetch_me};
-use crate::install::{
-    agent_available, available_agents, ensure_tool_installed, Install, KNOWN_AGENTS,
-};
+use crate::install::{agent_available, available_agents, ensure_tool_installed, Install};
 use crate::key::{
     load_config_if_present, mask_api_key, no_key_error, resolve_api_key, resolve_base_url,
 };
@@ -230,7 +228,7 @@ pub(crate) fn settings_tab_index(env: &BTreeMap<String, String>) -> usize {
 #[cfg(feature = "native")]
 pub(crate) fn settings_tab_names() -> Vec<String> {
     let mut tabs = vec!["general".to_string()];
-    tabs.extend(KNOWN_AGENTS.iter().map(|(id, _)| (*id).to_string()));
+    tabs.extend(crate::agents::IDS.iter().map(|id| (*id).to_string()));
     tabs
 }
 
@@ -296,8 +294,10 @@ pub(crate) fn config_settings_frame(
             account_tone,
             &cfg,
         );
-    } else if let Some((id, label)) = KNOWN_AGENTS.get(tab - 1).copied() {
-        fill_agent_settings(&mut rows, &mut kinds, path, env, profile, id, label);
+    } else if let Some(agent) = crate::agents::AGENTS.get(tab - 1) {
+        fill_agent_settings(
+            &mut rows, &mut kinds, path, env, profile, agent.id, agent.name,
+        );
     }
 
     (
@@ -508,7 +508,7 @@ pub(crate) fn fill_agent_settings(
         Tone::Normal,
         SettingKind::ToolCommand(id),
     );
-    let hint = crate::install::tool_hint(id);
+    let agent = crate::agents::agent(id);
     entry(
         rows,
         kinds,
@@ -516,7 +516,8 @@ pub(crate) fn fill_agent_settings(
         if present {
             "reinstall / update".into()
         } else {
-            hint.map(|h| h.install.to_string())
+            agent
+                .map(|a| a.install.to_string())
                 .unwrap_or_else(|| "install".into())
         },
         if present { Tone::Muted } else { Tone::Warn },
@@ -812,22 +813,24 @@ pub(crate) fn config_edit_row(
         }
         SettingKind::Agent => {
             let last = launcher_last_tool(path, parsed, env);
-            let labels: Vec<String> = KNOWN_AGENTS
+            let labels: Vec<String> = crate::agents::AGENTS
                 .iter()
-                .map(|(id, label)| format!("{id}  —  {label}"))
+                .map(|a| format!("{}  —  {}", a.id, a.name))
                 .collect();
-            let current = KNOWN_AGENTS.iter().position(|(id, _)| *id == last.as_str());
+            let current = crate::agents::IDS
+                .iter()
+                .position(|id| *id == last.as_str());
             let idx = term::pick("Coding agent", &labels, current)?;
-            let (tool, label) = KNOWN_AGENTS[idx];
+            let agent = &crate::agents::AGENTS[idx];
             let mut cfg = load_config_if_present(path).unwrap_or_default();
             if let Some(p) = cfg.profiles.get_mut(&cfg.active_profile) {
-                p.default_tool = Some(tool.into());
+                p.default_tool = Some(agent.id.into());
             }
             write_config(&cfg, path)?;
             println!(
                 "{}  coding agent  {}",
                 term::ok("Saved"),
-                term::paint(term::tool_color(tool), label)
+                term::paint(term::tool_color(agent.id), agent.name)
             );
             Ok(0)
         }

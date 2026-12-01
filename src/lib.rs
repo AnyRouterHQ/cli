@@ -1,5 +1,6 @@
 //! AnyRouter native CLI library. Shared by the `anyr` binary and tests.
 
+pub mod agents;
 pub mod api;
 pub mod artifact;
 pub mod auth;

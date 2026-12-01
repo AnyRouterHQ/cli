@@ -387,7 +387,7 @@ fn dispatch(
             }
         }
         "pool" if is_pool_subcommand(parsed) => run_pool(parsed, env),
-        c if crate::registry::LAUNCHERS.contains(&c) => run_launch(command, parsed, env),
+        c if crate::agents::IDS.contains(&c) => run_launch(command, parsed, env),
         "chat" => {
             #[cfg(feature = "native")]
             {

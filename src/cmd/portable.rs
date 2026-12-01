@@ -4,10 +4,6 @@
 
 use crate::cmd::dispatch::launch_flags;
 
-/// Launchers, in README column order.
-#[cfg(test)]
-pub(crate) const AGENTS: &[&str] = crate::registry::LAUNCHERS;
-
 /// What each `Check::Help` / `Check::Probe` cell was checked against.
 /// Poolside is not installed where this was written; its cells cite
 /// docs.poolside.ai/cli/cli-reference (v1.0.16).
@@ -1187,10 +1183,11 @@ pub(crate) fn help_lines(agent: &str, label: &str) -> String {
 /// The README block between the `portable-flags` markers.
 #[cfg(test)]
 pub(crate) fn readme_table() -> String {
-    let mut out = format!("| Flag | {} |\n", AGENTS.join(" | "));
-    out.push_str(&format!("|------|{}\n", "---|".repeat(AGENTS.len())));
+    let agents = crate::agents::IDS;
+    let mut out = format!("| Flag | {} |\n", agents.join(" | "));
+    out.push_str(&format!("|------|{}\n", "---|".repeat(agents.len())));
     for alias in ALIASES {
-        let cells: Vec<String> = AGENTS
+        let cells: Vec<String> = agents
             .iter()
             .map(|agent| match alias.native(agent) {
                 Some(Native::Argv(a)) => {
@@ -1241,7 +1238,7 @@ mod tests {
     fn every_alias_has_a_cell_for_every_launcher() {
         for alias in ALIASES {
             let agents: Vec<&str> = alias.agents.iter().map(|(a, _)| *a).collect();
-            assert_eq!(agents, AGENTS, "--{}", alias.name);
+            assert_eq!(agents, crate::agents::IDS, "--{}", alias.name);
         }
     }
 

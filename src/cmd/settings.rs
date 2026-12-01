@@ -51,19 +51,11 @@ launcher.<agent>.yolo, launcher.claude.{haiku,sonnet,opus,fable}, launcher.mcp_a
 update.auto, update.channel";
 
 fn known_agent(id: &str) -> Option<String> {
-    let id = crate::spawn::canonical_tool(id);
-    crate::install::KNOWN_AGENTS
-        .iter()
-        .any(|(known, _)| *known == id)
-        .then(|| id.to_string())
+    crate::agents::agent(id).map(|a| a.id.to_string())
 }
 
 fn agent_ids() -> String {
-    crate::install::KNOWN_AGENTS
-        .iter()
-        .map(|(id, _)| *id)
-        .collect::<Vec<_>>()
-        .join(", ")
+    crate::agents::IDS.join(", ")
 }
 
 pub(crate) fn parse_key(key: &str) -> Result<Setting, String> {
@@ -229,7 +221,7 @@ pub(crate) fn launch_model(cfg: &Config, agent: &str) -> (String, &'static str) 
 pub(crate) fn launcher_json(cfg: &Config) -> Value {
     let mut agents = serde_json::Map::new();
     // `extend` inserts one by one; `collect` would compile in a sort.
-    agents.extend(crate::install::KNOWN_AGENTS.iter().map(|(id, _)| {
+    agents.extend(crate::agents::IDS.iter().map(|id| {
         let (model, source) = launch_model(cfg, id);
         let args = cfg
             .agent_binding(id)
@@ -266,7 +258,7 @@ pub(crate) fn launcher_rows(cfg: &Config) -> Vec<(String, String)> {
     if let Some(agent) = get(cfg, &Setting::DefaultAgent) {
         rows.push(("launch".to_string(), agent));
     }
-    for (id, _) in crate::install::KNOWN_AGENTS {
+    for id in crate::agents::IDS {
         let (model, source) = launch_model(cfg, id);
         let args = get(cfg, &Setting::Args(id.to_string()));
         let yolo = get(cfg, &Setting::Yolo(id.to_string())).as_deref() == Some("true");
