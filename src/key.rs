@@ -278,12 +278,21 @@ pub fn resolve_launch_model(
     launch_model_id(profile.default_model())
 }
 
+/// Where `ANYROUTER_BASE_URL` rides among the parsed flags, so every command
+/// that resolves a base URL sees it without a new argument. Not a flag a
+/// command lists: `assert_known_flags` lets it through.
+pub const ENV_BASE_URL_FLAG: &str = "env-base-url";
+
+/// The gateway: `--base-url`, then `ANYROUTER_BASE_URL`, then the account's
+/// `base_url`, then production.
 pub fn resolve_base_url(
     flags: &std::collections::HashMap<String, FlagValue>,
     profile: Option<&Profile>,
 ) -> String {
-    if let Some(url) = get_string_flag(flags, "base-url") {
-        return url;
+    for flag in ["base-url", ENV_BASE_URL_FLAG] {
+        if let Some(url) = get_string_flag(flags, flag) {
+            return url;
+        }
     }
     profile
         .map(|p| p.base_url().to_string())

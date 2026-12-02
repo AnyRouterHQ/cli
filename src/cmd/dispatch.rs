@@ -551,8 +551,11 @@ pub(crate) fn assert_known_flags(
 ) -> Result<(), String> {
     for name in flags.keys() {
         // Global on every command: --help, --json (errors as JSON even where
-        // the output has no JSON form) and --quiet.
-        if matches!(name.as_str(), "help" | "json" | "quiet") {
+        // the output has no JSON form) and --quiet. `ANYROUTER_BASE_URL` is
+        // carried as a flag no command lists.
+        if matches!(name.as_str(), "help" | "json" | "quiet")
+            || name == crate::key::ENV_BASE_URL_FLAG
+        {
             continue;
         }
         if !allowed.contains(&name.as_str()) {

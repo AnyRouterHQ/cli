@@ -92,15 +92,18 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
 
     // `ANYROUTER_BASE_URL` points anyr at another gateway (staging, a local
     // one) the way the TypeScript CLI reads it. `--base-url` wins over it, and
-    // it wins over the account's `base_url`.
-    if let Some(url) = env
+    // it wins over the account's `base_url`. anyr itself exports it to some
+    // agents with `/v1` on the end, so that suffix is not part of the base.
+    let from_env = env
         .get("ANYROUTER_BASE_URL")
-        .filter(|u| !u.trim().is_empty())
-    {
-        parsed
-            .flags
-            .entry("base-url".into())
-            .or_insert_with(|| crate::parse::FlagValue::Value(url.trim().into()));
+        .map(|u| u.trim().trim_end_matches('/'))
+        .map(|u| u.strip_suffix("/v1").unwrap_or(u).trim_end_matches('/'))
+        .filter(|u| !u.is_empty());
+    if let Some(url) = from_env {
+        parsed.flags.insert(
+            crate::key::ENV_BASE_URL_FLAG.into(),
+            crate::parse::FlagValue::Value(url.into()),
+        );
     }
 
     let command = parsed.command.as_str();
