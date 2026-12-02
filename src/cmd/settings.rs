@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use crate::config::{Config, YamlValue};
+use crate::config::{load_config, Config, YamlValue};
 use crate::parse::ParsedArgs;
 
 use crate::cmd::dispatch::{config_path, hint};
@@ -399,7 +399,7 @@ pub(crate) fn run(
     let path = config_path(parsed, env);
     let json_out = parsed.flag_true("json");
     if verb == "get" {
-        let cfg = crate::key::load_config_if_present(&path).unwrap_or_default();
+        let cfg = load_config(&path)?.unwrap_or_default();
         let value = get(&cfg, &setting);
         if json_out {
             println!("{}", json!({ "key": key, "value": value }));
@@ -426,7 +426,7 @@ pub(crate) fn run(
         }
         _ => None,
     };
-    let mut cfg = crate::key::load_config_if_present(&path).unwrap_or_default();
+    let mut cfg = load_config(&path)?.unwrap_or_default();
     set(&mut cfg, &key, &setting, value.as_deref())?;
     crate::config::write_config(&cfg, &path)?;
     let stored = get(&cfg, &setting);

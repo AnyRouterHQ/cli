@@ -865,6 +865,14 @@ is `agents.<id>.args`.
 `mcp_auto`, `claude.{haiku,sonnet,opus,fable}`, and per agent `model`,
 `model_source` (`agent`, `account` or `default`), `args` and `yolo`.
 
+A `config.yaml` that does not parse is never read as empty. Every command that
+needs it stops with the line to fix, the launcher shows it, and nothing is
+written until it parses. `anyr config edit` re-reads the file after your editor
+and reports the same error instead of "Saved".
+
+`ANYROUTER_BASE_URL` points anyr at another gateway, such as staging or a local
+one. `--base-url` wins over it, and it wins over the account's `base_url`.
+
 Migration: the top-level `claude_haiku`, `claude_sonnet` and `claude_opus`
 keys of `anyr config --json` moved to `launcher.claude.haiku`, `.sonnet` and
 `.opus`. A script that read `.claude_opus` now reads `.launcher.claude.opus`,

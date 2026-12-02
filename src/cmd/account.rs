@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
-use crate::config::{set_active_profile, valid_account_name, write_config, DEFAULT_PROFILE};
-use crate::key::{load_config_if_present, mask_api_key, no_key_error};
+use crate::config::{
+    load_config, set_active_profile, valid_account_name, write_config, DEFAULT_PROFILE,
+};
+use crate::key::{mask_api_key, no_key_error};
 use crate::parse::{get_string_flag, FlagValue, ParsedArgs};
 use crate::spawn::session_model_label;
 use crate::term;
@@ -36,7 +38,7 @@ pub(crate) fn clear_keys(
     path: &std::path::Path,
     account: Option<String>,
 ) -> Result<Option<String>, String> {
-    let Some(mut cfg) = load_config_if_present(path) else {
+    let Some(mut cfg) = load_config(path)? else {
         return Ok(None);
     };
     let name = account.unwrap_or_else(|| cfg.active_profile.clone());
@@ -70,7 +72,7 @@ pub(crate) fn run_account_use(
     if let Some(agent) = flag_agent(parsed) {
         return save_agent_account(&path, &agent, name);
     }
-    let cfg = load_config_if_present(&path).ok_or_else(no_key_error)?;
+    let cfg = load_config(&path)?.ok_or_else(no_key_error)?;
     let cfg = set_active_profile(cfg, name)?;
     write_config(&cfg, &path)?;
     println!(
@@ -94,7 +96,7 @@ pub(crate) fn run_account(
     // `ls` and `rm` are hidden aliases, matching the other list/remove verbs.
     match sub {
         "list" | "ls" => {
-            let Some(cfg) = load_config_if_present(&path) else {
+            let Some(cfg) = load_config(&path)? else {
                 return Err(no_key_error());
             };
             if parsed.flag_true("json") {
@@ -185,7 +187,7 @@ pub(crate) fn run_account(
                     "Invalid account name \"{new}\". Use letters, digits, \".\", \"_\", \"-\"."
                 ));
             }
-            let mut cfg = load_config_if_present(&path).ok_or_else(no_key_error)?;
+            let mut cfg = load_config(&path)?.ok_or_else(no_key_error)?;
             let profile = cfg.profiles.remove(&old).ok_or_else(|| {
                 crate::exit::tag(
                     crate::exit::NOT_FOUND,
@@ -210,7 +212,7 @@ pub(crate) fn run_account(
                 .get(1)
                 .cloned()
                 .ok_or_else(|| hint("Usage: {bin} account remove <name>"))?;
-            let mut cfg = load_config_if_present(&path).ok_or_else(no_key_error)?;
+            let mut cfg = load_config(&path)?.ok_or_else(no_key_error)?;
             if cfg.active_profile == name {
                 return Err(hint(&format!(
                     "\"{name}\" is the active account. Switch first: {{bin}} account use <other>"

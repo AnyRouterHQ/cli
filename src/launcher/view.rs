@@ -333,7 +333,7 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs) -> Page {
     let f = &m.facts;
     let credits = credits_text(m, g);
     let unavailable = matches!(m.credits, Remote::Failed(_));
-    let header = match caps.layout {
+    let mut header = match caps.layout {
         Layout::Full => {
             let identity = match &m.identity {
                 Remote::Ready(me) => me.display_label(),
@@ -359,7 +359,13 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs) -> Page {
                         piece(f.version.clone(), Tone::Muted),
                     ],
                     vec![piece("not signed in", Tone::Warn)],
-                    vec![piece("press l to sign in", Tone::Muted)],
+                    vec![piece(
+                        match f.config_error {
+                            Some(_) => format!("fix it: {} config edit", f.bin),
+                            None => "press l to sign in".to_string(),
+                        },
+                        Tone::Muted,
+                    )],
                 ]
             };
             let mark = caps.mark();
@@ -391,6 +397,9 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs) -> Page {
             vec![line]
         }
     };
+    if let Some(error) = &f.config_error {
+        header.push(vec![piece(error.clone(), Tone::Warn)]);
+    }
     let id_w = f.rows.iter().map(|r| r.agent.id.len()).max().unwrap_or(0);
     let name_w = f
         .rows
@@ -839,6 +848,9 @@ fn login(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Page {
 /// command that launches or installs it.
 pub fn listing(f: &Facts) -> String {
     let mut out = String::new();
+    if let Some(error) = &f.config_error {
+        out.push_str(&format!("config   {error}\n"));
+    }
     if f.signed_in {
         out.push_str(&format!("account  {}  {}\n", f.active, f.key_masked));
         out.push_str(&format!("credits  not checked, run: {} credits\n", f.bin));

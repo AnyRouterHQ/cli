@@ -180,6 +180,9 @@ pub struct Facts {
     pub auto_update: Option<bool>,
     pub channel: Option<String>,
     pub mcp_auto: Option<bool>,
+    /// Why the config file cannot be used, when it cannot. Nothing is written
+    /// until it parses again.
+    pub config_error: Option<String>,
 }
 
 /// What `Facts::gather` needs besides the config file.
@@ -190,6 +193,7 @@ pub struct Seen {
     pub bin: String,
     /// `--tool`, the pinned agent, or the last one launched.
     pub preferred: Option<String>,
+    pub config_error: Option<String>,
 }
 
 fn nonempty(v: Option<&str>) -> Option<String> {
@@ -247,6 +251,7 @@ impl Facts {
             auto_update: cfg.auto_update,
             channel: cfg.channel.clone(),
             mcp_auto: cfg.mcp_auto,
+            config_error: seen.config_error,
         }
     }
 
@@ -403,6 +408,9 @@ impl Pref {
     }
 }
 
+// `Reloaded` carries every fact, and a message is handled once, so boxing it
+// would only add a hop.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
     Key(Key),
@@ -429,14 +437,17 @@ pub enum Effect {
     Set(Setting, Option<String>),
     SwitchAccount(String),
     /// Start a device login on a worker; None signs in the active account.
+    /// `agent` is the one to launch once signed in.
     StartLogin {
         account: Option<String>,
+        agent: Option<&'static Agent>,
     },
     CancelLogin,
     /// A pasted key, for the account the login is for.
     PasteKey {
         key: String,
         account: Option<String>,
+        agent: Option<&'static Agent>,
     },
     Logout(String),
     Refresh,
@@ -548,7 +559,10 @@ impl Launcher {
         self.go(Screen::Login);
         self.login = Login::Starting;
         self.login_for = account.clone();
-        Some(Effect::StartLogin { account })
+        Some(Effect::StartLogin {
+            account,
+            agent: self.resume,
+        })
     }
 
     fn ask(&mut self, question: String, yes: Effect) -> Option<Effect> {
@@ -1065,6 +1079,9 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
             if !m.facts.signed_in {
                 if was {
                     m.go(Screen::Home);
+                    // Nothing of the account that left stays on screen.
+                    m.identity = Remote::Loading;
+                    m.credits = Remote::Loading;
                 }
                 if m.screen != Screen::Login {
                     m.resume = None;
@@ -1132,7 +1149,11 @@ fn on_modal(m: &mut Launcher, modal: Modal, key: Key) -> Effect {
     match (modal, key) {
         (_, Ctrl('c' | 'd')) => Effect::Quit,
         (Modal::Help, _) => Effect::None,
-        (Modal::Confirm { yes, .. }, Key::Enter | Char('y' | 'Y')) => yes,
+        (Modal::Confirm { yes, .. }, Key::Enter | Char('y' | 'Y')) => match yes {
+            // The question came before the login screen, so open it now.
+            Effect::StartLogin { account, .. } => m.sign_in(account).unwrap_or(Effect::None),
+            yes => yes,
+        },
         (Modal::Confirm { .. }, Key::Esc | Char('n' | 'N' | 'q')) => Effect::None,
         (Modal::Input { field, text }, Key::Enter) => match field {
             InputField::Args(agent) => {
@@ -1144,13 +1165,22 @@ fn on_modal(m: &mut Launcher, modal: Modal, key: Key) -> Effect {
                     Effect::PasteKey {
                         key,
                         account: m.login_for.clone(),
+                        agent: m.resume,
                     }
                 }
                 None => Effect::None,
             },
             InputField::AccountName => {
                 let name = text.trim().to_string();
-                if crate::config::valid_account_name(&name) {
+                if m.facts.accounts.iter().any(|a| a.name == name) {
+                    // A sign-in replaces the key, so ask before the browser opens.
+                    let question = format!("Replace the key of \"{name}\"? y/n");
+                    let yes = Effect::StartLogin {
+                        account: Some(name),
+                        agent: m.resume,
+                    };
+                    m.ask(question, yes).unwrap_or(Effect::None)
+                } else if crate::config::valid_account_name(&name) {
                     m.sign_in(Some(name)).unwrap_or(Effect::None)
                 } else {
                     m.notice = Some(format!(
@@ -1278,9 +1308,14 @@ mod tests {
     fn enter_signed_out_signs_in_then_launches_that_agent() {
         let mut m = fixture(false);
         press(&mut m, Key::Down);
+        // WHY: the agent the user chose rides along, so the sign-in saves it
+        // and not the command line's `menu`.
         assert_eq!(
             press(&mut m, Key::Enter),
-            Effect::StartLogin { account: None }
+            Effect::StartLogin {
+                account: None,
+                agent: Some(agent("opencode"))
+            }
         );
         assert_eq!((m.screen, &m.login), (Screen::Login, &Login::Starting));
         assert_eq!(m.resume, Some(agent("opencode")));
@@ -1303,7 +1338,10 @@ mod tests {
         let mut m = fixture(false);
         assert_eq!(
             press(&mut m, Char('l')),
-            Effect::StartLogin { account: None }
+            Effect::StartLogin {
+                account: None,
+                agent: None
+            }
         );
         update(&mut m, Msg::DeviceDone(Ok("default".into())));
         assert_eq!(update(&mut m, Msg::Reloaded(signed_in)), Effect::Refresh);
@@ -1327,8 +1365,11 @@ mod tests {
         );
         assert_eq!(
             press(&mut m, Key::Enter),
-            Effect::StartLogin { account: None },
-            "enter tries again"
+            Effect::StartLogin {
+                account: None,
+                agent: Some(agent("claude"))
+            },
+            "enter tries again, still for the agent the user picked"
         );
         assert_eq!(press(&mut m, Key::Esc), Effect::CancelLogin);
         assert_eq!((m.screen, m.resume), (Screen::Home, None));
@@ -1361,7 +1402,8 @@ mod tests {
             press(&mut m, Key::Enter),
             Effect::PasteKey {
                 key: "sk-ar-v1-pasted".into(),
-                account: None
+                account: None,
+                agent: None
             }
         );
         assert_eq!((m.screen, &m.login), (Screen::Login, &Login::Starting));
@@ -1383,7 +1425,8 @@ mod tests {
         assert_eq!(
             press(&mut m, Key::Enter),
             Effect::StartLogin {
-                account: Some("team".into())
+                account: Some("team".into()),
+                agent: None
             }
         );
         assert_eq!(m.login_for.as_deref(), Some("team"));
@@ -1396,9 +1439,43 @@ mod tests {
             press(&mut m, Key::Enter),
             Effect::PasteKey {
                 key: "k".into(),
-                account: Some("team".into())
+                account: Some("team".into()),
+                agent: None
             }
         );
+    }
+
+    #[test]
+    fn add_account_with_a_taken_name_asks_before_replacing_its_key() {
+        // WHY: typing the name of a working account must not silently swap
+        // its key for the new one.
+        let mut m = on(Screen::Account);
+        press(&mut m, Char('n'));
+        for c in "work".chars() {
+            press(&mut m, Char(c));
+        }
+        assert_eq!(press(&mut m, Key::Enter), Effect::None);
+        assert!(
+            matches!(&m.modal, Some(Modal::Confirm { question, .. }) if question.contains("work")),
+            "{:?}",
+            m.modal
+        );
+        assert_eq!(m.screen, Screen::Account, "no login before the answer");
+        assert_eq!(press(&mut m, Char('n')), Effect::None);
+        assert_eq!((m.modal.is_none(), m.screen), (true, Screen::Account));
+        press(&mut m, Char('n'));
+        for c in "work".chars() {
+            press(&mut m, Char(c));
+        }
+        press(&mut m, Key::Enter);
+        assert_eq!(
+            press(&mut m, Char('y')),
+            Effect::StartLogin {
+                account: Some("work".into()),
+                agent: None
+            }
+        );
+        assert_eq!((m.screen, &m.login), (Screen::Login, &Login::Starting));
     }
 
     #[test]
@@ -1406,8 +1483,15 @@ mod tests {
         let mut m = on(Screen::Account);
         assert_eq!(press(&mut m, Char('o')), Effect::None);
         assert_eq!(press(&mut m, Char('y')), Effect::Logout("default".into()));
+        assert!(matches!(m.identity, Remote::Ready(_)));
         update(&mut m, Msg::Reloaded((*fixture(false).facts).clone()));
         assert_eq!(m.screen, Screen::Home);
+        // WHY: the Account screen reads the plan from the identity, so a
+        // stale one would show the account that just left.
+        assert_eq!(
+            (&m.identity, &m.credits),
+            (&Remote::Loading, &Remote::Loading)
+        );
         let mut out = fixture(false);
         out.screen = Screen::Account;
         press(&mut out, Char('o'));
@@ -1649,6 +1733,7 @@ mod tests {
             config_path: String::new(),
             bin: "anyr".into(),
             preferred: Some("grok".into()),
+            config_error: None,
         };
         let facts = Facts::gather(&cfg, seen, &|a| {
             (a.id != "claude").then(|| a.bin.to_string())
@@ -1656,6 +1741,22 @@ mod tests {
         assert_eq!(facts.rows[0].agent.id, "grok");
         assert_eq!(facts.rows.last().unwrap().agent.id, "claude");
         assert!(!facts.signed_in);
+    }
+
+    #[test]
+    fn home_names_a_config_it_cannot_read() {
+        // WHY: "not signed in" on its own sends the user to sign in over a
+        // file that still holds their keys.
+        let mut facts = (*fixture(false).facts).clone();
+        facts.config_error =
+            Some("~/.anyrouter/config.yaml: line 4: \"profiles\" must be a map".into());
+        let m = Launcher::new(facts.clone(), Screen::Home);
+        for (cols, rows) in [(120, 30), (60, 12)] {
+            let caps = crate::term::Caps::detect(&Default::default(), true, cols, rows);
+            let frame = view::view(&m, &caps, cols, rows).plain();
+            assert!(frame.contains("config.yaml: line 4"), "{frame}");
+        }
+        assert!(view::listing(&facts).contains("config.yaml: line 4"));
     }
 
     #[test]

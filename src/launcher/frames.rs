@@ -49,6 +49,7 @@ pub(crate) fn fixture_facts(cfg: &Config, signed_in: bool) -> Facts {
         config_path: "~/.anyrouter/config.yaml".into(),
         bin: "anyr".into(),
         preferred: Some("claude".into()),
+        config_error: None,
     };
     let installed = |a: &'static crate::agents::Agent| {
         INSTALLED

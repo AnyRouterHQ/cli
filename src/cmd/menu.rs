@@ -16,11 +16,9 @@ use crate::cmd::launch::run_launch;
 use crate::cmd::login::save_login;
 use crate::cmd::models::{models_for_picker, pick_list, pick_model, save_model_slot};
 use crate::cmd::settings::{self, Setting};
-use crate::config::{set_active_profile, write_config, Config};
+use crate::config::{load_config, set_active_profile, write_config, Config, ConfigError};
 use crate::install::{agent_available, ensure_tool_installed, resolve_executable, Install};
-use crate::key::{
-    load_config_if_present, mask_api_key, no_key_error, resolve_api_key, resolve_base_url,
-};
+use crate::key::{mask_api_key, no_key_error, resolve_api_key, resolve_base_url};
 use crate::launcher::view::{listing, view};
 use crate::launcher::{Device, Effect, Facts, Flow, Host, Launcher, Msg, Remote, Screen, Seen};
 use crate::parse::{get_string_flag, ParsedArgs};
@@ -161,8 +159,11 @@ fn quoted(value: &str) -> String {
 }
 
 impl LauncherHost<'_> {
-    fn config(&self) -> Config {
-        load_config_if_present(&self.path).unwrap_or_default()
+    /// The config file, or an empty config when there is none yet. A file
+    /// that cannot be read is an error, never an empty config: every write
+    /// would replace it.
+    fn config(&self) -> Result<Config, ConfigError> {
+        Ok(load_config(&self.path)?.unwrap_or_default())
     }
 
     fn bin(&self) -> String {
@@ -178,11 +179,18 @@ impl LauncherHost<'_> {
     }
 
     fn gather(&self) -> Facts {
-        let cfg = self.config();
+        let (cfg, broken) = match self.config() {
+            Ok(cfg) => (cfg, None),
+            Err(e) => (
+                Config::default(),
+                Some(format!("{}: {}", tilde(&self.path, self.env), e.detail)),
+            ),
+        };
         let (key, base_url) = self.key_and_base(&cfg);
         let seen = Seen {
             key,
             base_url,
+            config_error: broken,
             config_path: tilde(&self.path, self.env),
             bin: self.bin(),
             preferred: cfg.preferred_agent(get_string_flag(&self.parsed.flags, "tool").as_deref()),
@@ -209,7 +217,8 @@ impl LauncherHost<'_> {
     fn warm(&mut self) {
         #[cfg(feature = "native")]
         {
-            let cfg = self.config();
+            // A broken config names no gateway, so ask none.
+            let Ok(cfg) = self.config() else { return };
             let (key, base) = self.key_and_base(&cfg);
             crate::cmd::models::warm_picker_catalog(self.path.parent(), base, key, self.env);
             self.kick();
@@ -219,7 +228,7 @@ impl LauncherHost<'_> {
     fn kick(&mut self) {
         #[cfg(feature = "native")]
         {
-            let cfg = self.config();
+            let Ok(cfg) = self.config() else { return };
             let (key, base) = self.key_and_base(&cfg);
             if let Ok(mut cache) = self.cache.lock() {
                 *cache = CreditsCache::fresh();
@@ -230,7 +239,7 @@ impl LauncherHost<'_> {
     }
 
     fn set(&mut self, setting: &Setting, value: Option<&str>) -> Result<Vec<Msg>, String> {
-        let mut cfg = self.config();
+        let mut cfg = self.config()?;
         settings::set(&mut cfg, &setting.key(), setting, value)?;
         write_config(&cfg, &self.path)?;
         let bin = self.bin();
@@ -242,7 +251,7 @@ impl LauncherHost<'_> {
     }
 
     fn pick_model(&mut self, setting: Option<Setting>) -> Result<Vec<Msg>, String> {
-        let cfg = self.config();
+        let cfg = self.config()?;
         let (key, base) = self.key_and_base(&cfg);
         let models = models_for_picker(self.path.parent(), &base, key.as_deref(), self.env);
         if models.models.is_empty() && catalog_lookup_enabled(self.env) {
@@ -273,7 +282,7 @@ impl LauncherHost<'_> {
     }
 
     fn pick_account(&mut self, agent: &Agent) -> Result<Vec<Msg>, String> {
-        let cfg = self.config();
+        let cfg = self.config()?;
         let names: Vec<&String> = cfg.profiles.keys().collect();
         if names.is_empty() {
             return Err(no_key_error());
@@ -309,7 +318,7 @@ impl LauncherHost<'_> {
     }
 
     fn switch_account(&mut self, name: &str) -> Result<Vec<Msg>, String> {
-        let cfg = set_active_profile(self.config(), name)?;
+        let cfg = set_active_profile(self.config()?, name)?;
         write_config(&cfg, &self.path)?;
         self.equivalent = Some(format!("{} account use {name}", self.bin()));
         self.kick();
@@ -334,6 +343,19 @@ impl LauncherHost<'_> {
         Err(format!("Edit {} in your editor.", self.path.display()))
     }
 
+    /// A device login on the gateway the config names. A config that cannot
+    /// be read names none, and the login would go to production.
+    fn start_login(
+        &mut self,
+        account: Option<String>,
+        agent: Option<&'static Agent>,
+    ) -> Result<Vec<Msg>, String> {
+        let base = self.key_and_base(&self.config()?).1;
+        let browser = crate::auth::browser_likely_available(self.env);
+        self.login_worker(LoginJob::Device { base, browser }, account, agent);
+        Ok(Vec::new())
+    }
+
     fn cancel_login(&mut self) {
         if let Some(cancel) = self.login.take() {
             cancel.store(true, Ordering::SeqCst);
@@ -342,7 +364,13 @@ impl LauncherHost<'_> {
 
     /// Run a login `job` for `account` on a worker, replacing any login in
     /// progress. The worker reports through `inbox` unless it was cancelled.
-    fn login_worker(&mut self, job: LoginJob, account: Option<String>) {
+    /// `agent` is the one the user is signing in to launch.
+    fn login_worker(
+        &mut self,
+        job: LoginJob,
+        account: Option<String>,
+        agent: Option<&'static Agent>,
+    ) {
         self.cancel_login();
         let cancel = Arc::new(AtomicBool::new(false));
         self.login = Some(cancel.clone());
@@ -371,7 +399,9 @@ impl LauncherHost<'_> {
                     }),
             };
             let done = key
-                .and_then(|key| save_login(&parsed, &env, &key, account.as_deref()))
+                .and_then(|key| {
+                    save_login(&parsed, &env, &key, account.as_deref(), agent.map(|a| a.id))
+                })
                 .map(|saved| saved.account);
             send(Msg::DeviceDone(done));
         });
@@ -404,18 +434,17 @@ impl Host for LauncherHost<'_> {
             Effect::PickAccount(agent) => self.pick_account(agent),
             Effect::Set(setting, value) => self.set(&setting, value.as_deref()),
             Effect::SwitchAccount(name) => self.switch_account(&name),
-            Effect::StartLogin { account } => {
-                let base = self.key_and_base(&self.config()).1;
-                let browser = crate::auth::browser_likely_available(self.env);
-                self.login_worker(LoginJob::Device { base, browser }, account);
-                Ok(Vec::new())
-            }
+            Effect::StartLogin { account, agent } => self.start_login(account, agent),
             Effect::CancelLogin => {
                 self.cancel_login();
                 Ok(Vec::new())
             }
-            Effect::PasteKey { key, account } => {
-                self.login_worker(LoginJob::Paste(key), account);
+            Effect::PasteKey {
+                key,
+                account,
+                agent,
+            } => {
+                self.login_worker(LoginJob::Paste(key), account, agent);
                 Ok(Vec::new())
             }
             Effect::Logout(name) => {

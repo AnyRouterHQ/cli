@@ -11,6 +11,11 @@ Non-interactive: pipe the key (`echo $KEY | {bin} auth login --key -`) or set
 ANYROUTER_API_KEY. A literal `--key sk-...` works but is visible in `ps` and
 shell history.
 
+`--profile NAME` signs in to that account and asks before it replaces a key
+that account already has (`--yes` skips the question). A new name starts with
+no settings of another account. `ANYROUTER_BASE_URL` picks the gateway when
+`--base-url` is not given.
+
 After login, `{bin} claude` starts Claude Code (the default agent). The
 launcher (`{bin}`) runs the same flow: pick an agent while signed out, or press
 `l`. It shows the URL and code, and `p` pastes a key instead.

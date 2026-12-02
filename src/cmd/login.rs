@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 
 use crate::auth::acquire_api_key;
 use crate::config::{
-    create_default_profile, upsert_profile, write_config, DefaultProfileInput, DEFAULT_PROFILE,
+    create_default_profile, load_config, upsert_profile, write_config, Config, DefaultProfileInput,
+    DEFAULT_PROFILE,
 };
 use crate::http::validate_key;
-use crate::key::{load_config_if_present, mask_api_key, resolve_base_url};
+use crate::key::{mask_api_key, resolve_base_url};
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::term;
 
@@ -20,35 +21,39 @@ pub(crate) struct Saved {
     pub previous_key: Option<String>,
 }
 
+/// The account a login is for: `account`, then `--profile`, then the active one.
+fn account_name(parsed: &ParsedArgs, existing: Option<&Config>, account: Option<&str>) -> String {
+    account
+        .map(str::to_string)
+        .or_else(|| get_string_flag(&parsed.flags, "profile"))
+        .unwrap_or_else(|| {
+            existing.map_or_else(|| DEFAULT_PROFILE.into(), |c| c.active_profile.clone())
+        })
+}
+
 /// Check the key with the gateway and store it as the account's key, the
-/// active account from now on. Prints nothing, so the launcher can call it.
+/// active account from now on. `launch_tool` is the agent the user is signing
+/// in to launch, if any. Prints nothing, so the launcher can call it.
 pub(crate) fn save_login(
     parsed: &ParsedArgs,
     env: &BTreeMap<String, String>,
     key: &str,
     account: Option<&str>,
+    launch_tool: Option<&str>,
 ) -> Result<Saved, String> {
     let path = config_path(parsed, env);
-    let existing = load_config_if_present(&path);
-    let stored = existing
+    let existing = load_config(&path)?;
+    let name = account_name(parsed, existing.as_ref(), account);
+    // What a relogin keeps is the account's own. A new account starts clean,
+    // on the gateway the active account uses.
+    let stored = existing.as_ref().and_then(|c| c.profiles.get(&name));
+    let active = existing
         .as_ref()
         .and_then(|c| c.profiles.get(&c.active_profile));
-    let base = resolve_base_url(&parsed.flags, stored);
+    let base = resolve_base_url(&parsed.flags, stored.or(active));
     validate_key(&base, key)?;
     let key = key.to_string();
-    let name = account
-        .map(str::to_string)
-        .or_else(|| get_string_flag(&parsed.flags, "profile"))
-        .unwrap_or_else(|| {
-            existing
-                .as_ref()
-                .map(|c| c.active_profile.clone())
-                .unwrap_or_else(|| DEFAULT_PROFILE.into())
-        });
-    let previous_key = existing
-        .as_ref()
-        .and_then(|c| c.profiles.get(&name))
-        .and_then(|p| p.api_key.clone());
+    let previous_key = stored.and_then(|p| p.api_key.clone());
     let timeout = get_string_flag(&parsed.flags, "timeout").and_then(|s| s.parse().ok());
     let mut profile = create_default_profile(DefaultProfileInput {
         api_key: Some(key.clone()),
@@ -79,9 +84,7 @@ pub(crate) fn save_login(
     }
     let mut cfg = upsert_profile(existing.unwrap_or_default(), &name, profile);
     cfg.active_profile = name.clone();
-    let launch_tool =
-        is_launch_command(&parsed.command).then(|| canonical_command(&parsed.command).to_string());
-    apply_first_run_defaults(&mut cfg, &name, launch_tool);
+    apply_first_run_defaults(&mut cfg, &name, launch_tool.map(str::to_string));
     write_config(&cfg, &path)?;
     Ok(Saved {
         path,
@@ -97,7 +100,9 @@ pub(crate) fn persist_login(
     key: &str,
     source: &str,
 ) -> Result<i32, String> {
-    let saved = save_login(parsed, env, key, None)?;
+    let launch_tool =
+        is_launch_command(&parsed.command).then(|| canonical_command(&parsed.command));
+    let saved = save_login(parsed, env, key, None, launch_tool)?;
     println!(
         "{}  {}  {}",
         term::ok("Signed in."),
@@ -190,13 +195,178 @@ pub(crate) fn run_login(
     env: &BTreeMap<String, String>,
 ) -> Result<i32, String> {
     let path = config_path(parsed, env);
-    let existing = load_config_if_present(&path);
-    let stored = existing
+    let existing = load_config(&path)?;
+    let name = account_name(parsed, existing.as_ref(), None);
+    // Plain `login` refreshes the active account; `--profile` names one.
+    if get_string_flag(&parsed.flags, "profile").is_some()
+        && term::is_interactive()
+        && !parsed.skip_confirm()
+    {
+        confirm_replace(&name, existing.as_ref(), term::confirm)?;
+    }
+    let stored = existing.as_ref().and_then(|c| c.profiles.get(&name));
+    let active = existing
         .as_ref()
         .and_then(|c| c.profiles.get(&c.active_profile));
-    let base = resolve_base_url(&parsed.flags, stored);
+    let base = resolve_base_url(&parsed.flags, stored.or(active));
     let acquired = acquire_api_key(&parsed.flags, env, &base, Some("cli"))?;
     persist_login(parsed, env, &acquired.api_key, &acquired.source)
+}
+
+/// A login replaces the account's key, so name the account first. Declining
+/// stops before a browser opens or a key is read.
+fn confirm_replace(
+    name: &str,
+    existing: Option<&Config>,
+    ask: impl FnOnce(&str) -> bool,
+) -> Result<(), String> {
+    let has_key = existing
+        .and_then(|c| c.profiles.get(name))
+        .is_some_and(|p| p.api_key.is_some());
+    if has_key
+        && !ask(&format!(
+            "Account \"{name}\" already has a key. Replace it?"
+        ))
+    {
+        return Err("Cancelled.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod save_login_tests {
+    use super::*;
+    use crate::parse::FlagValue;
+    use std::io::{Read, Write};
+
+    /// A gateway that says 200 to every request, so `validate_key` passes.
+    fn gateway() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/api", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { return };
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+        base
+    }
+
+    fn home(tag: &str, config: &str) -> (std::path::PathBuf, BTreeMap<String, String>) {
+        let dir = std::env::temp_dir().join(format!("anyr-login-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.yaml"), config).unwrap();
+        let env = BTreeMap::from([("ANYROUTER_HOME".to_string(), dir.display().to_string())]);
+        (dir, env)
+    }
+
+    fn parsed(base: &str) -> ParsedArgs {
+        let mut p = ParsedArgs {
+            command: "menu".into(),
+            ..Default::default()
+        };
+        p.flags
+            .insert("base-url".into(), FlagValue::Value(base.into()));
+        p
+    }
+
+    #[test]
+    fn a_new_account_does_not_inherit_the_active_accounts_relay_pairing() {
+        // WHY: the relay token is a credential for one account's devices.
+        let base = gateway();
+        let (dir, env) = home(
+            "new",
+            "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-old\n    relay_token: rk_default-device\n    relay_device_id: dev_1\n    default_model: z/glm\n    default_tool: opencode\n",
+        );
+        save_login(&parsed(&base), &env, "sk-ar-v1-new", Some("work2"), None).unwrap();
+        let cfg = load_config(&dir.join("config.yaml")).unwrap().unwrap();
+        let work2 = &cfg.profiles["work2"];
+        assert_eq!(work2.api_key.as_deref(), Some("sk-ar-v1-new"));
+        assert_eq!(work2.relay_token, None);
+        assert_eq!(work2.relay_device_id, None);
+        assert_ne!(work2.default_model.as_deref(), Some("z/glm"));
+        assert_eq!(work2.default_tool.as_deref(), Some("claude"));
+        let old = &cfg.profiles["default"];
+        assert_eq!(old.relay_token.as_deref(), Some("rk_default-device"));
+        assert_eq!(old.api_key.as_deref(), Some("sk-ar-v1-old"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_relogin_keeps_that_accounts_relay_pairing() {
+        let base = gateway();
+        let (dir, env) = home(
+            "again",
+            "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-old\n  work:\n    api_key: sk-ar-v1-w\n    relay_token: rk_work-device\n",
+        );
+        save_login(&parsed(&base), &env, "sk-ar-v1-new", Some("work"), None).unwrap();
+        let cfg = load_config(&dir.join("config.yaml")).unwrap().unwrap();
+        assert_eq!(
+            cfg.profiles["work"].relay_token.as_deref(),
+            Some("rk_work-device")
+        );
+        assert_eq!(cfg.active_profile, "work");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signing_in_to_launch_an_agent_saves_that_agent() {
+        // WHY: the launcher runs as `menu`; pinning what the command line
+        // says would pin claude for someone who picked opencode.
+        let base = gateway();
+        let (dir, env) = home("tool", "");
+        save_login(&parsed(&base), &env, "sk-ar-v1-new", None, Some("opencode")).unwrap();
+        let cfg = load_config(&dir.join("config.yaml")).unwrap().unwrap();
+        assert_eq!(
+            cfg.profiles["default"].default_tool.as_deref(),
+            Some("opencode")
+        );
+        assert_eq!(cfg.last_tool.as_deref(), Some("opencode"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_login_over_an_unreadable_config_changes_nothing() {
+        let base = gateway();
+        let broken = "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-old\nprofiles: [\n";
+        let (dir, env) = home("broken", broken);
+        let err = save_login(&parsed(&base), &env, "sk-ar-v1-new", None, None)
+            .err()
+            .unwrap();
+        assert!(err.contains("line 5"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+            broken
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replacing_a_saved_key_asks_first() {
+        let cfg = crate::config::parse_config(
+            "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-a\n  bare:\n    default_model: z/glm\n",
+        );
+        let said = std::cell::RefCell::new(String::new());
+        let no = |q: &str| {
+            *said.borrow_mut() = q.to_string();
+            false
+        };
+        assert_eq!(
+            confirm_replace("default", Some(&cfg), no),
+            Err("Cancelled.".into())
+        );
+        assert!(said.borrow().contains("\"default\""), "{}", said.borrow());
+        assert!(confirm_replace("default", Some(&cfg), |_| true).is_ok());
+        // Nothing to lose: a new name, a name without a key, or no config.
+        for (name, c) in [("new", Some(&cfg)), ("bare", Some(&cfg)), ("default", None)] {
+            assert!(confirm_replace(name, c, |_| panic!("asked about {name}")).is_ok());
+        }
+    }
 }
 
 #[cfg(test)]
