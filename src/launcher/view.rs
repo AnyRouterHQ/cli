@@ -529,7 +529,9 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
                     vec![piece(
                         match (&f.config_error, f.accounts.iter().any(|a| a.has_key)) {
                             (Some(_), _) => format!("fix it: {} config edit", f.bin),
-                            (None, true) => "press l to sign in, or a to switch account".to_string(),
+                            (None, true) => {
+                                "press l to sign in, or a to switch account".to_string()
+                            }
                             (None, false) => "press l to sign in".to_string(),
                         },
                         Tone::Muted,

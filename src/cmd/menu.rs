@@ -459,7 +459,7 @@ impl Host for LauncherHost<'_> {
                 Ok(Vec::new())
             }
             Effect::Logout(name) => {
-                let active = self.config().active_profile;
+                let active = self.config().map_err(|e| e.to_string())?.active_profile;
                 crate::cmd::account::clear_keys(&self.path, Some(name.clone())).map(|_| {
                     // WHY: a bare `logout` removes the active account's key, so
                     // the printed command must name any other account.
@@ -562,10 +562,13 @@ impl LauncherHost<'_> {
         // WHY: "unavailable" alone cannot tell a bad key from an unreachable
         // gateway; say which gateway and why, once.
         if let Some(why) = why {
-            let base = self.key_and_base(&self.config()).1;
-            msgs.push(Msg::Notice(format!(
-                "Could not load your account from {base}: {why}"
-            )));
+            // An unreadable file already shows its own notice on every screen.
+            if let Ok(cfg) = self.config() {
+                let base = self.key_and_base(&cfg).1;
+                msgs.push(Msg::Notice(format!(
+                    "Could not load your account from {base}: {why}"
+                )));
+            }
         }
         msgs
     }

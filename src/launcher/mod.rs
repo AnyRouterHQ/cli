@@ -1488,6 +1488,33 @@ mod tests {
     }
 
     #[test]
+    fn replacing_an_existing_accounts_key_takes_only_y() {
+        let mut m = on(Screen::Account);
+        let name = m.facts.accounts[0].name.clone();
+        m.modal = Some(Modal::Input {
+            field: InputField::AccountName,
+            text: name.clone(),
+        });
+        assert_eq!(press(&mut m, Key::Enter), Effect::None);
+        assert!(matches!(m.modal, Some(Modal::Confirm { .. })));
+        assert_eq!(press(&mut m, Key::Enter), Effect::None, "enter is not yes");
+        assert!(m.modal.is_none());
+        m.modal = Some(Modal::Input {
+            field: InputField::AccountName,
+            text: name.clone(),
+        });
+        press(&mut m, Key::Enter);
+        assert_eq!(
+            press(&mut m, Char('y')),
+            Effect::StartLogin {
+                account: Some(name),
+                agent: None
+            }
+        );
+        assert_eq!(m.screen, Screen::Login);
+    }
+
+    #[test]
     fn a_failed_or_cancelled_sign_in_forgets_the_agent_it_was_for() {
         let mut m = fixture(false);
         press(&mut m, Key::Enter);
