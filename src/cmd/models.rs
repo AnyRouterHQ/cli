@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io::IsTerminal;
 use std::path::Path;
 
+use crate::cmd::settings::{self, Setting};
 use crate::config::{write_config, Profile};
 use crate::http::{
     fetch_credits, fetch_intelligence, fetch_models, format_models_list, CatalogModel,
@@ -219,7 +220,7 @@ pub(crate) fn set_model_slot(profile: &mut Profile, slot: &str, id: String) {
         "opus" => profile.claude_opus = Some(id),
         "fable" => profile.claude_fable = Some(id),
         _ => {
-            profile.default_model = if is_auto_model(&id) { None } else { Some(id) };
+            profile.default_model = Some(display_model_id(&id));
         }
     }
 }
@@ -349,19 +350,13 @@ pub(crate) fn known_agent(name: &str) -> Result<String, String> {
 pub(crate) fn save_agent_model(path: &Path, agent: &str, id: &str) -> Result<i32, String> {
     let agent = known_agent(agent)?;
     let mut cfg = load_config_if_present(path).ok_or_else(no_key_error)?;
-    let id = catalog_model_id(id);
-    let stored = if is_auto_model(&id) {
-        None
-    } else {
-        Some(id.clone())
-    };
-    cfg.agent_binding_mut(&agent).default_model = stored;
-    cfg.prune_empty_agents();
+    let setting = Setting::Model(agent.clone());
+    settings::set(&mut cfg, &setting.key(), &setting, Some(id))?;
     write_config(&cfg, path)?;
     println!(
         "{}  {agent} model  {}",
         term::ok("Saved"),
-        term::model_id(&session_model_label(&id))
+        term::model_id(&session_model_label(id))
     );
     Ok(0)
 }

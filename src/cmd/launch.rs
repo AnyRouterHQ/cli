@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::auth::acquire_api_key;
+use crate::cmd::settings::{self, Setting};
 use crate::config::{write_config, DEFAULT_PROFILE};
 use crate::install::{ensure_tool_installed, Install};
 use crate::key::{
@@ -800,13 +801,11 @@ pub(crate) fn launch(
     let flag_model = get_string_flag(&parsed.flags, "model").filter(|_| preset_slug.is_none());
     if let Some(flag_model) = flag_model {
         let id = catalog_model_id(&flag_model);
-        let stored = if is_auto_model(&id) { None } else { Some(id) };
         if let Some(p) = cfg.profiles.get_mut(&cfg.active_profile) {
-            // Auto stays unset so the next launch keeps the anyrouter/auto preset.
-            p.default_model = stored.clone();
+            p.default_model = Some(display_model_id(&id));
         }
-        cfg.agent_binding_mut(tool_name).default_model = stored;
-        cfg.prune_empty_agents();
+        let setting = Setting::Model(tool_name.to_string());
+        let _ = settings::set(&mut cfg, &setting.key(), &setting, Some(&id));
     }
     let _ = write_config(&cfg, &path);
     if tool_name == "opencode" {

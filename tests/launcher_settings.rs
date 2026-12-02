@@ -454,3 +454,64 @@ fn pinning_auto_launches_like_the_shared_auto_default() {
     assert_eq!(set.status.code(), Some(0));
     assert_eq!(dry_run(&h, "claude"), before);
 }
+
+fn config_get_model(h: &PathBuf, agent: &str) -> (Option<i32>, String) {
+    let got = anyr(h, &["config", "get", &format!("launcher.{agent}.model")]);
+    (got.status.code(), stdout(&got).trim().to_string())
+}
+
+#[test]
+fn every_way_to_pick_auto_stores_what_config_set_stores() {
+    // WHY: #434 follow-up. `models use` and a launch with --model used to turn
+    // auto into "no pin", so the same pick read back differently than `config set`.
+    let via_set = two_accounts("auto-set");
+    assert_eq!(
+        anyr(
+            &via_set,
+            &["config", "set", "launcher.claude.model", "auto"]
+        )
+        .status
+        .code(),
+        Some(0)
+    );
+    let want = config_get_model(&via_set, "claude");
+    assert_eq!(want, (Some(0), "anyrouter/auto".to_string()));
+
+    let via_models = two_accounts("auto-models");
+    let used = anyr(
+        &via_models,
+        &["models", "use", "anyrouter/auto", "--agent", "claude"],
+    );
+    assert_eq!(used.status.code(), Some(0), "{}", combined(&used));
+    assert_eq!(config_get_model(&via_models, "claude"), want);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launch_with_model_auto_pins_it_like_config_set() {
+    let via_set = two_accounts("auto-set-2");
+    anyr(
+        &via_set,
+        &["config", "set", "launcher.claude.model", "auto"],
+    );
+    let want = config_get_model(&via_set, "claude");
+    let via_launch = two_accounts("auto-launch");
+    use std::os::unix::fs::PermissionsExt;
+    let agent = via_launch.join("agent.sh");
+    std::fs::write(&agent, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let launched = anyr(
+        &via_launch,
+        &[
+            "claude",
+            "--model",
+            "auto",
+            "--yes",
+            "--no-mcp",
+            "--command-path",
+            agent.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(launched.status.code(), Some(0), "{}", combined(&launched));
+    assert_eq!(config_get_model(&via_launch, "claude"), want);
+}
