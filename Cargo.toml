@@ -13,11 +13,17 @@ publish = false
 name = "anyr"
 path = "src/main.rs"
 required-features = ["native"]
+bench = false
+
+[[bench]]
+name = "bench"
+harness = false
 
 [lib]
 name = "anyr_cli"
 path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]
+bench = false
 
 [features]
 default = ["native"]

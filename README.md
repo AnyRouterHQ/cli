@@ -132,6 +132,24 @@ git diff | anyr chat "Review this" -
 anyr chat "Reply with ok" --json
 ```
 
+Run `anyr chat` with no prompt on a terminal for an interactive session. Type
+`/help` for the session commands: `/model`, `/models`, `/reasoning`, `/login`,
+`/logout`, `/whoami`, `/clear`, `/system`, `/usage`, `/save`, `/copy`, `/footer`
+and `/exit`. A thinking model's reasoning streams into a dim box above the answer,
+and the stats line under each answer reports reasoning tokens and cost;
+`--footer persistent` keeps those lines in your scrollback instead of erasing
+them.
+
+The prompt supports the usual line editing (`Alt`/`Ctrl`+`←`/`→` by word,
+`Alt`/`Ctrl`+`Backspace` and `Ctrl-W` delete a word, `Ctrl-A`/`E` jump to the
+start/end, `Ctrl-U`/`K` delete to the start/end), and `Up`/`Down` recall
+earlier prompts. `Ctrl-C` clears the line; twice on an empty line it exits.
+
+On a terminal (or with `--yolo`) the model can also use tools: `bash`,
+`read_file`, `write_file`, `edit_file` and `list_dir`. The read-only ones run at
+once; the others ask `[y/N/always/skip]` first. `--no-tools` keeps plain chat
+and `--max-turns <n>` caps the rounds one prompt may take (default 25).
+
 More first steps:
 
 ```bash
@@ -157,7 +175,7 @@ for one command.
 | Group | Commands |
 |-------|----------|
 | Sign in | `login`, `logout`, `whoami`, `account`, `auth` |
-| Chat and models | `chat`, `models`, `embed`, `eval`, `task`, `delegate`, `decision` |
+| Chat and models | `chat`, `models`, `embed`, `extract`, `eval`, `task`, `delegate`, `decision` |
 | Launch | `claude`, `opencode`, `pi`, `fx`, `grok`, `pool`, and more ([Launchers](#launchers)); `agents` |
 | Relay | `relay` |
 | Publish | `publish`, `apps`, `artifact` |
@@ -455,6 +473,21 @@ anyr embed --json hi | jq '.data[0].embedding | length'
 Prints model, input count, dimensions, tokens, cost and a truncated vector per
 input. `--json` prints the full response body.
 
+### Structured extraction: `anyr extract`
+
+```bash
+anyr extract invoice.txt                         # any JSON the model finds
+anyr extract invoice.txt --fields vendor,total   # a flat object with those keys
+anyr extract a.txt b.txt --schema shape.json     # one object keyed by path
+anyr extract notes.md --prompt "Dates are ISO 8601" --model openai/gpt-5-mini
+```
+
+Sends each text file to the chat model and prints the JSON it returns (always
+JSON, so `--json` is accepted and changes nothing). `--schema` constrains the
+reply with a JSON Schema; `--fields` is the short form, a flat object whose
+values are strings or null. A file that is missing, not UTF-8 or over 256 KiB
+fails the run, naming the file, before any request is sent.
+
 ### Bring your own provider keys: `anyr byok`
 
 ```bash
@@ -607,15 +640,14 @@ The command uses the active AnyRouter profile (or `--key`, `--profile`, and
 chat-agent launchers refuse known Decisions models; use `anyr decision` for
 `typesafe/jev`, `fastino/gliner2.5-multi-v1`, and `anyrouter/decision`.
 
-Release size is tracked on every PR (`scripts/bench.py`): stripped
+Release size is tracked on every PR (`benches/bench.rs`, run with `cargo bench`): stripped
 `anyr-linux-x86_64` must stay ≤ 3,579,931 bytes,
 and `--version`, `--help`, `account --json` and `claude --dry-run --json` must
 each start in ≤ 5 ms median. Locally:
 
 ```bash
 cargo build --release
-strip -s target/release/anyr 2>/dev/null || true
-python scripts/bench.py measure --bin target/release/anyr \
+cargo bench --bench bench -- measure --bin target/release/anyr \
   --asset anyr-linux-x86_64 --kind native --out /tmp/anyr-bench.json
 ```
 
@@ -1001,3 +1033,4 @@ Skip one commit: `ANYR_SKIP_COAUTHORS=1 git commit`
 ## License
 
 MIT — Duyet Le
+

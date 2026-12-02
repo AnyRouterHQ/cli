@@ -1,0 +1,21 @@
+{bin} extract — structured data out of files
+
+Usage:
+  {bin} extract invoice.txt                      Any JSON the model finds
+  {bin} extract invoice.txt --fields total,date  A flat object with those keys
+  {bin} extract a.txt b.txt --schema shape.json  One object per path, keyed by path
+  {bin} extract notes.md --prompt "Dates are ISO 8601"
+
+Options:
+  --fields <a,b,c>    Keys to fill; anything the file does not state is null
+  --schema <file>     JSON Schema the reply must match
+  --prompt <text>     Extra instructions for the model
+  --model <id>        Model (default: anyrouter/auto)
+  --key <key>         Use this API key (or $ANYROUTER_API_KEY, or the saved login)
+  --profile <name>    Use another account
+
+Text files only. A path that cannot be read stops the run before any request.
+One path prints its object; several print one object keyed by path.
+
+Example:
+  {bin} extract receipt.txt --fields vendor,total | jq .total

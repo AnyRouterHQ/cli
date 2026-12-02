@@ -81,8 +81,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: bench script syntax
-        run: python -m py_compile scripts/bench.py scripts/release_notes.py scripts/stamp_beta_version.py
+      - name: python script syntax
+        run: python -m py_compile scripts/release_notes.py scripts/stamp_beta_version.py
 
       - name: release notes
         run: python tests/release_notes_test.py
@@ -336,7 +336,7 @@ jobs:
       - name: bench size and startup
         shell: bash
         run: |
-          python scripts/bench.py measure \
+          cargo bench --locked --bench bench -- measure \
             --bin "${{ matrix.asset }}" \
             --asset "${{ matrix.asset }}" \
             --target "${{ matrix.target }}" \
@@ -386,7 +386,7 @@ jobs:
 
       - name: bench wasm size
         run: |
-          python scripts/bench.py measure \
+          cargo bench --locked --no-default-features --bench bench -- measure \
             --bin target/wasm-pkg/anyr_cli_bg.wasm \
             --asset anyr.wasm \
             --target wasm32-unknown-unknown \
@@ -466,7 +466,7 @@ jobs:
 
       - name: compose markdown
         run: |
-          python scripts/bench.py report artifacts \
+          cargo bench --locked --no-default-features --bench bench -- report artifacts \
             --out bench-report.md --json-out bench-report.json \
             --check-budget
           cat bench-report.md >> "$GITHUB_STEP_SUMMARY"

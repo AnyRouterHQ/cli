@@ -14,6 +14,7 @@ pub(crate) mod delegate;
 pub(crate) mod dispatch;
 pub(crate) mod embed;
 pub(crate) mod eval;
+pub(crate) mod extract;
 pub(crate) mod generation;
 pub(crate) mod key_audit;
 pub(crate) mod key_scope;

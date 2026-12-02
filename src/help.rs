@@ -306,6 +306,7 @@ fn is_page(topic: &str) -> bool {
             | "credits"
             | "stats"
             | "embed"
+            | "extract"
             | "eval"
             | "schema"
             | "telemetry"

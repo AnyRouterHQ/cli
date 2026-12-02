@@ -4,6 +4,33 @@ fn main() {
     println!("cargo:rerun-if-changed=src/foundation_relay.swift");
     compile_foundation_helper();
     pack_help();
+    discard_unwind_tables();
+}
+
+/// Drop `.eh_frame` and `.eh_frame_hdr` (431 KB, 11.7% of the stripped
+/// anyr-linux-x86_64) from the binary. `[profile.release]` sets
+/// `panic = "abort"`, so nothing ever unwinds, and the binary is stripped, so
+/// a backtrace only has bare addresses to print. Release only: debug and test
+/// builds unwind, and their panics must keep reporting. Cargo does not pass
+/// the profile's panic strategy to build scripts, hence `PROFILE`; keep
+/// `panic = "abort"` in `[profile.release]` or drop this.
+fn discard_unwind_tables() {
+    let cfg = |key: &str| std::env::var(key).unwrap_or_default();
+    if cfg("PROFILE") != "release"
+        || cfg("CARGO_CFG_TARGET_OS") != "linux"
+        || cfg("CARGO_CFG_TARGET_ARCH") != "x86_64"
+        || cfg("CARGO_CFG_TARGET_ENV") != "gnu"
+    {
+        return;
+    }
+    let script = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR"))
+        .join("discard-eh-frame.ld");
+    std::fs::write(
+        &script,
+        "SECTIONS { /DISCARD/ : { *(.eh_frame) *(.eh_frame_hdr) } }\nINSERT BEFORE .text;\n",
+    )
+    .expect("write discard-eh-frame.ld");
+    println!("cargo:rustc-link-arg-bins=-Wl,-T,{}", script.display());
 }
 
 /// Deflate the long text pages (`assets/help/*.txt`: help, onboard prompts)

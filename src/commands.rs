@@ -16,6 +16,7 @@ use crate::cmd::dispatch::{
 };
 use crate::cmd::embed::run_embed;
 use crate::cmd::eval::run_eval;
+use crate::cmd::extract::run_extract;
 use crate::cmd::generation::run_generation;
 use crate::cmd::keys::run_keys;
 use crate::cmd::launch::run_launch;
@@ -329,6 +330,7 @@ fn dispatch(
         "presets" => run_presets(parsed, env),
         "mcp" => run_mcp(parsed, env),
         "embed" => run_embed(parsed, env),
+        "extract" => run_extract(parsed, env),
         "eval" => run_eval(parsed, env),
         "task" => {
             #[cfg(feature = "native")]

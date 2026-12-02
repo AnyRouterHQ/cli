@@ -53,6 +53,7 @@ Ask a model
   anyr generation <id> --json   Cost, provider and latency of that call
   anyr models --json            The catalog (filter: --free, --type, --search)
   anyr embed "text" --json      Embeddings
+  anyr extract doc.txt --fields a,b   Structured JSON from a text file
   anyr decision --model <id> --state … --questions '{…}' --json
 
 Safe to rerun
