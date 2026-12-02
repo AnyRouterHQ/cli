@@ -16,6 +16,8 @@ pub enum Outcome {
 pub struct PickerState {
     pub title: String,
     pub header: Vec<String>,
+    /// Draw the header lines as a warning instead of muted.
+    pub header_warn: bool,
     pub items: Vec<String>,
     pub query: String,
     /// Index into the filtered list.
@@ -32,6 +34,7 @@ impl PickerState {
         Self {
             title: title.into(),
             header: Vec::new(),
+            header_warn: false,
             items,
             query: String::new(),
             cursor,

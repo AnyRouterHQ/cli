@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use crate::parse::ParsedArgs;
 
 pub use keys::Action;
-pub use live::{dump_picker, is_interactive, run_picker_live};
+pub use live::{dump_picker, is_interactive, run_picker_live, run_picker_ticking};
 pub use state::{drive_picker, Outcome, PickerState};
 
 /// Parse a tri-state boolean env var.
@@ -89,6 +89,22 @@ pub fn pick_table(
     }
     let state = PickerState::new(title, items.to_vec(), current).with_table(table);
     match run_picker_live(state)? {
+        Outcome::Selected(i) => Ok(i),
+        Outcome::Cancelled | Outcome::Quit | Outcome::Continue => Err("Cancelled.".into()),
+    }
+}
+
+/// `pick_table` over a state whose list fills in while the picker is open:
+/// `tick` returns true when it changed the state. Returns the index into the
+/// state's items as they are when the pick is made.
+pub fn pick_loading(
+    state: &mut PickerState,
+    tick: &mut dyn FnMut(&mut PickerState) -> bool,
+) -> Result<usize, String> {
+    if !is_interactive() {
+        return Err("Cancelled.".into());
+    }
+    match run_picker_ticking(state, tick)? {
         Outcome::Selected(i) => Ok(i),
         Outcome::Cancelled | Outcome::Quit | Outcome::Continue => Err("Cancelled.".into()),
     }

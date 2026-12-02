@@ -288,6 +288,22 @@ pub(crate) fn scores_with(
     .unwrap_or_default()
 }
 
+/// The benchmark scores already on disk, fresh or stale. Never fetches, so it
+/// is empty with no copy.
+#[cfg(feature = "native")]
+pub(crate) fn scores_cached(dir: Option<&Path>, base: &str, now: u64) -> BTreeMap<String, f64> {
+    cached(
+        dir.map(|d| CatalogCache::scores(d, base)),
+        true,
+        now,
+        || Err::<BTreeMap<String, f64>, String>("cache only".into()),
+        encode_scores,
+        decode_scores,
+    )
+    .0
+    .unwrap_or_default()
+}
+
 /// A fresh copy is used as is. A stale one is used while `fetch` refreshes it
 /// in the background. With no copy, `fetch` runs now, except on a dry run.
 fn cached<T: Send + 'static>(

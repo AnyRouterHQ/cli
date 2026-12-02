@@ -117,14 +117,33 @@ impl Drop for LiveTerminal {
 }
 
 pub fn run_picker_live(mut state: PickerState) -> Result<Outcome, String> {
+    run_picker_ticking(&mut state, &mut |_| false)
+}
+
+/// How often a picker whose list fills in while it is open looks for news.
+const TICK: Duration = Duration::from_millis(50);
+
+/// `run_picker_live` over a state the caller keeps. `tick` runs about every
+/// 50 ms and returns true when it changed the state, so the screen is drawn
+/// again. A key, Esc included, is read the moment it arrives.
+pub fn run_picker_ticking(
+    state: &mut PickerState,
+    tick: &mut dyn FnMut(&mut PickerState) -> bool,
+) -> Result<Outcome, String> {
     let mut live = LiveTerminal::start()?;
+    let mut dirty = true;
     loop {
-        live.terminal
-            .draw(|f| render_picker(f, &state))
-            .map_err(|e| e.to_string())?;
-        if !event::poll(Duration::from_millis(200)).map_err(|e| e.to_string())? {
+        dirty |= tick(state);
+        if dirty {
+            live.terminal
+                .draw(|f| render_picker(f, state))
+                .map_err(|e| e.to_string())?;
+            dirty = false;
+        }
+        if !event::poll(TICK).map_err(|e| e.to_string())? {
             continue;
         }
+        dirty = true;
         match event::read().map_err(|e| e.to_string())? {
             Event::Resize(_, _) => {
                 state.apply(super::keys::Action::Resize);
@@ -145,7 +164,7 @@ pub fn run_picker_live(mut state: PickerState) -> Result<Outcome, String> {
                 }
                 if left_click(m.kind) {
                     let area = term_area(&live)?;
-                    if let Some(i) = hit_picker(area, &state, m.column, m.row) {
+                    if let Some(i) = hit_picker(area, state, m.column, m.row) {
                         if state.cursor == i {
                             let outcome = state.apply(Action::Enter);
                             if outcome != Outcome::Continue {

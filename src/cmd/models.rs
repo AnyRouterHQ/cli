@@ -8,6 +8,8 @@ use crate::http::{
     fetch_credits, fetch_intelligence, fetch_models, format_models_list, CatalogModel,
 };
 use crate::key::{load_config_if_present, no_key_error, resolve_api_key, resolve_base_url};
+#[cfg(feature = "native")]
+use crate::launch_cache::scores_cached;
 use crate::launch_cache::{catalog_with, now_secs, scores_with, Fetch, ScoresFetch};
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::spawn::{
@@ -62,6 +64,11 @@ pub(crate) fn pick_ids(models: &[CatalogModel], local: bool) -> Vec<String> {
     ids
 }
 
+/// How long a picker with no cached catalog waits for the gateway before it
+/// says so. The same cap bounds each fetch.
+#[cfg(feature = "native")]
+const PICKER_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// What the model picker shows: the catalog plus intelligence scores by id.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PickerCatalog {
@@ -69,12 +76,48 @@ pub(crate) struct PickerCatalog {
     /// Read only by the native table; the browser demo lists ids.
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     pub(crate) smart: BTreeMap<String, f64>,
+    /// A catalog with no cached copy, still loading. `pick_model` opens at
+    /// once and fills the list in when it arrives.
+    #[cfg(feature = "native")]
+    pub(crate) pending: Option<std::sync::Arc<Pending>>,
 }
 
-/// The launcher's background load of the picker catalog, joined by the first
-/// picker that opens while it still runs.
+/// A catalog load on a background thread.
 #[cfg(feature = "native")]
-static WARMING: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+#[derive(Debug)]
+pub(crate) struct Pending {
+    rx: std::sync::Mutex<std::sync::mpsc::Receiver<Option<PickerCatalog>>>,
+    started: std::time::Instant,
+    /// The gateway's host, for the "can't reach" row.
+    gateway: String,
+}
+
+#[cfg(feature = "native")]
+impl Pending {
+    /// What the load has sent, if anything. The outer `None` is "not yet".
+    fn poll(&self) -> Option<Option<PickerCatalog>> {
+        use std::sync::mpsc::TryRecvError;
+        let rx = self.rx.lock().unwrap_or_else(|p| p.into_inner());
+        match rx.try_recv() {
+            Ok(loaded) => Some(loaded),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(None),
+        }
+    }
+
+    /// Block until the load answers or the cap passes.
+    fn wait(&self) -> Option<PickerCatalog> {
+        loop {
+            if let Some(loaded) = self.poll() {
+                return loaded;
+            }
+            if self.started.elapsed() >= PICKER_WAIT {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
 
 impl PickerCatalog {
     /// The catalog plus scores from the public benchmarks feed, when lookups are on.
@@ -90,43 +133,86 @@ impl PickerCatalog {
         } else {
             BTreeMap::new()
         };
-        Self { models, smart }
+        Self {
+            models,
+            smart,
+            ..Self::default()
+        }
     }
 
     /// The catalog and scores from the disk cache, each fetched only when
-    /// there is no usable copy.
-    fn load(
+    /// there is no usable copy. None when the catalog is neither cached nor
+    /// reachable.
+    fn try_load(
         dir: Option<&Path>,
         base: &str,
         key: Option<&str>,
         now: u64,
         fetch: &'static Fetch,
         scores: &'static ScoresFetch,
-    ) -> Self {
-        let mut models = catalog_with(dir, base, key, false, now, fetch)
-            .models
-            .unwrap_or_default();
+    ) -> Option<Self> {
+        let (catalog, smart) = crate::cmd::launch::both(
+            || catalog_with(dir, base, key, false, now, fetch),
+            || scores_with(dir, base, now, scores),
+        );
+        let mut models = catalog.models?;
         models.retain(CatalogModel::is_routable);
-        Self {
+        Some(Self {
             models,
-            smart: scores_with(dir, base, now, scores),
+            smart,
+            ..Self::default()
+        })
+    }
+
+    /// The disk cache alone: no network, and None with no usable copy.
+    #[cfg(feature = "native")]
+    fn cached(dir: Option<&Path>, base: &str, key: Option<&str>, now: u64) -> Option<Self> {
+        let mut models = catalog_with(dir, base, key, true, now, &fetch_models_capped).models?;
+        models.retain(CatalogModel::is_routable);
+        Some(Self {
+            models,
+            smart: scores_cached(dir, base, now),
+            ..Self::default()
+        })
+    }
+
+    /// Wait, within the cap, for a catalog still loading. What it holds when
+    /// the gateway does not answer is just the preset.
+    pub(crate) fn settled(self) -> Self {
+        #[cfg(feature = "native")]
+        if let Some(pending) = &self.pending {
+            return pending.wait().unwrap_or_default();
         }
+        self
     }
 }
 
-fn load_picker_catalog(dir: Option<&Path>, base: &str, key: Option<&str>) -> PickerCatalog {
-    PickerCatalog::load(
+/// `fetch_models` held to the picker's cap: an offline gateway must not hold
+/// a picker for the 30 s of a normal request.
+fn fetch_models_capped(base: &str, key: Option<&str>) -> Result<Vec<CatalogModel>, String> {
+    #[cfg(feature = "native")]
+    {
+        crate::http::fetch_models_timeout(base, key, PICKER_WAIT)
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        fetch_models(base, key)
+    }
+}
+
+fn load_picker_catalog(dir: Option<&Path>, base: &str, key: Option<&str>) -> Option<PickerCatalog> {
+    PickerCatalog::try_load(
         dir,
         base,
         key,
         now_secs(),
-        &fetch_models,
+        &fetch_models_capped,
         &fetch_intelligence,
     )
 }
 
 /// Load the picker catalog on a background thread so a picker opened from
-/// the launcher finds it ready.
+/// the launcher finds it cached.
 #[cfg(feature = "native")]
 pub(crate) fn warm_picker_catalog(
     dir: Option<&Path>,
@@ -138,16 +224,16 @@ pub(crate) fn warm_picker_catalog(
         return;
     }
     let dir = dir.map(Path::to_path_buf);
-    let handle = std::thread::Builder::new()
+    let _ = std::thread::Builder::new()
         .name("anyr-picker".into())
         .spawn(move || {
             load_picker_catalog(dir.as_deref(), &base, key.as_deref());
-        })
-        .ok();
-    *WARMING.lock().unwrap_or_else(|p| p.into_inner()) = handle;
+        });
 }
 
-/// `dir` holds the catalog cache: the config file's directory.
+/// `dir` holds the catalog cache: the config file's directory. Never waits
+/// on the network: a cached catalog comes back whole, and with none the
+/// load runs on a thread for `pick_model` or `settled` to collect.
 pub(crate) fn models_for_picker(
     dir: Option<&Path>,
     base: &str,
@@ -159,15 +245,46 @@ pub(crate) fn models_for_picker(
     }
     #[cfg(feature = "native")]
     {
-        let warming = WARMING.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(warming) = warming {
-            if !warming.is_finished() && term::is_interactive() {
-                eprintln!("{}", term::dim("Loading models…"));
-            }
-            let _ = warming.join();
+        let cached = PickerCatalog::cached(dir, base, key, now_secs());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (load_dir, load_base, load_key) = (
+            dir.map(Path::to_path_buf),
+            base.to_string(),
+            key.map(str::to_string),
+        );
+        // A cached copy is still refreshed here, for the next picker.
+        let _ = std::thread::Builder::new()
+            .name("anyr-picker".into())
+            .spawn(move || {
+                let _ = tx.send(load_picker_catalog(
+                    load_dir.as_deref(),
+                    &load_base,
+                    load_key.as_deref(),
+                ));
+            });
+        if let Some(cached) = cached {
+            return cached;
+        }
+        PickerCatalog {
+            pending: Some(std::sync::Arc::new(Pending {
+                rx: std::sync::Mutex::new(rx),
+                started: std::time::Instant::now(),
+                gateway: gateway_host(base),
+            })),
+            ..PickerCatalog::default()
         }
     }
-    load_picker_catalog(dir, base, key)
+    #[cfg(not(feature = "native"))]
+    {
+        load_picker_catalog(dir, base, key).unwrap_or_default()
+    }
+}
+
+/// `api.anyrouter.dev` from `https://api.anyrouter.dev/api`.
+#[cfg(feature = "native")]
+fn gateway_host(base: &str) -> String {
+    let rest = base.split_once("://").map_or(base, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest).to_string()
 }
 
 fn shown_index(ids: &[String], current: Option<&str>) -> Option<usize> {
@@ -183,6 +300,7 @@ pub(crate) fn render_model_picker_dump(
     env: &BTreeMap<String, String>,
     local: bool,
 ) -> String {
+    let catalog = &catalog.clone().settled();
     let ids = pick_ids(&catalog.models, local);
     let shown_idx = shown_index(&ids, current);
     #[cfg(feature = "native")]
@@ -237,6 +355,10 @@ pub(crate) fn pick_model_with(
     title: &str,
     local: bool,
 ) -> Result<String, String> {
+    #[cfg(feature = "native")]
+    if let Some(pending) = &catalog.pending {
+        return pick_while_loading(pending, current, title, local);
+    }
     let ids = pick_ids(&catalog.models, local);
     let shown_idx = shown_index(&ids, current);
     #[cfg(feature = "native")]
@@ -253,6 +375,72 @@ pub(crate) fn pick_model_with(
     #[cfg(not(feature = "native"))]
     let idx = { term::pick(title, &ids, shown_idx)? };
     Ok(ids[idx].clone())
+}
+
+/// The picker over a catalog that has no cached copy. It opens at once with
+/// the preset and a "Loading models…" line, fills in when the catalog
+/// arrives, and says so when the gateway has not answered within
+/// `PICKER_WAIT`. Esc cancels throughout.
+#[cfg(feature = "native")]
+fn pick_while_loading(
+    pending: &Pending,
+    current: Option<&str>,
+    title: &str,
+    local: bool,
+) -> Result<String, String> {
+    use crate::cmd::model_picker::{model_rows, model_table};
+    let fill = |state: &mut crate::tui::PickerState, catalog: &PickerCatalog| {
+        let ids = pick_ids(&catalog.models, local);
+        let rows = model_rows(&ids, catalog, crate::civil::now_secs(), local);
+        state.table = Some(model_table(&rows));
+        state.cursor = if state.query.is_empty() {
+            shown_index(&ids, current).unwrap_or(0)
+        } else {
+            0
+        };
+        state.items = ids;
+        state.header = Vec::new();
+        state.header_warn = false;
+    };
+    let empty = PickerCatalog::default();
+    let ids = pick_ids(&empty.models, local);
+    let rows = model_rows(&ids, &empty, crate::civil::now_secs(), local);
+    let mut state = crate::tui::PickerState::new(title, ids.clone(), shown_index(&ids, current))
+        .with_table(model_table(&rows))
+        .with_header(vec!["Loading models…".into()]);
+    let mut done = false;
+    let mut warned = false;
+    let mut tick = |state: &mut crate::tui::PickerState| -> bool {
+        if done {
+            return false;
+        }
+        match pending.poll() {
+            Some(Some(catalog)) => {
+                fill(state, &catalog);
+                done = true;
+            }
+            Some(None) => {
+                done = true;
+                state.header = vec![unreachable_line(&pending.gateway)];
+                state.header_warn = true;
+            }
+            None if !warned && pending.started.elapsed() >= PICKER_WAIT => {
+                // A late answer still fills the list in.
+                warned = true;
+                state.header = vec![unreachable_line(&pending.gateway)];
+                state.header_warn = true;
+            }
+            None => return false,
+        }
+        true
+    };
+    let idx = crate::tui::pick_loading(&mut state, &mut tick)?;
+    Ok(state.items[idx].clone())
+}
+
+#[cfg(feature = "native")]
+fn unreachable_line(gateway: &str) -> String {
+    format!("can't reach {gateway}  ·  only anyrouter/auto is listed")
 }
 
 pub(crate) fn set_model_slot(profile: &mut Profile, slot: &str, id: String) {
@@ -793,22 +981,24 @@ mod picker_catalog_tests {
         let base = "https://picker-offline.test/api";
         crate::launch_cache::CatalogCache::new(&d, base, Some(KEY))
             .save(&[cm("cached/m", Some(8192))], now_secs());
-        let first = PickerCatalog::load(
+        let first = PickerCatalog::try_load(
             Some(&d),
             base,
             Some(KEY),
             now_secs(),
             &offline_models,
             &one_score,
-        );
-        let again = PickerCatalog::load(
+        )
+        .unwrap();
+        let again = PickerCatalog::try_load(
             Some(&d),
             base,
             Some(KEY),
             now_secs(),
             &offline_models,
             &offline_scores,
-        );
+        )
+        .unwrap();
         for catalog in [first, again] {
             assert_eq!(
                 pick_ids(&catalog.models, false),
@@ -816,6 +1006,65 @@ mod picker_catalog_tests {
             );
             assert_eq!(catalog.smart.get("cached/m"), Some(&42.0));
         }
+    }
+
+    /// A gateway that accepts connections and never answers.
+    fn hung_base() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/api", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().flatten().collect();
+            drop(held);
+        });
+        base
+    }
+
+    #[test]
+    fn a_cold_picker_on_a_hung_gateway_opens_at_once_and_settles_within_its_cap() {
+        let d = cache_dir("cold-hung");
+        let base = hung_base();
+        let asked = std::time::Instant::now();
+        let catalog = models_for_picker(Some(&d), &base, Some(KEY), &BTreeMap::new());
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(1),
+            "the picker waited {:?} for the catalog",
+            asked.elapsed()
+        );
+        let settled = catalog.settled();
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(8),
+            "gave up after {:?}",
+            asked.elapsed()
+        );
+        assert_eq!(pick_ids(&settled.models, false), vec!["anyrouter/auto"]);
+    }
+
+    #[test]
+    fn a_stale_catalog_opens_the_picker_without_waiting_for_scores_or_the_gateway() {
+        let d = cache_dir("stale-hung");
+        let base = hung_base();
+        crate::launch_cache::CatalogCache::new(&d, base.as_str(), Some(KEY))
+            .save(&[cm("cached/m", Some(8192))], now_secs() - 600);
+        let asked = std::time::Instant::now();
+        let catalog = models_for_picker(Some(&d), &base, Some(KEY), &BTreeMap::new());
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(1),
+            "the picker waited {:?} with a catalog on disk",
+            asked.elapsed()
+        );
+        assert_eq!(
+            pick_ids(&catalog.models, false),
+            vec!["anyrouter/auto", "cached/m"]
+        );
+    }
+
+    #[test]
+    fn the_gateway_named_in_the_cant_reach_row_is_its_host() {
+        assert_eq!(
+            gateway_host("https://api.anyrouter.dev/api"),
+            "api.anyrouter.dev"
+        );
+        assert_eq!(gateway_host("http://127.0.0.1:8787/api/"), "127.0.0.1:8787");
     }
 
     #[test]

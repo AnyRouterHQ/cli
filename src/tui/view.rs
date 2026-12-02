@@ -33,6 +33,14 @@ fn hint(text: &str, width: u16) -> Paragraph<'static> {
     Paragraph::new(Span::styled(truncate(text, width as usize), theme::muted()))
 }
 
+fn header_style(state: &PickerState) -> ratatui::style::Style {
+    if state.header_warn {
+        theme::warn()
+    } else {
+        theme::muted()
+    }
+}
+
 fn title_line(title: &str) -> Line<'static> {
     Line::from(Span::styled(title.to_string(), theme::title()))
 }
@@ -88,7 +96,10 @@ pub fn render_picker(frame: &mut Frame, state: &PickerState) {
 
     let mut head = vec![title_line(&state.title)];
     for h in &state.header {
-        head.push(Line::from(Span::styled(truncate(h, width), theme::muted())));
+        head.push(Line::from(Span::styled(
+            truncate(h, width),
+            header_style(state),
+        )));
     }
     frame.render_widget(Paragraph::new(head), chunks[PK_HEAD]);
 
@@ -180,7 +191,10 @@ fn render_table_picker(frame: &mut Frame, state: &PickerState, t: &PickTable) {
 
     let mut head = vec![title_line(&state.title)];
     for h in &state.header {
-        head.push(Line::from(Span::styled(truncate(h, width), theme::muted())));
+        head.push(Line::from(Span::styled(
+            truncate(h, width),
+            header_style(state),
+        )));
     }
     frame.render_widget(Paragraph::new(head), chunks[0]);
 
