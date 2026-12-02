@@ -1,17 +1,17 @@
 ‹ claude · Claude Code                                                                               ~/.local/bin/claude
 
-❯ model        anyrouter/auto                    default
+❯ model        anyrouter/auto                    shared
   account      work                              set here
   args         --verbose                         set here
   yolo         off                               default
   exacto       off
   tools        off
   1M ctx       off
-  haiku        anyrouter/free                    default
-  sonnet       anyrouter/free                    default
-  opus         anyrouter/free                    default
-  fable        anyrouter/free                    default
-  install      npm install -g @anthropic-ai/claude-code
+  Claude tiers
+  haiku        anyrouter/free                    shared
+  sonnet       anyrouter/free                    shared
+  opus         anyrouter/free                    shared
+  fable        anyrouter/free                    shared
 
 ↵ edit   esc back   ? keys
 $ anyr config set launcher.claude.model <id>

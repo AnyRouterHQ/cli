@@ -1,18 +1,18 @@
-   _    ___     anyr 0.1.46
-  /_\  | _ \    duyet - me@example.com
- / _ \ |   /    $133.83 credits
-/_/ \_\|_|_\
+    __ ___     anyr 0.1.46
+  _|''|__|'    duyet - me@example.com
+ ''    ''''    $133.83 credits
 
-> claude     Claude Code   anyrouter/auto - work
+> claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
-  pi         Pi            deepseek/deepseek-v4-flash - work
+  pi         Pi            @work deepseek/deepseek-v4-flash
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free - exacto
-  pool       Poolside      not installed
-  qwen       Qwen Code     not installed
-  goose      Goose         not installed
-  aider      Aider         not installed
-  crush      Crush         not installed
-  kilo       Kilo Code     not installed
+  -- not installed
+  pool       Poolside
+  qwen       Qwen Code
+  goose      Goose
+  aider      Aider
+  crush      Crush
+  kilo       Kilo Code
 
 enter launch   m model   c configure   ? keys   q quit

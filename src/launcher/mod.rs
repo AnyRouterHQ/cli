@@ -141,6 +141,8 @@ impl Value {
 pub struct AccountRow {
     pub name: String,
     pub key_masked: String,
+    /// Whether the account holds a key, so there is something to log out of.
+    pub has_key: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -242,6 +244,7 @@ impl Facts {
                 .map(|(name, p)| AccountRow {
                     name: name.clone(),
                     key_masked: crate::key::mask_api_key(p.api_key.as_deref()),
+                    has_key: nonempty(p.api_key.as_deref()).is_some(),
                 })
                 .collect(),
             default_model,
@@ -342,7 +345,7 @@ pub enum Field {
 }
 
 impl Field {
-    pub fn for_agent(agent: &Agent) -> Vec<Field> {
+    pub fn for_agent(agent: &Agent, installed: bool) -> Vec<Field> {
         let mut fields = vec![
             Field::Model,
             Field::Account,
@@ -355,7 +358,9 @@ impl Field {
         if agent.id == "claude" {
             fields.extend([Tier::Haiku, Tier::Sonnet, Tier::Opus, Tier::Fable].map(Field::Tier));
         }
-        fields.push(Field::Install);
+        if !installed {
+            fields.push(Field::Install);
+        }
         fields
     }
 
@@ -513,7 +518,7 @@ impl Launcher {
     pub fn len(&self) -> usize {
         match self.screen {
             Screen::Home => self.facts.rows.len(),
-            Screen::Agent(agent) => Field::for_agent(agent).len(),
+            Screen::Agent(_) => self.fields().len(),
             Screen::Account => self.facts.accounts.len(),
             Screen::Settings => PREFS.len(),
             Screen::Login => 0,
@@ -528,11 +533,20 @@ impl Launcher {
         }
     }
 
-    pub fn field(&self) -> Option<Field> {
+    /// The rows of the agent screen: the install row only while the agent is
+    /// missing.
+    pub fn fields(&self) -> Vec<Field> {
         match self.screen {
-            Screen::Agent(agent) => Field::for_agent(agent).get(self.cursor).copied(),
-            _ => None,
+            Screen::Agent(agent) => Field::for_agent(
+                agent,
+                self.facts.row(agent).is_some_and(|r| r.path.is_some()),
+            ),
+            _ => Vec::new(),
         }
+    }
+
+    pub fn field(&self) -> Option<Field> {
+        self.fields().get(self.cursor).copied()
     }
 
     pub fn pref(&self) -> Option<Pref> {
@@ -542,7 +556,7 @@ impl Launcher {
         }
     }
 
-    fn go(&mut self, screen: Screen) -> Option<Effect> {
+    fn go(&mut self, screen: Screen) -> Effect {
         if self.screen == Screen::Home {
             self.home_cursor = self.cursor;
         }
@@ -552,22 +566,23 @@ impl Launcher {
             0
         };
         self.screen = screen;
-        Some(Effect::None)
+        self.clamp();
+        Effect::None
     }
 
-    fn sign_in(&mut self, account: Option<String>) -> Option<Effect> {
+    fn sign_in(&mut self, account: Option<String>) -> Effect {
         self.go(Screen::Login);
         self.login = Login::Starting;
         self.login_for = account.clone();
-        Some(Effect::StartLogin {
+        Effect::StartLogin {
             account,
             agent: self.resume,
-        })
+        }
     }
 
-    fn ask(&mut self, question: String, yes: Effect) -> Option<Effect> {
+    fn ask(&mut self, question: String, yes: Effect) -> Effect {
         self.modal = Some(Modal::Confirm { question, yes });
-        Some(Effect::None)
+        Effect::None
     }
 
     fn refresh(&mut self) -> Effect {
@@ -581,7 +596,9 @@ impl Launcher {
     }
 }
 
-pub type Act = fn(&mut Launcher) -> Option<Effect>;
+/// Whether a key does anything in this state.
+pub type When = fn(&Launcher) -> bool;
+pub type Act = fn(&mut Launcher) -> Effect;
 
 /// Where a binding's hint shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -594,9 +611,9 @@ pub enum Show {
     Always,
 }
 
-/// One key on one screen. `act` returns None when the key does nothing
-/// in this state, so the footer, which shows only keys that act, cannot name a
-/// dead key.
+/// One key on one screen. `when` says whether the key does anything in this
+/// state and never changes it, so the footer and the overlay, which show only
+/// keys that act, cannot name a dead key. `act` runs only when `when` holds.
 pub struct Binding {
     pub screen: ScreenKind,
     pub keys: &'static [Key],
@@ -605,16 +622,18 @@ pub struct Binding {
     pub show: Show,
     /// Acts on the cursor row; the line driver takes it as `<key><n>`.
     pub row: bool,
+    pub when: When,
     pub act: Act,
 }
 
 impl Binding {
-    /// Whether this key does anything in `m`, without changing `m`.
+    /// Whether this key does anything in `m`.
     pub fn acts(&self, m: &Launcher) -> bool {
-        (self.act)(&mut m.clone()).is_some()
+        (self.when)(m)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn bind(
     screen: ScreenKind,
     keys: &'static [Key],
@@ -622,6 +641,7 @@ const fn bind(
     label: &'static str,
     show: Show,
     row: bool,
+    when: When,
     act: Act,
 ) -> Binding {
     Binding {
@@ -631,12 +651,17 @@ const fn bind(
         label,
         show,
         row,
+        when,
         act,
     }
 }
 
 const ENTER: &[Key] = &[Key::Enter];
 const BACK: &[Key] = &[Key::Esc, Key::Left, Key::Char('q')];
+
+fn always(_: &Launcher) -> bool {
+    true
+}
 
 fn installed(m: &Launcher) -> Option<&'static Agent> {
     m.row().filter(|r| r.path.is_some()).map(|r| r.agent)
@@ -646,21 +671,29 @@ fn missing(m: &Launcher) -> Option<&'static Agent> {
     m.row().filter(|r| r.path.is_none()).map(|r| r.agent)
 }
 
-fn offer_install(m: &mut Launcher, agent: &'static Agent) -> Option<Effect> {
+fn offer_install(m: &mut Launcher, agent: &'static Agent) -> Effect {
     m.ask(
         format!("Install {}? This runs: {}", agent.name, agent.install),
         Effect::Install(agent),
     )
 }
 
-fn edit_field(m: &mut Launcher) -> Option<Effect> {
+fn edit_field_when(m: &Launcher) -> bool {
+    match m.field() {
+        Some(Field::Install) => m.row().is_some_and(|r| r.path.is_none()),
+        field => field.is_some(),
+    }
+}
+
+fn edit_field(m: &mut Launcher) -> Effect {
     let Screen::Agent(agent) = m.screen else {
-        return None;
+        return Effect::None;
     };
-    let row = m.facts.row(agent)?.clone();
-    let field = m.field()?;
+    let (Some(row), Some(field)) = (m.facts.row(agent).cloned(), m.field()) else {
+        return Effect::None;
+    };
     let flip = |on: bool| Effect::Set(field.setting(agent).unwrap(), Some(on_off(!on).into()));
-    Some(match field {
+    match field {
         Field::Model | Field::Tier(_) => Effect::PickModel(field.setting(agent)),
         Field::Account => Effect::PickAccount(agent),
         Field::Args => {
@@ -679,18 +712,18 @@ fn edit_field(m: &mut Launcher) -> Option<Effect> {
         Field::Exacto => flip(row.exacto),
         Field::Tools => flip(row.tools),
         Field::Context1m => flip(row.context_1m),
-        Field::Install if row.path.is_none() => return offer_install(m, agent),
-        Field::Install => return None,
-    })
+        Field::Install => offer_install(m, agent),
+    }
 }
 
-fn reset_field(m: &mut Launcher) -> Option<Effect> {
+fn reset_field_when(m: &Launcher) -> bool {
     let Screen::Agent(agent) = m.screen else {
-        return None;
+        return false;
     };
-    let row = m.facts.row(agent)?;
-    let field = m.field()?;
-    let set = match field {
+    let (Some(row), Some(field)) = (m.facts.row(agent), m.field()) else {
+        return false;
+    };
+    match field {
         Field::Model => row.model.is_own(),
         Field::Account => row.account.is_own(),
         Field::Args => row.args.is_own(),
@@ -700,15 +733,25 @@ fn reset_field(m: &mut Launcher) -> Option<Effect> {
         Field::Context1m => row.context_1m,
         Field::Tier(t) => row.tiers.iter().any(|(x, v)| *x == t && v.is_own()),
         Field::Install => false,
-    };
-    set.then(|| Effect::Set(field.setting(agent).unwrap(), None))
+    }
 }
 
-fn edit_pref(m: &mut Launcher) -> Option<Effect> {
+fn reset_field(m: &mut Launcher) -> Effect {
+    let Screen::Agent(agent) = m.screen else {
+        return Effect::None;
+    };
+    match m.field().and_then(|f| f.setting(agent)) {
+        Some(setting) => Effect::Set(setting, None),
+        None => Effect::None,
+    }
+}
+
+fn edit_pref(m: &mut Launcher) -> Effect {
     let f = &m.facts;
-    Some(match m.pref()? {
-        Pref::Model => Effect::PickModel(None),
-        Pref::Agent => {
+    match m.pref() {
+        None => Effect::None,
+        Some(Pref::Model) => Effect::PickModel(None),
+        Some(Pref::Agent) => {
             let mut choices: Vec<Option<String>> = vec![None];
             choices.extend(
                 f.rows
@@ -725,11 +768,11 @@ fn edit_pref(m: &mut Launcher) -> Option<Effect> {
                 choices[(at + 1) % choices.len()].clone(),
             )
         }
-        Pref::AutoUpdate => Effect::Set(
+        Some(Pref::AutoUpdate) => Effect::Set(
             Setting::UpdateAuto,
             Some((!f.auto_update.unwrap_or(true)).to_string()),
         ),
-        Pref::Channel => {
+        Some(Pref::Channel) => {
             let next = if f.channel.as_deref() == Some("beta") {
                 "stable"
             } else {
@@ -737,7 +780,7 @@ fn edit_pref(m: &mut Launcher) -> Option<Effect> {
             };
             Effect::Set(Setting::UpdateChannel, Some(next.into()))
         }
-        Pref::Mcp => {
+        Some(Pref::Mcp) => {
             let next = match f.mcp_auto {
                 None => Some("true".to_string()),
                 Some(true) => Some("false".to_string()),
@@ -745,43 +788,74 @@ fn edit_pref(m: &mut Launcher) -> Option<Effect> {
             };
             Effect::Set(Setting::McpAuto, next)
         }
-        Pref::ConfigFile => Effect::EditConfig,
-    })
+        Some(Pref::ConfigFile) => Effect::EditConfig,
+    }
 }
 
-fn reset_pref(m: &mut Launcher) -> Option<Effect> {
+fn reset_pref_when(m: &Launcher) -> bool {
     let f = &m.facts;
-    let set = match m.pref()? {
-        Pref::Agent => f.default_agent.is_some(),
-        Pref::AutoUpdate => f.auto_update.is_some(),
-        Pref::Channel => f.channel.is_some(),
-        Pref::Mcp => f.mcp_auto.is_some(),
-        Pref::Model | Pref::ConfigFile => false,
-    };
-    let setting = m.pref()?.setting()?;
-    set.then_some(Effect::Set(setting, None))
+    match m.pref() {
+        Some(Pref::Agent) => f.default_agent.is_some(),
+        Some(Pref::AutoUpdate) => f.auto_update.is_some(),
+        Some(Pref::Channel) => f.channel.is_some(),
+        Some(Pref::Mcp) => f.mcp_auto.is_some(),
+        Some(Pref::Model | Pref::ConfigFile) | None => false,
+    }
 }
 
-fn move_by(m: &mut Launcher, up: bool) -> Option<Effect> {
+fn reset_pref(m: &mut Launcher) -> Effect {
+    match m.pref().and_then(Pref::setting) {
+        Some(setting) => Effect::Set(setting, None),
+        None => Effect::None,
+    }
+}
+
+fn move_by(m: &mut Launcher, up: bool) -> Effect {
     let last = m.len().saturating_sub(1);
     m.cursor = if up {
         m.cursor.saturating_sub(1)
     } else {
         (m.cursor + 1).min(last)
     };
-    Some(Effect::None)
+    Effect::None
+}
+
+fn ask_logout(m: &mut Launcher) -> Effect {
+    let Some(row) = m.facts.accounts.get(m.cursor) else {
+        return Effect::None;
+    };
+    let name = row.name.clone();
+    m.ask(
+        format!("Log out of {name}? Its key is removed from this machine."),
+        Effect::Logout(name),
+    )
+}
+
+fn open_input(m: &mut Launcher, field: InputField) -> Effect {
+    m.modal = Some(Modal::Input {
+        field,
+        text: String::new(),
+    });
+    Effect::None
 }
 
 use Key::{Char, Ctrl};
 use ScreenKind as S;
 
 /// Every key the launcher answers, by screen. `update`, the footer and the
-/// `?` overlay all read this one table.
+/// `?` overlay all read this one table. Two keys on one screen never both
+/// act in the same state, so the order of rows does not matter.
 pub static KEYS: &[Binding] = &[
-    bind(S::Home, ENTER, "↵", "launch", Show::Always, true, |m| {
-        let agent = installed(m).filter(|_| m.facts.signed_in)?;
-        Some(Effect::Launch(agent))
-    }),
+    bind(
+        S::Home,
+        ENTER,
+        "↵",
+        "launch",
+        Show::Always,
+        true,
+        |m| m.facts.signed_in && installed(m).is_some(),
+        |m| installed(m).map_or(Effect::None, Effect::Launch),
+    ),
     bind(
         S::Home,
         ENTER,
@@ -789,29 +863,31 @@ pub static KEYS: &[Binding] = &[
         "sign in and launch",
         Show::Always,
         true,
+        |m| !m.facts.signed_in && installed(m).is_some(),
         |m| {
-            let agent = installed(m).filter(|_| !m.facts.signed_in)?;
-            m.resume = Some(agent);
+            m.resume = installed(m);
             m.sign_in(None)
         },
     ),
-    bind(S::Home, ENTER, "↵", "install", Show::Always, true, |m| {
-        let agent = missing(m)?;
-        offer_install(m, agent)
-    }),
+    bind(
+        S::Home,
+        ENTER,
+        "↵",
+        "install",
+        Show::Always,
+        true,
+        |m| missing(m).is_some(),
+        |m| missing(m).map_or(Effect::None, |agent| offer_install(m, agent)),
+    ),
     bind(
         S::Home,
         &[Char('l')],
         "l",
         "sign in",
-        Show::Always,
+        Show::Full,
         false,
-        |m| {
-            if m.facts.signed_in {
-                return None;
-            }
-            m.sign_in(None)
-        },
+        |m| !m.facts.signed_in,
+        |m| m.sign_in(None),
     ),
     bind(
         S::Home,
@@ -820,9 +896,11 @@ pub static KEYS: &[Binding] = &[
         "model",
         Show::Always,
         true,
+        |m| m.row().is_some(),
         |m| {
-            let agent = m.row()?.agent;
-            Some(Effect::PickModel(Some(Setting::Model(agent.id.into()))))
+            m.row().map_or(Effect::None, |r| {
+                Effect::PickModel(Some(Setting::Model(r.agent.id.into())))
+            })
         },
     ),
     bind(
@@ -832,9 +910,10 @@ pub static KEYS: &[Binding] = &[
         "configure",
         Show::Full,
         true,
-        |m| {
-            let agent = m.row()?.agent;
-            m.go(Screen::Agent(agent))
+        |m| m.row().is_some(),
+        |m| match m.row().map(|r| r.agent) {
+            Some(agent) => m.go(Screen::Agent(agent)),
+            None => Effect::None,
         },
     ),
     bind(
@@ -844,6 +923,7 @@ pub static KEYS: &[Binding] = &[
         "account",
         Show::Full,
         false,
+        always,
         |m| m.go(Screen::Account),
     ),
     bind(
@@ -853,9 +933,19 @@ pub static KEYS: &[Binding] = &[
         "settings",
         Show::Full,
         false,
+        always,
         |m| m.go(Screen::Settings),
     ),
-    bind(S::Agent, ENTER, "↵", "edit", Show::Always, true, edit_field),
+    bind(
+        S::Agent,
+        ENTER,
+        "↵",
+        "edit",
+        Show::Always,
+        true,
+        edit_field_when,
+        edit_field,
+    ),
     bind(
         S::Agent,
         &[Char('x')],
@@ -863,6 +953,7 @@ pub static KEYS: &[Binding] = &[
         "reset",
         Show::Always,
         true,
+        reset_field_when,
         reset_field,
     ),
     bind(
@@ -873,42 +964,35 @@ pub static KEYS: &[Binding] = &[
         Show::Always,
         true,
         |m| {
-            let row = m.facts.accounts.get(m.cursor)?;
-            (row.name != m.facts.active).then(|| Effect::SwitchAccount(row.name.clone()))
+            m.facts
+                .accounts
+                .get(m.cursor)
+                .is_some_and(|a| a.name != m.facts.active)
+        },
+        |m| match m.facts.accounts.get(m.cursor) {
+            Some(a) => Effect::SwitchAccount(a.name.clone()),
+            None => Effect::None,
         },
     ),
     bind(
         S::Account,
         &[Char('n')],
         "n",
-        "add account",
+        "add",
         Show::Full,
         false,
-        |m| {
-            m.modal = Some(Modal::Input {
-                field: InputField::AccountName,
-                text: String::new(),
-            });
-            Some(Effect::None)
-        },
+        always,
+        |m| open_input(m, InputField::AccountName),
     ),
     bind(
         S::Account,
-        &[Char('o')],
-        "o",
+        &[Char('x')],
+        "x",
         "log out",
         Show::Always,
-        false,
-        |m| {
-            if !m.facts.signed_in {
-                return None;
-            }
-            let active = m.facts.active.clone();
-            m.ask(
-                format!("Log out of {active}? Its key is removed from this machine."),
-                Effect::Logout(active),
-            )
-        },
+        true,
+        |m| m.facts.accounts.get(m.cursor).is_some_and(|a| a.has_key),
+        ask_logout,
     ),
     bind(
         S::Account,
@@ -917,7 +1001,8 @@ pub static KEYS: &[Binding] = &[
         "refresh",
         Show::Full,
         false,
-        |m| m.facts.signed_in.then(|| m.refresh()),
+        |m| m.facts.signed_in,
+        |m| m.refresh(),
     ),
     bind(
         S::Account,
@@ -926,7 +1011,8 @@ pub static KEYS: &[Binding] = &[
         "dashboard",
         Show::Full,
         false,
-        |_| Some(Effect::OpenDashboard),
+        always,
+        |_| Effect::OpenDashboard,
     ),
     bind(
         S::Settings,
@@ -935,6 +1021,7 @@ pub static KEYS: &[Binding] = &[
         "edit",
         Show::Always,
         true,
+        |m| m.pref().is_some(),
         edit_pref,
     ),
     bind(
@@ -944,6 +1031,7 @@ pub static KEYS: &[Binding] = &[
         "reset",
         Show::Full,
         true,
+        reset_pref_when,
         reset_pref,
     ),
     bind(
@@ -953,7 +1041,8 @@ pub static KEYS: &[Binding] = &[
         "editor",
         Show::Always,
         false,
-        |_| Some(Effect::EditConfig),
+        always,
+        |_| Effect::EditConfig,
     ),
     bind(
         S::Settings,
@@ -962,7 +1051,8 @@ pub static KEYS: &[Binding] = &[
         "open",
         Show::Always,
         false,
-        |_| Some(Effect::OpenConfig),
+        always,
+        |_| Effect::OpenConfig,
     ),
     bind(
         S::Login,
@@ -971,10 +1061,8 @@ pub static KEYS: &[Binding] = &[
         "try again",
         Show::Always,
         false,
+        |m| matches!(m.login, Login::Failed(_)),
         |m| {
-            if !matches!(m.login, Login::Failed(_)) {
-                return None;
-            }
             let account = m.login_for.clone();
             m.sign_in(account)
         },
@@ -986,28 +1074,53 @@ pub static KEYS: &[Binding] = &[
         "paste a key",
         Show::Always,
         false,
+        always,
+        |m| open_input(m, InputField::Key),
+    ),
+    bind(
+        S::Login,
+        BACK,
+        "esc",
+        "cancel",
+        Show::Always,
+        false,
+        always,
         |m| {
-            m.modal = Some(Modal::Input {
-                field: InputField::Key,
-                text: String::new(),
-            });
-            Some(Effect::None)
+            m.resume = None;
+            m.go(Screen::Home);
+            Effect::CancelLogin
         },
     ),
-    bind(S::Login, BACK, "esc", "cancel", Show::Always, false, |m| {
-        m.resume = None;
-        m.go(Screen::Home);
-        Some(Effect::CancelLogin)
-    }),
-    bind(S::Agent, BACK, "esc", "back", Show::Always, false, |m| {
-        m.go(Screen::Home)
-    }),
-    bind(S::Account, BACK, "esc", "back", Show::Always, false, |m| {
-        m.go(Screen::Home)
-    }),
-    bind(S::Settings, BACK, "esc", "back", Show::Always, false, |m| {
-        m.go(Screen::Home)
-    }),
+    bind(
+        S::Agent,
+        BACK,
+        "esc",
+        "back",
+        Show::Always,
+        false,
+        always,
+        |m| m.go(Screen::Home),
+    ),
+    bind(
+        S::Account,
+        BACK,
+        "esc",
+        "back",
+        Show::Always,
+        false,
+        always,
+        |m| m.go(Screen::Home),
+    ),
+    bind(
+        S::Settings,
+        BACK,
+        "esc",
+        "back",
+        Show::Always,
+        false,
+        always,
+        |m| m.go(Screen::Home),
+    ),
     bind(
         S::Any,
         &[Key::Up, Char('k'), Ctrl('p')],
@@ -1015,6 +1128,7 @@ pub static KEYS: &[Binding] = &[
         "move",
         Show::Help,
         false,
+        always,
         |m| move_by(m, true),
     ),
     bind(
@@ -1024,6 +1138,7 @@ pub static KEYS: &[Binding] = &[
         "move",
         Show::Help,
         false,
+        always,
         |m| move_by(m, false),
     ),
     bind(
@@ -1033,19 +1148,23 @@ pub static KEYS: &[Binding] = &[
         "keys",
         Show::Always,
         false,
+        always,
         |m| {
             m.modal = Some(Modal::Help);
-            Some(Effect::None)
+            Effect::None
         },
     ),
+    // WHY: Esc is how you leave a screen or a question, so on Home it does
+    // nothing; one Esc too many must never close the launcher.
     bind(
         S::Home,
-        &[Char('q'), Key::Esc],
+        &[Char('q')],
         "q",
         "quit",
         Show::Always,
         false,
-        |_| Some(Effect::Quit),
+        always,
+        |_| Effect::Quit,
     ),
     bind(
         S::Any,
@@ -1054,7 +1173,8 @@ pub static KEYS: &[Binding] = &[
         "quit",
         Show::Help,
         false,
-        |_| Some(Effect::Quit),
+        always,
+        |_| Effect::Quit,
     ),
 ];
 
@@ -1074,7 +1194,20 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
         }
         Msg::Reloaded(facts) => {
             let was = m.facts.signed_in;
+            // WHY: a reload can re-sort the rows, so the cursor follows its
+            // agent; the next Enter must launch what the user pointed at.
+            let on_home = m.screen == Screen::Home;
+            let at = if on_home { m.cursor } else { m.home_cursor };
+            let pointed = m.facts.rows.get(at).map(|r| r.agent);
             m.facts = std::rc::Rc::new(facts);
+            if let Some(i) = pointed.and_then(|a| m.facts.rows.iter().position(|r| r.agent == a)) {
+                if on_home {
+                    m.cursor = i;
+                } else {
+                    m.home_cursor = i;
+                }
+            }
+            m.home_cursor = m.home_cursor.min(m.facts.rows.len().saturating_sub(1));
             m.clamp();
             if !m.facts.signed_in {
                 if was {
@@ -1137,24 +1270,24 @@ fn on_key(m: &mut Launcher, key: Key) -> Effect {
     if let Some(modal) = m.modal.take() {
         return on_modal(m, modal, key);
     }
-    for b in bindings(m).filter(|b| b.keys.contains(&key)) {
-        if let Some(effect) = (b.act)(m) {
-            return effect;
-        }
+    match bindings(m).find(|b| b.keys.contains(&key) && b.acts(m)) {
+        Some(b) => (b.act)(m),
+        None => Effect::None,
     }
-    Effect::None
 }
 
 fn on_modal(m: &mut Launcher, modal: Modal, key: Key) -> Effect {
     match (modal, key) {
         (_, Ctrl('c' | 'd')) => Effect::Quit,
         (Modal::Help, _) => Effect::None,
-        (Modal::Confirm { yes, .. }, Key::Enter | Char('y' | 'Y')) => match yes {
+        // WHY: only an explicit y runs a command or removes a key; Enter, the
+        // key a user is already pressing, must never answer yes.
+        (Modal::Confirm { yes, .. }, Char('y' | 'Y')) => match yes {
             // The question came before the login screen, so open it now.
-            Effect::StartLogin { account, .. } => m.sign_in(account).unwrap_or(Effect::None),
+            Effect::StartLogin { account, .. } => m.sign_in(account),
             yes => yes,
         },
-        (Modal::Confirm { .. }, Key::Esc | Char('n' | 'N' | 'q')) => Effect::None,
+        (Modal::Confirm { .. }, Key::Enter | Key::Esc | Char('n' | 'N' | 'q')) => Effect::None,
         (Modal::Input { field, text }, Key::Enter) => match field {
             InputField::Args(agent) => {
                 Effect::Set(Setting::Args(agent.id.into()), nonempty(Some(&text)))
@@ -1179,9 +1312,9 @@ fn on_modal(m: &mut Launcher, modal: Modal, key: Key) -> Effect {
                         account: Some(name),
                         agent: m.resume,
                     };
-                    m.ask(question, yes).unwrap_or(Effect::None)
+                    m.ask(question, yes)
                 } else if crate::config::valid_account_name(&name) {
-                    m.sign_in(Some(name)).unwrap_or(Effect::None)
+                    m.sign_in(Some(name))
                 } else {
                     m.notice = Some(format!(
                         "\"{name}\" is not an account name: use letters, digits, - and _."
@@ -1269,11 +1402,7 @@ mod tests {
     }
 
     fn cursor_on(m: &mut Launcher, field: Field) {
-        let Screen::Agent(a) = m.screen else { panic!() };
-        m.cursor = Field::for_agent(a)
-            .iter()
-            .position(|f| *f == field)
-            .unwrap();
+        m.cursor = m.fields().iter().position(|f| *f == field).unwrap();
     }
 
     #[test]
@@ -1299,9 +1428,19 @@ mod tests {
             press(&mut m, key);
             assert_eq!(m.screen, screen, "{key:?}");
         }
-        for key in [Char('q'), Key::Esc, Ctrl('c'), Ctrl('d')] {
+        for key in [Char('q'), Ctrl('c'), Ctrl('d')] {
             assert_eq!(press(&mut fixture(true), key), Effect::Quit, "{key:?}");
         }
+    }
+
+    #[test]
+    fn esc_never_quits_the_launcher() {
+        // WHY: Esc, Esc from a sub-screen used to close the whole launcher.
+        let mut m = on(Screen::Settings);
+        assert_eq!(press(&mut m, Key::Esc), Effect::None);
+        assert_eq!(press(&mut m, Key::Esc), Effect::None);
+        assert_eq!(m.screen, Screen::Home, "the first Esc went back");
+        assert_eq!(m.modal, None);
     }
 
     #[test]
@@ -1481,7 +1620,7 @@ mod tests {
     #[test]
     fn log_out_asks_first_and_returns_home_signed_out() {
         let mut m = on(Screen::Account);
-        assert_eq!(press(&mut m, Char('o')), Effect::None);
+        assert_eq!(press(&mut m, Char('x')), Effect::None);
         assert_eq!(press(&mut m, Char('y')), Effect::Logout("default".into()));
         assert!(matches!(m.identity, Remote::Ready(_)));
         update(&mut m, Msg::Reloaded((*fixture(false).facts).clone()));
@@ -1494,8 +1633,40 @@ mod tests {
         );
         let mut out = fixture(false);
         out.screen = Screen::Account;
-        press(&mut out, Char('o'));
-        assert_eq!(out.modal, None, "signed out: nothing to log out of");
+        std::rc::Rc::make_mut(&mut out.facts)
+            .accounts
+            .iter_mut()
+            .for_each(|a| a.has_key = false);
+        press(&mut out, Char('x'));
+        assert_eq!(out.modal, None, "no key: nothing to log out of");
+    }
+
+    #[test]
+    fn log_out_acts_on_the_account_under_the_cursor_and_o_is_not_log_out() {
+        // WHY: o logged out the active account whatever row the cursor named,
+        // and o means open on the Settings screen.
+        let mut m = on(Screen::Account);
+        press(&mut m, Key::Down);
+        press(&mut m, Char('x'));
+        let Some(Modal::Confirm { question, .. }) = &m.modal else {
+            panic!("no question");
+        };
+        assert!(question.contains("work"), "{question}");
+        assert_eq!(press(&mut m, Char('y')), Effect::Logout("work".into()));
+        assert_eq!(press(&mut m, Char('o')), Effect::None);
+        assert_eq!(m.modal, None, "o does nothing on Account");
+    }
+
+    #[test]
+    fn a_question_is_answered_yes_only_by_y() {
+        // WHY: Enter, the key already under the finger, ran an install or
+        // removed a key.
+        let mut m = on(Screen::Account);
+        for key in [Key::Enter, Key::Esc] {
+            press(&mut m, Char('x'));
+            assert_eq!(press(&mut m, key), Effect::None, "{key:?}");
+            assert_eq!(m.modal, None, "{key:?} cancels");
+        }
     }
 
     #[test]
@@ -1507,6 +1678,11 @@ mod tests {
         assert!(matches!(m.modal, Some(Modal::Confirm { .. })));
         assert_eq!(press(&mut m, Char('y')), Effect::Install(missing));
         press(&mut m, Key::Enter);
+        assert_eq!(
+            press(&mut m, Key::Enter),
+            Effect::None,
+            "enter does not install"
+        );
         assert_eq!(press(&mut m, Key::Esc), Effect::None);
         assert_eq!(m.modal, None);
         assert_eq!(
@@ -1557,13 +1733,14 @@ mod tests {
             press(&mut m, Key::Enter),
             Effect::Set(Setting::Args("claude".into()), Some("--verbose -".into()))
         );
-        cursor_on(&mut m, Field::Install);
-        assert_eq!(
-            press(&mut m, Key::Enter),
-            Effect::None,
-            "claude is installed"
+        assert!(
+            !m.fields().contains(&Field::Install),
+            "claude is installed, so there is nothing to install"
         );
-        assert_eq!(m.modal, None);
+        m.screen = Screen::Agent(agent("pool"));
+        cursor_on(&mut m, Field::Install);
+        assert_eq!(press(&mut m, Key::Enter), Effect::None);
+        assert!(matches!(m.modal, Some(Modal::Confirm { .. })));
     }
 
     #[test]
@@ -1688,7 +1865,7 @@ mod tests {
         let caps = crate::term::Caps::detect(&Default::default(), true, 120, 40);
         for a in AGENTS {
             let mut m = on(Screen::Agent(a));
-            for (i, field) in Field::for_agent(a).into_iter().enumerate() {
+            for (i, field) in m.fields().into_iter().enumerate() {
                 m.cursor = i;
                 let frame = view::view(&m, &caps, 120, 40).plain();
                 let command = frame.lines().last().unwrap().to_string();
@@ -1699,7 +1876,7 @@ mod tests {
                 let key = command.split_whitespace().nth(4).unwrap();
                 assert_eq!(settings::parse_key(key), Ok(setting.clone()), "{command}");
                 let mut edited = m.clone();
-                let carried = match edit_field(&mut edited).unwrap() {
+                let carried = match edit_field(&mut edited) {
                     Effect::Set(s, _) | Effect::PickModel(Some(s)) => Some(s),
                     Effect::PickAccount(agent) => Some(Setting::Account(agent.id.into())),
                     Effect::None => match edited.modal {

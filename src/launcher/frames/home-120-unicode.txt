@@ -2,16 +2,17 @@
   ▄█▀▀█▄▄█▀    duyet · me@example.com
  ▀▀    ▀▀▀▀    $133.83 credits
 
-❯ claude     Claude Code   anyrouter/auto · work
+❯ claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
-  pi         Pi            deepseek/deepseek-v4-flash · work
+  pi         Pi            @work deepseek/deepseek-v4-flash
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free · exacto
-  pool       Poolside      not installed
-  qwen       Qwen Code     not installed
-  goose      Goose         not installed
-  aider      Aider         not installed
-  crush      Crush         not installed
-  kilo       Kilo Code     not installed
+  ── not installed
+  pool       Poolside
+  qwen       Qwen Code
+  goose      Goose
+  aider      Aider
+  crush      Crush
+  kilo       Kilo Code
 
 ↵ launch   m model   c configure   a account   s settings   ? keys   q quit

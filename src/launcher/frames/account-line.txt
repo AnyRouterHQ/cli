@@ -3,9 +3,8 @@
   user     duyet
   plan     Pro
   credits  $133.83
-  key      sk-ar-v1-testk...6789
 
   1  * default  ...6789
   2  o work     ...3210
 
-number switch, n add account, o log out, r refresh, d dashboard, esc back, ?...
+number switch, n add, x<n> log out, r refresh, d dashboard, esc back, ? keys

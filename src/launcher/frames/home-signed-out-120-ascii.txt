@@ -1,18 +1,18 @@
-   _    ___     anyr 0.1.46
-  /_\  | _ \    not signed in
- / _ \ |   /    press l to sign in
-/_/ \_\|_|_\
+    __ ___     anyr 0.1.46
+  _|''|__|'    not signed in
+ ''    ''''    press l to sign in, or a to switch account
 
-> claude     Claude Code   anyrouter/auto - work
+> claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
-  pi         Pi            deepseek/deepseek-v4-flash - work
+  pi         Pi            @work deepseek/deepseek-v4-flash
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free - exacto
-  pool       Poolside      not installed
-  qwen       Qwen Code     not installed
-  goose      Goose         not installed
-  aider      Aider         not installed
-  crush      Crush         not installed
-  kilo       Kilo Code     not installed
+  -- not installed
+  pool       Poolside
+  qwen       Qwen Code
+  goose      Goose
+  aider      Aider
+  crush      Crush
+  kilo       Kilo Code
 
 enter sign in and launch   l sign in   m model   c configure   a account   s settings   ? keys   q quit

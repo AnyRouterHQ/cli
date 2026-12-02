@@ -43,6 +43,11 @@ pub(crate) fn fixture_config() -> Config {
 }
 
 pub(crate) fn fixture_facts(cfg: &Config, signed_in: bool) -> Facts {
+    facts_with(cfg, signed_in, &[])
+}
+
+/// The fixture facts with `more` agents installed as well.
+pub(crate) fn facts_with(cfg: &Config, signed_in: bool, more: &[&str]) -> Facts {
     let seen = Seen {
         key: signed_in.then(|| KEY.to_string()),
         base_url: "https://anyrouter.dev/api".into(),
@@ -52,8 +57,7 @@ pub(crate) fn fixture_facts(cfg: &Config, signed_in: bool) -> Facts {
         config_error: None,
     };
     let installed = |a: &'static crate::agents::Agent| {
-        INSTALLED
-            .contains(&a.id)
+        (INSTALLED.contains(&a.id) || more.contains(&a.id))
             .then(|| format!("~/.local/bin/{}", a.bin))
     };
     Facts {
@@ -201,13 +205,13 @@ fn a_list_longer_than_the_window_marks_what_is_cut_and_scrolls_to_the_cursor() {
     let mut m = fixture(true);
     let caps = caps(false, false, 40, 14);
     let text = view(&m, &caps, 40, 14).plain();
-    assert!(text.contains("↓ 2 more"), "{text}");
+    assert!(text.contains("↓ 3 more"), "{text}");
     assert!(!text.contains("kilo"), "{text}");
     for _ in 0..m.facts.rows.len() {
         super::update(&mut m, Msg::Key(Key::Down));
     }
     let text = view(&m, &caps, 40, 14).plain();
-    assert!(text.contains("↑ 2 more") && text.contains("kilo"), "{text}");
+    assert!(text.contains("↑ 3 more") && text.contains("kilo"), "{text}");
     assert_eq!(text.lines().count(), 14, "{text}");
 }
 
@@ -247,4 +251,311 @@ fn a_long_config_path_keeps_its_start_and_its_file_name() {
         wide.contains(&long),
         "a path that fits is shown whole:\n{wide}"
     );
+}
+
+fn text(m: &Launcher, cols: usize, rows: usize) -> String {
+    view(m, &caps(false, false, cols, rows), cols, rows).plain()
+}
+
+fn row_with<'a>(text: &'a str, needle: &str) -> &'a str {
+    text.lines()
+        .find(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no row with {needle:?}:\n{text}"))
+}
+
+fn agent_screen(id: &str) -> Launcher {
+    let mut m = fixture(true);
+    m.screen = Screen::Agent(crate::agents::agent(id).unwrap());
+    m
+}
+
+#[test]
+fn missing_agents_sit_under_one_divider_below_the_installed_ones() {
+    let t = text(&fixture(true), 80, 24);
+    assert_eq!(t.matches("not installed").count(), 1, "{t}");
+    let divider = t.lines().position(|l| l.contains("not installed")).unwrap();
+    let at = |id: &str| t.lines().position(|l| l.contains(id)).unwrap();
+    assert!(at("grok") < divider && divider < at("pool"), "{t}");
+}
+
+#[test]
+fn the_cursor_stays_on_its_agent_when_a_reload_reorders_the_rows() {
+    // WHY: installing an agent moves it up the list; the next Enter must still
+    // launch the agent the cursor was on.
+    let mut m = fixture(true);
+    m.cursor = m
+        .facts
+        .rows
+        .iter()
+        .position(|r| r.agent.id == "kilo")
+        .unwrap();
+    let facts = facts_with(&fixture_config(), true, &["kilo"]);
+    let moved = facts
+        .rows
+        .iter()
+        .position(|r| r.agent.id == "kilo")
+        .unwrap();
+    assert_ne!(moved, m.cursor, "the fixture must reorder");
+    super::update(&mut m, Msg::Reloaded(facts));
+    assert_eq!(m.facts.rows[m.cursor].agent.id, "kilo");
+    assert_eq!(
+        super::update(&mut m, Msg::Key(Key::Enter)),
+        super::Effect::Launch(crate::agents::agent("kilo").unwrap())
+    );
+}
+
+#[test]
+fn a_row_names_its_own_account_before_its_model_even_in_a_narrow_window() {
+    let t = text(&fixture(true), 40, 14);
+    let pi = row_with(&t, "pi ");
+    assert!(pi.contains("@work deepseek"), "{pi}");
+    let wide = text(&fixture(true), 80, 24);
+    let pi = row_with(&wide, "Pi ");
+    assert!(pi.find("@work") < pi.find("deepseek"), "{pi}");
+}
+
+#[test]
+fn a_long_notice_wraps_instead_of_losing_its_cause() {
+    let mut m = fixture(true);
+    m.notice = Some(
+        "Sign-in failed: Could not reach AnyRouter: http://127.0.0.1:9/auth/cli/device connection refused"
+            .into(),
+    );
+    let t = text(&m, 40, 14);
+    assert!(t.contains("connection refused"), "{t}");
+    assert!(t.lines().all(|l| text_width(l) <= 40), "{t}");
+}
+
+#[test]
+fn an_install_question_shows_the_command_it_would_run() {
+    let mut m = fixture(true);
+    m.cursor = m.facts.rows.iter().position(|r| r.path.is_none()).unwrap();
+    super::update(&mut m, Msg::Key(Key::Enter));
+    let t = text(&m, 40, 14);
+    let agent = m.facts.rows[m.cursor].agent;
+    let squeeze = |s: &str| s.split_whitespace().collect::<String>();
+    assert!(squeeze(&t).contains(&squeeze(agent.install)), "{t}");
+}
+
+#[test]
+fn a_failed_sign_in_wraps_its_reason() {
+    let mut m = fixture(false);
+    m.screen = Screen::Login;
+    m.login = Login::Failed("Could not reach AnyRouter at http://10.255.255.1: timed out".into());
+    let t = text(&m, 40, 14);
+    let flat = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("10.255.255.1: timed out"), "{t}");
+}
+
+#[test]
+fn a_narrow_header_keeps_the_credits_and_cuts_a_long_handle() {
+    let mut m = fixture(true);
+    m.identity = Remote::Ready(MeInfo {
+        username: Some("averyveryverylongusername".into()),
+        ..Default::default()
+    });
+    let t = text(&m, 28, 12);
+    assert!(t.lines().next().unwrap().contains("$133.83"), "{t}");
+}
+
+#[test]
+fn the_source_of_an_inherited_value_is_not_called_default_next_to_a_default_name() {
+    let t = text(&agent_screen("opencode"), 80, 24);
+    let row = row_with(&t, "account");
+    assert!(
+        row.contains("default") && row.trim_end().ends_with("shared"),
+        "{row}"
+    );
+    assert!(row_with(&t, "model").trim_end().ends_with("shared"), "{t}");
+}
+
+#[test]
+fn the_agent_screen_has_no_install_row_for_an_installed_agent_and_groups_the_tiers() {
+    let t = text(&agent_screen("claude"), 120, 30);
+    assert!(!t.contains("install"), "{t}");
+    let heading = t.lines().position(|l| l.contains("Claude tiers")).unwrap();
+    let haiku = t.lines().position(|l| l.contains("haiku")).unwrap();
+    assert_eq!(haiku, heading + 1, "{t}");
+    let t = text(&agent_screen("pool"), 120, 30);
+    assert!(t.contains("install") && !t.contains("Claude tiers"), "{t}");
+}
+
+#[test]
+fn the_account_screen_names_each_key_once_and_keeps_its_info_while_scrolling() {
+    let t = text(
+        &{
+            let mut m = fixture(true);
+            m.screen = Screen::Account;
+            m
+        },
+        80,
+        24,
+    );
+    assert_eq!(t.matches("sk-ar-v1-testk").count(), 1, "{t}");
+    let mut facts = fixture_facts(&fixture_config(), true);
+    for i in 0..30 {
+        facts.accounts.push(super::AccountRow {
+            name: format!("acct{i:02}"),
+            key_masked: "sk-ar-v1-xxxxx…0000".into(),
+            has_key: true,
+        });
+    }
+    let mut m = Launcher::new(facts, Screen::Account);
+    m.identity = fixture(true).identity;
+    m.credits = fixture(true).credits;
+    for _ in 0..25 {
+        super::update(&mut m, Msg::Key(Key::Down));
+    }
+    let t = text(&m, 80, 16);
+    assert!(t.contains("duyet") && t.contains("$133.83"), "{t}");
+    assert!(t.contains("↑") && t.contains("acct"), "{t}");
+    let more: usize = t
+        .lines()
+        .find(|l| l.contains("↑"))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|n| n.parse().ok())
+        .unwrap();
+    assert!(more <= m.facts.accounts.len(), "{t}");
+    assert_eq!(t.lines().count(), 16, "{t}");
+}
+
+#[test]
+fn a_long_path_in_the_agent_header_keeps_its_file_name() {
+    let mut m = agent_screen("claude");
+    let long = format!("~/{}/bin/claude", "tools".repeat(20));
+    std::rc::Rc::make_mut(&mut m.facts)
+        .rows
+        .iter_mut()
+        .for_each(|r| r.path = r.path.as_ref().map(|_| long.clone()));
+    let t = text(&m, 80, 24);
+    let header = t.lines().next().unwrap();
+    assert!(
+        header.ends_with("/claude") && text_width(header) <= 80,
+        "{header}"
+    );
+}
+
+#[test]
+fn credits_read_as_money_and_warn_at_zero_or_below() {
+    let tone_of = |raw: &str| {
+        let mut m = fixture(true);
+        m.credits = Remote::Ready(raw.into());
+        let frame = view(&m, &caps(false, false, 80, 24), 80, 24);
+        let money = frame.plain().lines().nth(2).unwrap().to_string();
+        let tone = frame.lines[2]
+            .iter()
+            .find(|(t, _)| t.contains('$'))
+            .map(|(_, tone)| *tone)
+            .unwrap();
+        (money, tone)
+    };
+    let (money, tone) = tone_of("$-12.50");
+    assert!(money.contains("-$12.50 credits"), "{money}");
+    assert_eq!(tone, crate::term::Tone::Warn);
+    assert!(tone_of("$0.00").1 == crate::term::Tone::Warn);
+    let (money, tone) = tone_of("$1234567.89");
+    assert!(money.contains("$1,234,567.89"), "{money}");
+    assert_eq!(tone, crate::term::Tone::Good);
+}
+
+#[test]
+fn a_failed_credits_lookup_is_not_labelled_credits_twice() {
+    let mut m = fixture(true);
+    m.screen = Screen::Account;
+    m.credits = Remote::Failed("offline".into());
+    let t = text(&m, 80, 24);
+    let row = row_with(&t, "credits");
+    assert_eq!(
+        row.split_whitespace().collect::<Vec<_>>(),
+        ["credits", "unavailable"]
+    );
+}
+
+#[test]
+fn a_long_model_id_never_hides_where_the_value_is_set() {
+    let mut m = agent_screen("claude");
+    std::rc::Rc::make_mut(&mut m.facts)
+        .rows
+        .iter_mut()
+        .for_each(|r| {
+            r.model = super::Value::Own(format!("vendor/{}", "very-long-model-name".repeat(4)))
+        });
+    for cols in [60, 80, 120] {
+        let t = text(&m, cols, 30);
+        assert!(
+            row_with(&t, "model").trim_end().ends_with("set here"),
+            "{cols}\n{t}"
+        );
+    }
+    let t = text(&m, 40, 14);
+    assert!(row_with(&t, "model").trim_end().ends_with('*'), "{t}");
+    m.screen = Screen::Home;
+    let home = text(&m, 40, 14);
+    let claude = row_with(&home, "claude");
+    assert!(claude.contains("@work") && claude.contains('…'), "{claude}");
+}
+
+#[test]
+fn the_account_footer_does_not_change_when_the_cursor_moves() {
+    let mut m = fixture(true);
+    m.screen = Screen::Account;
+    for _ in 0..2 {
+        let t = text(&m, 80, 24);
+        assert!(t.contains("d dashboard"), "{t}");
+        super::update(&mut m, Msg::Key(Key::Down));
+    }
+}
+
+#[test]
+fn signed_out_the_footer_keeps_account_and_settings_and_the_header_hints_at_a_switch() {
+    let t = text(&fixture(false), 80, 24);
+    let footer = t.lines().last().unwrap();
+    assert!(
+        footer.contains("a account") && footer.contains("s settings"),
+        "{footer}"
+    );
+    assert!(t.contains("a to switch account"), "{t}");
+}
+
+#[test]
+fn the_key_overlay_lists_only_keys_that_act_now() {
+    let mut m = fixture(true);
+    super::update(&mut m, Msg::Key(Key::Char('?')));
+    let t = text(&m, 80, 24);
+    assert!(t.contains("launch") && !t.contains("sign in"), "{t}");
+    let mut out = fixture(false);
+    super::update(&mut out, Msg::Key(Key::Char('?')));
+    let t = text(&out, 80, 24);
+    assert!(t.contains("sign in and launch"), "{t}");
+    assert!(
+        !t.lines().any(|l| l.split_whitespace().eq(["↵", "launch"])),
+        "{t}"
+    );
+}
+
+#[test]
+fn settings_names_the_default_agent() {
+    let mut m = fixture(true);
+    m.screen = Screen::Settings;
+    let t = text(&m, 80, 24);
+    assert!(row_with(&t, "default agent").contains("last used"), "{t}");
+}
+
+#[test]
+fn both_logos_are_one_mark_and_the_narrow_header_uses_one_glyph() {
+    for (ascii, mark) in [
+        (false, crate::term::TUI_MARK_LINES),
+        (true, crate::term::MARK_ASCII_LINES),
+    ] {
+        let t = view(&fixture(true), &caps(ascii, false, 80, 24), 80, 24).plain();
+        for (row, want) in t.lines().zip(mark) {
+            assert!(row.starts_with(want.trim_end()), "{row:?}");
+        }
+    }
+    for (ascii, glyph) in [(false, '▲'), (true, '^')] {
+        for (cols, rows) in [(40, 14), (28, 12)] {
+            let t = view(&fixture(true), &caps(ascii, false, cols, rows), cols, rows).plain();
+            assert!(t.starts_with(glyph), "{t}");
+        }
+    }
 }

@@ -3,9 +3,8 @@
   user     duyet
   plan     Pro
   credits  $133.83
-  key      sk-ar-v1-testk...
 
 > * default  ...6789
   o work     ...3210
 
-o log out  esc back  ? keys
+x log out  esc back  ? keys

@@ -2080,10 +2080,9 @@ profiles:
     // WHY: with no agent on PATH, claude is still the first row and Enter
     // offers to install it instead of hiding it.
     let first = stdout.lines().find(|l| l.contains('❯')).unwrap_or_default();
-    assert!(
-        first.contains("claude") && first.contains("not installed"),
-        "{stdout}"
-    );
+    assert!(first.contains("claude"), "{stdout}");
+    // Missing agents sit under one divider, so the rows need not repeat it.
+    assert_eq!(stdout.matches("not installed").count(), 1, "{stdout}");
     assert!(stdout.contains("↵ install"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2998,6 +2997,7 @@ profiles:
     let out = anyr()
         .args(["menu", "--dump-tui", "--config", path.to_str().unwrap()])
         .env("ANYR_TUI_SCREEN", "agent:claude")
+        .env("ANYR_AGENTS", "none")
         .env("ANYROUTER_HOME", &dir)
         .output()
         .expect("agent screen dump");
@@ -3006,7 +3006,15 @@ profiles:
     assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
     assert!(stdout.starts_with("‹ claude · Claude Code"), "{stdout}");
     for row in [
-        "model", "account", "args", "yolo", "exacto", "1M ctx", "haiku", "install",
+        "model",
+        "account",
+        "args",
+        "yolo",
+        "exacto",
+        "1M ctx",
+        "Claude tiers",
+        "haiku",
+        "install",
     ] {
         assert!(stdout.contains(row), "missing {row} in:\n{stdout}");
     }
