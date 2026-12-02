@@ -44,7 +44,7 @@ fn apple_row() -> ModelRow {
             ..Default::default()
         }),
         smart: None,
-        context: Some(8_192),
+        context: Some(4_096),
         tags: vec![Tag::Free, Tag::Local],
     }
 }
@@ -540,7 +540,7 @@ mod tests {
         let apple = &rows[1];
         assert_eq!(apple.tags, vec![Tag::Free, Tag::Local]);
         assert_eq!(apple.name.as_deref(), Some("Apple Intelligence"));
-        assert_eq!(apple.context, Some(8_192));
+        assert_eq!(apple.context, Some(4_096));
         assert_eq!(
             apple.pricing.as_ref().map(|p| (p.input, p.output)),
             Some((0.0, 0.0))
@@ -554,7 +554,7 @@ mod tests {
             .find(|l| l.contains(APPLE_MODEL_ID))
             .unwrap_or_else(|| panic!("{frame}"));
         assert!(line.contains("free local"), "{line}");
-        assert!(line.contains("8K"), "{line}");
+        assert!(line.contains("4K"), "{line}");
         assert!(frame.contains("local on this device"), "{frame}");
     }
 
