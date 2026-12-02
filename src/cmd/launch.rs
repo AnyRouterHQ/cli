@@ -23,7 +23,7 @@ use crate::term;
 use crate::cmd::decision::{chat_model_error, is_systemone_model};
 use crate::cmd::dispatch::{catalog_lookup_enabled, config_path};
 use crate::cmd::login::persist_login;
-use crate::cmd::models::apply_claude_alias_flags;
+use crate::cmd::models::{apply_claude_alias_flags, APPLE_MODEL_ID};
 
 pub(crate) struct ResolvedModel {
     id: String,
@@ -256,6 +256,7 @@ pub(crate) struct LaunchPlan {
     key_masked: String,
     mcp_summary: String,
     fx_preview: Option<String>,
+    notice: Option<String>,
     dry_run: bool,
     has_key: bool,
     auth_failed: bool,
@@ -279,6 +280,7 @@ pub(crate) struct PlanInput<'a> {
     pub(crate) mcp_decision: &'a crate::mcp_wiring::Decision,
     pub(crate) mcp_summary: &'a str,
     pub(crate) fx_preview: Option<&'a str>,
+    pub(crate) notice: Option<&'a str>,
     pub(crate) agent_mode: bool,
     pub(crate) dry_run: bool,
     pub(crate) auth_failed: bool,
@@ -303,6 +305,7 @@ pub(crate) fn plan(input: PlanInput<'_>) -> LaunchPlan {
         key_masked: mask_api_key(Some(input.key)),
         mcp_summary: input.mcp_summary.to_string(),
         fx_preview: input.fx_preview.map(str::to_string),
+        notice: input.notice.map(str::to_string),
         dry_run: input.dry_run,
         has_key: !input.key.trim().is_empty(),
         auth_failed: input.auth_failed,
@@ -352,6 +355,9 @@ impl LaunchPlan {
             "mcp": mask_secrets(&self.mcp_summary),
             "agent_mode": self.agent_mode,
         });
+        if let Some(notice) = &self.notice {
+            obj["notice"] = serde_json::Value::String(notice.clone());
+        }
         if let Some(preview) = &self.fx_preview {
             obj["fx_settings"] = serde_json::Value::String(mask_secrets(preview));
         }
@@ -403,6 +409,7 @@ fn check_ready(
         mcp_decision,
         mcp_summary,
         fx_preview: None,
+        notice: None,
         agent_mode,
         dry_run: false,
         auth_failed: false,
@@ -414,6 +421,10 @@ fn check_ready(
             format!("cannot launch {tool_name}: {need:?}"),
         )),
     }
+}
+
+fn apple_chat_only(agent: &str) -> String {
+    format!("{APPLE_MODEL_ID} runs only in anyr chat; launching {agent} with anyrouter/auto")
 }
 
 pub(crate) fn launch(
@@ -441,6 +452,11 @@ pub(crate) fn launch(
         resolve_launch_model(&parsed.flags, existing.as_ref(), &guard_profile, tool_name);
     if is_systemone_model(&guard_model) {
         return Err(chat_model_error(&guard_model, tool_name));
+    }
+    // On-device is chat-only: an explicit pick is an error, a saved default is
+    // swapped for auto below.
+    if guard_model == APPLE_MODEL_ID && get_string_flag(&parsed.flags, "model").is_some() {
+        return Err(crate::exit::tag(2, apple_chat_only(tool_name)));
     }
     // Keys from `--key` or ANYROUTER_API_KEY must never reach config.yaml:
     // they stay in the process env only. `anyr login` is the only path that
@@ -478,10 +494,15 @@ pub(crate) fn launch(
         .and_then(|c| c.agent_binding(tool_name))
         .map(|b| b.routing.clone())
         .unwrap_or_default();
-    let requested = apply_model_id_routing(
-        &resolve_launch_model(&parsed.flags, existing.as_ref(), &profile, tool_name),
-        &mut routing,
-    );
+    let mut requested = resolve_launch_model(&parsed.flags, existing.as_ref(), &profile, tool_name);
+    let notice = (requested == APPLE_MODEL_ID).then(|| {
+        requested = "anyrouter/auto".to_string();
+        apple_chat_only(tool_name)
+    });
+    if let Some(n) = &notice {
+        eprintln!("{} {n}", term::dim("note:"));
+    }
+    let requested = apply_model_id_routing(&requested, &mut routing);
     let quiet = term::machine_output(parsed, env);
     let spot = CacheSpot {
         dir: path.parent(),
@@ -696,6 +717,7 @@ pub(crate) fn launch(
                 mcp_decision: &mcp_decision,
                 mcp_summary: &mcp.summary,
                 fx_preview: fx_preview.as_deref(),
+                notice: notice.as_deref(),
                 agent_mode: term::agent_mode(parsed, env),
                 dry_run: true,
                 auth_failed: false,
@@ -882,6 +904,7 @@ mod tests {
             mcp_decision: mcp,
             mcp_summary: "MCP gateway: on",
             fx_preview: None,
+            notice: None,
             agent_mode,
             dry_run,
             auth_failed: false,

@@ -220,19 +220,22 @@ fn provider_of(model: &str) -> Option<&str> {
 /// `/models`: the catalog picker on a terminal (a pick switches the model),
 /// the plain table where `--dump-tui` or the environment asks for text.
 fn browse_models(session: &mut Session, ctx: &Env<'_>, out: &mut dyn Write) -> Result<(), String> {
-    use crate::cmd::models::{models_for_picker, pick_model, render_model_picker_dump};
+    use crate::cmd::models::{
+        apple_model_available, models_for_picker, pick_model_with, render_model_picker_dump,
+    };
     let catalog = models_for_picker(
         ctx.config_path.parent(),
         &ctx.base,
         session.key.as_deref(),
         ctx.env,
     );
+    let local = apple_model_available();
     if crate::cmd::dispatch::tui_wants_dump(ctx.parsed, ctx.env) || !term::is_interactive() {
-        let table = render_model_picker_dump(&catalog, Some(&session.model), ctx.env);
+        let table = render_model_picker_dump(&catalog, Some(&session.model), ctx.env, local);
         write!(out, "{table}").map_err(io_err)?;
         return Ok(());
     }
-    match pick_model(&catalog, Some(&session.model), "Model") {
+    match pick_model_with(&catalog, Some(&session.model), "Model", local) {
         Ok(id) => switch_model(session, Some(&id), out),
         // Esc leaves the model as it was.
         Err(e) => writeln!(out, "{}", term::dim(&e)).map_err(io_err),
