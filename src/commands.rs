@@ -90,6 +90,19 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
             .insert("json".into(), crate::parse::FlagValue::Bool(true));
     }
 
+    // `ANYROUTER_BASE_URL` points anyr at another gateway (staging, a local
+    // one) the way the TypeScript CLI reads it. `--base-url` wins over it, and
+    // it wins over the account's `base_url`.
+    if let Some(url) = env
+        .get("ANYROUTER_BASE_URL")
+        .filter(|u| !u.trim().is_empty())
+    {
+        parsed
+            .flags
+            .entry("base-url".into())
+            .or_insert_with(|| crate::parse::FlagValue::Value(url.trim().into()));
+    }
+
     let command = parsed.command.as_str();
     if command == "--version" || command == "-v" {
         if json_mode {
