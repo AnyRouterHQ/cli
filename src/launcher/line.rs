@@ -5,7 +5,7 @@
 use std::io::{BufRead, Write};
 
 use super::view::view;
-use super::{feed, Host, InputField, Key, Launcher, Login, Modal, Msg, Screen};
+use super::{feed, Host, InputField, Key, Launcher, Login, Modal, Msg, Remote, Screen};
 use crate::term::{Caps, Layout};
 
 pub fn run(
@@ -21,10 +21,28 @@ pub fn run(
         ..caps
     };
     let io = |e: std::io::Error| format!("Could not use the terminal: {e}");
+    let mut first = true;
     loop {
         for msg in host.poll() {
             if let Some(code) = feed(m, host, msg, &mut || {})? {
                 return Ok(code);
+            }
+        }
+        // The first screen names the account and its credits, which arrive
+        // from a worker; a typed line cannot redraw them in later, so wait a
+        // moment before the first print rather than show a half-filled header.
+        if std::mem::take(&mut first) {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while m.facts.signed_in
+                && m.credits == Remote::Loading
+                && std::time::Instant::now() < until
+            {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                for msg in host.poll() {
+                    if let Some(code) = feed(m, host, msg, &mut || {})? {
+                        return Ok(code);
+                    }
+                }
             }
         }
         // A device login reports its code from a worker; wait a little for
@@ -117,5 +135,64 @@ fn keys_for(m: &mut Launcher, line: &str) -> Vec<Key> {
             ));
             Vec::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launcher::frames::fixture;
+    use crate::launcher::{Effect, Flow};
+
+    /// Reports credits on its second poll, like a lookup that takes a moment.
+    struct Slow(usize);
+
+    impl Host for Slow {
+        fn run(&mut self, _: Effect) -> Result<Flow, String> {
+            Ok(Flow::Continue(Vec::new()))
+        }
+
+        fn poll(&mut self) -> Vec<Msg> {
+            self.0 += 1;
+            if self.0 == 3 {
+                vec![Msg::Credits(Remote::Ready("$5.00".into()))]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    fn run_typed(input: &str) -> String {
+        let mut m = fixture(true);
+        m.credits = Remote::Loading;
+        let caps = Caps::detect(&Default::default(), true, 80, 24);
+        let mut out = Vec::new();
+        let code = run(
+            &mut m,
+            &mut Slow(0),
+            caps,
+            80,
+            &mut input.as_bytes(),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn the_first_screen_waits_a_moment_for_the_credits() {
+        // WHY: a typed line cannot redraw, so a header printed before the
+        // lookup ends would stay "..." until the user typed something.
+        let out = run_typed("q\n");
+        let first = out.split("> ").next().unwrap();
+        assert!(first.contains("$5.00 credits"), "{first}");
+    }
+
+    #[test]
+    fn the_key_overlay_of_a_typed_line_names_no_arrow_keys() {
+        let out = run_typed("?\n\nq\n");
+        assert!(out.contains("keys"), "{out}");
+        assert!(!out.contains("move"), "a typed line has no arrows:\n{out}");
     }
 }
