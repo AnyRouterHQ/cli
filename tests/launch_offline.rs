@@ -96,3 +96,17 @@ fn a_launch_says_when_it_went_ahead_without_the_model_catalog() {
     );
     assert!(got.took < Duration::from_secs(12), "{:?}", got.took);
 }
+
+#[test]
+fn a_preset_check_that_gets_no_answer_launches_anyway_and_says_so() {
+    let got = claude(&hung_gateway(), &["--preset", "fast"]);
+    assert_eq!(got.code, Some(0), "{}{}", got.stdout, got.stderr);
+    assert!(got.stdout.contains("AGENT-STARTED"), "{}", got.stdout);
+    assert!(
+        got.stderr.contains("could not check preset \"fast\"")
+            && got.stderr.contains("launching anyway"),
+        "{}",
+        got.stderr
+    );
+    assert!(got.took < Duration::from_secs(12), "{:?}", got.took);
+}

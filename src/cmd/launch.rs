@@ -480,9 +480,6 @@ pub(crate) fn launch(
         .as_ref()
         .and_then(|c| profile_for_agent(c, &parsed.flags, env, tool_name));
     let base = resolve_base_url(&parsed.flags, stored);
-    if let Some(slug) = &preset_slug {
-        crate::cmd::presets::verify_for_launch(parsed, env, &base, &key, slug)?;
-    }
     let profile_name = get_string_flag(&parsed.flags, "profile")
         .or_else(|| env.get("ANYROUTER_PROFILE").cloned())
         .or_else(|| existing.as_ref().map(|c| c.active_profile.clone()))
@@ -512,21 +509,31 @@ pub(crate) fn launch(
         dir: path.parent(),
         dry_run: parsed.flag_true("dry-run"),
     };
-    // A cold launch asks for the catalog and the MCP setting at the same time.
-    let (mut resolved, mcp_decision) = both(
-        || resolve_session_model(&requested, &base, Some(&key), env, &spot),
+    // A cold launch asks for the catalog, the MCP setting and a `--preset`
+    // check at the same time.
+    let (verified, (mut resolved, mcp_decision)) = both(
+        || match &preset_slug {
+            Some(slug) => crate::cmd::presets::verify_for_launch(parsed, env, &base, &key, slug),
+            None => Ok(()),
+        },
         || {
-            crate::mcp_wiring::decide(&crate::mcp_wiring::DecideInput {
-                tool: tool_name,
-                no_mcp_flag: parsed.flag_true("no-mcp"),
-                config: existing.as_ref(),
-                base: &base,
-                key: &key,
-                cache_dir: path.parent(),
-                dry_run: parsed.flag_true("dry-run"),
-            })
+            both(
+                || resolve_session_model(&requested, &base, Some(&key), env, &spot),
+                || {
+                    crate::mcp_wiring::decide(&crate::mcp_wiring::DecideInput {
+                        tool: tool_name,
+                        no_mcp_flag: parsed.flag_true("no-mcp"),
+                        config: existing.as_ref(),
+                        base: &base,
+                        key: &key,
+                        cache_dir: path.parent(),
+                        dry_run: parsed.flag_true("dry-run"),
+                    })
+                },
+            )
         },
     );
+    verified?;
     let model = std::mem::take(&mut resolved.id);
     if !quiet {
         // pi, crush and fx wait longer for the list and say so themselves.

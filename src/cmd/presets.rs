@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 
-use crate::api::{confirm, context, get, management_ctx, request, send, Ctx};
+use crate::api::{confirm, context, get, management_ctx, send, Ctx};
 use crate::cmd::dispatch::hint;
 use crate::cmd::view::{print_json, print_table, text};
 use crate::parse::{get_string_flag, FlagValue, ParsedArgs};
@@ -439,7 +439,22 @@ pub(crate) fn verify_for_launch(
         management_key: None,
         json: false,
     };
-    let (status, _) = request(&ctx, "GET", &path_for(slug), None, Some(&key))?;
+    let url = crate::http::join_api(&ctx.base, &path_for(slug));
+    let (status, _) = match crate::http::http_get_timeout(
+        &url,
+        Some(&key),
+        crate::launch_cache::LOOKUP_CAP,
+    ) {
+        Ok(answer) => answer,
+        // A gateway that does not answer is no reason to hold the launch.
+        Err(e) => {
+            eprintln!(
+                    "{} could not check preset \"{slug}\" ({e}); launching anyway. A missing preset fails on the first request.",
+                    term::dim("note:")
+                );
+            return Ok(());
+        }
+    };
     let bin = crate::help::invoked_bin();
     match status {
         200..=299 => Ok(()),

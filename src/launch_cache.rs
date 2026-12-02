@@ -31,6 +31,10 @@ const COLD_FETCH: std::time::Duration = std::time::Duration::from_millis(1500);
 #[cfg(feature = "native")]
 const LIST_FETCH: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// How long a launch waits for one lookup it can go ahead without: the MCP
+/// setting, the preset check.
+pub(crate) const LOOKUP_CAP: std::time::Duration = std::time::Duration::from_millis(2500);
+
 pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

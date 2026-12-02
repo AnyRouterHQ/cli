@@ -193,7 +193,7 @@ pub(crate) fn search_url(base: &str) -> String {
 fn fetch_enabled(base: &str, key: &str) -> Lookup {
     let url = crate::http::join_api(base, "/v1/mcp/config");
     let (status, body) =
-        crate::http::http_get_timeout(&url, Some(key), std::time::Duration::from_millis(2500))?;
+        crate::http::http_get_timeout(&url, Some(key), crate::launch_cache::LOOKUP_CAP)?;
     match status {
         200..=299 => serde_json::from_str::<serde_json::Value>(&body)
             .ok()
