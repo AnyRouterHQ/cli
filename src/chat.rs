@@ -174,13 +174,24 @@ enum Event {
     Failed(String),
 }
 
+/// `Stream interrupted: <reason>` for a failed read. EINVAL means the OS
+/// refused the socket after the server reset the connection (macOS does this
+/// from ureq's post-header `setsockopt`), which "Invalid argument (os error 22)"
+/// does not say.
+fn stream_error(e: &io::Error) -> String {
+    if e.kind() == io::ErrorKind::InvalidInput {
+        return "Stream interrupted: the server closed the connection before the reply arrived. Try again.".into();
+    }
+    format!("Stream interrupted: {e}")
+}
+
 /// Decode `reader` and hand each event to `on`. `on` returns `false` to stop.
 fn read_events(reader: impl BufRead, mut on: impl FnMut(Event) -> bool) {
     for line in reader.lines() {
         let line = match line {
             Ok(l) => l,
             Err(e) => {
-                on(Event::Failed(format!("Stream interrupted: {e}")));
+                on(Event::Failed(stream_error(&e)));
                 return;
             }
         };
@@ -1209,6 +1220,30 @@ fn run_repl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reader whose every read fails, as ureq's body does when macOS refuses
+    /// its post-header setsockopt on a reset socket.
+    struct Refused(io::Error);
+    impl Read for Refused {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(self.0.kind(), self.0.to_string()))
+        }
+    }
+
+    #[test]
+    fn a_reset_socket_reads_as_a_closed_connection_not_os_error_22() {
+        let refused = Refused(io::Error::from(io::ErrorKind::InvalidInput));
+        let err = stream_reply(io::BufReader::new(refused), &mut Vec::new()).unwrap_err();
+        assert!(err.contains("server closed the connection"), "{err}");
+        assert!(!err.contains("os error"), "{err}");
+    }
+
+    #[test]
+    fn other_read_errors_keep_their_own_reason() {
+        let refused = Refused(io::Error::new(io::ErrorKind::TimedOut, "timed out reading"));
+        let err = stream_reply(io::BufReader::new(refused), &mut Vec::new()).unwrap_err();
+        assert!(err.starts_with("Stream interrupted: timed out"), "{err}");
+    }
 
     #[test]
     fn a_dash_word_reads_stdin_so_a_prompt_and_piped_text_combine() {

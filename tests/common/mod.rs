@@ -149,12 +149,20 @@ pub fn serve_routes_after(
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             let _ = reader.read_line(&mut line);
+            let mut len = 0usize;
             loop {
                 let mut h = String::new();
                 if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
                     break;
                 }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
             }
+            // Read the request body before replying. Closing a socket with
+            // unread data makes the kernel send RST, and macOS then refuses the
+            // client's setsockopt with EINVAL ("Invalid argument (os error 22)").
+            let _ = reader.read_exact(&mut vec![0u8; len]);
             let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
             let (status, body) = routes
                 .iter()
