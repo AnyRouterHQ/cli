@@ -1232,7 +1232,7 @@ mod tests {
 
     #[test]
     fn a_reset_socket_reads_as_a_closed_connection_not_os_error_22() {
-        let refused = Refused(io::Error::from_raw_os_error(22));
+        let refused = Refused(io::Error::from(io::ErrorKind::InvalidInput));
         let err = stream_reply(io::BufReader::new(refused), &mut Vec::new()).unwrap_err();
         assert!(err.contains("server closed the connection"), "{err}");
         assert!(!err.contains("os error"), "{err}");
