@@ -484,7 +484,17 @@ fn every_way_to_pick_auto_stores_what_config_set_stores() {
     );
     assert_eq!(used.status.code(), Some(0), "{}", combined(&used));
     assert_eq!(config_get_model(&via_models, "claude"), want);
+}
 
+#[cfg(unix)]
+#[test]
+fn a_launch_with_model_auto_pins_it_like_config_set() {
+    let via_set = two_accounts("auto-set-2");
+    anyr(
+        &via_set,
+        &["config", "set", "launcher.claude.model", "auto"],
+    );
+    let want = config_get_model(&via_set, "claude");
     let via_launch = two_accounts("auto-launch");
     let launched = anyr(
         &via_launch,
