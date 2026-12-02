@@ -332,12 +332,18 @@ impl LauncherHost<'_> {
         #[cfg(feature = "native")]
         {
             use crate::cmd::config_file::{edit_file, Os};
+            let before = std::fs::read(&self.path).ok();
             edit_file(&self.path, self.env, Os::current())?;
             self.equivalent = Some(format!("{} config edit", self.bin()));
-            Ok(vec![Msg::Notice(format!(
-                "Saved {}",
-                tilde(&self.path, self.env)
-            ))])
+            let shown = tilde(&self.path, self.env);
+            // WHY: quitting the editor without a change saved nothing.
+            Ok(vec![Msg::Notice(
+                if before == std::fs::read(&self.path).ok() {
+                    format!("No changes to {shown}")
+                } else {
+                    format!("Saved {shown}")
+                },
+            )])
         }
         #[cfg(not(feature = "native"))]
         Err(format!("Edit {} in your editor.", self.path.display()))
@@ -529,13 +535,31 @@ impl LauncherHost<'_> {
         self.seen = cache.gen;
         let identity = match &cache.me {
             Some(Ok(me)) => Remote::Ready(me.clone()),
-            _ => Remote::Failed("account lookup failed".into()),
+            Some(Err(e)) => Remote::Failed(e.clone()),
+            None => Remote::Failed("no lookup".into()),
         };
         let credits = match &cache.value {
             Some(Ok(s)) => Remote::Ready(s.clone()),
-            _ => Remote::Failed("credits lookup failed".into()),
+            Some(Err(e)) => Remote::Failed(e.clone()),
+            None => Remote::Failed("no lookup".into()),
         };
-        vec![Msg::Identity(identity), Msg::Credits(credits)]
+        // An older gateway without /v1/me still answers credits; that is not
+        // worth a notice. No credits is.
+        let why = match &cache.value {
+            Some(Err(e)) => Some(e.clone()),
+            _ => None,
+        };
+        drop(cache);
+        let mut msgs = vec![Msg::Identity(identity), Msg::Credits(credits)];
+        // WHY: "unavailable" alone cannot tell a bad key from an unreachable
+        // gateway; say which gateway and why, once.
+        if let Some(why) = why {
+            let base = self.key_and_base(&self.config()).1;
+            msgs.push(Msg::Notice(format!(
+                "Could not load your account from {base}: {why}"
+            )));
+        }
+        msgs
     }
 }
 
