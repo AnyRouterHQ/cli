@@ -1,7 +1,7 @@
 //! The model picker's rows and columns: one `ModelRow` per catalog id, then
 //! one `PickTable` the TUI lays out by terminal width.
 
-use crate::cmd::models::PickerCatalog;
+use crate::cmd::models::{PickerCatalog, APPLE_MODEL_ID, LOCAL_MODEL_BUILD};
 use crate::http::ModelPricing;
 use crate::spawn::{catalog_model_id, is_auto_model};
 use crate::term::{Styled, Tone};
@@ -15,6 +15,8 @@ pub(crate) enum Tag {
     New,
     /// Priced below its list price.
     Sale,
+    /// Runs on this machine: no key, no network.
+    Local,
 }
 
 /// Same window as the web catalog's "New" badge.
@@ -32,9 +34,33 @@ pub(crate) struct ModelRow {
     pub(crate) tags: Vec<Tag>,
 }
 
-pub(crate) fn model_rows(ids: &[String], catalog: &PickerCatalog, now: i64) -> Vec<ModelRow> {
+/// The Apple system model's row. The catalog does not price what runs here.
+fn apple_row() -> ModelRow {
+    ModelRow {
+        id: APPLE_MODEL_ID.into(),
+        name: Some("Apple Intelligence".into()),
+        pricing: Some(ModelPricing {
+            billing: Some("free".into()),
+            ..Default::default()
+        }),
+        smart: None,
+        context: Some(8_192),
+        tags: vec![Tag::Free, Tag::Local],
+    }
+}
+
+/// `local`: this machine runs the Apple system model, so its row is the local one.
+pub(crate) fn model_rows(
+    ids: &[String],
+    catalog: &PickerCatalog,
+    now: i64,
+    local: bool,
+) -> Vec<ModelRow> {
     ids.iter()
         .map(|id| {
+            if LOCAL_MODEL_BUILD && local && id == APPLE_MODEL_ID {
+                return apple_row();
+            }
             let m = catalog.models.iter().find(|m| {
                 let c = catalog_model_id(&m.id);
                 &c == id || (is_auto_model(id) && is_auto_model(&c))
@@ -114,6 +140,7 @@ fn tag(t: Tag) -> (&'static str, Tone) {
         Tag::Free => ("free", Tone::Good),
         Tag::New => ("new", Tone::Model),
         Tag::Sale => ("sale", Tone::Warn),
+        Tag::Local => ("local", Tone::Good),
     }
 }
 
@@ -205,6 +232,23 @@ pub(crate) fn model_table(rows: &[ModelRow]) -> PickTable {
             ]
         })
         .collect();
+    let mut legend = vec![
+        (
+            "$ per 1M tokens  ·  smart AA index  ·  ".into(),
+            Tone::Muted,
+        ),
+        ("free".into(), Tone::Good),
+        (" $0  ".into(), Tone::Muted),
+        ("new".into(), Tone::Model),
+        (" 14 days  ".into(), Tone::Muted),
+        ("sale".into(), Tone::Warn),
+        (" below list".into(), Tone::Muted),
+    ];
+    if LOCAL_MODEL_BUILD && rows.iter().any(|r| r.tags.contains(&Tag::Local)) {
+        legend.push(("  ".into(), Tone::Muted));
+        legend.push(("local".into(), Tone::Good));
+        legend.push((" on this device".into(), Tone::Muted));
+    }
     PickTable {
         columns: vec![
             col("model", Align::Left, 0),
@@ -216,18 +260,7 @@ pub(crate) fn model_table(rows: &[ModelRow]) -> PickTable {
         ],
         cells,
         details: rows.iter().map(|r| detail(r, rows)).collect(),
-        legend: vec![
-            (
-                "$ per 1M tokens  ·  smart AA index  ·  ".into(),
-                Tone::Muted,
-            ),
-            ("free".into(), Tone::Good),
-            (" $0  ".into(), Tone::Muted),
-            ("new".into(), Tone::Model),
-            (" 14 days  ".into(), Tone::Muted),
-            ("sale".into(), Tone::Warn),
-            (" below list".into(), Tone::Muted),
-        ],
+        legend,
         keys: KEYS,
     }
 }
@@ -237,6 +270,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::cmd::models::APPLE_MODEL_ID;
     use crate::cmd::models::{pick_ids, render_model_picker_dump};
     use crate::http::CatalogModel;
 
@@ -273,7 +307,7 @@ mod tests {
     #[test]
     fn auto_row_shows_preset_id_not_most_used() {
         let c = catalog(vec![cm("stealth/ox-alpha", Some(1_000_000))]);
-        let rows = model_rows(&pick_ids(&c.models), &c, NOW);
+        let rows = model_rows(&pick_ids(&c.models, false), &c, NOW, false);
         assert_eq!(rows[0].id, "anyrouter/auto");
         assert_eq!(rows[1].id, "stealth/ox-alpha");
         assert_eq!(rows[1].context, Some(1_000_000));
@@ -296,7 +330,7 @@ mod tests {
             cm("c/unpriced", None),
         ]);
         c.smart.insert("b/old-paid".into(), 59.9);
-        let rows = model_rows(&pick_ids(&c.models), &c, NOW);
+        let rows = model_rows(&pick_ids(&c.models, false), &c, NOW, false);
         let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
         assert_eq!(row("a/new-free").tags, vec![Tag::Free, Tag::New]);
         assert_eq!(row("a/new-free").smart, None);
@@ -310,12 +344,12 @@ mod tests {
     fn sale_tag_needs_a_list_price_above_the_price() {
         let mut m = priced("a/x", 1.0, 2.0, "credits");
         let c = catalog(vec![m.clone()]);
-        assert!(!model_rows(&pick_ids(&c.models), &c, NOW)[1]
+        assert!(!model_rows(&pick_ids(&c.models, false), &c, NOW, false)[1]
             .tags
             .contains(&Tag::Sale));
         m.pricing.as_mut().unwrap().list_output = Some(4.0);
         let c = catalog(vec![m]);
-        assert!(model_rows(&pick_ids(&c.models), &c, NOW)[1]
+        assert!(model_rows(&pick_ids(&c.models, false), &c, NOW, false)[1]
             .tags
             .contains(&Tag::Sale));
     }
@@ -346,9 +380,9 @@ mod tests {
             cm("stealth/ox-alpha", Some(1_000_000)),
             cm("openai/gpt-5.4-mini", None),
         ]);
-        let ids = pick_ids(&c.models);
+        let ids = pick_ids(&c.models, false);
         assert_eq!(ids[0], "anyrouter/auto");
-        let rows = model_rows(&ids, &c, NOW);
+        let rows = model_rows(&ids, &c, NOW, false);
         let mut state =
             PickerState::new("Default model", ids.clone(), Some(0)).with_table(model_table(&rows));
         let typed: Vec<Action> = "anyrouter/auto".chars().map(Action::Char).collect();
@@ -363,8 +397,8 @@ mod tests {
         // WHY: rows now carry prices; typing "1" must not match "$1.25".
         use crate::tui::{drive_picker, Action, PickerState};
         let c = catalog(vec![priced("a/alpha", 1.25, 10.0, "credits")]);
-        let ids = pick_ids(&c.models);
-        let rows = model_rows(&ids, &c, NOW);
+        let ids = pick_ids(&c.models, false);
+        let rows = model_rows(&ids, &c, NOW, false);
         let mut state = PickerState::new("m", ids, Some(0)).with_table(model_table(&rows));
         drive_picker(
             &mut state,
@@ -380,7 +414,7 @@ mod tests {
             cm("openai/gpt-5.4-mini", None),
         ]);
         let env = BTreeMap::new();
-        let frame = render_model_picker_dump(&c, Some("auto"), &env);
+        let frame = render_model_picker_dump(&c, Some("auto"), &env, false);
         assert!(frame.contains("anyrouter/auto"), "{frame}");
         assert!(!frame.contains("most used"), "{frame}");
         let auto_at = frame.find("anyrouter/auto").expect("preset");
@@ -395,7 +429,7 @@ mod tests {
 
     fn dump(c: &PickerCatalog, cols: usize) -> String {
         let env = BTreeMap::from([("COLUMNS".to_string(), cols.to_string())]);
-        render_model_picker_dump(c, Some("auto"), &env)
+        render_model_picker_dump(c, Some("auto"), &env, false)
     }
 
     fn wide_catalog() -> PickerCatalog {
@@ -498,10 +532,50 @@ mod tests {
     }
 
     #[test]
+    fn the_apple_model_is_a_free_local_row_when_this_mac_runs_it() {
+        let c = catalog(vec![priced("a/gpt", 2.0, 8.0, "credits")]);
+        let ids = pick_ids(&c.models, true);
+        assert_eq!(ids, vec!["anyrouter/auto", APPLE_MODEL_ID, "a/gpt"]);
+        let rows = model_rows(&ids, &c, NOW, true);
+        let apple = &rows[1];
+        assert_eq!(apple.tags, vec![Tag::Free, Tag::Local]);
+        assert_eq!(apple.name.as_deref(), Some("Apple Intelligence"));
+        assert_eq!(apple.context, Some(8_192));
+        assert_eq!(
+            apple.pricing.as_ref().map(|p| (p.input, p.output)),
+            Some((0.0, 0.0))
+        );
+        // The gateway's own rows are not tagged local.
+        assert!(!rows[2].tags.contains(&Tag::Local));
+        let env = BTreeMap::from([("COLUMNS".to_string(), "120".to_string())]);
+        let frame = render_model_picker_dump(&c, Some("auto"), &env, true);
+        let line = frame
+            .lines()
+            .find(|l| l.contains(APPLE_MODEL_ID))
+            .unwrap_or_else(|| panic!("{frame}"));
+        assert!(line.contains("free local"), "{line}");
+        assert!(line.contains("8K"), "{line}");
+        assert!(frame.contains("local on this device"), "{frame}");
+    }
+
+    #[test]
+    fn a_pooled_apple_model_is_not_called_local_on_a_machine_that_cannot_run_it() {
+        // The gateway may list the id for a Mac elsewhere in a pool.
+        let c = catalog(vec![priced(APPLE_MODEL_ID, 0.5, 1.0, "credits")]);
+        let ids = pick_ids(&c.models, false);
+        let rows = model_rows(&ids, &c, NOW, false);
+        assert_eq!(rows[1].id, APPLE_MODEL_ID);
+        assert!(rows[1].tags.is_empty(), "{:?}", rows[1].tags);
+        assert_eq!(rows[1].pricing.as_ref().map(|p| p.input), Some(0.5));
+        let frame = dump(&c, 120);
+        assert!(!frame.contains("local"), "{frame}");
+    }
+
+    #[test]
     fn detail_block_names_the_highlighted_model_and_its_prices() {
         let c = wide_catalog();
         let env = BTreeMap::from([("COLUMNS".to_string(), "120".to_string())]);
-        let frame = render_model_picker_dump(&c, Some("anthropic/claude-opus-5-5"), &env);
+        let frame = render_model_picker_dump(&c, Some("anthropic/claude-opus-5-5"), &env, false);
         assert!(frame.contains("input $4 / 1M"), "{frame}");
         assert!(frame.contains("cached input —"), "{frame}");
         assert!(frame.contains("output $20 / 1M"), "{frame}");
@@ -509,7 +583,7 @@ mod tests {
         assert!(frame.contains("cost  low ━"), "{frame}");
         let mut c = wide_catalog();
         c.models[1].pricing.as_mut().unwrap().output = 1.875;
-        let frame = render_model_picker_dump(&c, Some("anthropic/claude-opus-5-5"), &env);
+        let frame = render_model_picker_dump(&c, Some("anthropic/claude-opus-5-5"), &env, false);
         assert!(frame.contains("$1.88"), "the column rounds: {frame}");
         assert!(
             frame.contains("output $1.875 / 1M"),

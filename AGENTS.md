@@ -31,6 +31,7 @@ Version lock is also enforced in `tests/release_lock.rs`.
 
 ## Gotchas
 
+- The Apple system model reaches `anyr chat` and the picker only behind `LOCAL_MODEL_BUILD` in `src/cmd/models.rs` (a `const`, true on aarch64 macOS and in unit tests). Put new code for it behind that const, and check the stripped linux x86_64 size against main.
 - `ratatui = "=0.29.0"` and `crossterm = "=0.28.1"` are exact-pinned on purpose.
 - npm `@anyr/cli@latest` is still the old JS CLI. Native publishes use `--tag next` until a human retags.
 - Beta prereleases come from the `ci.yml` matrix on every push to `main`.

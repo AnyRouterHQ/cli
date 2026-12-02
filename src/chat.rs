@@ -8,6 +8,7 @@
 
 mod agent;
 mod line;
+mod native;
 mod repl;
 mod slash;
 mod tools;
@@ -21,16 +22,19 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::cmd::dispatch::config_path;
+use crate::cmd::models::LOCAL_MODEL_BUILD;
 use crate::http::{http_post_stream_headers, join_api};
 use crate::key::{
     load_config_if_present, mask_secrets, no_key_error, resolve_api_key, resolve_base_url,
 };
 use crate::parse::{get_string_flag, ParsedArgs};
+use crate::relay::foundation::{FmEvent, FmSession};
 use crate::spawn::{catalog_model_id, REASONING_LEVELS};
 use crate::term;
 
 use agent::Agent;
 use line::LineEditor;
+use native::Transport;
 use repl::Input;
 
 /// What the gateway reported on one stream chunk. Fields the chunk did not
@@ -690,7 +694,7 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    fn request_body(&self, stream: bool) -> Value {
+    fn request_body(&self, stream: bool, transport: Transport) -> Value {
         let mut body = json!({
             "model": self.model,
             "messages": self.messages,
@@ -698,7 +702,8 @@ impl Session {
         if stream {
             body["stream"] = json!(true);
             body["stream_options"] = json!({"include_usage": true});
-            if self.agent.is_some() {
+            // The system model takes no tools.
+            if self.agent.is_some() && transport == Transport::Gateway {
                 body["tools"] = tools::definitions();
             }
         } else {
@@ -716,19 +721,48 @@ impl Session {
 
     /// One non-streamed turn; returns the `reply_json` shape plus `timing`.
     fn ask(&mut self, user: &str) -> Result<Value, String> {
-        let key = self.require_key()?;
+        self.ask_with(user, native::can_run_here(&self.model), native::system_run)
+    }
+
+    /// `ask` with the system model's availability and runner given, so tests
+    /// run it on any machine.
+    fn ask_with<R>(&mut self, user: &str, available: bool, run: R) -> Result<Value, String>
+    where
+        R: FnOnce(FmSession, mpsc::Sender<FmEvent>) + Copy + Send + 'static,
+    {
+        let transport = native::transport(&self.model, available);
+        let key = match transport {
+            Transport::Gateway => self.require_key()?,
+            Transport::Native => String::new(),
+        };
         self.messages.push(json!({"role": "user", "content": user}));
-        let body = self.request_body(false);
+        let body = self.request_body(false, transport);
         let start = Instant::now();
-        let (status, headers, text) =
-            crate::http::http_post_json_headers(&self.url, &key, &body.to_string())?;
+        let (headers, value) = match transport {
+            Transport::Gateway => {
+                let (status, headers, text) =
+                    crate::http::http_post_json_headers(&self.url, &key, &body.to_string())?;
+                if !(200..300).contains(&status) {
+                    self.messages.pop();
+                    return Err(crate::http::status_error(status, &text));
+                }
+                let value: Value = serde_json::from_str(&text)
+                    .map_err(|e| format!("Invalid chat response: {e}"))?;
+                (headers, value)
+            }
+            Transport::Native => match native::complete(&body, run) {
+                // The model's frame id is not a generation id.
+                Ok(mut value) => {
+                    value["id"] = Value::Null;
+                    (Vec::new(), value)
+                }
+                Err(e) => {
+                    self.messages.pop();
+                    return Err(e);
+                }
+            },
+        };
         let total = start.elapsed();
-        if !(200..300).contains(&status) {
-            self.messages.pop();
-            return Err(crate::http::status_error(status, &text));
-        }
-        let value: Value =
-            serde_json::from_str(&text).map_err(|e| format!("Invalid chat response: {e}"))?;
         let mut reply = reply_json(&headers, &value, &self.model);
         reply["timing"] = TurnStats {
             total,
@@ -748,7 +782,25 @@ impl Session {
     /// to `--max-turns` times (`agent::DEFAULT_MAX_ROUNDS` unless set). `Ok(Some(mark))` when a footer was
     /// printed under the reply and can be erased later (see `erase_rows`).
     fn turn(&mut self, user: &str) -> Result<Option<FooterMark>, String> {
-        let key = self.require_key()?;
+        self.turn_with(user, native::can_run_here(&self.model), native::system_run)
+    }
+
+    /// `turn` with the system model's availability and runner given, so tests
+    /// run it on any machine.
+    fn turn_with<R>(
+        &mut self,
+        user: &str,
+        available: bool,
+        run: R,
+    ) -> Result<Option<FooterMark>, String>
+    where
+        R: FnOnce(FmSession, mpsc::Sender<FmEvent>) + Copy + Send + 'static,
+    {
+        let transport = native::transport(&self.model, available);
+        let key = match transport {
+            Transport::Gateway => self.require_key()?,
+            Transport::Native => String::new(),
+        };
         let checkpoint = self.messages.len();
         self.messages.push(json!({"role": "user", "content": user}));
         let _guard = self.cancellable.then(CancelOnCtrlC::arm);
@@ -758,31 +810,52 @@ impl Session {
         let mut first_token = None;
         let (headers, streamed) = loop {
             rounds += 1;
-            let body = self.request_body(true);
+            let body = self.request_body(true, transport);
             let round = Instant::now();
             let show_reasoning = self.prints_to_terminal();
-            let (status, headers, mut reader) =
-                match http_post_stream_headers(&self.url, &key, &body.to_string()) {
-                    Ok(r) => r,
+            let (headers, streamed) = match transport {
+                Transport::Gateway => {
+                    let (status, headers, mut reader) =
+                        match http_post_stream_headers(&self.url, &key, &body.to_string()) {
+                            Ok(r) => r,
+                            Err(e) => {
+                                self.messages.truncate(checkpoint);
+                                return Err(e);
+                            }
+                        };
+                    if !(200..300).contains(&status) {
+                        self.messages.truncate(checkpoint);
+                        let mut text = String::new();
+                        let _ = reader.read_to_string(&mut text);
+                        return Err(crate::http::status_error(status, &text));
+                    }
+                    let reader = io::BufReader::new(reader);
+                    let streamed = stream_live(
+                        reader,
+                        &mut io::stdout().lock(),
+                        round,
+                        &CANCEL,
+                        show_reasoning,
+                    );
+                    (headers, streamed)
+                }
+                Transport::Native => match native::stream(&body, run) {
+                    Ok(reader) => {
+                        let streamed = stream_live(
+                            reader,
+                            &mut io::stdout().lock(),
+                            round,
+                            &CANCEL,
+                            show_reasoning,
+                        );
+                        (Vec::new(), streamed)
+                    }
                     Err(e) => {
                         self.messages.truncate(checkpoint);
                         return Err(e);
                     }
-                };
-            if !(200..300).contains(&status) {
-                self.messages.truncate(checkpoint);
-                let mut text = String::new();
-                let _ = reader.read_to_string(&mut text);
-                return Err(crate::http::status_error(status, &text));
-            }
-            let reader = io::BufReader::new(reader);
-            let streamed = stream_live(
-                reader,
-                &mut io::stdout().lock(),
-                round,
-                &CANCEL,
-                show_reasoning,
-            );
+                },
+            };
             let mut streamed = match streamed {
                 Ok(s) => s,
                 Err(e) => {
@@ -843,11 +916,18 @@ Raise --max-turns to allow more."
         self.last_reply = Some(streamed.reply.clone());
         let mut stats = TurnStats::new(&headers, spent, first_token, start.elapsed());
         stats.rounds = rounds;
+        if transport == Transport::Native {
+            native::settle(&mut stats);
+        }
         self.usage.add(&stats);
         if self.footer == FooterMode::Off {
             return Ok(None);
         }
-        Ok(print_footer(&stats.footer()))
+        let footer = match transport {
+            Transport::Gateway => stats.footer(),
+            Transport::Native => native::footer(&stats),
+        };
+        Ok(print_footer(&footer))
     }
 
     /// A turn is impossible without a key; `/login` sets one.
@@ -1000,12 +1080,14 @@ pub(crate) fn run_chat(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
     // away. A non-interactive run has nowhere to type it, so it stays an error.
     let key = resolve_api_key(&parsed.flags, env, profile);
     let interactive = term::is_interactive();
-    if key.is_none() && !interactive {
-        return Err(no_key_error());
-    }
     let model = get_string_flag(&parsed.flags, "model")
         .or_else(|| profile.map(|p| p.default_model().to_string()))
         .unwrap_or_else(|| crate::config::DEFAULT_MODEL.to_string());
+    // The system model runs here and needs no key.
+    let on_device = LOCAL_MODEL_BUILD && native::can_run_here(&catalog_model_id(&model));
+    if key.is_none() && !interactive && !on_device {
+        return Err(no_key_error());
+    }
     let machine = term::machine_output(parsed, env);
 
     // A footer needs the whole run on a terminal, and only when the user did
@@ -1106,7 +1188,7 @@ fn run_repl(
     base: &str,
 ) -> Result<i32, String> {
     let use_editor = repl::can_use_editor(parsed, env);
-    if session.key.is_none() {
+    if session.key.is_none() && !native::can_run_here(&session.model) {
         eprintln!(
             "{}",
             term::warn("No API key configured. Type /login to sign in, or /help.")

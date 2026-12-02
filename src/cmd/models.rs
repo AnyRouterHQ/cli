@@ -16,8 +16,36 @@ use crate::term;
 
 use crate::cmd::dispatch::{catalog_lookup_enabled, config_path, hint, tui_wants_dump};
 
-pub(crate) fn pick_ids(models: &[CatalogModel]) -> Vec<String> {
+/// The Apple system model, run on this Mac. Not a gateway model.
+pub(crate) const APPLE_MODEL_ID: &str = "apple/foundation-model";
+
+/// Whether this build can run the Apple system model at all: Apple Silicon
+/// builds only, plus unit tests, which reach the same code with fakes. A
+/// `const`, so every other release build drops the code behind it.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub(crate) const LOCAL_MODEL_BUILD: bool =
+    cfg!(any(test, all(target_os = "macos", target_arch = "aarch64")));
+
+/// True on Apple Silicon with macOS 26+ and Apple Intelligence ready. Always
+/// false off-Mac and in the browser build.
+pub(crate) fn apple_model_available() -> bool {
+    #[cfg(feature = "native")]
+    {
+        LOCAL_MODEL_BUILD && crate::relay::foundation::foundation_model_available()
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        false
+    }
+}
+
+/// `local`: this machine runs the Apple system model, so it is offered right
+/// after `anyrouter/auto`.
+pub(crate) fn pick_ids(models: &[CatalogModel], local: bool) -> Vec<String> {
     let mut ids = vec!["anyrouter/auto".into()];
+    if LOCAL_MODEL_BUILD && local {
+        ids.push(APPLE_MODEL_ID.into());
+    }
     let mut catalog: Vec<String> = models
         .iter()
         .map(|m| catalog_model_id(&m.id))
@@ -147,16 +175,19 @@ fn shown_index(ids: &[String], current: Option<&str>) -> Option<usize> {
         .position(|s| s == &id || (is_auto_model(&id) && is_auto_model(s)))
 }
 
+/// `local`: this machine runs the Apple system model, so the table lists it.
 pub(crate) fn render_model_picker_dump(
     catalog: &PickerCatalog,
     current: Option<&str>,
     env: &BTreeMap<String, String>,
+    local: bool,
 ) -> String {
-    let ids = pick_ids(&catalog.models);
+    let ids = pick_ids(&catalog.models, local);
     let shown_idx = shown_index(&ids, current);
     #[cfg(feature = "native")]
     {
-        let rows = crate::cmd::model_picker::model_rows(&ids, catalog, crate::civil::now_secs());
+        let rows =
+            crate::cmd::model_picker::model_rows(&ids, catalog, crate::civil::now_secs(), local);
         crate::tui::dump_pick_table(
             "Default model",
             &ids,
@@ -194,11 +225,23 @@ pub(crate) fn pick_model(
     current: Option<&str>,
     title: &str,
 ) -> Result<String, String> {
-    let ids = pick_ids(&catalog.models);
+    pick_model_with(catalog, current, title, false)
+}
+
+/// `pick_model`, also listing the Apple system model when `local` says this
+/// machine runs it. Only the pickers whose pick can run here pass it.
+pub(crate) fn pick_model_with(
+    catalog: &PickerCatalog,
+    current: Option<&str>,
+    title: &str,
+    local: bool,
+) -> Result<String, String> {
+    let ids = pick_ids(&catalog.models, local);
     let shown_idx = shown_index(&ids, current);
     #[cfg(feature = "native")]
     let idx = {
-        let rows = crate::cmd::model_picker::model_rows(&ids, catalog, crate::civil::now_secs());
+        let rows =
+            crate::cmd::model_picker::model_rows(&ids, catalog, crate::civil::now_secs(), local);
         crate::tui::pick_table(
             title,
             &ids,
@@ -463,7 +506,7 @@ pub(crate) fn run_models(
         let current = profile.map(|p| slot_current(p, "default").to_string());
         print!(
             "{}",
-            render_model_picker_dump(&models, current.as_deref(), env)
+            render_model_picker_dump(&models, current.as_deref(), env, apple_model_available())
         );
         return Ok(0);
     }
@@ -492,7 +535,9 @@ pub(crate) fn run_models(
             .transpose()?
             .unwrap_or("default");
         let current = profile.map(|p| slot_current(p, slot).to_string());
-        let id = pick_model(&models, current.as_deref(), slot_title(slot))?;
+        // The system model can only be the default: the Claude slots go to the gateway.
+        let local = apple_model_available() && slot == "default";
+        let id = pick_model_with(&models, current.as_deref(), slot_title(slot), local)?;
         return save_model_slot(existing, &path, slot, &catalog_model_id(&id));
     }
     // `models use --agent` with no id: same picker as `--pick`, no catalog required.
@@ -684,7 +729,7 @@ mod picker_catalog_tests {
             cm("anthropic/claude-sonnet-4.6", Some(200_000)),
             cm("auto", None),
         ];
-        let ids = pick_ids(&models);
+        let ids = pick_ids(&models, false);
         assert_eq!(ids[0], "anyrouter/auto");
         assert_eq!(
             ids,
@@ -699,8 +744,31 @@ mod picker_catalog_tests {
     }
 
     #[test]
+    fn the_apple_model_sits_second_only_when_this_machine_can_run_it() {
+        let models = vec![cm("anthropic/claude-sonnet-4.6", Some(200_000))];
+        assert_eq!(
+            pick_ids(&models, true),
+            vec![
+                "anyrouter/auto",
+                APPLE_MODEL_ID,
+                "anthropic/claude-sonnet-4.6"
+            ]
+        );
+        assert_eq!(
+            pick_ids(&models, false),
+            vec!["anyrouter/auto", "anthropic/claude-sonnet-4.6"]
+        );
+        // A pooled copy of the id in the catalog does not list it twice.
+        let pooled = vec![cm(APPLE_MODEL_ID, None)];
+        assert_eq!(
+            pick_ids(&pooled, true),
+            vec!["anyrouter/auto", APPLE_MODEL_ID]
+        );
+    }
+
+    #[test]
     fn pick_ids_empty_catalog_still_has_preset() {
-        assert_eq!(pick_ids(&[]), vec!["anyrouter/auto"]);
+        assert_eq!(pick_ids(&[], false), vec!["anyrouter/auto"]);
     }
 
     const KEY: &str = "sk-ar-v1-pickertest";
@@ -748,7 +816,7 @@ mod picker_catalog_tests {
         );
         for catalog in [first, again] {
             assert_eq!(
-                pick_ids(&catalog.models),
+                pick_ids(&catalog.models, false),
                 vec!["anyrouter/auto", "cached/m"]
             );
             assert_eq!(catalog.smart.get("cached/m"), Some(&42.0));
@@ -764,7 +832,7 @@ mod picker_catalog_tests {
             .save(&[cm("cached/m", Some(8192))], now_secs());
         let catalog = models_for_picker(Some(&d), base, Some(KEY), &BTreeMap::new());
         assert_eq!(
-            pick_ids(&catalog.models),
+            pick_ids(&catalog.models, false),
             vec!["anyrouter/auto", "cached/m"]
         );
     }
