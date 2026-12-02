@@ -622,6 +622,11 @@ fn scan_yaml(source: &str) -> (BTreeMap<String, YamlValue>, Option<String>) {
             ));
         }
         let parent = map_at_path(&mut root, &parent_path);
+        // The second one would replace the first, and with it every entry
+        // the first held.
+        if parent.contains_key(&key) {
+            problem.get_or_insert(format!("line {n}: \"{key}\" appears twice"));
+        }
 
         if raw_value.is_empty() {
             parent.insert(key.clone(), YamlValue::Map(BTreeMap::new()));
@@ -1713,7 +1718,29 @@ mod config_check_tests {
             .unwrap()
             .extra
             .insert("future".into(), YamlValue::String("a: \"b\" # c".into()));
-        assert_eq!(check_config(&serialize_config(&cfg)), Ok(()));
+        cfg.agents.insert(
+            "opencode".into(),
+            AgentBinding {
+                args: vec!["--verbose".into()],
+                routing: RoutingConstraints {
+                    sort: Some("price".into()),
+                    min_context: Some(1_000_000),
+                    ..RoutingConstraints::default()
+                },
+                ..AgentBinding::default()
+            },
+        );
+        let tool = ToolConfig {
+            command: "/opt/bin/mytool".into(),
+            ..ToolConfig::default()
+        };
+        cfg.tools.insert("mytool".into(), tool);
+        let written = serialize_config(&cfg);
+        assert!(
+            written.contains("agents:") && written.contains("tools:"),
+            "{written}"
+        );
+        assert_eq!(check_config(&written), Ok(()));
         assert_eq!(check_config(""), Ok(()));
         assert_eq!(check_config("profiles: {}\n"), Ok(()));
     }
@@ -1723,6 +1750,12 @@ mod config_check_tests {
         for (bad, line) in [
             (format!("{GOOD}profiles: [\n"), "line 5"),
             ("active_profile: x\nnot a pair\n".to_string(), "line 2"),
+            // A block added at the end replaces the accounts above it.
+            (
+                format!("{GOOD}profiles:\n  work:\n    api_key: k\n"),
+                "line 5",
+            ),
+            (format!("{GOOD}  default:\n"), "line 5"),
             ("profiles:\n  default: oops\n".to_string(), "line 2"),
             (
                 "profiles:\n  default:\n    api_key: \"sk-ar\n".to_string(),
