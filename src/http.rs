@@ -127,6 +127,18 @@ pub fn http_get(url: &str, api_key: Option<&str>) -> Result<(u16, String), Strin
     into_status_body(with_auth(agent().get(url), api_key).call())
 }
 
+/// An agent for one optional lookup. ureq bounds a connect by `timeout_connect`
+/// (30 s unless set), not by a request's overall `timeout`, so a blackholed
+/// host would hold the lookup for 30 s past its limit. Here both share one limit.
+#[cfg(feature = "native")]
+fn lookup_agent(timeout: std::time::Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(timeout)
+        .timeout_connect(timeout)
+        .user_agent(&format!("anyr-cli/{VERSION}"))
+        .build()
+}
+
 /// GET with its own overall timeout, for optional lookups a launch must not wait on.
 #[cfg(feature = "native")]
 pub fn http_get_timeout(
@@ -134,7 +146,7 @@ pub fn http_get_timeout(
     api_key: Option<&str>,
     timeout: std::time::Duration,
 ) -> Result<(u16, String), String> {
-    into_status_body(with_auth(agent().get(url).timeout(timeout), api_key).call())
+    into_status_body(with_auth(lookup_agent(timeout).get(url), api_key).call())
 }
 
 #[cfg(feature = "native")]

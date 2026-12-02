@@ -31,6 +31,8 @@ pub(crate) struct ResolvedModel {
     /// The catalog read to resolve `id`, kept so pi does not read it again.
     catalog: Option<Vec<crate::http::CatalogModel>>,
     refresh: crate::launch_cache::Refresh,
+    /// The catalog was asked for and did not answer in time.
+    lookup_failed: bool,
 }
 
 /// Where the launch caches live: next to the config file.
@@ -133,10 +135,12 @@ pub(crate) fn resolve_session_model(
             context_window: None,
             catalog: None,
             refresh: None,
+            lookup_failed: false,
         };
     }
     let launch = crate::launch_cache::catalog_for_launch(spot.dir, base, key, spot.dry_run);
     ResolvedModel {
+        lookup_failed: launch.models.is_none() && !spot.dry_run,
         context_window: launch
             .models
             .as_deref()
@@ -524,6 +528,18 @@ pub(crate) fn launch(
         },
     );
     let model = std::mem::take(&mut resolved.id);
+    if !quiet {
+        // pi, crush and fx wait longer for the list and say so themselves.
+        if resolved.lookup_failed && !matches!(tool_name, "pi" | "crush" | "fx") {
+            eprintln!(
+                "{} the model catalog did not answer in time; launching without it.",
+                term::dim("anyr:")
+            );
+        }
+        if let Some(notice) = crate::mcp_wiring::skipped_notice(&mcp_decision) {
+            eprintln!("{notice}");
+        }
+    }
     // Kept separately: `resolved` is shadowed by the installed binary path
     // in both spawn branches, but the plan still needs the catalog window.
     let context_window = resolved.context_window;

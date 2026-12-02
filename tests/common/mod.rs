@@ -180,6 +180,24 @@ pub fn serve_routes_after(
     base
 }
 
+/// A gateway that accepts every connection and never answers: a host that is
+/// up but wedged. Returns its base URL.
+pub fn hung_gateway() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/api", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        // Held open until the test process ends.
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            match stream {
+                Ok(stream) => held.push(stream),
+                Err(_) => return,
+            }
+        }
+    });
+    base
+}
+
 /// Hits per path, from `serve_scripted`.
 pub type Hits = std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, usize>>>;
 
