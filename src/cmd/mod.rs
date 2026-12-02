@@ -7,7 +7,7 @@ pub(crate) mod byok;
 pub(crate) mod catalog;
 #[cfg(feature = "native")]
 pub(crate) mod config_file;
-pub(crate) mod config_tui;
+pub(crate) mod config_status;
 pub(crate) mod decision;
 #[cfg(feature = "native")]
 pub(crate) mod delegate;

@@ -40,9 +40,9 @@ pub(crate) enum Setting {
     Account(String),
     /// `launcher.<agent>.exacto` → `agents.<id>.provider.sort`
     Exacto(String),
-    /// `launcher.<agent>.tools` → `agents.<id>.provider.require_params`
+    /// `launcher.<agent>.tools` → `agents.<id>.require_params`
     Tools(String),
-    /// `launcher.<agent>.context_1m` → `agents.<id>.provider.min_context`
+    /// `launcher.<agent>.context_1m` → `agents.<id>.min_context`
     Context1m(String),
     /// `launcher.claude.<tier>` → `profiles.<active>.claude_<tier>`
     ClaudeTier(Tier),
