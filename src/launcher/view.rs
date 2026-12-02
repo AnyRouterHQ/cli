@@ -83,9 +83,11 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         footer.push(vec![piece(cmd, Tone::Muted)]);
     }
     let mut lines = page.header;
-    lines.push(match &m.notice {
-        Some(n) => vec![piece(n.clone(), Tone::Warn)],
-        None => Vec::new(),
+    // A file that cannot be read stays on every screen until a notice
+    // replaces it for a moment.
+    lines.push(match (&m.notice, &m.facts.config_error) {
+        (Some(text), _) | (None, Some(text)) => vec![piece(text.clone(), Tone::Warn)],
+        (None, None) => Vec::new(),
     });
     let total = page.body.len();
     let (start, end) = if caps.layout == Layout::Line {
@@ -333,7 +335,7 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs) -> Page {
     let f = &m.facts;
     let credits = credits_text(m, g);
     let unavailable = matches!(m.credits, Remote::Failed(_));
-    let mut header = match caps.layout {
+    let header = match caps.layout {
         Layout::Full => {
             let identity = match &m.identity {
                 Remote::Ready(me) => me.display_label(),
@@ -397,9 +399,6 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs) -> Page {
             vec![line]
         }
     };
-    if let Some(error) = &f.config_error {
-        header.push(vec![piece(error.clone(), Tone::Warn)]);
-    }
     let id_w = f.rows.iter().map(|r| r.agent.id.len()).max().unwrap_or(0);
     let name_w = f
         .rows

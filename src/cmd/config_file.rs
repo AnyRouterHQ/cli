@@ -243,7 +243,9 @@ mod tests {
             let script = dir.join("break.sh");
             std::fs::write(&script, "#!/bin/sh\nprintf 'profiles: [\\n' >> \"$1\"\n").unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let e = env(&[("EDITOR", &script.display().to_string())]);
+            // Run through `sh`, so a fork in a parallel test cannot hold the
+            // script open when it is executed ("text file busy").
+            let e = env(&[("EDITOR", &format!("sh {}", script.display()))]);
             let err = edit_file(&path, &e, Os::Other).unwrap_err();
             assert!(err.contains("line 5"), "{err}");
             assert!(!err.contains("Saved"), "{err}");

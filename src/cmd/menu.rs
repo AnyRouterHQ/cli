@@ -344,13 +344,18 @@ impl LauncherHost<'_> {
     }
 
     /// A device login on the gateway the config names. A config that cannot
-    /// be read names none, and the login would go to production.
+    /// be read names none, and the login would go to production, so the
+    /// login screen says why it did not start.
     fn start_login(
         &mut self,
         account: Option<String>,
         agent: Option<&'static Agent>,
     ) -> Result<Vec<Msg>, String> {
-        let base = self.key_and_base(&self.config()?).1;
+        let cfg = match self.config() {
+            Ok(cfg) => cfg,
+            Err(e) => return Ok(vec![Msg::DeviceDone(Err(e.to_string()))]),
+        };
+        let base = self.key_and_base(&cfg).1;
         let browser = crate::auth::browser_likely_available(self.env);
         self.login_worker(LoginJob::Device { base, browser }, account, agent);
         Ok(Vec::new())
@@ -531,5 +536,39 @@ impl LauncherHost<'_> {
             _ => Remote::Failed("credits lookup failed".into()),
         };
         vec![Msg::Identity(identity), Msg::Credits(credits)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_over_an_unreadable_config_fails_on_screen_and_asks_no_gateway() {
+        // WHY: without a config there is no gateway to name, and the login
+        // would go to production. The login screen must say why, not wait.
+        let dir = std::env::temp_dir().join(format!("anyr-menu-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.yaml");
+        std::fs::write(&path, "profiles: [\n").unwrap();
+        let (parsed, env) = (ParsedArgs::default(), BTreeMap::new());
+        let mut host = LauncherHost {
+            parsed: &parsed,
+            env: &env,
+            path: path.clone(),
+            cache: Arc::new(Mutex::new(CreditsCache::fresh())),
+            seen: 0,
+            equivalent: None,
+            inbox: Arc::new(Mutex::new(Vec::new())),
+            login: None,
+            tick: 0,
+        };
+        let msgs = host.start_login(None, None).unwrap();
+        assert!(host.login.is_none(), "no worker was started");
+        match msgs.as_slice() {
+            [Msg::DeviceDone(Err(why))] => assert!(why.contains("line 1"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
