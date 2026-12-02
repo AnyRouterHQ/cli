@@ -27,26 +27,52 @@ pub fn caps_at(env: &BTreeMap<String, String>, cols: usize, rows: usize) -> Caps
     caps
 }
 
+/// Whether the screen needs painting again. Painting runs the whole view, so
+/// an idle launcher does not: only a report, a key, or a new size does.
+#[derive(Debug, Default)]
+struct Redraw {
+    dirty: bool,
+    size: Option<(usize, usize)>,
+}
+
+impl Redraw {
+    fn needed(&mut self, size: (usize, usize)) -> bool {
+        let needed = self.dirty || self.size != Some(size);
+        self.dirty = false;
+        self.size = Some(size);
+        needed
+    }
+
+    fn touch(&mut self) {
+        self.dirty = true;
+    }
+}
+
 pub fn run(
     m: &mut Launcher,
     host: &mut dyn Host,
     env: &BTreeMap<String, String>,
 ) -> Result<i32, String> {
     let mut live: Option<LiveTerminal> = None;
+    let mut redraw = Redraw::default();
     loop {
         if live.is_none() {
             live = Some(LiveTerminal::start_plain()?);
+            // A fresh screen is blank.
+            redraw = Redraw::default();
         }
         let Some(term) = live.as_mut() else {
             continue;
         };
         let size = term.terminal.size().map_err(|e| e.to_string())?;
         let (cols, rows) = (usize::from(size.width), usize::from(size.height));
-        let caps = caps_at(env, cols, rows);
-        let frame = view(m, &caps, cols, rows);
-        term.terminal
-            .draw(|f| draw(f, &frame, caps.color))
-            .map_err(|e| e.to_string())?;
+        if redraw.needed((cols, rows)) {
+            let caps = caps_at(env, cols, rows);
+            let frame = view(m, &caps, cols, rows);
+            term.terminal
+                .draw(|f| draw(f, &frame, caps.color))
+                .map_err(|e| e.to_string())?;
+        }
         let msgs = if event::poll(Duration::from_millis(50)).map_err(|e| e.to_string())? {
             match event::read().map_err(|e| e.to_string())? {
                 Event::Key(ev) => translate(ev).map(Msg::Key).into_iter().collect(),
@@ -55,6 +81,11 @@ pub fn run(
         } else {
             host.poll()
         };
+        // Any message can change the screen, and a key that maps to no
+        // message (an unknown one) changes nothing.
+        if !msgs.is_empty() {
+            redraw.touch();
+        }
         for msg in msgs {
             if let Some(code) = feed(m, host, msg, &mut || live = None)? {
                 return Ok(code);
@@ -132,6 +163,21 @@ pub fn draw(f: &mut ratatui::Frame, frame: &Frame, depth: ColorDepth) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_idle_screen_is_not_painted_again_until_something_changes() {
+        // WHY: the loop wakes every 50 ms; painting each time burned a few
+        // percent of a core on a screen nobody touched.
+        let mut redraw = Redraw::default();
+        assert!(redraw.needed((80, 24)), "the first frame paints");
+        assert!(!redraw.needed((80, 24)), "an idle wake paints nothing");
+        assert!(!redraw.needed((80, 24)));
+        redraw.touch();
+        assert!(redraw.needed((80, 24)), "a message repaints");
+        assert!(!redraw.needed((80, 24)));
+        assert!(redraw.needed((100, 30)), "a resize repaints");
+    }
+
     use crate::launcher::frames::fixture;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;

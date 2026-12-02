@@ -839,8 +839,8 @@ fn log_out_on_the_account_screen_clears_the_key_and_says_signed_out() {
     let mut pty = Pty::spawn(sandbox.launcher(&shell), 80, ROWS);
     pty.wait_for(&["$133.83"]);
     pty.send(b"a");
-    pty.wait_for(&["o log out"]);
-    pty.send(b"o");
+    pty.wait_for(&["x log out"]);
+    pty.send(b"x");
     pty.wait_for(&["Log out of default?"]);
     pty.send(b"y");
     pty.wait_for(&["not signed in", "press l to sign in"]);
@@ -848,4 +848,92 @@ fn log_out_on_the_account_screen_clears_the_key_and_says_signed_out() {
     pty.finish();
     let saved = std::fs::read_to_string(sandbox.config()).unwrap();
     assert!(!saved.contains("api_key"), "{saved}");
+}
+
+#[test]
+fn esc_on_home_and_esc_twice_from_a_screen_never_close_the_launcher() {
+    // WHY: Esc, Esc from a sub-screen used to quit the whole launcher.
+    let sandbox = Sandbox::new(&server());
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.command(&shell, &script(""), &[]), 80, ROWS);
+    pty.wait_for(&["claude", "$133.83"]);
+    pty.send(b"s");
+    pty.wait_for(&["‹ Settings"]);
+    pty.send(b"\x1b");
+    pty.wait_for(&["q quit"]);
+    pty.send(b"\x1b");
+    std::thread::sleep(Duration::from_millis(400));
+    pty.send(b"a");
+    pty.wait_for(&["‹ Account"]);
+    pty.send(b"q");
+    pty.send(b"q");
+    pty.finish();
+}
+
+#[test]
+fn quitting_the_editor_without_a_change_says_no_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new(&server());
+    let editor = sandbox.bin.join("lazy-editor");
+    std::fs::write(
+        &editor,
+        "#!/bin/sh
+exit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let shell = PathBuf::from("/bin/sh");
+    let visual = editor.display().to_string();
+    let mut pty = Pty::spawn(
+        sandbox.command(&shell, &script(""), &[("VISUAL", visual.as_str())]),
+        80,
+        ROWS,
+    );
+    pty.wait_for(&["claude", "q quit"]);
+    pty.send(b"s");
+    pty.wait_for(&["‹ Settings"]);
+    pty.send(b"e");
+    let screen = pty.wait_for(&["‹ Settings", "No changes"]);
+    assert!(!screen.contents().contains("Saved"), "{}", dump(&screen));
+    pty.send(b"\x1b");
+    pty.wait_for(&["q quit"]);
+    pty.send(b"q");
+    pty.finish();
+}
+
+#[test]
+fn an_unreachable_gateway_says_which_one_and_why() {
+    // WHY: "credits unavailable" alone looked the same for a bad key and a
+    // gateway that was down. Port 9 refuses at once.
+    let sandbox = Sandbox::new("http://127.0.0.1:9/api");
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
+    let screen = pty.wait_for(&["credits unavailable", "http://127.0.0.1:9/api"]);
+    assert!(
+        screen.contents().contains("Could not load your account"),
+        "{}",
+        dump(&screen)
+    );
+    pty.send(b"q");
+    pty.finish();
+}
+
+#[test]
+fn a_16_color_terminal_gets_16_color_escapes() {
+    // WHY: the 256-color form of a named color (ESC[38;5;10m) is not read by
+    // a 16-color terminal, which is what TERM=xterm without COLORTERM is.
+    let sandbox = Sandbox::new(&server());
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(
+        sandbox.command(&shell, &script(""), &[("TERM", "xterm")]),
+        80,
+        ROWS,
+    );
+    pty.wait_for(&["claude", "$133.83 credits"]);
+    pty.send(b"q");
+    let raw = pty.raw();
+    pty.finish();
+    let text = String::from_utf8_lossy(from_first(&raw, "anyr"));
+    assert!(has_color_sgr(text.as_bytes()), "no color at all");
+    assert!(!text.contains("38;5;"), "256-color escape sent: {text:?}");
 }
