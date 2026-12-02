@@ -15,4 +15,4 @@
   crush      Crush
   kilo       Kilo Code
 
-enter sign in and launch   m model   ? keys   q quit
+enter sign in and launch   a account   ? keys   q quit

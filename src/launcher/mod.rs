@@ -1819,10 +1819,7 @@ mod tests {
         assert_eq!(m.modal, None);
     }
 
-    #[test]
-    fn every_binding_acts_in_some_state() {
-        // WHY: the footer and the overlay read KEYS; a binding that never acts
-        // would advertise a dead key.
+    fn all_states() -> Vec<Launcher> {
         let mut states = Vec::new();
         let mut pinned = fixture(true);
         std::rc::Rc::make_mut(&mut pinned.facts).channel = Some("beta".into());
@@ -1844,6 +1841,30 @@ mod tests {
                 }
             }
         }
+        states
+    }
+
+    #[test]
+    fn no_two_bindings_on_one_key_act_in_the_same_state() {
+        // WHY: `on_key` runs the first binding that acts, and the footer gives
+        // one key one place; neither is right if two could both act.
+        for m in all_states() {
+            for b in bindings(&m).filter(|b| b.acts(&m)) {
+                for key in b.keys {
+                    let acting = bindings(&m)
+                        .filter(|o| o.keys.contains(key) && o.acts(&m))
+                        .count();
+                    assert_eq!(acting, 1, "{key:?} on {:?} at {}", m.screen, m.cursor);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_binding_acts_in_some_state() {
+        // WHY: the footer and the overlay read KEYS; a binding that never acts
+        // would advertise a dead key.
+        let states = all_states();
         for b in KEYS {
             assert!(
                 states

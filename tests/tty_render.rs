@@ -937,3 +937,39 @@ fn a_16_color_terminal_gets_16_color_escapes() {
     assert!(has_color_sgr(text.as_bytes()), "no color at all");
     assert!(!text.contains("38;5;"), "256-color escape sent: {text:?}");
 }
+
+#[test]
+fn logging_out_another_account_prints_the_command_that_names_it() {
+    // WHY: a bare `anyr logout` removes the active account's key, so the line
+    // printed on exit must name the account that was logged out.
+    let sandbox = Sandbox::new(&server());
+    let config = sandbox.config();
+    let saved = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{saved}  work:\n    api_key: sk-ar-v1-workkey-abcdef0123453210\n"),
+    )
+    .unwrap();
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 80, ROWS);
+    pty.wait_for(&["$133.83"]);
+    pty.send(b"a");
+    pty.wait_for(&["‹ Account", "work"]);
+    pty.send(b"j");
+    pty.send(b"x");
+    pty.wait_for(&["Log out of work?"]);
+    pty.send(b"y");
+    pty.wait_for(&["‹ Account"]);
+    pty.send(b"\x1b");
+    pty.wait_for(&["q quit"]);
+    pty.send(b"q");
+    let screen = pty.wait_for(&["anyr logout --profile work"]);
+    pty.finish();
+    let saved = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        saved.contains(KEY),
+        "the active key stays:\n{saved}\n{}",
+        dump(&screen)
+    );
+    assert!(!saved.contains("workkey"), "{saved}");
+}

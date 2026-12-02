@@ -459,8 +459,16 @@ impl Host for LauncherHost<'_> {
                 Ok(Vec::new())
             }
             Effect::Logout(name) => {
-                crate::cmd::account::clear_keys(&self.path, Some(name)).map(|_| {
-                    self.equivalent = Some(format!("{} logout", self.bin()));
+                let active = self.config().active_profile;
+                crate::cmd::account::clear_keys(&self.path, Some(name.clone())).map(|_| {
+                    // WHY: a bare `logout` removes the active account's key, so
+                    // the printed command must name any other account.
+                    let bin = self.bin();
+                    self.equivalent = Some(if name == active {
+                        format!("{bin} logout")
+                    } else {
+                        format!("{bin} logout --profile {name}")
+                    });
                     Vec::new()
                 })
             }

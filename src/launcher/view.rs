@@ -242,27 +242,50 @@ fn key_glyph<'a>(glyph: &'a str, g: &'a Glyphs) -> String {
 /// The keys that act right now. A key the overlay lists but that does
 /// nothing in this state never reaches the footer.
 fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Styled {
-    let pairs: Vec<(String, String, usize)> = match m.modal {
-        Some(Modal::Help) => vec![("esc".into(), "close".into(), 0)],
-        Some(Modal::Confirm { .. }) => {
-            vec![
-                ("y".into(), "yes".into(), 0),
-                ("esc".into(), "no".into(), 0),
-            ]
-        }
+    // A slot is one key's place in the footer: its text, its rank when the
+    // width runs out, the width it keeps even when it does nothing right now,
+    // and whether it is drawn.
+    struct Slot {
+        key: String,
+        label: String,
+        rank: usize,
+        reserve: usize,
+        live: bool,
+    }
+    let fixed = |key: String, label: &str| Slot {
+        reserve: text_width(&key) + 1 + text_width(label),
+        key,
+        label: label.to_string(),
+        rank: 0,
+        live: true,
+    };
+    let slots: Vec<Slot> = match m.modal {
+        Some(Modal::Help) => vec![fixed("esc".into(), "close")],
+        Some(Modal::Confirm { .. }) => vec![fixed("y".into(), "yes"), fixed("esc".into(), "no")],
         Some(Modal::Input { .. }) => vec![
-            (key_glyph("↵", g), "save".into(), 0),
-            ("esc".into(), "cancel".into(), 0),
+            fixed(key_glyph("↵", g), "save"),
+            fixed("esc".into(), "cancel"),
         ],
         None => {
-            let mut seen: Vec<(String, String, usize)> = Vec::new();
+            let mut slots: Vec<Slot> = Vec::new();
             for b in bindings(m) {
                 let shown = match b.show {
                     Show::Help => false,
                     Show::Full => layout != Layout::Compact,
                     Show::Always => true,
                 };
-                if !shown || !acts_here(b, m, layout) {
+                // A key that acts on some row keeps its place while the cursor
+                // is on a row it does nothing on, so the footer does not jump.
+                let now = acts_here(b, m, layout);
+                let somewhere = now
+                    || (b.row
+                        && (0..m.len()).any(|cursor| {
+                            b.acts(&Launcher {
+                                cursor,
+                                ..m.clone()
+                            })
+                        }));
+                if !shown || !somewhere {
                     continue;
                 }
                 let key = match (layout, b.glyph, b.row) {
@@ -277,44 +300,69 @@ fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Styled {
                 let rank = match (b.glyph, b.show) {
                     ("?" | "q" | "esc", _) => 0,
                     ("a" | "s", _) if signed_out_home => 1,
+                    ("m", _) if signed_out_home => 2,
+                    // On an installed agent Enter signs in too, so l is the last to
+                    // go; on a missing one it is the only way in.
+                    ("l", _) if m.row().is_some_and(|r| r.path.is_some()) => 3,
+                    ("l", _) => 1,
                     (_, Show::Always) => 1,
                     _ => 2,
                 };
-                // A typed line cannot tell two Enters apart, so the first one names it.
-                let dup = seen
-                    .iter()
-                    .any(|(k, l, _)| *k == key && (l == b.label || layout == Layout::Line));
-                if !dup {
-                    seen.push((key, b.label.to_string(), rank));
+                let width = text_width(&key) + 1 + text_width(b.label);
+                // Two bindings on one key never act together, and a typed line
+                // cannot tell two Enters apart: they share one place.
+                match slots.iter_mut().find(|s| s.key == key) {
+                    Some(slot) if now && !slot.live => {
+                        slot.label = b.label.to_string();
+                        slot.reserve = width;
+                        slot.live = true;
+                    }
+                    Some(slot) => {
+                        if !slot.live {
+                            slot.reserve = slot.reserve.max(width);
+                        }
+                    }
+                    // Narrow footers have no room to spare for a key that does
+                    // nothing yet.
+                    None if !now && layout != Layout::Full => {}
+                    None => slots.push(Slot {
+                        key,
+                        label: b.label.to_string(),
+                        rank,
+                        reserve: width,
+                        live: now,
+                    }),
                 }
             }
-            seen
+            slots
         }
     };
     if layout == Layout::Line {
-        let text: Vec<String> = pairs.iter().map(|(k, l, _)| format!("{k} {l}")).collect();
+        let text: Vec<String> = slots
+            .iter()
+            .map(|s| format!("{} {}", s.key, s.label))
+            .collect();
         return vec![piece(text.join(", "), Tone::Muted)];
     }
     let gap = if layout == Layout::Full { "   " } else { "  " };
-    let width = |(k, l, _): &(String, String, usize)| text_width(k) + 1 + text_width(l);
-    let mut keep = vec![false; pairs.len()];
+    let mut keep = vec![false; slots.len()];
     let mut used = 0;
-    for rank in 0..3 {
-        for (i, pair) in pairs.iter().enumerate().filter(|(_, p)| p.2 == rank) {
+    for rank in 0..4 {
+        for (i, slot) in slots.iter().enumerate().filter(|(_, s)| s.rank == rank) {
             let sep = if used == 0 { 0 } else { gap.len() };
-            if used + sep + width(pair) <= cols {
+            if used + sep + slot.reserve <= cols {
                 keep[i] = true;
-                used += sep + width(pair);
+                used += sep + slot.reserve;
             }
         }
     }
     let mut out: Styled = Vec::new();
-    for ((key, label, _), _) in pairs.into_iter().zip(keep).filter(|(_, k)| *k) {
+    for (slot, _) in slots.into_iter().zip(keep).filter(|(s, k)| *k && s.live) {
         if !out.is_empty() {
             out.push(piece(gap, Tone::Muted));
         }
-        out.push(piece(key, Tone::Normal));
-        out.push(piece(format!(" {label}"), Tone::Muted));
+        out.push(piece(slot.key, Tone::Normal));
+        out.push(piece(format!(" {}", slot.label), Tone::Muted));
     }
     out
 }

@@ -8,5 +8,5 @@
 > * default  sk-ar-v1-testk...6789
   o work     sk-ar-v1-workk...3210
 
-n add   x log out   r refresh   esc back   ? keys
+n add   x log out   esc back   ? keys
 $ anyr whoami

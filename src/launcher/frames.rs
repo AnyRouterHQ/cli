@@ -499,11 +499,24 @@ fn a_long_model_id_never_hides_where_the_value_is_set() {
 fn the_account_footer_does_not_change_when_the_cursor_moves() {
     let mut m = fixture(true);
     m.screen = Screen::Account;
-    for _ in 0..2 {
-        let t = text(&m, 80, 24);
-        assert!(t.contains("d dashboard"), "{t}");
-        super::update(&mut m, Msg::Key(Key::Down));
+    // WHY: the footer lost or kept `d dashboard` as the cursor moved between
+    // the active account and another.
+    for cols in [60, 70, 80] {
+        let mut m = m.clone();
+        let mut shown = Vec::new();
+        for _ in 0..2 {
+            let t = text(&m, cols, 24);
+            let footer = t.lines().rev().nth(1).unwrap().to_string();
+            shown.push(footer.contains("d dashboard"));
+            assert!(
+                footer.contains("x log out") && footer.contains("esc back"),
+                "{footer}"
+            );
+            super::update(&mut m, Msg::Key(Key::Down));
+        }
+        assert_eq!(shown[0], shown[1], "{cols} columns");
     }
+    assert!(text(&m, 80, 24).contains("d dashboard"));
 }
 
 #[test]
