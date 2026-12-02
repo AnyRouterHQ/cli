@@ -660,8 +660,8 @@ pub(crate) fn persist_tool_command(path: &Path, id: &str, command: &str) -> Resu
 
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub(crate) struct CreditsCache {
-    pub(crate) value: Option<Result<String, ()>>,
-    pub(crate) me: Option<Result<crate::http::MeInfo, ()>>,
+    pub(crate) value: Option<Result<String, String>>,
+    pub(crate) me: Option<Result<crate::http::MeInfo, String>>,
     fetched_at: Option<std::time::Instant>,
     pub(crate) gen: u64,
 }
@@ -693,7 +693,7 @@ impl CreditsCache {
             Some(key) => {
                 // /v1/me carries email + username + balance in one call; fall
                 // back to /v1/credits when it is unavailable (older gateway).
-                self.me = Some(crate::http::fetch_me(base_url, key).map_err(|_| ()));
+                self.me = Some(crate::http::fetch_me(base_url, key));
                 let from_me = match &self.me {
                     Some(Ok(me)) => me.balance.map(crate::http::format_usd),
                     _ => None,
@@ -701,13 +701,12 @@ impl CreditsCache {
                 self.value = Some(match from_me {
                     Some(s) => Ok(s),
                     None => fetch_credits(base_url, key)
-                        .map(|c| crate::http::format_usd(c["balance"].as_f64().unwrap_or(0.0)))
-                        .map_err(|_| ()),
+                        .map(|c| crate::http::format_usd(c["balance"].as_f64().unwrap_or(0.0))),
                 });
             }
             None => {
-                self.me = Some(Err(()));
-                self.value = Some(Err(()));
+                self.me = Some(Err("No API key.".into()));
+                self.value = Some(Err("No API key.".into()));
             }
         }
         self.fetched_at = Some(std::time::Instant::now());

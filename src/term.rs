@@ -437,6 +437,102 @@ pub fn sgr(hue: Hue) -> String {
     format!("\x1b[{}m", palette.hue(hue).fg_params())
 }
 
+/// A writer that turns the 256-color escapes for the first 16 colors into the
+/// plain 16-color ones (`ESC[38;5;10m` into `ESC[92m`). crossterm writes the
+/// named colors the first way, which a 16-color terminal does not understand.
+/// Anything else passes through unchanged. A no-op unless `active`.
+pub struct Sgr16<W: io::Write> {
+    inner: W,
+    active: bool,
+    /// An escape that has not ended yet; it can arrive in pieces.
+    pending: Vec<u8>,
+}
+
+impl<W: io::Write> Sgr16<W> {
+    pub fn new(inner: W, active: bool) -> Self {
+        Sgr16 {
+            inner,
+            active,
+            pending: Vec::new(),
+        }
+    }
+
+    /// `1;38;5;10` as `1;92`; None when no parameter needs changing.
+    fn rewrite(params: &str) -> Option<String> {
+        let parts: Vec<&str> = params.split(';').collect();
+        let mut out: Vec<String> = Vec::new();
+        let mut changed = false;
+        let mut i = 0;
+        while i < parts.len() {
+            let ground = match parts[i] {
+                "38" => Some(0),
+                "48" => Some(10),
+                _ => None,
+            };
+            let named = ground
+                .filter(|_| parts.get(i + 1) == Some(&"5"))
+                .and_then(|g| Some((g, parts.get(i + 2)?.parse::<u8>().ok().filter(|n| *n < 16)?)));
+            match named {
+                Some((g, n)) => {
+                    let base = if n < 8 { 30 + n } else { 82 + n };
+                    out.push((base as u16 + g).to_string());
+                    changed = true;
+                    i += 3;
+                }
+                None => {
+                    out.push(parts[i].to_string());
+                    i += 1;
+                }
+            }
+        }
+        changed.then(|| out.join(";"))
+    }
+
+    fn finish(&mut self, out: &mut Vec<u8>) {
+        let seq = std::mem::take(&mut self.pending);
+        let rewritten = (seq.last() == Some(&b'm'))
+            .then(|| std::str::from_utf8(&seq[2..seq.len() - 1]).ok())
+            .flatten()
+            .and_then(Self::rewrite);
+        match rewritten {
+            Some(params) => out.extend_from_slice(format!("\x1b[{params}m").as_bytes()),
+            None => out.extend_from_slice(&seq),
+        }
+    }
+}
+
+impl<W: io::Write> io::Write for Sgr16<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if !self.active {
+            return self.inner.write(buf);
+        }
+        let mut out = Vec::with_capacity(buf.len());
+        for &b in buf {
+            match self.pending.len() {
+                0 if b == 0x1b => self.pending.push(b),
+                0 => out.push(b),
+                1 if b == b'[' => self.pending.push(b),
+                1 => {
+                    out.append(&mut self.pending);
+                    out.push(b);
+                }
+                _ => {
+                    self.pending.push(b);
+                    if (0x40..=0x7e).contains(&b) {
+                        self.finish(&mut out);
+                    }
+                }
+            }
+        }
+        self.inner.write_all(&out)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// Columns of the terminal on stdout, else `COLUMNS`. `None` for a pipe,
 /// where nothing wraps.
 pub fn width() -> Option<usize> {
@@ -594,13 +690,9 @@ pub const MARK_LINES: [&str; 5] = [
 /// half-block logo (`b7a313b`); not the later 5-line ligature.
 pub const TUI_MARK_LINES: [&str; 3] = ["    ▄▄ ▄▄▄ ", "  ▄█▀▀█▄▄█▀", " ▀▀    ▀▀▀▀"];
 
-/// The 3-row mark in plain ASCII, for terminals that cannot draw blocks.
-pub const MARK_ASCII_LINES: [&str; 4] = [
-    r"   _    ___",
-    r"  /_\  | _ \",
-    r" / _ \ |   /",
-    r"/_/ \_\|_|_\",
-];
+/// The 3-row mark in plain ASCII, for terminals that cannot draw blocks. It
+/// traces `TUI_MARK_LINES` cell for cell: `▄` is `_`, `▀` is `'`, `█` is `|`.
+pub const MARK_ASCII_LINES: [&str; 3] = ["    __ ___ ", "  _|''|__|'", " ''    ''''"];
 
 /// One-line mark where the 3-row logo does not fit.
 pub const MARK_LINE: &str = "▲ anyr";
@@ -1598,7 +1690,7 @@ mod tests {
             ColorDepth::True,
             GlyphSet::Ascii,
             Layout::Full,
-            4,
+            3,
         );
         assert_eq!(got.mark(), MARK_ASCII_LINES);
     }
@@ -1761,6 +1853,51 @@ mod tests {
         }
         assert!(MARK_LINE_ASCII.is_ascii());
         assert!(MARK_LINE.contains('▲') && MARK_LINE_ASCII.starts_with('^'));
+    }
+
+    #[test]
+    fn the_ascii_mark_traces_the_block_mark_cell_for_cell() {
+        // WHY: one logo identity, whatever the terminal can draw.
+        let traced: Vec<String> = TUI_MARK_LINES
+            .iter()
+            .map(|row| {
+                row.chars()
+                    .map(|c| match c {
+                        '▄' => '_',
+                        '▀' => '\'',
+                        '█' => '|',
+                        other => other,
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(traced, MARK_ASCII_LINES);
+    }
+
+    fn through_sgr16(chunks: &[&[u8]], active: bool) -> String {
+        use std::io::Write;
+        let mut w = Sgr16::new(Vec::new(), active);
+        for c in chunks {
+            w.write_all(c).unwrap();
+        }
+        w.flush().unwrap();
+        String::from_utf8(w.inner).unwrap()
+    }
+
+    #[test]
+    fn sixteen_colors_are_sent_as_sixteen_color_escapes() {
+        // WHY: a 16-color terminal reads `ESC[92m`, not the 256-color form
+        // crossterm writes for a named color.
+        let got = through_sgr16(
+            &[b"\x1b[38;5;10mok\x1b[0m \x1b[1;38;5;3;48;5;8mx\x1b[38;5;208mq"],
+            true,
+        );
+        assert_eq!(got, "\x1b[92mok\x1b[0m \x1b[1;33;100mx\x1b[38;5;208mq");
+        // An escape split across writes is still one escape.
+        let got = through_sgr16(&[b"a\x1b", b"[38;5", b";9mb"], true);
+        assert_eq!(got, "a\x1b[91mb");
+        let same = "\x1b[38;5;10m";
+        assert_eq!(through_sgr16(&[same.as_bytes()], false), same);
     }
 
     #[test]

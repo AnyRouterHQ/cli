@@ -8,7 +8,7 @@ use crate::VERSION;
 use crate::cmd::account::{run_account, run_logout};
 use crate::cmd::auth::run_auth;
 use crate::cmd::byok::run_byok;
-use crate::cmd::config_tui::run_config;
+use crate::cmd::config_status::run_config;
 use crate::cmd::decision::run_decision;
 use crate::cmd::dispatch::{
     allowed_flags, assert_known_flags, canonical_command, help_topic, known_command,

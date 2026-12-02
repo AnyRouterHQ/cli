@@ -48,7 +48,7 @@ pub(crate) fn translate_key(ev: crossterm::event::KeyEvent) -> Option<KeyEvent> 
 }
 
 pub(crate) struct LiveTerminal {
-    pub(crate) terminal: Terminal<CrosstermBackend<io::Stdout>>,
+    pub(crate) terminal: Terminal<CrosstermBackend<crate::term::Sgr16<io::Stdout>>>,
 }
 
 /// Drop any key still in the queue (the Enter that closed the previous
@@ -79,7 +79,9 @@ impl LiveTerminal {
             execute!(out, EnableMouseCapture).map_err(|e| e.to_string())?;
         }
         drain_pending_events();
-        let backend = CrosstermBackend::new(stdout());
+        // Named colors reach a 16-color terminal as the 16-color escapes it reads.
+        let sixteen = crate::term::terminal_color_depth() == crate::term::ColorDepth::C16;
+        let backend = CrosstermBackend::new(crate::term::Sgr16::new(stdout(), sixteen));
         let terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
         Ok(Self { terminal })
     }

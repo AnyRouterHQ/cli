@@ -3,8 +3,8 @@
 //! `--dump-tui` print them.
 
 use super::{
-    bindings, on_off, AgentRow, Facts, Field, InputField, Launcher, Login, Modal, Pref, Remote,
-    Screen, Show, Value, PREFS,
+    bindings, on_off, AgentRow, Binding, Facts, Field, InputField, Launcher, Login, Modal, Pref,
+    Remote, Screen, ScreenKind, Show, Value, PREFS,
 };
 use crate::agents::Agent;
 use crate::term::{text_width, Caps, GlyphSet, Glyphs, Layout, Styled, Tone};
@@ -41,6 +41,8 @@ fn pad(text: &str, width: usize) -> String {
 /// A screen before it is fitted to the window. `cursor` indexes `body`.
 struct Page {
     header: Vec<Styled>,
+    /// Lines that stay put while `body` scrolls.
+    pinned: Vec<Styled>,
     body: Vec<Styled>,
     cursor: Option<usize>,
     /// The command that does what the cursor row does, at full width.
@@ -50,16 +52,19 @@ struct Page {
 pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
     let g = caps.glyphs.glyphs();
     let mut page = match m.screen {
-        Screen::Home => home(m, caps, g),
+        Screen::Home => home(m, caps, g, cols),
         Screen::Agent(agent) => agent_page(m, agent, caps.layout, g, cols),
         Screen::Account => account(m, caps.layout, g),
         Screen::Settings => settings(m, caps, g, cols),
         Screen::Login => login(m, caps.layout, g, cols),
     };
     match &m.modal {
-        Some(Modal::Help) => page.body = help(m, g),
+        Some(Modal::Help) => page.body = help(m, caps.layout, g),
         Some(Modal::Confirm { question, .. }) => {
-            page.body = vec![vec![piece(question.clone(), Tone::Warn)]];
+            page.body = wrap(question, cols)
+                .into_iter()
+                .map(|l| vec![piece(l, Tone::Warn)])
+                .collect();
         }
         Some(Modal::Input { field, text }) => {
             let (label, shown) = match field {
@@ -77,6 +82,7 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
     if m.modal.is_some() {
         page.cursor = None;
         page.command = None;
+        page.pinned.clear();
     }
     let mut footer = vec![hints(m, caps.layout, g, cols)];
     if let (Layout::Full, Some(cmd)) = (caps.layout, page.command) {
@@ -85,10 +91,19 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
     let mut lines = page.header;
     // A file that cannot be read stays on every screen until a notice
     // replaces it for a moment.
-    lines.push(match (&m.notice, &m.facts.config_error) {
-        (Some(text), _) | (None, Some(text)) => vec![piece(text.clone(), Tone::Warn)],
-        (None, None) => Vec::new(),
-    });
+    match (&m.notice, &m.facts.config_error) {
+        (Some(n), _) | (None, Some(n)) => {
+            // WHY: a cut notice hides the cause of an error, so it wraps.
+            let mut shown = wrap(n, cols);
+            if shown.len() > NOTICE_LINES {
+                shown.truncate(NOTICE_LINES);
+                shown.push(g.ellipsis.to_string());
+            }
+            lines.extend(shown.into_iter().map(|l| vec![piece(l, Tone::Warn)]));
+        }
+        (None, None) => lines.push(Vec::new()),
+    }
+    lines.extend(page.pinned);
     let total = page.body.len();
     let (start, end) = if caps.layout == Layout::Line {
         (0, total)
@@ -116,6 +131,45 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         .map(|l| fit(l, caps.glyphs, g.ellipsis, cols))
         .collect();
     Frame { lines, selected }
+}
+
+/// The most lines a notice takes before it is cut.
+const NOTICE_LINES: usize = 4;
+
+/// Break `text` into lines of at most `width` columns at spaces, and inside a
+/// word too long for a line, so no part of it is lost to the edge.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthChar;
+    let width = width.max(8);
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut used = 0;
+    for word in text.split_whitespace() {
+        let w = text_width(word);
+        if !line.is_empty() && used + 1 + w <= width {
+            line.push(' ');
+            line.push_str(word);
+            used += 1 + w;
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+            used = 0;
+        }
+        for c in word.chars() {
+            let cw = c.width().unwrap_or(0);
+            if used + cw > width {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            line.push(c);
+            used += cw;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 /// The rows of a list of `n` that fit in `avail` lines with the cursor in view,
@@ -188,38 +242,50 @@ fn key_glyph<'a>(glyph: &'a str, g: &'a Glyphs) -> String {
 /// The keys that act right now. A key the overlay lists but that does
 /// nothing in this state never reaches the footer.
 fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Styled {
-    let pairs: Vec<(String, String, usize)> = match m.modal {
-        Some(Modal::Help) => vec![("esc".into(), "close".into(), 0)],
-        Some(Modal::Confirm { .. }) => {
-            vec![
-                ("y".into(), "yes".into(), 0),
-                ("esc".into(), "no".into(), 0),
-            ]
-        }
+    // A slot is one key's place in the footer: its text, its rank when the
+    // width runs out, the width it keeps even when it does nothing right now,
+    // and whether it is drawn.
+    struct Slot {
+        key: String,
+        label: String,
+        rank: usize,
+        reserve: usize,
+        live: bool,
+    }
+    let fixed = |key: String, label: &str| Slot {
+        reserve: text_width(&key) + 1 + text_width(label),
+        key,
+        label: label.to_string(),
+        rank: 0,
+        live: true,
+    };
+    let slots: Vec<Slot> = match m.modal {
+        Some(Modal::Help) => vec![fixed("esc".into(), "close")],
+        Some(Modal::Confirm { .. }) => vec![fixed("y".into(), "yes"), fixed("esc".into(), "no")],
         Some(Modal::Input { .. }) => vec![
-            (key_glyph("↵", g), "save".into(), 0),
-            ("esc".into(), "cancel".into(), 0),
+            fixed(key_glyph("↵", g), "save"),
+            fixed("esc".into(), "cancel"),
         ],
         None => {
-            let mut seen: Vec<(String, String, usize)> = Vec::new();
+            let mut slots: Vec<Slot> = Vec::new();
             for b in bindings(m) {
                 let shown = match b.show {
                     Show::Help => false,
                     Show::Full => layout != Layout::Compact,
                     Show::Always => true,
                 };
-                // A typed line names its row, so any row the key acts on counts.
-                let acts = if layout == Layout::Line && b.row {
-                    (0..m.len()).any(|cursor| {
-                        b.acts(&Launcher {
-                            cursor,
-                            ..m.clone()
-                        })
-                    })
-                } else {
-                    b.acts(m)
-                };
-                if !shown || !acts {
+                // A key that acts on some row keeps its place while the cursor
+                // is on a row it does nothing on, so the footer does not jump.
+                let now = acts_here(b, m, layout);
+                let somewhere = now
+                    || (b.row
+                        && (0..m.len()).any(|cursor| {
+                            b.acts(&Launcher {
+                                cursor,
+                                ..m.clone()
+                            })
+                        }));
+                if !shown || !somewhere {
                     continue;
                 }
                 let key = match (layout, b.glyph, b.row) {
@@ -227,54 +293,103 @@ fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Styled {
                     (Layout::Line, k, true) => format!("{k}<n>"),
                     (_, k, _) => key_glyph(k, g),
                 };
-                // When the width runs out, the way out and the key list stay.
+                // When the width runs out, the way out and the key list stay. A
+                // signed-out user needs the account and settings keys more than
+                // the model key, since another account may already hold a key.
+                let signed_out_home = !m.facts.signed_in && b.screen == ScreenKind::Home;
                 let rank = match (b.glyph, b.show) {
                     ("?" | "q" | "esc", _) => 0,
+                    ("a" | "s", _) if signed_out_home => 1,
+                    ("m", _) if signed_out_home => 2,
+                    // On an installed agent Enter signs in too, so l is the last to
+                    // go; on a missing one it is the only way in.
+                    ("l", _) if m.row().is_some_and(|r| r.path.is_some()) => 3,
+                    ("l", _) => 1,
                     (_, Show::Always) => 1,
                     _ => 2,
                 };
-                // A typed line cannot tell two Enters apart, so the first one names it.
-                let dup = seen
-                    .iter()
-                    .any(|(k, l, _)| *k == key && (l == b.label || layout == Layout::Line));
-                if !dup {
-                    seen.push((key, b.label.to_string(), rank));
+                let width = text_width(&key) + 1 + text_width(b.label);
+                // Two bindings on one key never act together, and a typed line
+                // cannot tell two Enters apart: they share one place.
+                match slots.iter_mut().find(|s| s.key == key) {
+                    Some(slot) if now && !slot.live => {
+                        slot.label = b.label.to_string();
+                        slot.reserve = width;
+                        slot.live = true;
+                    }
+                    Some(slot) => {
+                        if !slot.live {
+                            slot.reserve = slot.reserve.max(width);
+                        }
+                    }
+                    // Narrow footers have no room to spare for a key that does
+                    // nothing yet.
+                    None if !now && layout != Layout::Full => {}
+                    None => slots.push(Slot {
+                        key,
+                        label: b.label.to_string(),
+                        rank,
+                        reserve: width,
+                        live: now,
+                    }),
                 }
             }
-            seen
+            slots
         }
     };
     if layout == Layout::Line {
-        let text: Vec<String> = pairs.iter().map(|(k, l, _)| format!("{k} {l}")).collect();
+        let text: Vec<String> = slots
+            .iter()
+            .map(|s| format!("{} {}", s.key, s.label))
+            .collect();
         return vec![piece(text.join(", "), Tone::Muted)];
     }
     let gap = if layout == Layout::Full { "   " } else { "  " };
-    let width = |(k, l, _): &(String, String, usize)| text_width(k) + 1 + text_width(l);
-    let mut keep = vec![false; pairs.len()];
+    let mut keep = vec![false; slots.len()];
     let mut used = 0;
-    for rank in 0..3 {
-        for (i, pair) in pairs.iter().enumerate().filter(|(_, p)| p.2 == rank) {
+    for rank in 0..4 {
+        for (i, slot) in slots.iter().enumerate().filter(|(_, s)| s.rank == rank) {
             let sep = if used == 0 { 0 } else { gap.len() };
-            if used + sep + width(pair) <= cols {
+            if used + sep + slot.reserve <= cols {
                 keep[i] = true;
-                used += sep + width(pair);
+                used += sep + slot.reserve;
             }
         }
     }
     let mut out: Styled = Vec::new();
-    for ((key, label, _), _) in pairs.into_iter().zip(keep).filter(|(_, k)| *k) {
+    for (slot, _) in slots.into_iter().zip(keep).filter(|(s, k)| *k && s.live) {
         if !out.is_empty() {
             out.push(piece(gap, Tone::Muted));
         }
-        out.push(piece(key, Tone::Normal));
-        out.push(piece(format!(" {label}"), Tone::Muted));
+        out.push(piece(slot.key, Tone::Normal));
+        out.push(piece(format!(" {}", slot.label), Tone::Muted));
     }
     out
 }
 
-fn help(m: &Launcher, g: &Glyphs) -> Vec<Styled> {
+/// Whether the key does anything on this screen now. A typed line names its
+/// row, so any row the key acts on counts there.
+fn acts_here(b: &Binding, m: &Launcher, layout: Layout) -> bool {
+    if layout == Layout::Line && b.row {
+        (0..m.len()).any(|cursor| {
+            b.acts(&Launcher {
+                cursor,
+                ..m.clone()
+            })
+        })
+    } else {
+        b.acts(m)
+    }
+}
+
+/// The overlay lists what the footer could show: keys that act now.
+fn help(m: &Launcher, layout: Layout, g: &Glyphs) -> Vec<Styled> {
     let mut seen: Vec<(String, &str)> = Vec::new();
     for b in bindings(m) {
+        // A typed line has no arrow keys, so movement is not a key there.
+        if !acts_here(b, m, layout) || (layout == Layout::Line && b.label == "move") {
+            continue;
+        }
         let pair = (key_glyph(b.glyph, g), b.label);
         if !seen.contains(&pair) {
             seen.push(pair);
@@ -323,17 +438,67 @@ fn handle(m: &Launcher) -> String {
     }
 }
 
-fn credits_text(m: &Launcher, g: &Glyphs) -> (String, Tone) {
+/// `$-12.50` as `-$12.50`, and thousands separated. True when nothing is left
+/// to spend. A string that is not an amount comes back as it was.
+fn pretty_usd(raw: &str) -> (String, bool) {
+    let body = raw.trim().trim_start_matches('$');
+    let Ok(n) = body.parse::<f64>() else {
+        return (raw.to_string(), false);
+    };
+    let negative = body.starts_with('-');
+    let digits = body.trim_start_matches('-');
+    let (whole, cents) = digits
+        .split_once('.')
+        .map_or((digits, None), |(w, c)| (w, Some(c)));
+    let mut grouped = String::new();
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    let cents = cents.map_or(String::new(), |c| format!(".{c}"));
+    let sign = if negative { "-" } else { "" };
+    (format!("{sign}${grouped}{cents}"), n <= 0.0)
+}
+
+/// The credits as a value; `bare` drops the word "credits" from a failure,
+/// for a row that already says it.
+fn credits_text(m: &Launcher, g: &Glyphs, bare: bool) -> (String, Tone) {
     match &m.credits {
-        Remote::Ready(s) => piece(s.clone(), Tone::Good),
+        Remote::Ready(s) => {
+            let (text, spent) = pretty_usd(s);
+            piece(text, if spent { Tone::Warn } else { Tone::Good })
+        }
         Remote::Loading => piece(g.ellipsis, Tone::Muted),
+        Remote::Failed(_) if bare => piece("unavailable", Tone::Muted),
         Remote::Failed(_) => piece("credits unavailable", Tone::Muted),
     }
 }
 
-fn home(m: &Launcher, caps: &Caps, g: &Glyphs) -> Page {
+/// Cut `text` to `room` columns with an ellipsis.
+fn clip(text: &str, room: usize, ellipsis: &str) -> String {
+    use unicode_width::UnicodeWidthChar;
+    if text_width(text) <= room {
+        return text.to_string();
+    }
+    let mut left = room.saturating_sub(text_width(ellipsis));
+    let mut out = String::new();
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if w > left {
+            break;
+        }
+        left -= w;
+        out.push(c);
+    }
+    out.push_str(ellipsis);
+    out
+}
+
+fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
     let f = &m.facts;
-    let credits = credits_text(m, g);
+    let credits = credits_text(m, g, false);
     let unavailable = matches!(m.credits, Remote::Failed(_));
     let header = match caps.layout {
         Layout::Full => {
@@ -362,9 +527,12 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs) -> Page {
                     ],
                     vec![piece("not signed in", Tone::Warn)],
                     vec![piece(
-                        match f.config_error {
-                            Some(_) => format!("fix it: {} config edit", f.bin),
-                            None => "press l to sign in".to_string(),
+                        match (&f.config_error, f.accounts.iter().any(|a| a.has_key)) {
+                            (Some(_), _) => format!("fix it: {} config edit", f.bin),
+                            (None, true) => {
+                                "press l to sign in, or a to switch account".to_string()
+                            }
+                            (None, false) => "press l to sign in".to_string(),
                         },
                         Tone::Muted,
                     )],
@@ -387,12 +555,14 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs) -> Page {
                 line.push(piece(format!(" {}", f.version), Tone::Muted));
             }
             if f.signed_in {
-                line.push(piece(format!(" · {}", handle(m)), Tone::Normal));
+                // WHY: a narrow window cuts from the right, so the credits come
+                // before the handle, which can be as long as an email.
                 line.push(piece(" · ", Tone::Normal));
                 line.push(credits);
                 if layout == Layout::Line && !unavailable {
                     line.push(piece(" credits", Tone::Muted));
                 }
+                line.push(piece(format!(" · {}", handle(m)), Tone::Normal));
             } else {
                 line.push(piece(" · not signed in", Tone::Warn));
             }
@@ -406,53 +576,77 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs) -> Page {
         .map(|r| text_width(r.agent.name))
         .max()
         .unwrap_or(0);
-    let body = f
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let mut line = vec![lead(caps.layout, g, i, m.cursor, f.rows.len())];
-            if caps.layout == Layout::Full {
-                line.push(piece(pad(r.agent.id, id_w + 3), Tone::Normal));
-                line.push(piece(pad(r.agent.name, name_w + 3), Tone::Muted));
-            } else {
-                line.push(piece(pad(r.agent.id, id_w + 2), Tone::Normal));
-            }
-            line.extend(detail(r));
-            line
-        })
-        .collect();
+    // Installed agents come first, so the missing ones sit under one divider.
+    let ready = f.rows.iter().take_while(|r| r.path.is_some()).count();
+    let mut body: Vec<Styled> = Vec::new();
+    let mut at = 0;
+    for (i, r) in f.rows.iter().enumerate() {
+        if i == ready {
+            body.push(vec![piece(
+                format!("  {} not installed", g.rule.repeat(2)),
+                Tone::Muted,
+            )]);
+        }
+        if i == m.cursor {
+            at = body.len();
+        }
+        let mut line = vec![lead(caps.layout, g, i, m.cursor, f.rows.len())];
+        let (id, name) = if caps.layout == Layout::Full {
+            (
+                pad(r.agent.id, id_w + 3),
+                Some(pad(r.agent.name, name_w + 3)),
+            )
+        } else {
+            (pad(r.agent.id, id_w + 2), None)
+        };
+        let room = cols.saturating_sub(2 + text_width(&id) + name.as_deref().map_or(0, text_width));
+        line.push(piece(id, Tone::Normal));
+        if let Some(name) = name {
+            line.push(piece(name, Tone::Muted));
+        }
+        line.extend(detail(r, Some(room), g.ellipsis));
+        body.push(line);
+    }
     Page {
         header,
+        pinned: Vec::new(),
         body,
-        cursor: Some(m.cursor),
+        cursor: Some(at),
         command: None,
     }
 }
 
-/// What an agent row says after its name: the model, an own account, and
-/// the routing terms that are on.
-fn detail(r: &AgentRow) -> Styled {
+/// What an agent row says after its name: an own account first, so the user
+/// sees who pays before what model, then the model and the routing terms that
+/// are on. A model too long for `room` is cut; the account and the terms never.
+/// A missing agent says nothing: the divider above it says so.
+fn detail(r: &AgentRow, room: Option<usize>, ellipsis: &str) -> Styled {
     if r.path.is_none() {
-        return vec![piece("not installed", Tone::Muted)];
+        return Vec::new();
     }
-    let mut out = vec![piece(r.model.text(), Tone::Model)];
-    let mut tags: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
+    let mut taken = 0;
     if r.account.is_own() {
-        tags.push(r.account.text());
+        let who = format!("@{} ", r.account.text());
+        taken += text_width(&who);
+        out.push(piece(who, Tone::Muted));
     }
-    for (on, tag) in [
+    let tags: Vec<String> = [
         (r.exacto, "exacto"),
         (r.tools, "tools"),
         (r.context_1m, "1M"),
-    ] {
-        if on {
-            tags.push(tag);
-        }
-    }
-    for tag in tags {
-        out.push(piece(format!(" · {tag}"), Tone::Muted));
-    }
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, tag)| format!(" · {tag}"))
+    .collect();
+    taken += tags.iter().map(|t| text_width(t)).sum::<usize>();
+    let model = match room {
+        Some(room) => clip(r.model.text(), room.saturating_sub(taken).max(4), ellipsis),
+        None => r.model.text().to_string(),
+    };
+    out.push(piece(model, Tone::Model));
+    out.extend(tags.into_iter().map(|t| piece(t, Tone::Muted)));
     out
 }
 
@@ -508,6 +702,7 @@ fn agent_page(
     let Some(row) = f.row(agent) else {
         return Page {
             header: vec![header],
+            pinned: Vec::new(),
             body: Vec::new(),
             cursor: None,
             command: None,
@@ -515,39 +710,60 @@ fn agent_page(
     };
     if let (Layout::Full, Some(path)) = (layout, &row.path) {
         let used: usize = header.iter().map(|(t, _)| text_width(t)).sum();
-        let gap = cols.saturating_sub(used + text_width(path)).max(3);
+        // WHY: the user needs this path to find the program, so a long one
+        // loses its middle, never its file name.
+        let path = shorten_path(path, cols.saturating_sub(used + 3), g.ellipsis);
+        let gap = cols.saturating_sub(used + text_width(&path)).max(3);
         header.push(piece(format!("{}{path}", " ".repeat(gap)), Tone::Muted));
     }
-    let fields = Field::for_agent(agent);
+    let fields = m.fields();
     let label_w = if layout == Layout::Full { 13 } else { 9 };
-    let body = fields
-        .iter()
-        .enumerate()
-        .map(|(i, &field)| {
-            let (value, own) = field_value(row, field);
-            let tone = match field {
-                Field::Model | Field::Tier(_) => Tone::Model,
-                Field::Install => Tone::Muted,
-                _ => Tone::Normal,
-            };
-            let mut line = vec![
-                lead(layout, g, i, m.cursor, fields.len()),
-                piece(pad(field_label(field), label_w), Tone::Muted),
-            ];
-            match (layout, own) {
-                (Layout::Full, Some(own)) => {
-                    line.push(piece(pad(&value, 34), tone));
-                    line.push(piece(if own { "set here" } else { "default" }, Tone::Muted));
-                }
-                (_, Some(true)) => {
-                    line.push(piece(value, tone));
-                    line.push(piece(" *", Tone::Brand));
-                }
-                _ => line.push(piece(value, tone)),
+    // The four model tiers sit under one heading, so they read as one group.
+    let first_tier = fields.iter().position(|f| matches!(f, Field::Tier(_)));
+    let mut body: Vec<Styled> = Vec::new();
+    let mut at = 0;
+    for (i, &field) in fields.iter().enumerate() {
+        if Some(i) == first_tier {
+            body.push(vec![piece("  Claude tiers", Tone::Muted)]);
+        }
+        if i == m.cursor {
+            at = body.len();
+        }
+        let (value, own) = field_value(row, field);
+        let tone = match field {
+            Field::Model | Field::Tier(_) => Tone::Model,
+            Field::Install => Tone::Muted,
+            _ => Tone::Normal,
+        };
+        let mut line = vec![
+            lead(layout, g, i, m.cursor, fields.len()),
+            piece(pad(field_label(field), label_w), Tone::Muted),
+        ];
+        match (layout, own) {
+            (Layout::Full, Some(own)) => {
+                // The marker is what says where a value comes from, so the
+                // value gives way to it.
+                let marker = if own {
+                    "set here"
+                } else if matches!(field, Field::Model | Field::Account | Field::Tier(_)) {
+                    "shared"
+                } else {
+                    "default"
+                };
+                let room = cols.saturating_sub(2 + label_w + marker.len());
+                let col = 34.min(room).max(9);
+                line.push(piece(pad(&clip(&value, col - 1, g.ellipsis), col), tone));
+                line.push(piece(marker, Tone::Muted));
             }
-            line
-        })
-        .collect();
+            (_, Some(true)) => {
+                let room = cols.saturating_sub(2 + label_w + 2);
+                line.push(piece(clip(&value, room.max(4), g.ellipsis), tone));
+                line.push(piece(" *", Tone::Brand));
+            }
+            _ => line.push(piece(value, tone)),
+        }
+        body.push(line);
+    }
     let command = m.field().map(|field| match field.setting(agent) {
         None => format!("$ {} agents install {}", f.bin, agent.id),
         Some(s) => {
@@ -562,8 +778,9 @@ fn agent_page(
     });
     Page {
         header: vec![header],
+        pinned: Vec::new(),
         body,
-        cursor: Some(m.cursor),
+        cursor: Some(at),
         command,
     }
 }
@@ -589,6 +806,7 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
             Remote::Failed(_) => "unavailable".to_string(),
         }
     };
+    // The key shows once, on its account's row below.
     let mut info: Vec<(&str, (String, Tone))> = vec![("user", piece(user, Tone::Normal))];
     if let Remote::Ready(me) = &m.identity {
         if let Some(plan) = me.plan.as_ref().filter(|p| !p.is_empty()) {
@@ -596,14 +814,15 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
         }
     }
     if f.signed_in {
-        info.push(("credits", credits_text(m, g)));
+        info.push(("credits", credits_text(m, g, true)));
     }
-    info.push(("key", piece(f.key_masked.clone(), Tone::Normal)));
     if full {
         info.push(("gateway", piece(f.base_url.clone(), Tone::Muted)));
     }
     let label_w = if full { 11 } else { 9 };
-    let mut body: Vec<Styled> = info
+    // WHY: the user and credits block stays on screen while a long list of
+    // accounts scrolls under it.
+    let mut pinned: Vec<Styled> = info
         .into_iter()
         .map(|(label, value)| {
             vec![
@@ -612,8 +831,7 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
             ]
         })
         .collect();
-    body.push(Vec::new());
-    let first = body.len();
+    pinned.push(Vec::new());
     let name_w = f
         .accounts
         .iter()
@@ -621,24 +839,29 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
         .max()
         .unwrap_or(0)
         + 2;
-    for (i, a) in f.accounts.iter().enumerate() {
-        let active = a.name == f.active;
-        let dot = if active { g.on } else { g.off };
-        let key = if full {
-            a.key_masked.clone()
-        } else {
-            key_tail(&a.key_masked)
-        };
-        body.push(vec![
-            lead(layout, g, i, m.cursor, f.accounts.len()),
-            piece(
-                format!("{dot} "),
-                if active { Tone::Good } else { Tone::Muted },
-            ),
-            piece(pad(&a.name, name_w), Tone::Normal),
-            piece(key, Tone::Muted),
-        ]);
-    }
+    let body = f
+        .accounts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let active = a.name == f.active;
+            let dot = if active { g.on } else { g.off };
+            let key = if full {
+                a.key_masked.clone()
+            } else {
+                key_tail(&a.key_masked)
+            };
+            vec![
+                lead(layout, g, i, m.cursor, f.accounts.len()),
+                piece(
+                    format!("{dot} "),
+                    if active { Tone::Good } else { Tone::Muted },
+                ),
+                piece(pad(&a.name, name_w), Tone::Normal),
+                piece(key, Tone::Muted),
+            ]
+        })
+        .collect();
     let command = f.accounts.get(m.cursor).map(|a| {
         if a.name == f.active {
             format!("$ {} whoami", f.bin)
@@ -648,7 +871,8 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
     });
     Page {
         header: vec![title(g, "Account")],
-        cursor: (!f.accounts.is_empty()).then_some(first + m.cursor),
+        pinned,
+        cursor: (!f.accounts.is_empty()).then_some(m.cursor),
         body,
         command,
     }
@@ -658,7 +882,7 @@ fn pref_row(f: &Facts, pref: Pref, full: bool) -> (&'static str, String) {
     match pref {
         Pref::Model => ("model", f.default_model.clone()),
         Pref::Agent => (
-            "agent",
+            if full { "default agent" } else { "agent" },
             match (&f.default_agent, &f.last_agent) {
                 (Some(a), _) => a.clone(),
                 (None, Some(last)) if full => format!("last used ({last})"),
@@ -727,7 +951,7 @@ fn settings(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
     let layout = caps.layout;
     let f = &m.facts;
     let full = layout == Layout::Full;
-    let label_w = if full { 13 } else { 9 };
+    let label_w = if full { 15 } else { 9 };
     let body = PREFS
         .iter()
         .enumerate()
@@ -766,6 +990,7 @@ fn settings(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
     });
     Page {
         header: vec![title(g, "Settings")],
+        pinned: Vec::new(),
         body,
         cursor: Some(m.cursor),
         command,
@@ -781,7 +1006,13 @@ fn login(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Page {
             format!("{indent}Contacting AnyRouter{}", g.ellipsis),
             Tone::Muted,
         )],
-        Login::Failed(err) => vec![line(format!("{indent}Sign-in failed: {err}"), Tone::Warn)],
+        Login::Failed(err) => wrap(
+            &format!("Sign-in failed: {err}"),
+            cols.saturating_sub(indent.len()),
+        )
+        .into_iter()
+        .map(|l| line(format!("{indent}{l}"), Tone::Warn))
+        .collect(),
         Login::Waiting(d) => {
             let wait = if m.now == 0 {
                 String::new()
@@ -837,6 +1068,7 @@ fn login(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Page {
     };
     Page {
         header: vec![title(g, "Sign in")],
+        pinned: Vec::new(),
         body,
         cursor: None,
         command: Some(format!("$ {} login --device", m.facts.bin)),
@@ -864,7 +1096,7 @@ pub fn listing(f: &Facts) -> String {
         .rows
         .iter()
         .map(|r| match r.path {
-            Some(_) => detail(r).into_iter().map(|(t, _)| t).collect(),
+            Some(_) => detail(r, None, "…").into_iter().map(|(t, _)| t).collect(),
             None => String::new(),
         })
         .collect();

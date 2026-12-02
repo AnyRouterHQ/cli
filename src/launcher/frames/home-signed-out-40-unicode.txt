@@ -1,14 +1,14 @@
 ▲ anyr · not signed in
 
-❯ claude    anyrouter/auto · work
+❯ claude    @work anyrouter/auto
   opencode  anyrouter/auto
-  pi        deepseek/deepseek-v4-flash…
+  pi        @work deepseek/deepseek-v4-…
   fx        anyrouter/auto
   grok      anyrouter/free · exacto
-  pool      not installed
-  qwen      not installed
-  goose     not installed
-  aider     not installed
-  ↓ 2 more
+  ── not installed
+  pool
+  qwen
+  goose
+  ↓ 3 more
 
 ↵ sign in and launch  ? keys  q quit
