@@ -5,9 +5,7 @@ use serde_json::{Map, Value};
 
 use crate::config::get_active_profile;
 use crate::http::create_decision;
-use crate::key::{
-    load_config_if_present, mask_api_key, no_key_error, resolve_api_key, resolve_base_url,
-};
+use crate::key::{mask_api_key, no_key_error, resolve_api_key, resolve_base_url};
 use crate::parse::{get_string_flag, ParsedArgs};
 
 use crate::cmd::dispatch::config_path;
@@ -22,7 +20,7 @@ pub(crate) fn run_decision(
     let body = build_decision_body(parsed, stdin_json.as_deref())?;
 
     let path = config_path(parsed, env);
-    let existing = load_config_if_present(&path);
+    let existing = crate::config::load_config(&path)?;
     let profile = match existing.as_ref() {
         Some(config) => {
             let requested_profile = get_string_flag(&parsed.flags, "profile");

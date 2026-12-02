@@ -7,8 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::cmd::dispatch::{config_path, hint};
-use crate::config::{ensure_private_dir, open_private, split_args};
-use crate::key::load_config_if_present;
+use crate::config::{ensure_private_dir, load_config, open_private, split_args};
 use crate::parse::ParsedArgs;
 use crate::term;
 
@@ -80,7 +79,8 @@ fn create_if_missing(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Open `path` in the editor, then read it again and say what is active.
+/// Open `path` in the editor, then read it again and say what is active. A
+/// file that does not parse afterwards is an error, not "Saved".
 pub(crate) fn edit_file(
     path: &Path,
     env: &BTreeMap<String, String>,
@@ -88,9 +88,7 @@ pub(crate) fn edit_file(
 ) -> Result<String, String> {
     create_if_missing(path)?;
     launch_editor(&editor_candidates(env, os), path)?;
-    let active = load_config_if_present(path)
-        .unwrap_or_default()
-        .active_profile;
+    let active = load_config(path)?.unwrap_or_default().active_profile;
     Ok(format!(
         "{} {}\nActive account  {active}",
         term::ok("Saved"),
@@ -228,6 +226,30 @@ mod tests {
             );
             // WHY: the account line comes from the file as saved, not from before.
             assert!(said.contains("Active account  work"), "{said}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn an_edit_that_leaves_the_file_unreadable_is_not_saved() {
+            // WHY: "Saved" over a file the next command cannot read sends the
+            // user on thinking the keys are safe.
+            let dir = scratch("broken");
+            let path = dir.join("config.yaml");
+            std::fs::write(
+                &path,
+                "active_profile: work\nprofiles:\n  work:\n    api_key: k\n",
+            )
+            .unwrap();
+            let script = dir.join("break.sh");
+            std::fs::write(&script, "#!/bin/sh\nprintf 'profiles: [\\n' >> \"$1\"\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Run through `sh`, so a fork in a parallel test cannot hold the
+            // script open when it is executed ("text file busy").
+            let e = env(&[("EDITOR", &format!("sh {}", script.display()))]);
+            let err = edit_file(&path, &e, Os::Other).unwrap_err();
+            assert!(err.contains("line 5"), "{err}");
+            assert!(!err.contains("Saved"), "{err}");
+            assert!(err.contains(&path.display().to_string()), "{err}");
             let _ = std::fs::remove_dir_all(&dir);
         }
 

@@ -572,18 +572,29 @@ fn map_at_path<'a>(
     cur
 }
 
-fn parse_yaml_map(source: &str) -> BTreeMap<String, YamlValue> {
+/// Top-level keys that hold a map. `profiles`, `agents` and `tools` hold one
+/// map per account, agent or tool.
+const SECTIONS: [&str; 5] = ["profiles", "agents", "tools", "update", "mcp"];
+const ENTRY_SECTIONS: [&str; 3] = ["profiles", "agents", "tools"];
+
+/// The tree the reader builds, and the first line it could not read. The tree
+/// is best effort: a bad line is skipped, never a reason to stop.
+fn scan_yaml(source: &str) -> (BTreeMap<String, YamlValue>, Option<String>) {
     let mut root = BTreeMap::new();
     let mut stack: Vec<(isize, Vec<String>)> = vec![(-1, vec![])];
+    let mut problem: Option<String> = None;
 
-    for raw_line in source.split('\n') {
+    for (i, raw_line) in source.split('\n').enumerate() {
+        let n = i + 1;
         let raw_line = raw_line.trim_end_matches('\r');
         if raw_line.trim().is_empty() || raw_line.trim().starts_with('#') {
             continue;
         }
         let indent = raw_line.len() - raw_line.trim_start().len();
         let line = raw_line.trim();
+        // The lines are never echoed: a value may be a key.
         let Some(colon) = line.find(':') else {
+            problem.get_or_insert(format!("line {n} is not \"key: value\""));
             continue;
         };
         let key = line[..colon].trim().to_string();
@@ -593,7 +604,29 @@ fn parse_yaml_map(source: &str) -> BTreeMap<String, YamlValue> {
             stack.pop();
         }
         let parent_path = stack.last().unwrap().1.clone();
+        if !raw_value.is_empty() && raw_value != "{}" {
+            let section = match parent_path.as_slice() {
+                [] if SECTIONS.contains(&key.as_str()) => Some(key.as_str()),
+                [s] if ENTRY_SECTIONS.contains(&s.as_str()) => Some(s.as_str()),
+                _ => None,
+            };
+            if let Some(section) = section {
+                problem.get_or_insert(format!(
+                    "line {n}: \"{key}\" must be a map, with its entries indented below it (in \"{section}\")"
+                ));
+            }
+        }
+        if raw_value.starts_with('"') && !raw_value[1..].contains('"') {
+            problem.get_or_insert(format!(
+                "line {n}: the quote after \"{key}:\" is not closed"
+            ));
+        }
         let parent = map_at_path(&mut root, &parent_path);
+        // The second one would replace the first, and with it every entry
+        // the first held.
+        if parent.contains_key(&key) {
+            problem.get_or_insert(format!("line {n}: \"{key}\" appears twice"));
+        }
 
         if raw_value.is_empty() {
             parent.insert(key.clone(), YamlValue::Map(BTreeMap::new()));
@@ -604,7 +637,18 @@ fn parse_yaml_map(source: &str) -> BTreeMap<String, YamlValue> {
             parent.insert(key, parse_yaml_scalar(raw_value));
         }
     }
-    root
+    (root, problem)
+}
+
+fn parse_yaml_map(source: &str) -> BTreeMap<String, YamlValue> {
+    scan_yaml(source).0
+}
+
+/// Why `source` is not a config file, if it is not. The reader skips what it
+/// cannot read, so a file that fails here would load as a smaller config, and
+/// the next write would drop the rest.
+pub fn check_config(source: &str) -> Result<(), String> {
+    scan_yaml(source).1.map_or(Ok(()), Err)
 }
 
 fn profile_from_map(map: &BTreeMap<String, YamlValue>) -> Profile {
@@ -940,14 +984,59 @@ pub fn serialize_config(config: &Config) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
+/// A config file that is there but cannot be used.
+#[derive(Debug)]
+pub struct ConfigError {
+    pub path: PathBuf,
+    /// What is wrong, without the path.
+    pub detail: String,
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: {}. Fix it with: {} config edit",
+            self.path.display(),
+            self.detail,
+            crate::help::invoked_bin()
+        )
+    }
+}
+
+impl From<ConfigError> for String {
+    fn from(e: ConfigError) -> String {
+        e.to_string()
+    }
+}
+
+/// The text of the config file: None when there is no file yet.
+fn read_source(path: &Path) -> Result<Option<String>, ConfigError> {
+    let fail = |detail: String| ConfigError {
+        path: path.to_path_buf(),
+        detail,
+    };
+    match fs::read_to_string(path) {
+        Ok(src) => check_config(&src).map(|()| Some(src)).map_err(fail),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(fail(e.to_string())),
+    }
+}
+
+/// The config file: None when there is no file yet, an error when there is
+/// one that cannot be read. An empty config is never the answer to a broken
+/// file, because the next write would replace it.
+pub fn load_config(path: &Path) -> Result<Option<Config>, ConfigError> {
+    Ok(read_source(path)?.map(|src| parse_config(&src)))
+}
+
 pub fn read_config(path: &Path) -> Result<Config, String> {
-    let src = fs::read_to_string(path).map_err(|_| {
+    load_config(path)?.ok_or_else(|| {
         format!(
             "Missing AnyRouter config. Run: {} login (first run sets you up).",
             crate::help::invoked_bin()
         )
-    })?;
-    Ok(parse_config(&src))
+    })
 }
 
 /// Create `dir` (and parents) and make it owner-only (0700) on unix.
@@ -992,6 +1081,9 @@ pub(crate) fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
 }
 
 pub fn write_config(config: &Config, path: &Path) -> Result<(), String> {
+    // Every writer starts from a config it loaded. When that load could not
+    // read the file, what it holds is not the file, so never replace it.
+    read_source(path)?;
     if let Some(dir) = path.parent() {
         ensure_private_dir(dir).map_err(|e| format!("could not secure config dir: {e}"))?;
     }
@@ -1596,5 +1688,113 @@ profiles:
             cfg.profiles["default"].default_tool.as_deref(),
             Some("codex")
         );
+    }
+}
+
+#[cfg(test)]
+mod config_check_tests {
+    use super::*;
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("anyr-check-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const GOOD: &str =
+        "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-secret\n";
+
+    #[test]
+    fn a_config_the_app_wrote_always_passes() {
+        // WHY: the check must never reject what write_config produces, or
+        // the first save would lock the user out of their own file.
+        let mut cfg = parse_config(GOOD);
+        cfg.auto_update = Some(false);
+        cfg.mcp_auto = Some(true);
+        cfg.profiles.insert("empty".into(), Profile::default());
+        cfg.profiles
+            .get_mut("default")
+            .unwrap()
+            .extra
+            .insert("future".into(), YamlValue::String("a: \"b\" # c".into()));
+        cfg.agents.insert(
+            "opencode".into(),
+            AgentBinding {
+                args: vec!["--verbose".into()],
+                routing: RoutingConstraints {
+                    sort: Some("price".into()),
+                    min_context: Some(1_000_000),
+                    ..RoutingConstraints::default()
+                },
+                ..AgentBinding::default()
+            },
+        );
+        let tool = ToolConfig {
+            command: "/opt/bin/mytool".into(),
+            ..ToolConfig::default()
+        };
+        cfg.tools.insert("mytool".into(), tool);
+        let written = serialize_config(&cfg);
+        assert!(
+            written.contains("agents:") && written.contains("tools:"),
+            "{written}"
+        );
+        assert_eq!(check_config(&written), Ok(()));
+        assert_eq!(check_config(""), Ok(()));
+        assert_eq!(check_config("profiles: {}\n"), Ok(()));
+    }
+
+    #[test]
+    fn what_the_reader_would_skip_is_an_error_naming_the_line() {
+        for (bad, line) in [
+            (format!("{GOOD}profiles: [\n"), "line 5"),
+            ("active_profile: x\nnot a pair\n".to_string(), "line 2"),
+            // A block added at the end replaces the accounts above it.
+            (
+                format!("{GOOD}profiles:\n  work:\n    api_key: k\n"),
+                "line 5",
+            ),
+            (format!("{GOOD}  default:\n"), "line 5"),
+            ("profiles:\n  default: oops\n".to_string(), "line 2"),
+            (
+                "profiles:\n  default:\n    api_key: \"sk-ar\n".to_string(),
+                "line 3",
+            ),
+        ] {
+            let err = check_config(&bad).unwrap_err();
+            assert!(err.starts_with(line), "{bad:?} -> {err}");
+            assert!(!err.contains("sk-ar"), "a value must not be echoed: {err}");
+        }
+    }
+
+    #[test]
+    fn a_broken_file_is_an_error_and_a_missing_one_is_not() {
+        let d = dir("load");
+        let path = d.join("config.yaml");
+        assert!(load_config(&path).unwrap().is_none());
+        fs::write(&path, format!("{GOOD}profiles: [\n")).unwrap();
+        let err = load_config(&path).unwrap_err();
+        assert_eq!(err.path, path);
+        assert!(err.detail.starts_with("line 5"), "{}", err.detail);
+        assert!(err.to_string().contains("config edit"), "{err}");
+        assert!(read_config(&path).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_config_never_replaces_a_file_it_cannot_read() {
+        // WHY: a writer that loaded an empty config because the file was
+        // broken would otherwise wipe every saved key.
+        let d = dir("write");
+        let path = d.join("config.yaml");
+        let broken = format!("{GOOD}profiles: [\n");
+        fs::write(&path, &broken).unwrap();
+        let err = write_config(&Config::default(), &path).unwrap_err();
+        assert!(err.contains("line 5"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+        fs::write(&path, GOOD).unwrap();
+        write_config(&Config::default(), &path).unwrap();
+        let _ = fs::remove_dir_all(&d);
     }
 }

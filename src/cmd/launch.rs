@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use crate::auth::acquire_api_key;
 use crate::cmd::settings::{self, Setting};
-use crate::config::{write_config, DEFAULT_PROFILE};
+use crate::config::{load_config, write_config, DEFAULT_PROFILE};
 use crate::install::{ensure_tool_installed, Install};
 use crate::key::{
-    load_config_if_present, mask_api_key, mask_secrets, profile_for_agent, resolve_base_url,
-    resolve_launch_key, resolve_launch_model, KeySource,
+    mask_api_key, mask_secrets, profile_for_agent, resolve_base_url, resolve_launch_key,
+    resolve_launch_model, KeySource,
 };
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::spawn::{
@@ -438,7 +438,7 @@ pub(crate) fn launch(
     let preset_slug = preset_args.as_ref().map(|(_, slug)| slug.clone());
     let parsed = preset_args.as_ref().map_or(parsed, |(next, _)| next);
     let path = config_path(parsed, env);
-    let existing = load_config_if_present(&path);
+    let existing = load_config(&path)?;
     let stored = existing
         .as_ref()
         .and_then(|c| profile_for_agent(c, &parsed.flags, env, tool_name));
@@ -471,7 +471,7 @@ pub(crate) fn launch(
         persist_login(parsed, env, &acquired.api_key, &acquired.source)?;
         (acquired.api_key, false)
     };
-    let existing = load_config_if_present(&path);
+    let existing = load_config(&path)?;
     let stored = existing
         .as_ref()
         .and_then(|c| profile_for_agent(c, &parsed.flags, env, tool_name));

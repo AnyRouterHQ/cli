@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::help::command_help;
 use crate::key::{
-    config_for_credential, load_config_if_present, mask_api_key, no_key_error, profile_or_default,
-    resolve_api_key,
+    config_for_credential, mask_api_key, no_key_error, profile_or_default, resolve_api_key,
 };
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::term;
@@ -153,7 +152,7 @@ pub(crate) fn run_auth_switch(
     env: &BTreeMap<String, String>,
 ) -> Result<i32, String> {
     let path = config_path(parsed, env);
-    let cfg = load_config_if_present(&path).ok_or_else(no_key_error)?;
+    let cfg = crate::config::load_config(&path)?.ok_or_else(no_key_error)?;
     let names: Vec<String> = cfg.profiles.keys().cloned().collect();
     let name = parsed
         .passthrough

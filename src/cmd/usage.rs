@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
+use crate::config::load_config;
 use crate::http::{fetch_credits, format_usage_report};
-use crate::key::{load_config_if_present, no_key_error, resolve_api_key, resolve_base_url};
+use crate::key::{no_key_error, resolve_api_key, resolve_base_url};
 use crate::parse::ParsedArgs;
 
 use crate::cmd::dispatch::config_path;
@@ -11,7 +12,7 @@ pub(crate) fn run_usage(
     env: &BTreeMap<String, String>,
 ) -> Result<i32, String> {
     let path = config_path(parsed, env);
-    let existing = load_config_if_present(&path);
+    let existing = load_config(&path)?;
     let profile = existing
         .as_ref()
         .and_then(|c| c.profiles.get(&c.active_profile));

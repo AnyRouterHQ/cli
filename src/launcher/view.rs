@@ -83,9 +83,11 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         footer.push(vec![piece(cmd, Tone::Muted)]);
     }
     let mut lines = page.header;
-    lines.push(match &m.notice {
-        Some(n) => vec![piece(n.clone(), Tone::Warn)],
-        None => Vec::new(),
+    // A file that cannot be read stays on every screen until a notice
+    // replaces it for a moment.
+    lines.push(match (&m.notice, &m.facts.config_error) {
+        (Some(text), _) | (None, Some(text)) => vec![piece(text.clone(), Tone::Warn)],
+        (None, None) => Vec::new(),
     });
     let total = page.body.len();
     let (start, end) = if caps.layout == Layout::Line {
@@ -359,7 +361,13 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs) -> Page {
                         piece(f.version.clone(), Tone::Muted),
                     ],
                     vec![piece("not signed in", Tone::Warn)],
-                    vec![piece("press l to sign in", Tone::Muted)],
+                    vec![piece(
+                        match f.config_error {
+                            Some(_) => format!("fix it: {} config edit", f.bin),
+                            None => "press l to sign in".to_string(),
+                        },
+                        Tone::Muted,
+                    )],
                 ]
             };
             let mark = caps.mark();
@@ -839,6 +847,9 @@ fn login(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Page {
 /// command that launches or installs it.
 pub fn listing(f: &Facts) -> String {
     let mut out = String::new();
+    if let Some(error) = &f.config_error {
+        out.push_str(&format!("config   {error}\n"));
+    }
     if f.signed_in {
         out.push_str(&format!("account  {}  {}\n", f.active, f.key_masked));
         out.push_str(&format!("credits  not checked, run: {} credits\n", f.bin));
