@@ -29,7 +29,8 @@ fn login_profile_makes_that_account_active_even_when_an_agent_is_bound_to_it() {
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_anyr"))
-        .env_clear()
+        .env_remove("ANYROUTER_API_KEY")
+        .env_remove("ANYROUTER_PROFILE")
         .env("ANYROUTER_HOME", &dir)
         .env("HOME", &*home)
         .env("ANYR_NO_UPDATE", "1")
@@ -53,7 +54,11 @@ fn login_profile_makes_that_account_active_even_when_an_agent_is_bound_to_it() {
     )
     .unwrap();
     let out = child.wait_with_output().unwrap();
-    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(out.status.success(), "{said}");
     let cfg = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
     assert!(cfg.contains("active_profile: work"), "{cfg}");
