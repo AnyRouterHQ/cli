@@ -655,8 +655,10 @@ fn live_launcher_menu_dump_tui_draws_the_home_screen() {
     let (code, out, err) = anyr(&home, &key, &["menu", "--dump-tui"]);
     assert_eq!(code, 0, "menu --dump-tui failed: {out}{err}");
     assert!(out.contains("anyr 0."), "no version in the header:\n{out}");
-    // Home lists the installed agents and folds the rest into
-    // "+ N not installed"; together they are every agent.
+    // Home lists the installed agents and folds the rest into one
+    // "not installed" row that carries their count; together they are
+    // every agent. Read the count, not the wording, so a copy change in
+    // the row cannot break this live check.
     let rows = out
         .lines()
         .filter_map(|l| l.trim_start_matches(['❯', ' ']).split_whitespace().next())
@@ -664,10 +666,11 @@ fn live_launcher_menu_dump_tui_draws_the_home_screen() {
         .count();
     let folded: usize = out
         .lines()
-        .find_map(|l| {
-            l.trim()
-                .strip_prefix("+ ")?
-                .strip_suffix(" not installed")?
+        .find(|l| l.contains("not installed") && l.trim_start().starts_with('+'))
+        .and_then(|l| {
+            l.chars()
+                .filter(char::is_ascii_digit)
+                .collect::<String>()
                 .parse()
                 .ok()
         })
