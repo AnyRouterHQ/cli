@@ -247,3 +247,45 @@ pub fn serve_scripted(routes: Vec<(&'static str, Vec<(u16, String)>)>) -> (Strin
     });
     (base, hits)
 }
+
+/// `serve_routes` with a delay per route and one thread per connection, so
+/// slow routes answer side by side, as a real gateway does.
+pub fn serve_routes_slow(routes: Vec<(&'static str, u16, String, std::time::Duration)>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/api", listener.local_addr().unwrap());
+    let routes = std::sync::Arc::new(routes);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let routes = routes.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                let (status, body, delay) = routes
+                    .iter()
+                    .find(|(p, ..)| *p == path)
+                    .map(|(_, s, b, d)| (*s, b.clone(), *d))
+                    .unwrap_or((
+                        404,
+                        r#"{"error":{"message":"not found"}}"#.into(),
+                        std::time::Duration::ZERO,
+                    ));
+                std::thread::sleep(delay);
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            });
+        }
+    });
+    base
+}

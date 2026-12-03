@@ -178,6 +178,9 @@ fn spawn_detached(program: &str, args: &[&str]) -> bool {
         .is_ok()
 }
 
+/// Open `url` and wait for the opener to say whether it worked. For commands
+/// that print the answer (`config open`, `login`); a screen uses
+/// `open_url_detached`.
 #[cfg(feature = "native")]
 pub fn open_url(url: &str) -> bool {
     if cfg!(target_os = "macos") {
@@ -189,6 +192,63 @@ pub fn open_url(url: &str) -> bool {
     spawn_opener("xdg-open", &[url])
         || spawn_opener("gio", &["open", url])
         || spawn_opener("sensible-browser", &[url])
+}
+
+#[cfg(not(feature = "native"))]
+pub fn open_url_detached(_url: &str) -> bool {
+    false
+}
+
+/// Start the opener and return at once. An opener can sit on a slow desktop
+/// service for seconds (`xdg-open` waiting on a browser), and a screen must
+/// not freeze for it. True when an opener started; its exit is watched off
+/// this thread, and when it fails the next opener runs there.
+#[cfg(feature = "native")]
+pub fn open_url_detached(url: &str) -> bool {
+    let candidates: Vec<(&str, Vec<&str>)> = if cfg!(target_os = "macos") {
+        vec![("open", vec![url])]
+    } else if cfg!(target_os = "windows") {
+        vec![("cmd", vec!["/C", "start", "", url])]
+    } else {
+        vec![
+            ("xdg-open", vec![url]),
+            ("gio", vec!["open", url]),
+            ("sensible-browser", vec![url]),
+        ]
+    };
+    let start = |program: &str, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+    };
+    let mut rest = candidates.into_iter();
+    while let Some((program, args)) = rest.next() {
+        let Some(mut child) = start(program, &args) else {
+            continue;
+        };
+        let later: Vec<(String, Vec<String>)> = rest
+            .map(|(p, a)| (p.to_string(), a.iter().map(|s| s.to_string()).collect()))
+            .collect();
+        std::thread::spawn(move || {
+            if child.wait().is_ok_and(|s| s.success()) {
+                return;
+            }
+            for (program, args) in later {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                if let Some(mut next) = start(&program, &args) {
+                    if next.wait().is_ok_and(|s| s.success()) {
+                        return;
+                    }
+                }
+            }
+        });
+        return true;
+    }
+    false
 }
 
 #[cfg(feature = "native")]

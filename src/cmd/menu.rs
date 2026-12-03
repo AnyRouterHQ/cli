@@ -547,7 +547,8 @@ impl LauncherHost<'_> {
                 LoginJob::Paste(key) => Ok(key),
                 LoginJob::Device { base, browser } => crate::auth::start_device_flow(&base, None)
                     .and_then(|start| {
-                        let opened = browser && crate::auth::open_url(&start.verification_uri);
+                        let opened =
+                            browser && crate::auth::open_url_detached(&start.verification_uri);
                         send(Msg::DeviceStarted(Device {
                             uri: start.verification_uri.clone(),
                             code: start.user_code.clone(),
@@ -575,7 +576,7 @@ impl LauncherHost<'_> {
     }
 
     fn open(&mut self, target: &str, what: &str) -> Vec<Msg> {
-        let note = if crate::auth::open_url(target) {
+        let note = if crate::auth::open_url_detached(target) {
             format!("Opened {what}.")
         } else {
             format!("No opener worked here. Open {target} yourself.")
@@ -646,7 +647,9 @@ impl Host for LauncherHost<'_> {
     fn poll(&mut self) -> Vec<Msg> {
         let mut msgs = Vec::new();
         let now = unix_now();
-        if now != self.tick {
+        // The clock is shown only while a login waits for approval; any other
+        // second would repaint a screen nobody changed.
+        if self.login.is_some() && now != self.tick {
             self.tick = now;
             msgs.push(Msg::Tick(now));
         }
@@ -674,7 +677,26 @@ impl Host for LauncherHost<'_> {
         msgs.extend(self.credits_report());
         msgs
     }
+
+    fn wait(&self) -> std::time::Duration {
+        use std::time::Duration;
+        // A key ends any wait at once. What can arrive without one: a login's
+        // report and the clock beside it, and an account lookup's answer.
+        let reply_due = self.login.is_some()
+            || crate::cmd::dispatch::lookups_running()
+            || self.cache.lock().is_ok_and(|c| c.gen > self.seen);
+        if reply_due {
+            Duration::from_millis(50)
+        } else {
+            IDLE_WAIT
+        }
+    }
 }
+
+/// How long an idle launcher sleeps between looks at its workers. Nothing is
+/// running then, so this only guards against a report that was missed.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+const IDLE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The notice for an account lookup that failed. `why` may still carry an
 /// exit-code tag; it is stripped here, where it becomes text for the screen.

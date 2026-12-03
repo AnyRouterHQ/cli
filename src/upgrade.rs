@@ -359,9 +359,8 @@ fn download_binary(_url: &str, _dest: &Path) -> Result<(), String> {
 
 #[cfg(feature = "native")]
 fn download_binary(url: &str, dest: &Path) -> Result<(), String> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::http::builder_for(url)
         .timeout(std::time::Duration::from_secs(60))
-        .user_agent(&format!("anyr-cli/{VERSION}"))
         .build();
     let resp = match agent.get(url).call() {
         Ok(resp) => resp,
@@ -636,9 +635,8 @@ fn fetch_checksums_body(_url: &str) -> Result<Option<String>, String> {
 
 #[cfg(feature = "native")]
 fn fetch_checksums_body(url: &str) -> Result<Option<String>, String> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::http::builder_for(url)
         .timeout(std::time::Duration::from_secs(60))
-        .user_agent(&format!("anyr-cli/{VERSION}"))
         .build();
     match agent.get(url).call() {
         Ok(resp) => {

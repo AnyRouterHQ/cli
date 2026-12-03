@@ -612,7 +612,9 @@ fn credits_text(m: &Launcher, g: &Glyphs, bare: bool) -> (String, Tone) {
             piece(format!("unavailable ({})", why(reason)), Tone::Muted)
         }
         Remote::Failed(_) if m.key_rejected() => piece("key rejected", Tone::Warn),
-        Remote::Failed(_) => piece("credits unavailable", Tone::Muted),
+        Remote::Failed(reason) => {
+            piece(format!("credits unavailable: {}", why(reason)), Tone::Muted)
+        }
     }
 }
 
