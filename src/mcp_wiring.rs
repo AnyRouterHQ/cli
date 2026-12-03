@@ -159,7 +159,21 @@ fn decide_with(input: &DecideInput<'_>, fetch: &dyn Fn(&str, &str) -> Lookup) ->
         Ok(Setting::Absent) => {
             Decision::Off("this gateway or key has no MCP auto-connect setting".into())
         }
-        Err(e) => Decision::Off(format!("could not read the MCP setting ({e})")),
+        Err(e) => Decision::Off(format!("{UNREADABLE} ({e})")),
+    }
+}
+
+/// Why a launch could not read the workspace's MCP setting.
+const UNREADABLE: &str = "could not read the MCP setting";
+
+/// One line for a launch that went ahead without the MCP lookup because the
+/// gateway gave no usable answer in time. `None` for every other decision.
+pub(crate) fn skipped_notice(decision: &Decision) -> Option<String> {
+    match decision {
+        Decision::Off(why) if why.starts_with(UNREADABLE) => {
+            Some(format!("anyr: {why}; launching without MCP."))
+        }
+        _ => None,
     }
 }
 
@@ -179,7 +193,7 @@ pub(crate) fn search_url(base: &str) -> String {
 fn fetch_enabled(base: &str, key: &str) -> Lookup {
     let url = crate::http::join_api(base, "/v1/mcp/config");
     let (status, body) =
-        crate::http::http_get_timeout(&url, Some(key), std::time::Duration::from_millis(2500))?;
+        crate::http::http_get_timeout(&url, Some(key), crate::launch_cache::LOOKUP_CAP)?;
     match status {
         200..=299 => serde_json::from_str::<serde_json::Value>(&body)
             .ok()

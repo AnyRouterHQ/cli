@@ -580,6 +580,82 @@ fn the_first_frame_does_not_wait_for_the_network() {
     pty.finish();
 }
 
+const MODELS: &str = r#"{"object":"list","data":[
+ {"id":"z-ai/glm-4.7","owned_by":"zhipu ai","name":"GLM","category":"text","capabilities":["chat"],"created":100,"context_length":204800,"pricing":{"input_per_1m":0.14,"output_per_1m":0.28}}
+]}"#;
+
+#[test]
+fn m_on_a_hung_gateway_opens_the_picker_at_once_names_the_gateway_and_esc_cancels() {
+    let base = common::hung_gateway();
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
+    pty.wait_for(&["claude"]);
+    let pressed = Instant::now();
+    pty.send(b"m");
+    pty.wait_for(&["Model for Claude Code", "Loading models"]);
+    assert!(
+        pressed.elapsed() < Duration::from_secs(5),
+        "the picker waited {:?} for a gateway that never answers",
+        pressed.elapsed()
+    );
+    let host = base.trim_start_matches("http://").trim_end_matches("/api");
+    pty.wait_for(&[&format!("can't reach {host}")]);
+    assert!(
+        pressed.elapsed() < Duration::from_secs(10),
+        "the can't-reach row took {:?}",
+        pressed.elapsed()
+    );
+    let esc = Instant::now();
+    pty.send(b"\x1b");
+    let screen = pty.wait_for(&["↵ launch"]);
+    assert!(
+        esc.elapsed() < Duration::from_secs(3),
+        "Esc took {:?} to leave the picker",
+        esc.elapsed()
+    );
+    assert!(
+        !screen.contents().contains("Model for"),
+        "{}",
+        dump(&screen)
+    );
+    pty.send(b"q");
+    pty.finish();
+}
+
+#[test]
+fn the_model_picker_is_titled_for_the_agent_stays_fullscreen_and_fills_in() {
+    let slow = common::serve_routes_after(
+        vec![
+            ("/api/v1/me", 200, ME.into()),
+            ("/api/v1/credits", 200, r#"{"balance":133.83}"#.into()),
+            ("/api/v1/models?privacy=0&sort=usage", 200, MODELS.into()),
+        ],
+        Duration::from_millis(500),
+    );
+    let sandbox = Sandbox::new(&slow);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
+    pty.wait_for(&["claude"]);
+    pty.send(b"m");
+    let screen = pty.wait_for(&["Model for Claude Code", "anyrouter/auto"]);
+    assert!(
+        screen.alternate_screen(),
+        "the picker left the alternate screen:\n{}",
+        dump(&screen)
+    );
+    assert!(
+        !screen.contents().contains("launcher.claude.model"),
+        "the picker is titled with a config key:\n{}",
+        dump(&screen)
+    );
+    pty.wait_for(&["z-ai/glm-4.7"]);
+    pty.send(b"\x1b");
+    pty.wait_for(&["↵ launch"]);
+    pty.send(b"q");
+    pty.finish();
+}
+
 /// SGR parameters that set a color: 30-38, 40-48, 90-97, 100-107.
 fn has_color_sgr(bytes: &[u8]) -> bool {
     let text = String::from_utf8_lossy(bytes);

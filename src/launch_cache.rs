@@ -31,6 +31,10 @@ const COLD_FETCH: std::time::Duration = std::time::Duration::from_millis(1500);
 #[cfg(feature = "native")]
 const LIST_FETCH: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// How long a launch waits for one lookup it can go ahead without: the MCP
+/// setting, the preset check.
+pub(crate) const LOOKUP_CAP: std::time::Duration = std::time::Duration::from_millis(2500);
+
 pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -281,6 +285,22 @@ pub(crate) fn scores_with(
         false,
         now,
         move || fetch(&base_owned),
+        encode_scores,
+        decode_scores,
+    )
+    .0
+    .unwrap_or_default()
+}
+
+/// The benchmark scores already on disk, fresh or stale. Never fetches, so it
+/// is empty with no copy.
+#[cfg(feature = "native")]
+pub(crate) fn scores_cached(dir: Option<&Path>, base: &str, now: u64) -> BTreeMap<String, f64> {
+    cached(
+        dir.map(|d| CatalogCache::scores(d, base)),
+        true,
+        now,
+        || Err::<BTreeMap<String, f64>, String>("cache only".into()),
         encode_scores,
         decode_scores,
     )

@@ -286,6 +286,7 @@ mod tests {
         PickerCatalog {
             models,
             smart: BTreeMap::new(),
+            ..Default::default()
         }
     }
 

@@ -9,8 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::agents::Agent;
 use crate::cmd::dispatch::{
-    catalog_lookup_enabled, config_path, persist_tool_command, tool_command_for, tui_wants_dump,
-    CreditsCache,
+    config_path, persist_tool_command, tool_command_for, tui_wants_dump, CreditsCache,
 };
 use crate::cmd::launch::run_launch;
 use crate::cmd::login::save_login;
@@ -150,6 +149,26 @@ fn tilde(path: &Path, env: &BTreeMap<String, String>) -> String {
     }
 }
 
+/// What the model picker is titled: the agent it picks for, in the launcher's
+/// own words, not the config key.
+fn model_title(setting: Option<&Setting>) -> String {
+    let agent = |id: &str| crate::agents::agent(id).map_or(id, |a| a.name).to_string();
+    match setting {
+        Some(Setting::Model(id)) => format!("Model for {}", agent(id)),
+        Some(tier @ Setting::ClaudeTier(_)) => {
+            let key = tier.key();
+            let name = key.rsplit('.').next().unwrap_or_default();
+            let mut chars = name.chars();
+            let name: String = chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default();
+            format!("{name} model for {}", agent("claude"))
+        }
+        _ => "Default model".into(),
+    }
+}
+
 fn quoted(value: &str) -> String {
     if value.contains(char::is_whitespace) {
         format!("'{value}'")
@@ -254,11 +273,6 @@ impl LauncherHost<'_> {
         let cfg = self.config()?;
         let (key, base) = self.key_and_base(&cfg);
         let models = models_for_picker(self.path.parent(), &base, key.as_deref(), self.env);
-        if models.models.is_empty() && catalog_lookup_enabled(self.env) {
-            return Err(
-                "Could not load the model catalog. Check your connection and try again.".into(),
-            );
-        }
         let shared = cfg
             .profiles
             .get(&cfg.active_profile)
@@ -267,10 +281,7 @@ impl LauncherHost<'_> {
             .as_ref()
             .and_then(|s| settings::get(&cfg, s))
             .or(shared);
-        let title = setting
-            .as_ref()
-            .map_or("default model".to_string(), Setting::key);
-        let id = pick_model(&models, current.as_deref(), &title)?;
+        let id = pick_model(&models, current.as_deref(), &model_title(setting.as_ref()))?;
         match setting {
             Some(s) => self.set(&s, Some(&id)),
             None => {
