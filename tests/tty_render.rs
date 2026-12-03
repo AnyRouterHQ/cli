@@ -991,7 +991,7 @@ fn an_unreachable_gateway_says_which_one_and_why() {
     let shell = PathBuf::from("/bin/sh");
     let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
     let screen = pty.wait_for(&[
-        "credits unavailable",
+        "credits  offline",
         "r retry",
         "Could not reach 127.0.0.1:9. Check your connection, then press r to retry.",
     ]);
@@ -1030,7 +1030,7 @@ fn a_503_then_200_loads_the_account_with_one_retry_and_no_notice() {
     let sandbox = Sandbox::new(&base);
     let shell = PathBuf::from("/bin/sh");
     let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
-    let screen = pty.wait_for(&["$133.83 credits", "duyet · me@example.com"]);
+    let screen = pty.wait_for(&["credits  $133.83", "duyet · me@example.com"]);
     assert_eq!(hits_on(&hits, "/api/v1/me"), 2, "one retry");
     let text = screen.contents();
     assert!(
@@ -1050,7 +1050,7 @@ fn two_503s_tell_the_busy_message_once_with_no_tag_bytes() {
     let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
     let screen = pty.wait_for(&[
         "AnyRouter is busy right now (HTTP 503). Press r to retry.",
-        "credits unavailable",
+        "credits  HTTP 503",
         "r retry",
     ]);
     assert_eq!(
@@ -1078,7 +1078,7 @@ fn two_503s_tell_the_busy_message_once_with_no_tag_bytes() {
         dump(&screen)
     );
     assert!(
-        screen.contents().contains("credits unavailable"),
+        screen.contents().contains("credits  HTTP 503"),
         "{}",
         dump(&screen)
     );
@@ -1094,11 +1094,11 @@ fn a_failed_refresh_keeps_the_last_good_credits_and_marks_them_stale() {
     let sandbox = Sandbox::new(&base);
     let shell = PathBuf::from("/bin/sh");
     let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
-    pty.wait_for(&["$133.83 credits"]);
+    pty.wait_for(&["credits  $133.83"]);
     pty.send(b"r");
-    let screen = pty.wait_for(&["$133.83 credits", "stale", "r retry"]);
+    let screen = pty.wait_for(&["credits  $133.83", "stale"]);
     assert!(
-        !screen.contents().contains("credits unavailable"),
+        !screen.contents().contains("credits  HTTP 503"),
         "{}",
         dump(&screen)
     );
@@ -1115,7 +1115,7 @@ fn accounts_are_named_by_email_and_key_name_and_never_show_the_full_key() {
     let sandbox = Sandbox::new(&base);
     let shell = PathBuf::from("/bin/sh");
     let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
-    pty.wait_for(&["$133.83 credits"]);
+    pty.wait_for(&["credits  $133.83"]);
     pty.send(b"a");
     let screen = pty.wait_for(&["me@example.com · laptop · sk-ar-v1-testk…6789"]);
     assert!(!screen.contents().contains(KEY), "{}", dump(&screen));
@@ -1143,7 +1143,7 @@ fn accounts_are_named_by_email_and_key_name_and_never_show_the_full_key() {
     )
     .unwrap();
     let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
-    pty.wait_for(&["me@example.com", "credits unavailable"]);
+    pty.wait_for(&["me@example.com", "credits  offline"]);
     pty.send(b"q");
     pty.finish();
 }

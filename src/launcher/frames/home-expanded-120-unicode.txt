@@ -1,7 +1,7 @@
      ▄▄▀█████▄
-    ▄███    ▀█     anyr 0.1.46
-   ██  ▀█▄▄▄█▀     duyet · me@example.com
- ▄█▀    ▀█▄██      $133.83 credits
+    ▄███    ▀█     anyr     0.1.46 · stable
+   ██  ▀█▄▄▄█▀     account  duyet · me@example.com
+ ▄█▀    ▀█▄██      credits  $133.83 · Pro
 ▄█▀      ▀█▄▀█▄
 
 

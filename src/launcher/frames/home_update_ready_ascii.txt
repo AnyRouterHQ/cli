@@ -1,4 +1,4 @@
-^ anyr - $133.83 - duyet
+^ anyr - me@example.com - $133.83
 anyr 0.1.47 ready - U restart
 > claude    @work anyrouter/auto
   opencode  anyrouter/auto

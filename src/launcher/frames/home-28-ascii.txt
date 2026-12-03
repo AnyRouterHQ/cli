@@ -1,4 +1,4 @@
-^ anyr - $133.83 - duyet
+^ anyr - $133.83
 
 > claude    @work anyrout...
   opencode  anyrouter/auto

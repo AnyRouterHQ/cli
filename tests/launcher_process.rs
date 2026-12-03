@@ -306,7 +306,7 @@ fn a_gateway_that_never_answers_says_why_within_one_deadline_and_in_the_header()
     let sandbox = Sandbox::new(&common::hung_gateway());
     let started = Instant::now();
     let mut pty = Pty::spawn(sandbox.launcher());
-    pty.wait_for(&["credits unavailable: timed out", "r retry"]);
+    pty.wait_for(&["credits  timed out", "r retry"]);
     assert!(
         started.elapsed() < Duration::from_secs(12),
         "the reason took {:?}",
@@ -314,7 +314,7 @@ fn a_gateway_that_never_answers_says_why_within_one_deadline_and_in_the_header()
     );
     // The header keeps it after the notice goes.
     pty.send(b"x");
-    let screen = pty.wait_for(&["credits unavailable: timed out"]);
+    let screen = pty.wait_for(&["credits  timed out"]);
     assert!(
         screen.contents().contains("r retry"),
         "{}",
@@ -359,7 +359,7 @@ fn the_account_shows_the_moment_me_answers_and_the_rest_load_side_by_side() {
         "{}",
         screen.contents()
     );
-    pty.wait_for(&["$133.83 credits", "laptop"]);
+    pty.wait_for(&["credits  $133.83", "laptop"]);
     assert!(
         started.elapsed() < Duration::from_millis(2800),
         "credits and key took {:?}; side by side they take about 1.5 s",
