@@ -3,15 +3,131 @@ use std::collections::BTreeMap;
 #[cfg(feature = "native")]
 use crate::VERSION;
 
+/// A request target split into (is https, lowercase host, port).
 #[cfg(feature = "native")]
-fn agent() -> ureq::Agent {
-    use std::sync::OnceLock;
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT
-        .get_or_init(|| {
-            ureq::AgentBuilder::new()
+fn split_target(url: &str) -> Option<(bool, String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let https = scheme.eq_ignore_ascii_case("https");
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => {
+            let (host, tail) = v6.split_once(']')?;
+            (host, tail.strip_prefix(':'))
+        }
+        None => match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
+    };
+    let port = port
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(if https { 443 } else { 80 });
+    Some((https, host.to_ascii_lowercase(), port))
+}
+
+#[cfg(feature = "native")]
+fn is_loopback(host: &str) -> bool {
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Whether a `no_proxy` list names this host: `*`, the host itself, or a
+/// parent domain, each with an optional `:port`.
+#[cfg(feature = "native")]
+fn bypassed(host: &str, port: u16, list: &str) -> bool {
+    list.split(',').any(|entry| {
+        let entry = entry.trim().to_ascii_lowercase();
+        if entry == "*" {
+            return true;
+        }
+        let (name, only_port) = match entry.rsplit_once(':') {
+            Some((name, p)) if !name.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => {
+                (name, p.parse::<u16>().ok())
+            }
+            _ => (entry.as_str(), None),
+        };
+        let name = name.trim_start_matches("*.").trim_start_matches('.');
+        !name.is_empty()
+            && only_port.is_none_or(|p| p == port)
+            && (host == name || host.ends_with(&format!(".{name}")))
+    })
+}
+
+/// The proxy URL the environment names for a request to `url`, or none.
+///
+/// A scheme's own variable wins (`https_proxy` for https, `http_proxy` for
+/// http), then `all_proxy`; lowercase before uppercase, as curl reads them. An
+/// empty value is unset. `no_proxy` is a comma list of hosts (a name also
+/// matches its subdomains, with or without a leading dot or `*.`), each with an
+/// optional port, or `*`; CIDR ranges are not read. Loopback never goes
+/// through a proxy: a gateway or relay on this machine is not reachable from
+/// one.
+#[cfg(feature = "native")]
+pub(crate) fn proxy_for(url: &str, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let (https, host, port) = split_target(url)?;
+    let first = |names: &[&str]| {
+        names
+            .iter()
+            .filter_map(|n| var(n))
+            .map(|v| v.trim().to_string())
+            .find(|v| !v.is_empty())
+    };
+    if is_loopback(&host) {
+        return None;
+    }
+    if first(&["no_proxy", "NO_PROXY"]).is_some_and(|list| bypassed(&host, port, &list)) {
+        return None;
+    }
+    let own: &[&str] = if https {
+        &["https_proxy", "HTTPS_PROXY"]
+    } else {
+        &["http_proxy", "HTTP_PROXY"]
+    };
+    first(own).or_else(|| first(&["all_proxy", "ALL_PROXY"]))
+}
+
+/// A builder for requests to `url`: our user agent, and the proxy the
+/// environment names for it. A proxy value ureq cannot read is ignored.
+#[cfg(feature = "native")]
+pub(crate) fn builder_for(url: &str) -> ureq::AgentBuilder {
+    let builder = ureq::AgentBuilder::new().user_agent(&format!("anyr-cli/{VERSION}"));
+    let proxy = proxy_for(url, &|k| std::env::var(k).ok())
+        // `socks5h` asks the proxy to resolve names; ureq always does, and
+        // does not know the name.
+        .map(|p| p.replacen("socks5h://", "socks5://", 1))
+        .and_then(|p| ureq::Proxy::new(p).ok());
+    match proxy {
+        Some(proxy) => builder.proxy(proxy),
+        None => builder,
+    }
+}
+
+/// `ureq::get`, `post` and the rest, through the proxy that fits `url`.
+#[cfg(feature = "native")]
+pub(crate) fn request(method: &str, url: &str) -> ureq::Request {
+    builder_for(url).build().request(method, url)
+}
+
+/// The shared 30 s agent for `url`. One per proxy, so connections are reused.
+#[cfg(feature = "native")]
+fn agent_for(url: &str) -> ureq::Agent {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static AGENTS: OnceLock<Mutex<HashMap<Option<String>, ureq::Agent>>> = OnceLock::new();
+    let proxy = proxy_for(url, &|k| std::env::var(k).ok());
+    let mut agents = AGENTS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    agents
+        .entry(proxy)
+        .or_insert_with(|| {
+            builder_for(url)
                 .timeout(std::time::Duration::from_secs(30))
-                .user_agent(&format!("anyr-cli/{VERSION}"))
                 .build()
         })
         .clone()
@@ -124,7 +240,7 @@ fn into_status_body(result: Result<ureq::Response, ureq::Error>) -> Result<(u16,
 
 #[cfg(feature = "native")]
 pub fn http_get(url: &str, api_key: Option<&str>) -> Result<(u16, String), String> {
-    into_status_body(with_auth(agent().get(url), api_key).call())
+    into_status_body(with_auth(agent_for(url).get(url), api_key).call())
 }
 
 /// Wait before the one retry of an idempotent GET.
@@ -163,7 +279,7 @@ fn get_retrying(
 ) -> Result<(u16, String), String> {
     let start = std::time::Instant::now();
     let send = |limit: Option<std::time::Duration>| {
-        let agent = limit.map_or_else(agent, lookup_agent);
+        let agent = limit.map_or_else(|| agent_for(url), |t| lookup_agent(url, t));
         with_auth(agent.get(url), api_key).call()
     };
     let first = send(timeout);
@@ -195,11 +311,10 @@ pub fn http_get_retrying_within(
 /// (30 s unless set), not by a request's overall `timeout`, so a blackholed
 /// host would hold the lookup for 30 s past its limit. Here both share one limit.
 #[cfg(feature = "native")]
-fn lookup_agent(timeout: std::time::Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+fn lookup_agent(url: &str, timeout: std::time::Duration) -> ureq::Agent {
+    builder_for(url)
         .timeout(timeout)
         .timeout_connect(timeout)
-        .user_agent(&format!("anyr-cli/{VERSION}"))
         .build()
 }
 
@@ -210,7 +325,7 @@ pub fn http_get_timeout(
     api_key: Option<&str>,
     timeout: std::time::Duration,
 ) -> Result<(u16, String), String> {
-    into_status_body(with_auth(lookup_agent(timeout).get(url), api_key).call())
+    into_status_body(with_auth(lookup_agent(url, timeout).get(url), api_key).call())
 }
 
 #[cfg(feature = "native")]
@@ -239,7 +354,7 @@ fn into_status_body_labeled(
 /// `api.github.com` without it (unauth quota returns 403 from shared IPs).
 #[cfg(feature = "native")]
 pub fn http_get_github(url: &str, token: &str) -> Result<(u16, String), String> {
-    let req = agent()
+    let req = agent_for(url)
         .get(url)
         .set("Accept", "application/vnd.github+json")
         .set("X-GitHub-Api-Version", "2022-11-28")
@@ -252,7 +367,7 @@ pub fn http_get_github(url: &str, token: &str) -> Result<(u16, String), String> 
 /// `http_get_github` with a token instead.
 #[cfg(feature = "native")]
 pub fn http_get_github_unauth(url: &str) -> Result<(u16, String), String> {
-    let req = agent()
+    let req = agent_for(url)
         .get(url)
         .set("Accept", "application/vnd.github+json")
         .set("X-GitHub-Api-Version", "2022-11-28")
@@ -263,7 +378,7 @@ pub fn http_get_github_unauth(url: &str) -> Result<(u16, String), String> {
 /// `github.com` HTML (releases listing / expanded_assets). Not the REST API.
 #[cfg(feature = "native")]
 pub fn http_get_web(url: &str) -> Result<(u16, String), String> {
-    into_status_body_labeled(agent().get(url).call(), "GitHub")
+    into_status_body_labeled(agent_for(url).get(url).call(), "GitHub")
 }
 
 #[cfg(feature = "native")]
@@ -272,7 +387,7 @@ pub fn http_post(
     api_key: Option<&str>,
     json_body: Option<&str>,
 ) -> Result<(u16, String), String> {
-    let req = with_auth(agent().post(url), api_key).set("Content-Type", "application/json");
+    let req = with_auth(agent_for(url).post(url), api_key).set("Content-Type", "application/json");
     into_status_body(req.send_string(json_body.unwrap_or("{}")))
 }
 
@@ -294,11 +409,10 @@ pub fn http_post_stream_headers(
     api_key: &str,
     json_body: &str,
 ) -> Result<StreamReply, String> {
-    let stream_agent = ureq::AgentBuilder::new()
+    let stream_agent = builder_for(url)
         .timeout_connect(std::time::Duration::from_secs(15))
         // Per read, so a reader thread left behind by a cancel gives up.
         .timeout_read(std::time::Duration::from_secs(300))
-        .user_agent(&format!("anyr-cli/{VERSION}"))
         .build();
     let req = with_auth(stream_agent.post(url), Some(api_key))
         .set("Content-Type", "application/json")
@@ -364,9 +478,8 @@ pub fn http_post_json_headers(
     api_key: &str,
     json_body: &str,
 ) -> Result<HttpReply, String> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = builder_for(url)
         .timeout(std::time::Duration::from_secs(120))
-        .user_agent(&format!("anyr-cli/{VERSION}"))
         .build();
     let req = with_auth(agent.post(url), Some(api_key)).set("Content-Type", "application/json");
     let resp = match req.send_string(json_body) {
@@ -396,7 +509,7 @@ pub fn http_send(
     headers: &[(String, String)],
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
-    let mut req = with_auth(agent().request(method, url), api_key);
+    let mut req = with_auth(agent_for(url).request(method, url), api_key);
     for (k, v) in headers {
         req = req.set(k, v);
     }
@@ -408,7 +521,7 @@ pub fn http_send(
 
 #[cfg(feature = "native")]
 pub fn http_delete(url: &str, api_key: Option<&str>) -> Result<(u16, String), String> {
-    into_status_body(with_auth(agent().delete(url), api_key).call())
+    into_status_body(with_auth(agent_for(url).delete(url), api_key).call())
 }
 
 #[cfg(feature = "native")]
@@ -417,7 +530,7 @@ pub fn http_patch(
     api_key: Option<&str>,
     json_body: Option<&str>,
 ) -> Result<(u16, String), String> {
-    let req = with_auth(agent().patch(url), api_key).set("Content-Type", "application/json");
+    let req = with_auth(agent_for(url).patch(url), api_key).set("Content-Type", "application/json");
     into_status_body(req.send_string(json_body.unwrap_or("{}")))
 }
 
@@ -444,7 +557,7 @@ pub fn http_put_file(
         return Err(format!("File {} changed while publishing", path.display()));
     }
     let len = body.len();
-    let req = with_auth(agent().put(url), api_key)
+    let req = with_auth(agent_for(url).put(url), api_key)
         .set("Content-Type", "application/octet-stream")
         .set("Content-Length", &len.to_string());
     into_status_body(req.send(std::io::Cursor::new(body)))
@@ -1443,6 +1556,130 @@ mod tests {
         let scores = parse_intelligence_body(body).unwrap();
         assert_eq!(scores.len(), 1);
         assert_eq!(scores.get("a/x"), Some(&59.9));
+    }
+
+    #[cfg(feature = "native")]
+    fn proxy_of(url: &str, vars: &[(&str, &str)]) -> Option<String> {
+        proxy_for(url, &|k| {
+            vars.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn a_proxy_is_picked_by_the_scheme_of_the_request_then_all_proxy() {
+        let vars = [
+            ("HTTPS_PROXY", "http://secure:1"),
+            ("http_proxy", "http://plain:2"),
+            ("ALL_PROXY", "socks5://all:3"),
+        ];
+        assert_eq!(
+            proxy_of("https://anyrouter.dev/api", &vars).as_deref(),
+            Some("http://secure:1")
+        );
+        assert_eq!(
+            proxy_of("http://anyrouter.dev/api", &vars).as_deref(),
+            Some("http://plain:2")
+        );
+        // WHY: ureq's own reading takes all_proxy first, so a Clash user
+        // with both set had every request go to the socks port.
+        assert_eq!(
+            proxy_of(
+                "https://anyrouter.dev/api",
+                &[("https_proxy", "http://h:1"), ("all_proxy", "socks5://s:2")]
+            )
+            .as_deref(),
+            Some("http://h:1")
+        );
+        assert_eq!(
+            proxy_of(
+                "https://anyrouter.dev/api",
+                &[("ALL_PROXY", "socks5://all:3")]
+            )
+            .as_deref(),
+            Some("socks5://all:3")
+        );
+        assert_eq!(proxy_of("https://anyrouter.dev/api", &[]), None);
+        // Lowercase wins over uppercase, and an empty value is unset.
+        assert_eq!(
+            proxy_of(
+                "https://a.dev",
+                &[
+                    ("HTTPS_PROXY", "http://up:1"),
+                    ("https_proxy", "http://low:2")
+                ]
+            )
+            .as_deref(),
+            Some("http://low:2")
+        );
+        assert_eq!(
+            proxy_of(
+                "https://a.dev",
+                &[("https_proxy", "  "), ("HTTPS_PROXY", "http://up:1")]
+            )
+            .as_deref(),
+            Some("http://up:1")
+        );
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn no_proxy_and_loopback_go_direct() {
+        fn on(no: &str) -> [(&str, &str); 2] {
+            [("HTTPS_PROXY", "http://p:1"), ("NO_PROXY", no)]
+        }
+        for (no, host, direct) in [
+            ("anyrouter.dev", "https://anyrouter.dev/api", true),
+            (".anyrouter.dev", "https://api.anyrouter.dev/x", true),
+            ("*.anyrouter.dev", "https://api.anyrouter.dev/x", true),
+            ("anyrouter.dev", "https://api.anyrouter.dev/x", true),
+            ("router.dev", "https://anyrouter.dev/x", false),
+            ("internal, anyrouter.dev ,x", "https://anyrouter.dev", true),
+            ("anyrouter.dev:8443", "https://anyrouter.dev/x", false),
+            ("anyrouter.dev:8443", "https://anyrouter.dev:8443/x", true),
+            ("*", "https://anyrouter.dev", true),
+            ("", "https://anyrouter.dev", false),
+            ("10.0.0.0/8", "https://anyrouter.dev", false),
+        ] {
+            assert_eq!(
+                proxy_of(host, &on(no)).is_none(),
+                direct,
+                "NO_PROXY={no:?} for {host}"
+            );
+        }
+        for host in [
+            "http://127.0.0.1:8080/api",
+            "http://localhost:1976/v1",
+            "http://[::1]:9/x",
+            "https://127.1.2.3/x",
+        ] {
+            assert_eq!(proxy_of(host, &on("")), None, "{host}");
+        }
+        assert_eq!(
+            proxy_of(
+                "https://a.dev",
+                &[("https_proxy", "http://p:1"), ("no_proxy", "a.dev")]
+            ),
+            None
+        );
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn a_target_is_split_into_scheme_host_and_port() {
+        assert_eq!(
+            split_target("https://User:pw@Host.Example:8443/a?b#c"),
+            Some((true, "host.example".into(), 8443))
+        );
+        assert_eq!(split_target("http://h/x"), Some((false, "h".into(), 80)));
+        assert_eq!(split_target("https://h"), Some((true, "h".into(), 443)));
+        assert_eq!(
+            split_target("http://[::1]:7/x"),
+            Some((false, "::1".into(), 7))
+        );
+        assert_eq!(split_target("not a url"), None);
     }
 
     #[test]

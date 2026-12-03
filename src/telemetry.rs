@@ -373,10 +373,7 @@ fn endpoint(env: &BTreeMap<String, String>) -> Option<String> {
 
 #[cfg(feature = "native")]
 fn send(url: &str, body: &Value) {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(SEND_TIMEOUT)
-        .user_agent(&format!("anyr-cli/{}", crate::VERSION))
-        .build();
+    let agent = crate::http::builder_for(url).timeout(SEND_TIMEOUT).build();
     let _ = agent
         .post(url)
         .set("Content-Type", "application/json")

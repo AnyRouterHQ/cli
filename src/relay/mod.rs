@@ -679,7 +679,7 @@ fn probe_decider(base: &str) -> bool {
             "criteria": {"a": null, "b": null}}}
     })
     .to_string();
-    match ureq::post(&url)
+    match crate::http::request("POST", &url)
         .set("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
         .send_string(&body)
@@ -1093,7 +1093,9 @@ const FALLBACK_LABEL: &str = "default target";
 /// True when something answers within PROBE_TIMEOUT_MS (any status counts).
 fn http_probe_listening(url: &str) -> bool {
     matches!(
-        ureq::get(url).timeout(Duration::from_millis(800)).call(),
+        crate::http::request("GET", url)
+            .timeout(Duration::from_millis(800))
+            .call(),
         Ok(_) | Err(ureq::Error::Status(_, _))
     )
 }
@@ -1112,7 +1114,7 @@ fn is_fm_serve_target(target: &str) -> bool {
 /// of advertising an empty one after a hiccup; Ok(empty) is a real answer.
 fn try_fetch_local_models(target: &str) -> Result<Vec<String>, String> {
     let url = format!("{}/models", target.trim_end_matches('/'));
-    let resp = ureq::get(&url)
+    let resp = crate::http::request("GET", &url)
         .timeout(Duration::from_secs(5))
         .call()
         .map_err(|e| format!("could not reach {url}: {e}"))?;
@@ -1298,7 +1300,7 @@ fn handle_request(
 
     // Connect fast, tolerate slow generation: no overall cap, generous idle
     // gap between body reads.
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::http::builder_for(&url)
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(300))
         .build();
@@ -3572,9 +3574,12 @@ impl doctor::Probe for SystemProbe<'_> {
             .collect()
     }
     fn network(&self) -> Result<(), String> {
-        match ureq::get(&format!("{}/health", relay_api_base(self.parsed, self.env)))
-            .timeout(DOCTOR_CLOUD_TIMEOUT)
-            .call()
+        match crate::http::request(
+            "GET",
+            &format!("{}/health", relay_api_base(self.parsed, self.env)),
+        )
+        .timeout(DOCTOR_CLOUD_TIMEOUT)
+        .call()
         {
             Ok(_) | Err(ureq::Error::Status(_, _)) => Ok(()),
             Err(e) => Err(e.to_string()),

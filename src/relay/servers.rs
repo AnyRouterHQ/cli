@@ -480,7 +480,7 @@ impl Host for SystemHost {
     fn healthy(&self, spec: &ServerSpec) -> bool {
         match spec.health {
             Health::Get(url) => super::http_probe_listening(url),
-            Health::Ready(url) => ureq::get(url)
+            Health::Ready(url) => crate::http::request("GET", url)
                 .timeout(Duration::from_millis(800))
                 .call()
                 .ok()
