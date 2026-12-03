@@ -300,6 +300,76 @@ fn an_idle_launcher_neither_paints_nor_wakes_twenty_times_a_second() {
 }
 
 #[test]
+fn a_gateway_that_never_answers_says_why_within_one_deadline_and_in_the_header() {
+    // WHY: /me, /credits and /key each waited 8 s in turn, so "loading…" sat
+    // there for 24 s, and the header then said "unavailable" with no reason.
+    let sandbox = Sandbox::new(&common::hung_gateway());
+    let started = Instant::now();
+    let mut pty = Pty::spawn(sandbox.launcher());
+    let screen = pty.wait_for(&["credits unavailable: timed out", "r retry"]);
+    assert!(
+        started.elapsed() < Duration::from_secs(12),
+        "the reason took {:?}",
+        started.elapsed()
+    );
+    // The header keeps it after the notice goes.
+    pty.send(b"x");
+    let screen = pty.wait_for(&["credits unavailable: timed out"]);
+    assert!(
+        screen.contents().contains("r retry"),
+        "{}",
+        screen.contents()
+    );
+    drop(screen);
+    pty.send(b"q");
+    pty.exit();
+}
+
+#[test]
+fn the_account_shows_the_moment_me_answers_and_the_rest_load_side_by_side() {
+    // WHY: nothing showed until /me, /credits and /key had all answered, one
+    // after the other.
+    const SLOW: Duration = Duration::from_millis(1500);
+    let base = common::serve_routes_slow(vec![
+        (
+            "/api/v1/me",
+            200,
+            r#"{"id":"user_1","email":"me@example.com","username":"duyet"}"#.into(),
+            Duration::ZERO,
+        ),
+        ("/api/v1/credits", 200, r#"{"balance":133.83}"#.into(), SLOW),
+        (
+            "/api/v1/key",
+            200,
+            r#"{"data":{"name":"laptop"}}"#.into(),
+            SLOW,
+        ),
+    ]);
+    let sandbox = Sandbox::new(&base);
+    let started = Instant::now();
+    let mut pty = Pty::spawn(sandbox.launcher());
+    let screen = pty.wait_for(&["duyet · me@example.com"]);
+    let who_at = started.elapsed();
+    assert!(
+        who_at < Duration::from_millis(1200),
+        "who you are took {who_at:?}, as long as the slow lookups"
+    );
+    assert!(
+        !screen.contents().contains("$133.83"),
+        "{}",
+        screen.contents()
+    );
+    pty.wait_for(&["$133.83 credits", "laptop"]);
+    assert!(
+        started.elapsed() < Duration::from_millis(2800),
+        "credits and key took {:?}; side by side they take about 1.5 s",
+        started.elapsed()
+    );
+    pty.send(b"q");
+    pty.exit();
+}
+
+#[test]
 fn opening_the_dashboard_does_not_wait_for_the_opener() {
     // WHY: a slow xdg-open froze the launcher for as long as it ran.
     let sandbox = Sandbox::new(&gateway());

@@ -682,7 +682,7 @@ fn the_header_says_why_credits_are_missing_and_that_r_retries() {
     let mut m = fixture(true);
     m.credits = Remote::Failed("offline".into());
     let t = text(&m, 80, 24);
-    assert!(t.contains("credits unavailable · r retry"), "{t}");
+    assert!(t.contains("credits unavailable: offline · r retry"), "{t}");
     m.credits = Remote::Stale("$133.83".into(), "HTTP 503".into());
     let t = text(&m, 80, 24);
     assert!(t.contains("$133.83 credits · stale · r retry"), "{t}");

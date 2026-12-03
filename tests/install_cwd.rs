@@ -50,9 +50,16 @@ fn an_installer_runs_in_a_scratch_directory_not_where_the_user_is() {
     });
     let ran = std::path::PathBuf::from(ran.trim());
     let work = work.canonicalize().unwrap();
-    assert_ne!(ran.canonicalize().ok(), Some(work.clone()), "ran in the user's directory");
+    assert_ne!(
+        ran.canonicalize().ok(),
+        Some(work.clone()),
+        "ran in the user's directory"
+    );
     let left: Vec<_> = std::fs::read_dir(&work).unwrap().flatten().collect();
     assert!(left.is_empty(), "the installer left files behind: {left:?}");
-    assert!(!ran.exists(), "the scratch directory {ran:?} was not removed");
+    assert!(
+        !ran.exists(),
+        "the scratch directory {ran:?} was not removed"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -732,7 +732,8 @@ impl<T: Clone> Looked<T> {
             (Some(v), None) => Remote::Ready(v.clone()),
             (Some(v), Some(why)) => Remote::Stale(v.clone(), why.clone()),
             (None, Some(why)) => Remote::Failed(why.clone()),
-            (None, None) => Remote::Failed("no lookup".into()),
+            // Asked for, not answered yet.
+            (None, None) => Remote::Loading,
         }
     }
 }
@@ -781,26 +782,67 @@ impl CreditsCache {
     /// the earlier good value in place.
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     ///
-    /// `want_key_name` also asks for the key's name (`/v1/key`). It comes
-    /// after the account and the balance, so the lookups the screen waits on
-    /// are never queued behind it.
-    pub(crate) fn refresh(&mut self, base_url: &str, api_key: Option<&str>, want_key_name: bool) {
+    /// `want_key_name` also asks for the key's name (`/v1/key`).
+    ///
+    /// All of it shares one `LOOKUP_DEADLINE`. `/v1/me` goes first and `early`
+    /// gets the cache the moment it answers, so who you are shows before the
+    /// rest does; the balance (when `/v1/me` had none) and the key's name then
+    /// load side by side. The caller publishes the final state.
+    pub(crate) fn refresh(
+        &mut self,
+        base_url: &str,
+        api_key: Option<&str>,
+        want_key_name: bool,
+        early: &mut dyn FnMut(&CreditsCache),
+    ) {
         use crate::http::{fetch_credits_within, fetch_key_within, fetch_me_within, format_usd};
+        use std::time::{Duration, Instant};
         match api_key {
             Some(key) => {
-                let me = fetch_me_within(base_url, key, LOOKUP_DEADLINE);
+                let deadline = Instant::now() + LOOKUP_DEADLINE;
+                let left = || deadline.saturating_duration_since(Instant::now());
+                // What a lookup reads when the deadline passed before it started.
+                let expired = |path: &str| {
+                    format!(
+                        "Could not reach AnyRouter: {}: timed out",
+                        crate::http::join_api(base_url, path)
+                    )
+                };
+                let me = fetch_me_within(base_url, key, left());
                 // /v1/me carries email + username + balance in one call; fall
                 // back to /v1/credits when it has no balance (older gateway).
                 let from_me = me.as_ref().ok().and_then(|m| m.balance).map(format_usd);
                 self.me.take(me);
-                self.value.take(match from_me {
-                    Some(s) => Ok(s),
-                    None => fetch_credits_within(base_url, key, LOOKUP_DEADLINE)
-                        .map(|c| format_usd(c["balance"].as_f64().unwrap_or(0.0))),
+                if let Some(balance) = &from_me {
+                    self.value.take(Ok(balance.clone()));
+                }
+                self.gen = self.gen.saturating_add(1);
+                early(self);
+                let (credits, key_info) = std::thread::scope(|s| {
+                    let credits = from_me.is_none().then(|| {
+                        s.spawn(|| match left() {
+                            t if t < Duration::from_millis(50) => Err(expired("/v1/credits")),
+                            t => fetch_credits_within(base_url, key, t)
+                                .map(|c| format_usd(c["balance"].as_f64().unwrap_or(0.0))),
+                        })
+                    });
+                    let key_info = want_key_name.then(|| {
+                        s.spawn(|| match left() {
+                            t if t < Duration::from_millis(50) => Err(expired("/v1/key")),
+                            t => fetch_key_within(base_url, key, t),
+                        })
+                    });
+                    const STOPPED: &str = "The lookup stopped unexpectedly.";
+                    (
+                        credits.map(|h| h.join().unwrap_or_else(|_| Err(STOPPED.into()))),
+                        key_info.map(|h| h.join().unwrap_or_else(|_| Err(STOPPED.into()))),
+                    )
                 });
-                if want_key_name {
-                    self.key
-                        .take(fetch_key_within(base_url, key, LOOKUP_DEADLINE));
+                if let Some(credits) = credits {
+                    self.value.take(credits);
+                }
+                if let Some(key_info) = key_info {
+                    self.key.take(key_info);
                 }
             }
             None => {
@@ -821,7 +863,7 @@ mod lookup_tests {
     fn a_failed_lookup_keeps_the_last_good_value_and_says_why_without_a_tag() {
         use crate::launcher::Remote;
         let mut v: Looked<String> = Looked::none();
-        assert_eq!(v.remote(), Remote::Failed("no lookup".into()));
+        assert_eq!(v.remote(), Remote::Loading);
         v.take(Ok("$5.00".into()));
         assert_eq!(v.remote(), Remote::Ready("$5.00".into()));
         v.take(Err(crate::exit::tag(
@@ -881,20 +923,25 @@ pub(crate) fn kick_credits_refresh(
             let want_key_name = crate::identity::Store::read(config)
                 .get(profile, Some(&key))
                 .is_none_or(|id| id.key_name.is_none());
-            tmp.refresh(&base, Some(&key), want_key_name);
-            if let Some(me) = tmp.me.fresh() {
-                let id = crate::identity::Identity {
-                    email: me.email.clone().filter(|s| !s.is_empty()),
-                    username: me.username.clone().filter(|s| !s.is_empty()),
-                    key_name: tmp.key.fresh().and_then(|k| k.name.clone()),
-                };
-                crate::identity::remember(config, profile, &key, &id);
-            }
-            if let Ok(mut slot) = cache.lock() {
-                if slot.owner == owner && slot.ask == ask {
-                    *slot = tmp;
+            // Save who the account is first, then let the screen read it.
+            let mut publish = |c: &CreditsCache| {
+                if let Some(me) = c.me.fresh() {
+                    let id = crate::identity::Identity {
+                        email: me.email.clone().filter(|s| !s.is_empty()),
+                        username: me.username.clone().filter(|s| !s.is_empty()),
+                        key_name: c.key.fresh().and_then(|k| k.name.clone()),
+                    };
+                    crate::identity::remember(config, profile, &key, &id);
                 }
-            }
+                // Only the lookup that still owns the cache may fill it.
+                if let Ok(mut slot) = cache.lock() {
+                    if slot.owner == owner && slot.ask == ask {
+                        *slot = c.clone();
+                    }
+                }
+            };
+            tmp.refresh(&base, Some(&key), want_key_name, &mut publish);
+            publish(&tmp);
         });
     seen
 }
