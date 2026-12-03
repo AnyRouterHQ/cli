@@ -218,7 +218,10 @@ fn a_fatal_signal_gives_the_terminal_back_and_ends_the_process_by_that_signal() 
         let sandbox = Sandbox::new(&gateway());
         let mut pty = Pty::spawn(sandbox.launcher());
         let on = pty.wait_for(&["claude", "$133.83"]);
-        assert!(on.alternate_screen(), "SIG{name}: the launcher is fullscreen");
+        assert!(
+            on.alternate_screen(),
+            "SIG{name}: the launcher is fullscreen"
+        );
         assert!(on.hide_cursor());
         let raw_mode = pty.termios();
         assert_eq!(raw_mode.c_lflag & libc::ICANON, 0, "SIG{name}: raw before");
@@ -226,7 +229,10 @@ fn a_fatal_signal_gives_the_terminal_back_and_ends_the_process_by_that_signal() 
         assert_eq!(unsafe { libc::kill(pty.pid(), sig) }, 0);
         let status = pty.exit();
         let off = pty.screen();
-        assert!(!off.alternate_screen(), "SIG{name}: still on the alternate screen");
+        assert!(
+            !off.alternate_screen(),
+            "SIG{name}: still on the alternate screen"
+        );
         assert!(!off.hide_cursor(), "SIG{name}: the cursor is still hidden");
         let cooked = pty.termios();
         for (flag, what) in [(libc::ICANON, "line mode"), (libc::ECHO, "echo")] {
@@ -234,6 +240,63 @@ fn a_fatal_signal_gives_the_terminal_back_and_ends_the_process_by_that_signal() 
         }
         assert_eq!(status.signal(), Some(sig), "SIG{name}: {status:?}");
     }
+}
+
+/// Voluntary context switches of every thread of `pid`: one per wake-up from a sleep or a poll.
+#[cfg(target_os = "linux")]
+fn wakeups(pid: libc::pid_t) -> u64 {
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .flatten()
+        .filter_map(|t| std::fs::read_to_string(t.path().join("status")).ok())
+        .flat_map(|s| {
+            s.lines()
+                .filter_map(|l| l.strip_prefix("voluntary_ctxt_switches:"))
+                .filter_map(|n| n.trim().parse::<u64>().ok())
+                .collect::<Vec<_>>()
+        })
+        .sum()
+}
+
+#[test]
+fn an_idle_launcher_neither_paints_nor_wakes_twenty_times_a_second() {
+    // WHY: the loop polled every 50 ms forever, and a once-a-second clock
+    // tick repainted a screen nobody was reading.
+    let sandbox = Sandbox::new(&gateway());
+    let mut pty = Pty::spawn(sandbox.launcher());
+    pty.wait_for(&["claude", "$133.83"]);
+    // Let the lookups finish and the screen settle.
+    std::thread::sleep(Duration::from_millis(2500));
+    let written = pty.raw_len();
+    #[cfg(target_os = "linux")]
+    let woke = wakeups(pty.pid());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        pty.raw_len(),
+        written,
+        "an idle launcher wrote to the terminal"
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let woke = wakeups(pty.pid()) - woke;
+        assert!(
+            woke <= 9,
+            "{woke} wake-ups in 3 s of idle; 50 ms polling makes 60"
+        );
+    }
+    // A key still lands at once.
+    let pressed = Instant::now();
+    pty.send(b"a");
+    pty.wait_for(&["‹ Account"]);
+    assert!(
+        pressed.elapsed() < Duration::from_millis(500),
+        "a key took {:?} to show",
+        pressed.elapsed()
+    );
+    pty.send(b"\x1b");
+    pty.wait_for(&["q quit"]);
+    pty.send(b"q");
+    pty.exit();
 }
 
 #[test]

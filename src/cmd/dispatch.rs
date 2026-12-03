@@ -662,6 +662,33 @@ pub(crate) fn persist_tool_command(path: &Path, id: &str, command: &str) -> Resu
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub(crate) const LOOKUP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// Account lookups running on background threads right now.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+static LOOKUPS_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether an account lookup is still running, so a screen knows to look for its report soon.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub(crate) fn lookups_running() -> bool {
+    LOOKUPS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+/// Counts one running lookup until it is dropped, even if the thread panics.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+struct LookupRunning;
+
+impl LookupRunning {
+    fn start() -> Self {
+        LOOKUPS_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for LookupRunning {
+    fn drop(&mut self) {
+        LOOKUPS_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// One lookup's outcome over time: the last good value, kept when a later
 /// refresh fails, and why the latest try failed (`None` when it worked).
 #[derive(Clone)]
@@ -844,9 +871,11 @@ pub(crate) fn kick_credits_refresh(
     // No key, nothing to ask; the call still retires any lookup in flight.
     let Some(key) = key else { return seen };
     let cache = cache.clone();
+    let running = LookupRunning::start();
     let _ = std::thread::Builder::new()
         .name("anyr-credits".into())
         .spawn(move || {
+            let _running = running;
             // The key's name changes only with the key, so ask once per key.
             let (config, profile) = &remember;
             let want_key_name = crate::identity::Store::read(config)

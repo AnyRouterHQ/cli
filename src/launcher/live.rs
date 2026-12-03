@@ -3,7 +3,6 @@
 //! stay selectable.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::style::{Color, Modifier, Style};
@@ -73,7 +72,7 @@ pub fn run(
                 .draw(|f| draw(f, &frame, caps.color))
                 .map_err(|e| e.to_string())?;
         }
-        let msgs = if event::poll(Duration::from_millis(50)).map_err(|e| e.to_string())? {
+        let msgs = if event::poll(host.wait()).map_err(|e| e.to_string())? {
             match event::read().map_err(|e| e.to_string())? {
                 Event::Key(ev) => translate(ev).map(Msg::Key).into_iter().collect(),
                 _ => Vec::new(),
@@ -179,7 +178,7 @@ mod tests {
 
     #[test]
     fn an_idle_screen_is_not_painted_again_until_something_changes() {
-        // WHY: the loop wakes every 50 ms; painting each time burned a few
+        // WHY: the loop wakes on every poll; painting each time burned a few
         // percent of a core on a screen nobody touched.
         let mut redraw = Redraw::default();
         assert!(redraw.needed((80, 24)), "the first frame paints");
