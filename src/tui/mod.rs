@@ -6,6 +6,8 @@
 
 pub mod keys;
 pub mod live;
+#[cfg(unix)]
+mod restore;
 pub mod state;
 pub mod table;
 pub mod theme;

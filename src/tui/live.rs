@@ -71,6 +71,8 @@ impl LiveTerminal {
     }
 
     fn start_with(mouse: bool) -> Result<Self, String> {
+        #[cfg(unix)]
+        super::restore::save_terminal();
         enable_raw_mode().map_err(|e| e.to_string())?;
         drain_pending_events();
         let mut out = stdout();
@@ -79,6 +81,8 @@ impl LiveTerminal {
             execute!(out, EnableMouseCapture).map_err(|e| e.to_string())?;
         }
         drain_pending_events();
+        #[cfg(unix)]
+        super::restore::arm();
         // Named colors reach a 16-color terminal as the 16-color escapes it reads.
         let sixteen = crate::term::terminal_color_depth() == crate::term::ColorDepth::C16;
         let backend = CrosstermBackend::new(crate::term::Sgr16::new(stdout(), sixteen));
@@ -113,6 +117,8 @@ impl Drop for LiveTerminal {
         );
         let _ = disable_raw_mode();
         let _ = self.terminal.show_cursor();
+        #[cfg(unix)]
+        super::restore::disarm();
     }
 }
 
