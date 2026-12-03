@@ -152,43 +152,67 @@ pub fn open_url(_url: &str) -> bool {
     false
 }
 
+/// Start the opener and leave it running: the child, or none when the program
+/// cannot be started. An opener can sit on a dialog or a slow desktop service
+/// (Windows `start` with no app for the file, `xdg-open` waiting on a
+/// browser), so a run never waits for it on the calling thread.
 #[cfg(feature = "native")]
-fn spawn_opener(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-/// Start the opener and leave it running: true when it started. Windows
-/// `start` can sit on a dialog (no app for the file, a locked-down session),
-/// and nothing here needs its exit code, so a run never waits for it.
-#[cfg(feature = "native")]
-fn spawn_detached(program: &str, args: &[&str]) -> bool {
+fn spawn_detached(program: &str, args: &[&str]) -> Option<std::process::Child> {
     Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .is_ok()
+        .ok()
 }
 
+/// The openers to try in turn: the first one that starts is the answer, and
+/// the rest run only if it later fails.
+#[cfg(feature = "native")]
+fn openers(url: &str) -> Vec<(&'static str, Vec<String>)> {
+    let url = url.to_string();
+    if cfg!(target_os = "macos") {
+        vec![("open", vec![url])]
+    } else if cfg!(target_os = "windows") {
+        vec![("cmd", vec!["/C".into(), "start".into(), String::new(), url])]
+    } else {
+        vec![
+            ("xdg-open", vec![url.clone()]),
+            ("gio", vec!["open".into(), url.clone()]),
+            ("sensible-browser", vec![url]),
+        ]
+    }
+}
+
+/// True when an opener started. Its exit is watched off this thread: when it
+/// fails, the next opener runs there, so a slow or failing `xdg-open` never
+/// holds up a screen.
 #[cfg(feature = "native")]
 pub fn open_url(url: &str) -> bool {
-    if cfg!(target_os = "macos") {
-        return spawn_opener("open", &[url]);
+    let mut chain = openers(url).into_iter();
+    while let Some((program, args)) = chain.next() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let Some(mut child) = spawn_detached(program, &args) else {
+            continue;
+        };
+        let rest: Vec<_> = chain.collect();
+        std::thread::spawn(move || {
+            if child.wait().is_ok_and(|s| s.success()) {
+                return;
+            }
+            for (program, args) in rest {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                if let Some(mut next) = spawn_detached(program, &args) {
+                    if next.wait().is_ok_and(|s| s.success()) {
+                        return;
+                    }
+                }
+            }
+        });
+        return true;
     }
-    if cfg!(target_os = "windows") {
-        return spawn_detached("cmd", &["/C", "start", "", url]);
-    }
-    spawn_opener("xdg-open", &[url])
-        || spawn_opener("gio", &["open", url])
-        || spawn_opener("sensible-browser", &[url])
+    false
 }
 
 #[cfg(feature = "native")]
