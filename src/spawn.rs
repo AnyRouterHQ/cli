@@ -166,10 +166,7 @@ impl ToolConfig {
         }
         for (key, value) in &self.extra {
             if base.extra.get(key) != Some(value) {
-                lines.push(format!(
-                    "    {key}: {}",
-                    crate::config::yaml_scalar_value(value)
-                ));
+                lines.extend(crate::config::yaml_entry_lines(key, value, 4));
             }
         }
         lines

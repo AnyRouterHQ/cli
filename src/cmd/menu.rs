@@ -825,15 +825,22 @@ fn account_notice(why: &str, base: &str) -> String {
     use crate::http::{BUSY, UNREACHABLE};
     let why = crate::exit::classify(why).1;
     let host = crate::cmd::models::gateway_host(base);
+    // A proxy anyr could not use, or one that turned the request down, is the
+    // reason; "check your connection" would send the user the wrong way.
+    let proxy = crate::http::ignored_proxy_in(&why).map(|note| format!(" {note}."));
     if why.contains(crate::http::KEY_REJECTED) {
         "Key rejected, press l to sign in again.".to_string()
     } else if why.starts_with(BUSY) {
         why
+    } else if let Some(refusal) = crate::http::proxy_refusal_in(&why) {
+        format!("Could not reach {host}: {refusal}.")
     } else if why.to_ascii_lowercase().contains("timed out") {
         let secs = crate::cmd::dispatch::LOOKUP_DEADLINE.as_secs();
-        format!("Timed out after {secs}s reaching {host}.")
+        let proxy = proxy.unwrap_or_default();
+        format!("Timed out after {secs}s reaching {host}.{proxy}")
     } else if why.starts_with(UNREACHABLE) {
-        format!("Could not reach {host}. Check your connection.")
+        let proxy = proxy.unwrap_or_default();
+        format!("Could not reach {host}.{proxy} Check your connection.")
     } else {
         format!("Could not load your account from {base}: {why}")
     }
@@ -1014,6 +1021,20 @@ mod tests {
             (
                 "Could not reach AnyRouter: https://anyrouter.dev/api/v1/me: timed out".to_string(),
                 "Timed out after 8s reaching anyrouter.dev.".to_string(),
+            ),
+            // WHY: a proxy anyr could not use looked like a dead network, with
+            // no word of the proxy.
+            (
+                "Could not reach AnyRouter: https://anyrouter.dev/api/v1/me: timed out (HTTPS_PROXY=socks5://127.0.0.1:1080 is not supported; anyr went direct)".to_string(),
+                "Timed out after 8s reaching anyrouter.dev. HTTPS_PROXY=socks5://127.0.0.1:1080 is not supported; anyr went direct.".to_string(),
+            ),
+            (
+                "Could not reach AnyRouter: https://anyrouter.dev/api/v1/me: could not connect (all_proxy=https://p:1 is not supported; anyr went direct)".to_string(),
+                "Could not reach anyrouter.dev. all_proxy=https://p:1 is not supported; anyr went direct. Check your connection.".to_string(),
+            ),
+            (
+                "Could not reach AnyRouter: http://x/api/v1/me: the proxy http://p:8080 (HTTP_PROXY) answered 502, not the gateway".to_string(),
+                "Could not reach anyrouter.dev: the proxy http://p:8080 (HTTP_PROXY) answered 502, not the gateway.".to_string(),
             ),
             (
                 scope.clone(),

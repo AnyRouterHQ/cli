@@ -57,47 +57,150 @@ fn bypassed(host: &str, port: u16, list: &str) -> bool {
     })
 }
 
-/// The proxy URL the environment names for a request to `url`, or none.
+/// What the environment says about proxying a request to `url`.
+#[cfg(feature = "native")]
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct ProxyPick {
+    /// The variable and the URL ureq will use.
+    pub used: Option<(String, String)>,
+    /// The first variable that applied but held a proxy anyr cannot use
+    /// (`https://`, `socks5://`, a value ureq cannot read). It only matters
+    /// when `used` is none: the request then goes direct.
+    pub ignored: Option<(String, String)>,
+}
+
+/// The proxy URL a variable value names, or none when anyr cannot use it.
+/// ureq speaks plain HTTP to an `http://` proxy only: it has no TLS to the
+/// proxy, and its SOCKS connect has a race that can hang a fast local proxy
+/// for the full timeout.
+#[cfg(feature = "native")]
+fn usable_proxy(value: &str) -> Option<String> {
+    let value = match value.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => format!("http://{rest}"),
+        Some(_) => return None,
+        None => value.to_string(),
+    };
+    ureq::Proxy::new(&value).ok().map(|_| value)
+}
+
+/// `value` without credentials or a path, for a message.
+#[cfg(feature = "native")]
+fn masked_proxy(value: &str) -> String {
+    let (scheme, rest) = match value.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => (String::new(), value),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    format!(
+        "{scheme}{}",
+        authority.rsplit('@').next().unwrap_or(authority)
+    )
+}
+
+/// Which proxy variable serves a request to `url`.
 ///
 /// A scheme's own variable wins (`https_proxy` for https, `http_proxy` for
 /// http), then `all_proxy`; lowercase before uppercase, as curl reads them. An
-/// empty value is unset, and so is a `socks` one (not supported). `no_proxy` is a comma list of hosts (a name also
-/// matches its subdomains, with or without a leading dot or `*.`), each with an
-/// optional port, or `*`; CIDR ranges are not read. Loopback never goes
-/// through a proxy: a gateway or relay on this machine is not reachable from
-/// one.
+/// empty value is unset. A value anyr cannot use is skipped for the next
+/// variable, and remembered in `ignored`. `no_proxy` is a comma list of hosts
+/// (a name also matches its subdomains, with or without a leading dot or
+/// `*.`), each with an optional port, or `*`; CIDR ranges are not read.
+/// Loopback never goes through a proxy: a gateway or relay on this machine is
+/// not reachable from one.
 #[cfg(feature = "native")]
-pub(crate) fn proxy_for(url: &str, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    let (https, host, port) = split_target(url)?;
-    let first = |names: &[&str]| {
-        names
-            .iter()
-            .filter_map(|n| var(n))
+pub(crate) fn pick_proxy(url: &str, var: &dyn Fn(&str) -> Option<String>) -> ProxyPick {
+    let Some((https, host, port)) = split_target(url) else {
+        return ProxyPick::default();
+    };
+    let read = |name: &str| {
+        var(name)
             .map(|v| v.trim().to_string())
-            // SOCKS needs ureq's `socks-proxy` feature, and its connect has a
-            // race that can hang a fast local proxy for the full timeout.
-            .find(|v| !v.is_empty() && !v.to_ascii_lowercase().starts_with("socks"))
+            .filter(|v| !v.is_empty())
     };
     if is_loopback(&host) {
-        return None;
+        return ProxyPick::default();
     }
-    if first(&["no_proxy", "NO_PROXY"]).is_some_and(|list| bypassed(&host, port, &list)) {
-        return None;
+    if ["no_proxy", "NO_PROXY"]
+        .iter()
+        .find_map(|n| read(n))
+        .is_some_and(|list| bypassed(&host, port, &list))
+    {
+        return ProxyPick::default();
     }
-    let own: &[&str] = if https {
-        &["https_proxy", "HTTPS_PROXY"]
+    let own: [&str; 2] = if https {
+        ["https_proxy", "HTTPS_PROXY"]
     } else {
-        &["http_proxy", "HTTP_PROXY"]
+        ["http_proxy", "HTTP_PROXY"]
     };
-    first(own).or_else(|| first(&["all_proxy", "ALL_PROXY"]))
+    let mut pick = ProxyPick::default();
+    for name in own.into_iter().chain(["all_proxy", "ALL_PROXY"]) {
+        let Some(value) = read(name) else { continue };
+        match usable_proxy(&value) {
+            Some(usable) => {
+                pick.used = Some((name.to_string(), usable));
+                return pick;
+            }
+            None => {
+                pick.ignored
+                    .get_or_insert_with(|| (name.to_string(), masked_proxy(&value)));
+            }
+        }
+    }
+    pick
+}
+
+/// The proxy URL the environment names for a request to `url`, or none.
+#[cfg(feature = "native")]
+pub(crate) fn proxy_for(url: &str, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    pick_proxy(url, var).used.map(|(_, proxy)| proxy)
+}
+
+#[cfg(feature = "native")]
+fn env_pick(url: &str) -> ProxyPick {
+    pick_proxy(url, &|k| std::env::var(k).ok())
+}
+
+/// Said when a request that got no answer went direct because the proxy the
+/// environment names for it is not one anyr can use.
+pub const PROXY_IGNORED: &str = "is not supported; anyr went direct";
+
+/// Said when the proxy itself, not the gateway, turned a request down.
+pub const PROXY_REFUSED: &str = "the proxy ";
+
+/// `HTTPS_PROXY=socks5://host:1 is not supported; anyr went direct`, for a
+/// request to `url` that the environment would have proxied.
+#[cfg(feature = "native")]
+fn ignored_proxy_note(url: &str) -> Option<String> {
+    let pick = env_pick(url);
+    if pick.used.is_some() {
+        return None;
+    }
+    pick.ignored
+        .map(|(name, value)| format!("{name}={value} {PROXY_IGNORED}"))
+}
+
+/// The proxy note inside `why`, if `unreachable` put one there.
+pub fn ignored_proxy_in(why: &str) -> Option<&str> {
+    let end = why.find(PROXY_IGNORED)? + PROXY_IGNORED.len();
+    let start = why[..end].rfind('(')? + 1;
+    Some(&why[start..end])
+}
+
+/// What the proxy did, from `the proxy ` to the end of `why`, if it was the
+/// proxy that turned the request down.
+pub fn proxy_refusal_in(why: &str) -> Option<&str> {
+    why.find(PROXY_REFUSED)
+        .map(|i| why[i..].trim_end_matches('.'))
 }
 
 /// A builder for requests to `url`: our user agent, and the proxy the
-/// environment names for it. A proxy value ureq cannot read is ignored.
+/// environment names for it.
 #[cfg(feature = "native")]
 pub(crate) fn builder_for(url: &str) -> ureq::AgentBuilder {
     let builder = ureq::AgentBuilder::new().user_agent(&format!("anyr-cli/{VERSION}"));
-    let proxy = proxy_for(url, &|k| std::env::var(k).ok()).and_then(|p| ureq::Proxy::new(p).ok());
+    let proxy = env_pick(url)
+        .used
+        .and_then(|(_, p)| ureq::Proxy::new(p).ok());
     match proxy {
         Some(proxy) => builder.proxy(proxy),
         None => builder,
@@ -174,6 +277,20 @@ fn unreachable(service: &str, err: &ureq::Error) -> String {
     ) {
         return format!("Could not call {service}: {err}");
     }
+    let proxy_error = matches!(
+        t.kind(),
+        ureq::ErrorKind::ProxyConnect | ureq::ErrorKind::ProxyUnauthorized
+    );
+    if proxy_error {
+        return format!(
+            "Could not reach {service}: {}{}",
+            t.url().map(|u| format!("{u}: ")).unwrap_or_default(),
+            proxy_refusal(
+                t.url().map(|u| u.as_str()),
+                t.kind() == ureq::ErrorKind::ProxyUnauthorized
+            )
+        );
+    }
     let full = err.to_string();
     // Windows reports a read timeout as WSAETIMEDOUT (10060) with its own wording.
     let reason =
@@ -197,10 +314,56 @@ fn unreachable(service: &str, err: &ureq::Error) -> String {
                 }
             }
         };
+    // A request that went direct because its proxy is not one anyr can use
+    // fails like any other; name the proxy, or the user never learns why.
+    let note = t
+        .url()
+        .and_then(|u| ignored_proxy_note(u.as_str()))
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
     match t.url() {
-        Some(url) => format!("Could not reach {service}: {url}: {reason}"),
-        None => format!("Could not reach {service}: {reason}"),
+        Some(url) => format!("Could not reach {service}: {url}: {reason}{note}"),
+        None => format!("Could not reach {service}: {reason}{note}"),
     }
+}
+
+/// What the proxy for `url` did, for a CONNECT it turned down: `PROXY_REFUSED`
+/// and the proxy, so the failure is not read as the gateway's.
+#[cfg(feature = "native")]
+fn proxy_refusal(url: Option<&str>, unauthorized: bool) -> String {
+    let who = url
+        .and_then(|u| env_pick(u).used)
+        .map(|(name, value)| format!("{PROXY_REFUSED}{} ({name})", masked_proxy(&value)))
+        .unwrap_or_else(|| format!("{PROXY_REFUSED}you set"));
+    if unauthorized {
+        format!("{who} wants a user and password; put them in the proxy URL")
+    } else {
+        format!("{who} would not open a tunnel to the gateway")
+    }
+}
+
+/// The proxy, not the gateway, answered a plain-http request with `status`:
+/// a 407 only a proxy sends, or a 5xx with none of the ids the gateway puts on
+/// its own answers. (A request to an https gateway is tunnelled, so a proxy
+/// that refuses it surfaces as `proxy_refusal` instead.)
+#[cfg(feature = "native")]
+fn proxy_status(service: &str, status: u16, resp: &ureq::Response) -> Option<String> {
+    let url = resp.get_url();
+    if split_target(url)?.0 {
+        return None;
+    }
+    let (name, value) = env_pick(url).used?;
+    let from_gateway = resp
+        .header("x-request-id")
+        .or_else(|| resp.header("cf-ray"));
+    if !(status == 407 || matches!(status, 502..=504) && from_gateway.is_none()) {
+        return None;
+    }
+    crate::exit::set_request_id(None);
+    Some(format!(
+        "Could not reach {service}: {url}: {PROXY_REFUSED}{} ({name}) answered {status}, not the gateway",
+        masked_proxy(&value)
+    ))
 }
 
 /// Keep a failed response's request id for the error envelope; forget it on
@@ -229,6 +392,9 @@ fn into_status_body(result: Result<ureq::Response, ureq::Error>) -> Result<(u16,
             Ok((status, body))
         }
         Err(ureq::Error::Status(code, resp)) => {
+            if let Some(why) = proxy_status("AnyRouter", code, &resp) {
+                return Err(why);
+            }
             let body = resp.into_string().unwrap_or_default();
             Ok((code, body))
         }
@@ -369,6 +535,9 @@ fn into_status_body_labeled(
             Ok((status, body))
         }
         Err(ureq::Error::Status(code, resp)) => {
+            if let Some(why) = proxy_status(service, code, &resp) {
+                return Err(why);
+            }
             let body = resp.into_string().unwrap_or_default();
             Ok((code, body))
         }
@@ -1610,6 +1779,54 @@ mod tests {
         let scores = parse_intelligence_body(body).unwrap();
         assert_eq!(scores.len(), 1);
         assert_eq!(scores.get("a/x"), Some(&59.9));
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn a_proxy_anyr_cannot_use_is_remembered_with_no_credentials() {
+        let pick = |vars: &[(&str, &str)]| {
+            pick_proxy("https://anyrouter.dev/api", &|k| {
+                vars.iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            })
+        };
+        // ureq has no TLS to a proxy, so `https://` is as unusable as socks.
+        let p = pick(&[("HTTPS_PROXY", "https://me:pw@p.example:8443/x")]);
+        assert_eq!(p.used, None);
+        assert_eq!(
+            p.ignored,
+            Some(("HTTPS_PROXY".into(), "https://p.example:8443".into()))
+        );
+        // An upper-case scheme is still http, and is spelled the way ureq reads it.
+        let p = pick(&[("https_proxy", "HTTP://p.example:3128")]);
+        assert_eq!(
+            p.used,
+            Some(("https_proxy".into(), "http://p.example:3128".into()))
+        );
+        // A usable proxy further down the list wins; the skipped one is kept
+        // but the request does not go direct.
+        let p = pick(&[("https_proxy", "socks5://s:1"), ("all_proxy", "http://h:2")]);
+        assert_eq!(p.used.map(|u| u.1), Some("http://h:2".into()));
+        assert_eq!(p.ignored.map(|i| i.0), Some("https_proxy".into()));
+        // Nothing set: nothing to say.
+        assert_eq!(pick(&[]), ProxyPick::default());
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn the_ignored_proxy_note_is_found_again_in_the_error_text() {
+        let why = format!(
+            "Could not reach AnyRouter: https://x/api/v1/me: timed out (HTTPS_PROXY=socks5://s:1 {PROXY_IGNORED})"
+        );
+        assert_eq!(
+            ignored_proxy_in(&why),
+            Some("HTTPS_PROXY=socks5://s:1 is not supported; anyr went direct")
+        );
+        assert_eq!(
+            ignored_proxy_in("Could not reach AnyRouter: timed out"),
+            None
+        );
     }
 
     #[cfg(feature = "native")]

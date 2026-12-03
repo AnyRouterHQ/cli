@@ -127,9 +127,20 @@ pub struct AgentBinding {
     /// Request-level routing controls. Field names match AnyRouter presets
     /// (`provider.sort`, `require_params`, `min_context`).
     pub routing: RoutingConstraints,
+    /// Keys under `agents.<id>` this build does not read, kept so a rewrite
+    /// does not drop what another CLI build wrote.
+    pub extra: BTreeMap<String, YamlValue>,
+    /// Same, for unread keys under `agents.<id>.provider`.
+    pub provider_extra: BTreeMap<String, YamlValue>,
 }
 
 impl AgentBinding {
+    /// True when the entry holds nothing at all, unread keys included. Only
+    /// then may a writer drop it.
+    fn is_unused(&self) -> bool {
+        self.is_empty() && self.extra.is_empty() && self.provider_extra.is_empty()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.profile
             .as_deref()
@@ -322,6 +333,12 @@ pub struct Config {
     /// `show_uninstalled`: Home lists the agents that are not installed too.
     /// `None` hides them behind one row.
     pub show_uninstalled: Option<bool>,
+    /// Top-level keys this build does not read (the TypeScript CLI or a newer
+    /// build may write them). They round-trip through every write.
+    pub extra: BTreeMap<String, YamlValue>,
+    /// Unread keys under `update:` and `mcp:`, kept for the same reason.
+    pub update_extra: BTreeMap<String, YamlValue>,
+    pub mcp_extra: BTreeMap<String, YamlValue>,
     pub profiles: BTreeMap<String, Profile>,
     /// Per-agent model / account / key. Keys are canonical tool ids (`claude`, …).
     pub agents: BTreeMap<String, AgentBinding>,
@@ -339,6 +356,9 @@ impl Default for Config {
             channel: None,
             mcp_auto: None,
             show_uninstalled: None,
+            extra: BTreeMap::new(),
+            update_extra: BTreeMap::new(),
+            mcp_extra: BTreeMap::new(),
             profiles: BTreeMap::new(),
             agents: BTreeMap::new(),
             tools: create_default_tools(),
@@ -394,7 +414,7 @@ impl Config {
     }
 
     pub fn prune_empty_agents(&mut self) {
-        self.agents.retain(|_, b| !b.is_empty());
+        self.agents.retain(|_, b| !b.is_unused());
     }
 
     /// Point every agent bound to account `old` at `new`, or unbind it when
@@ -542,8 +562,11 @@ fn parse_yaml_scalar(raw: &str) -> YamlValue {
 }
 
 fn yaml_scalar(value: &str) -> String {
+    // A string the reader would take for another type (`"1"`, `"true"`) is
+    // quoted so it reads back as the string it is.
     if value.is_empty()
-        || value.contains([':', '#', '@'])
+        || parse_yaml_scalar(value) != YamlValue::String(value.to_string())
+        || value.contains(|c: char| c.is_control() || matches!(c, ':' | '#' | '@'))
         || value.starts_with(' ')
         || value.ends_with(' ')
     {
@@ -560,6 +583,26 @@ pub fn yaml_scalar_value(value: &YamlValue) -> String {
         YamlValue::String(s) => yaml_scalar(s),
         YamlValue::Map(_) => String::new(),
     }
+}
+
+/// `key: value` for an entry the reader kept but this build does not own,
+/// nested maps included, indented by `indent` spaces.
+pub fn yaml_entry_lines(key: &str, value: &YamlValue, indent: usize) -> Vec<String> {
+    let pad = " ".repeat(indent);
+    match value {
+        YamlValue::Map(map) => {
+            let mut lines = vec![format!("{pad}{key}:")];
+            lines.extend(yaml_map_lines(map, indent + 2));
+            lines
+        }
+        _ => vec![format!("{pad}{key}: {}", yaml_scalar_value(value))],
+    }
+}
+
+fn yaml_map_lines(map: &BTreeMap<String, YamlValue>, indent: usize) -> Vec<String> {
+    map.iter()
+        .flat_map(|(k, v)| yaml_entry_lines(k, v, indent))
+        .collect()
 }
 
 fn map_at_path<'a>(
@@ -705,6 +748,7 @@ fn agent_binding_from_map(map: &BTreeMap<String, YamlValue>) -> AgentBinding {
             }
             "provider" => {
                 if let Some(pm) = v.as_map() {
+                    b.provider_extra = unread(pm, &["sort"]);
                     if let Some(sort) = pm
                         .get("sort")
                         .map(|s| s.as_string_lossy())
@@ -729,7 +773,9 @@ fn agent_binding_from_map(map: &BTreeMap<String, YamlValue>) -> AgentBinding {
                     _ => v.as_string_lossy().parse().ok(),
                 }
             }
-            _ => {}
+            _ => {
+                b.extra.insert(k.clone(), v.clone());
+            }
         }
     }
     b
@@ -772,6 +818,31 @@ fn yaml_bool(v: &YamlValue) -> Option<bool> {
     }
 }
 
+/// Every key `parse_config` reads at the top level, aliases included.
+const ROOT_KEYS: &[&str] = &[
+    "active_profile",
+    "last_tool",
+    "update",
+    "auto_update",
+    "telemetry",
+    "telemetry_endpoint",
+    "mcp",
+    "show_uninstalled",
+    "channel",
+    "update_channel",
+    "profiles",
+    "agents",
+    "tools",
+];
+
+/// The entries of `map` whose key is not in `read`.
+fn unread(map: &BTreeMap<String, YamlValue>, read: &[&str]) -> BTreeMap<String, YamlValue> {
+    map.iter()
+        .filter(|(k, _)| !read.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 pub fn parse_config(source: &str) -> Config {
     let root = parse_yaml_map(source);
     let mut config = Config::default();
@@ -796,13 +867,16 @@ pub fn parse_config(source: &str) -> Config {
     if let Some(v) = root.get("telemetry_endpoint").and_then(|v| v.as_str()) {
         config.telemetry_endpoint = Some(v.to_string());
     }
-    if let Some(v) = root
-        .get("mcp")
-        .and_then(|v| v.as_map())
-        .and_then(|m| m.get("auto"))
-    {
-        config.mcp_auto = yaml_bool(v);
+    if let Some(map) = root.get("mcp").and_then(|v| v.as_map()) {
+        if let Some(v) = map.get("auto") {
+            config.mcp_auto = yaml_bool(v);
+        }
+        config.mcp_extra = unread(map, &["auto"]);
     }
+    if let Some(map) = root.get("update").and_then(|v| v.as_map()) {
+        config.update_extra = unread(map, &["auto"]);
+    }
+    config.extra = unread(&root, ROOT_KEYS);
     if let Some(v) = root.get("show_uninstalled") {
         config.show_uninstalled = yaml_bool(v);
     }
@@ -827,7 +901,7 @@ pub fn parse_config(source: &str) -> Config {
             if let Some(am) = value.as_map() {
                 let id = crate::spawn::canonical_tool(name).to_string();
                 let binding = agent_binding_from_map(am);
-                if !binding.is_empty() {
+                if !binding.is_unused() {
                     config.agents.insert(id, binding);
                 }
             }
@@ -857,9 +931,12 @@ pub fn serialize_config(config: &Config) -> String {
     if let Some(tool) = &config.last_tool {
         lines.push(format!("last_tool: {}", yaml_scalar(tool)));
     }
-    if let Some(v) = config.auto_update {
+    if config.auto_update.is_some() || !config.update_extra.is_empty() {
         lines.push("update:".into());
-        lines.push(format!("  auto: {v}"));
+        if let Some(v) = config.auto_update {
+            lines.push(format!("  auto: {v}"));
+        }
+        lines.extend(yaml_map_lines(&config.update_extra, 2));
     }
     if let Some(v) = config.telemetry {
         lines.push(format!("telemetry: {v}"));
@@ -870,9 +947,12 @@ pub fn serialize_config(config: &Config) -> String {
     if let Some(ch) = &config.channel {
         lines.push(format!("channel: {}", yaml_scalar(ch)));
     }
-    if let Some(v) = config.mcp_auto {
+    if config.mcp_auto.is_some() || !config.mcp_extra.is_empty() {
         lines.push("mcp:".into());
-        lines.push(format!("  auto: {v}"));
+        if let Some(v) = config.mcp_auto {
+            lines.push(format!("  auto: {v}"));
+        }
+        lines.extend(yaml_map_lines(&config.mcp_extra, 2));
     }
     if let Some(v) = config.show_uninstalled {
         lines.push(format!("show_uninstalled: {v}"));
@@ -924,14 +1004,12 @@ pub fn serialize_config(config: &Config) -> String {
         }
         // Unknown/forward-compat fields (e.g. written by other CLI builds)
         // round-trip instead of being silently dropped on rewrite.
-        for (key, value) in &profile.extra {
-            lines.push(format!("    {key}: {}", yaml_scalar_value(value)));
-        }
+        lines.extend(yaml_map_lines(&profile.extra, 4));
     }
     let agents: Vec<(&String, &AgentBinding)> = config
         .agents
         .iter()
-        .filter(|(_, b)| !b.is_empty())
+        .filter(|(_, b)| !b.is_unused())
         .collect();
     if !agents.is_empty() {
         lines.push("agents:".into());
@@ -954,15 +1032,18 @@ pub fn serialize_config(config: &Config) -> String {
                     serde_json::to_string(&joined).unwrap_or_default()
                 ));
             }
-            if let Some(sort) = binding
+            let sort = binding
                 .routing
                 .sort
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+                .filter(|s| !s.is_empty());
+            if sort.is_some() || !binding.provider_extra.is_empty() {
                 lines.push("    provider:".into());
-                lines.push(format!("      sort: {}", yaml_scalar(sort)));
+                if let Some(sort) = sort {
+                    lines.push(format!("      sort: {}", yaml_scalar(sort)));
+                }
+                lines.extend(yaml_map_lines(&binding.provider_extra, 6));
             }
             if !binding.routing.require_params.is_empty() {
                 lines.push(format!(
@@ -973,6 +1054,7 @@ pub fn serialize_config(config: &Config) -> String {
             if let Some(n) = binding.routing.min_context {
                 lines.push(format!("    min_context: {n}"));
             }
+            lines.extend(yaml_map_lines(&binding.extra, 4));
         }
     }
     let tools: Vec<(&String, Vec<String>)> = config
@@ -991,6 +1073,7 @@ pub fn serialize_config(config: &Config) -> String {
             lines.extend(changed);
         }
     }
+    lines.extend(yaml_map_lines(&config.extra, 0));
     format!("{}\n", lines.join("\n"))
 }
 
@@ -1806,5 +1889,59 @@ mod config_check_tests {
         fs::write(&path, GOOD).unwrap();
         write_config(&Config::default(), &path).unwrap();
         let _ = fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod unread_key_tests {
+    use super::*;
+
+    #[test]
+    fn keys_this_build_does_not_read_round_trip_with_their_type() {
+        let src = "\
+active_profile: default
+ts_str_number: \"007\"
+ts_str_bool: \"true\"
+ts_int: 5
+ts_null: null
+ts_map:
+  one: 1
+  deeper:
+    two: \"x: y\"
+update:
+  auto: false
+  ts_interval: 7
+mcp:
+  ts_only: yes-ish
+profiles:
+  default:
+    api_key: sk-ar-v1-a
+    ts_map:
+      k: v
+agents:
+  claude:
+    ts_only_agent_key: kept
+";
+        let config = parse_config(src);
+        assert!(
+            config.agents.contains_key("claude"),
+            "an entry holding only unread keys is kept"
+        );
+        let again = parse_config(&serialize_config(&config));
+        assert_eq!(again, config);
+        assert_eq!(
+            config.extra.get("ts_str_number"),
+            Some(&YamlValue::String("007".into()))
+        );
+        assert_eq!(
+            config.extra.get("ts_str_bool"),
+            Some(&YamlValue::String("true".into()))
+        );
+        assert_eq!(config.extra.get("ts_int"), Some(&YamlValue::Int(5)));
+        let out = serialize_config(&config);
+        // A string that reads as another type stays quoted.
+        assert!(out.contains("ts_str_number: \"007\""), "{out}");
+        assert!(out.contains("ts_str_bool: \"true\""), "{out}");
+        assert!(out.contains("    two: \"x: y\""), "{out}");
     }
 }

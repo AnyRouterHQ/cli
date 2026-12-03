@@ -191,3 +191,146 @@ fn a_gateway_on_this_machine_never_goes_through_a_proxy() {
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("12.5"), "{out}");
 }
+
+/// A proxy that answers every plain request with `status` (twice: a 5xx is
+/// retried once), adding `extra` header lines. The gateway behind it never exists.
+fn plain_proxy(status: u16, extra: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                    break;
+                }
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} No\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    });
+    url
+}
+/// Windows has one environment variable for `HTTP_PROXY` and `http_proxy`, so
+/// the name anyr prints may be either; compare without case.
+fn says(err: &str, want: &str) -> bool {
+    err.to_ascii_lowercase()
+        .contains(&want.to_ascii_lowercase())
+}
+
+#[test]
+fn a_proxy_that_turns_a_plain_request_down_is_named_not_the_gateway() {
+    // WHY: a proxy's 502 for a plain-http gateway read "AnyRouter is busy
+    // right now (HTTP 502)", blaming the gateway for the proxy's refusal.
+    let proxy = plain_proxy(502, "");
+    let (code, _, err) = credits("http://gateway.invalid/api", &[("HTTP_PROXY", &proxy)]);
+    assert_eq!(code, 7, "{err}");
+    assert!(!err.contains("busy"), "{err}");
+    assert!(
+        says(
+            &err,
+            &format!("the proxy {proxy} (HTTP_PROXY) answered 502, not the gateway")
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_proxy_that_wants_credentials_is_named_for_a_plain_request() {
+    let proxy = plain_proxy(407, "");
+    let (code, _, err) = credits("http://gateway.invalid/api", &[("http_proxy", &proxy)]);
+    assert_eq!(code, 7, "{err}");
+    assert!(
+        says(
+            &err,
+            &format!("the proxy {proxy} (http_proxy) answered 407")
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_proxy_that_refuses_a_tunnel_is_named_and_the_user_is_told_how_to_fix_it() {
+    let (proxy, _seen) = fake_proxy(407);
+    let (code, _, err) = credits("https://gateway.invalid/api", &[("HTTPS_PROXY", &proxy)]);
+    assert_eq!(code, 7, "{err}");
+    assert!(
+        says(
+            &err,
+            &format!("the proxy {proxy} (HTTPS_PROXY) wants a user and password")
+        ),
+        "{err}"
+    );
+    let (proxy, _seen) = fake_proxy(502);
+    let (_, _, err) = credits("https://gateway.invalid/api", &[("HTTPS_PROXY", &proxy)]);
+    assert!(
+        says(
+            &err,
+            &format!("the proxy {proxy} (HTTPS_PROXY) would not open a tunnel")
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_gateway_5xx_through_a_proxy_is_still_the_gateways() {
+    // The gateway stamps its answers with a request id; a proxy does not.
+    let proxy = plain_proxy(503, "X-Request-Id: req_503\r\n");
+    let (_, _, err) = credits("http://gateway.invalid/api", &[("HTTP_PROXY", &proxy)]);
+    assert!(
+        err.contains("AnyRouter is busy right now (HTTP 503)"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_unsupported_proxy_is_named_when_the_request_that_went_direct_fails() {
+    // WHY: an https:// or socks5:// proxy was dropped without a word, so a
+    // network that only the proxy can leave sat until the timeout with no
+    // reason on screen.
+    for (var, value, shown) in [
+        (
+            "HTTPS_PROXY",
+            "socks5://127.0.0.1:9",
+            "socks5://127.0.0.1:9",
+        ),
+        ("https_proxy", "https://127.0.0.1:9", "https://127.0.0.1:9"),
+        // Credentials never reach the screen.
+        (
+            "ALL_PROXY",
+            "socks5h://me:hunter2@127.0.0.1:9",
+            "socks5h://127.0.0.1:9",
+        ),
+    ] {
+        let (code, _, err) = credits("https://gateway.invalid/api", &[(var, value)]);
+        assert_eq!(code, 7, "{var}: {err}");
+        assert!(
+            says(
+                &err,
+                &format!("({var}={shown} is not supported; anyr went direct)")
+            ),
+            "{var}: {err}"
+        );
+        assert!(!err.contains("hunter2"), "{err}");
+    }
+}
+
+#[test]
+fn a_usable_proxy_later_in_the_list_means_nothing_is_ignored() {
+    let (proxy, seen) = fake_proxy(403);
+    let (_, _, err) = credits(
+        "https://gateway.invalid/api",
+        &[
+            ("https_proxy", "socks5://127.0.0.1:9"),
+            ("all_proxy", &proxy),
+        ],
+    );
+    assert!(seen.recv_timeout(Duration::from_secs(5)).is_ok(), "{err}");
+    assert!(!err.contains("went direct"), "{err}");
+}
