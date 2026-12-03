@@ -7,7 +7,7 @@
   exacto   off
   tools    off
   1M ctx   off
-  ── Claude tiers
+  ── Claude tiers · work
     haiku  anyrouter/free
   ↓ 3 more
 

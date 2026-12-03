@@ -897,6 +897,11 @@ fn fmt_context_length(n: Option<i64>) -> String {
 /// Marker in errors from a restricted key; `commands::run` maps it to exit 4.
 pub const SCOPE_ERROR: &str = "this key lacks scope";
 
+/// Marker in errors from a key the gateway refused outright (HTTP 401). The
+/// launcher turns it into "press l to sign in again"; the command line says
+/// `login`.
+pub const KEY_REJECTED: &str = "this key was rejected";
+
 /// How every request that got no HTTP answer starts (`exit::refine` → 7).
 pub const UNREACHABLE: &str = "Could not reach ";
 
@@ -921,6 +926,27 @@ pub fn scope_error(scope: &str) -> String {
             crate::help::invoked_bin()
         ),
     )
+}
+
+/// A 401 on `scope`: the key itself is refused, which no scope can fix, so it
+/// does not read as a restricted key.
+pub fn key_rejected_error() -> String {
+    crate::exit::tag(
+        crate::exit::AUTH,
+        format!(
+            "{KEY_REJECTED} (HTTP 401). Run `{} login` to sign in again.",
+            crate::help::invoked_bin()
+        ),
+    )
+}
+
+/// What a 401 or 403 on `scope` means: a rejected key, or one that lacks it.
+fn auth_failure(status: u16, scope: &str) -> String {
+    if status == 401 {
+        key_rejected_error()
+    } else {
+        scope_error(scope)
+    }
 }
 
 /// `/v1/keys/{hash}` PATCH and DELETE take a management key (`ak_…`) with
@@ -955,7 +981,7 @@ pub fn fetch_credits_within(
 
 fn credits_from_response((status, body): (u16, String)) -> Result<serde_json::Value, String> {
     if status == 401 || status == 403 {
-        return Err(scope_error("credits"));
+        return Err(auth_failure(status, "credits"));
     }
     if !(200..300).contains(&status) {
         return Err(crate::exit::tag(
@@ -1037,7 +1063,7 @@ pub fn fetch_me_within(
 
 fn me_from_response((status, body): (u16, String)) -> Result<MeInfo, String> {
     if status == 401 || status == 403 {
-        return Err(scope_error("me"));
+        return Err(auth_failure(status, "me"));
     }
     if !(200..300).contains(&status) {
         return Err(status_failure("account info", status));
@@ -1092,7 +1118,7 @@ pub fn fetch_key_within(
     let url = join_api(base_url, "/v1/key");
     let (status, body) = http_get_retrying_within(&url, Some(api_key), timeout)?;
     if status == 401 || status == 403 {
-        return Err(scope_error("key"));
+        return Err(auth_failure(status, "key"));
     }
     if !(200..300).contains(&status) {
         return Err(status_failure("key info", status));
@@ -1628,5 +1654,30 @@ mod tests {
     /// Helper mirroring the server's getKeyPrefix() shape for tests.
     fn get_key_prefix_style_mask(head: &str, tail: &str) -> String {
         format!("{head}...{tail}")
+    }
+
+    #[test]
+    fn a_401_reads_as_a_rejected_key_and_a_403_as_a_missing_scope() {
+        // WHY: a revoked key read "this key lacks scope `credits` (restricted
+        // key)", which sends the user to ask for a scope they do not need.
+        let fail = [
+            credits_from_response((401, "{}".into())).unwrap_err(),
+            me_from_response((401, "{}".into())).unwrap_err(),
+        ];
+        for err in fail {
+            assert!(err.contains(KEY_REJECTED), "{err}");
+            assert!(
+                !err.contains("restricted key") && !err.contains(SCOPE_ERROR),
+                "{err}"
+            );
+            assert_eq!(crate::exit::classify(&err).0, crate::exit::AUTH, "{err}");
+            assert_eq!(crate::cmd::status::short_reason(&err), "key rejected");
+        }
+        let scope = credits_from_response((403, "{}".into())).unwrap_err();
+        assert!(
+            scope.contains(SCOPE_ERROR) && !scope.contains(KEY_REJECTED),
+            "{scope}"
+        );
+        assert_eq!(crate::exit::classify(&scope).0, crate::exit::AUTH);
     }
 }

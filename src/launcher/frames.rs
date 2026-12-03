@@ -56,6 +56,11 @@ pub(crate) fn facts_with(cfg: &Config, signed_in: bool, more: &[&str]) -> Facts 
         preferred: Some("claude".into()),
         config_error: None,
         identities: Default::default(),
+        ready: if signed_in {
+            crate::agents::IDS.to_vec()
+        } else {
+            Vec::new()
+        },
     };
     let installed = |a: &'static crate::agents::Agent| {
         (INSTALLED.contains(&a.id) || more.contains(&a.id))

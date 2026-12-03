@@ -7,11 +7,11 @@
   exacto       off                               default
   tools        off                               default
   1M ctx       off                               default
-  -- Claude tiers
-    haiku      anyrouter/free                    shared
-    sonnet     anyrouter/free                    shared
-    opus       anyrouter/free                    shared
-    fable      anyrouter/free                    shared
+  -- Claude tiers - work
+    haiku      anyrouter/free                account default
+    sonnet     anyrouter/free                account default
+    opus       anyrouter/free                account default
+    fable      anyrouter/free                account default
 
 
 

@@ -231,6 +231,9 @@ pub(crate) fn short_reason(err: &str) -> String {
     if lower.contains("timed out") || lower.contains("timeout") {
         return "timed out".into();
     }
+    if err.contains(crate::http::KEY_REJECTED) {
+        return "key rejected".into();
+    }
     if let Some(at) = err.find("HTTP ") {
         let code: String = err[at + 5..]
             .chars()

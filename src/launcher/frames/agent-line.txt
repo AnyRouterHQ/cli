@@ -7,7 +7,7 @@
   5   exacto   off
   6   tools    off
   7   1M ctx   off
-  -- Claude tiers
+  -- Claude tiers - work
   8     haiku  anyrouter/free
   9     sonnet anyrouter/free
   10    opus   anyrouter/free

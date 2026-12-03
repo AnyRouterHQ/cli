@@ -44,7 +44,9 @@ fn path(config_path: &Path) -> PathBuf {
     config_path.with_file_name(FILE)
 }
 
-fn entry(profile: &str, key: &str) -> String {
+/// Who an account is to the lookups: its profile name and a short hash of its
+/// key, so an answer is only ever kept for the account it was asked for.
+pub(crate) fn entry(profile: &str, key: &str) -> String {
     let hash = Sha256::digest(key.as_bytes());
     let short: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
     format!("{profile}#{short}")
