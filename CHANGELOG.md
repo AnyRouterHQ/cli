@@ -10,6 +10,21 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.47](https://github.com/AnyRouterHQ/cli/compare/v0.1.46...v0.1.47) (2026-12-03)
+
+
+### Features
+
+* **launcher:** restart into a build staged while the launcher is open ([#456](https://github.com/AnyRouterHQ/cli/issues/456)) ([b8ae056](https://github.com/AnyRouterHQ/cli/commit/b8ae056f6c35f7e3fe4f95f26c632bc94f80159c))
+
+
+### Bug Fixes
+
+* **launcher:** default-agent picker, scrolling help, one name per thing, wordmark and full-width bar ([#450](https://github.com/AnyRouterHQ/cli/issues/450)) ([7c5254b](https://github.com/AnyRouterHQ/cli/commit/7c5254bc3ffda8b0a56e9f969324afad767200ab))
+* **launcher:** one lookup deadline, proxies, terminal restore on signals, installer cwd, idle wakeups ([#453](https://github.com/AnyRouterHQ/cli/issues/453)) ([f0f4570](https://github.com/AnyRouterHQ/cli/commit/f0f45709094a8920f330534928eca58630b0e8a6))
+* **launcher:** responsive Home header with in-place loading slots ([#455](https://github.com/AnyRouterHQ/cli/issues/455)) ([72e5954](https://github.com/AnyRouterHQ/cli/commit/72e59546feeeff84a52b48d3fa5642b1c5218233))
+* **launcher:** tie account lookups, logins and agent sign-in to their own account ([#451](https://github.com/AnyRouterHQ/cli/issues/451)) ([e8739e0](https://github.com/AnyRouterHQ/cli/commit/e8739e06ed395b5fd360e91ad4c26e70eeb3af72))
+
 ## [0.1.46](https://github.com/AnyRouterHQ/cli/compare/v0.1.45...v0.1.46) (2026-12-03)
 
 
