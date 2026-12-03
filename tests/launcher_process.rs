@@ -97,6 +97,14 @@ struct Pty {
     raw: Arc<Mutex<Vec<u8>>>,
 }
 
+impl Drop for Pty {
+    fn drop(&mut self) {
+        // A failed test must not leave anyr running.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 impl Pty {
     fn spawn(mut cmd: Command) -> Pty {
         let (mut master, mut slave): (libc::c_int, libc::c_int) = (-1, -1);
@@ -268,6 +276,35 @@ fn a_fatal_signal_gives_the_terminal_back_and_ends_the_process_by_that_signal() 
         }
         assert_eq!(status.signal(), Some(sig), "SIG{name}: {status:?}");
     }
+}
+
+#[test]
+fn a_hangup_the_parent_ignored_is_still_ignored() {
+    // WHY: `trap '' HUP` before running anyr is how people keep a job alive
+    // past a closed terminal; the restore handler replaced "ignore" and the
+    // launcher died with exit 129.
+    let sandbox = Sandbox::new(&gateway());
+    let mut cmd = sandbox.launcher();
+    // SAFETY: signal is async-signal-safe; this is what `trap '' HUP` leaves.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut pty = Pty::spawn(cmd);
+    pty.wait_for(&["claude", "$133.83"]);
+    // SAFETY: signalling our own child.
+    assert_eq!(unsafe { libc::kill(pty.pid(), libc::SIGHUP) }, 0);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        pty.child.try_wait().unwrap().is_none(),
+        "the launcher died on a HUP it was told to ignore"
+    );
+    assert!(
+        pty.screen().contents().contains("$133.83"),
+        "still on screen"
+    );
 }
 
 /// Voluntary context switches of every thread of `pid`: one per wake-up from a sleep or a poll.
