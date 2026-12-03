@@ -405,6 +405,7 @@ pub(crate) const ALIASES: &[Alias] = &[
                 "goose",
                 argv(&["--resume", "--session-id", "{}"], &["--session-id"])
                     .bare(&["--resume"])
+                    .after("run")
                     .native(),
             ),
             (
@@ -460,7 +461,12 @@ pub(crate) const ALIASES: &[Alias] = &[
                 argv(&["--system-prompt", "{}"], &["--system-prompt"]).native(),
             ),
             // Goose only adds to its default prompt; it has no replace flag.
-            ("goose", argv(&["--system", "{}"], &["--system"]).native()),
+            (
+                "goose",
+                argv(&["--system", "{}"], &["--system"])
+                    .after("run")
+                    .native(),
+            ),
             ("aider", Native::Unsupported("no system-prompt flag")),
             ("crush", Native::Unsupported("no system-prompt flag")),
             ("kilo", Native::Unsupported("no system-prompt flag")),
@@ -504,7 +510,12 @@ pub(crate) const ALIASES: &[Alias] = &[
                 )
                 .native(),
             ),
-            ("goose", argv(&["--system", "{}"], &["--system"]).native()),
+            (
+                "goose",
+                argv(&["--system", "{}"], &["--system"])
+                    .after("run")
+                    .native(),
+            ),
             ("aider", Native::Unsupported("no system-prompt flag")),
             ("crush", Native::Unsupported("no system-prompt flag")),
             ("kilo", Native::Unsupported("no system-prompt flag")),
@@ -593,7 +604,9 @@ pub(crate) const ALIASES: &[Alias] = &[
             // `session` and `run` both take `--max-turns`; there is no root flag.
             (
                 "goose",
-                argv(&["--max-turns", "{}"], &["--max-turns"]).native(),
+                argv(&["--max-turns", "{}"], &["--max-turns"])
+                    .after("run")
+                    .native(),
             ),
             ("aider", Native::Unsupported("no turn-limit flag")),
             ("crush", Native::Unsupported("no turn-limit flag")),
