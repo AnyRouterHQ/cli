@@ -1,6 +1,6 @@
 ### ##  # # ###
   # # # # # # #    anyr 0.1.46
-### # # ### ##     duyet - me@example.com
+### # # ### ##     default - me@example.com
 # # # #   # # #    $133.83 credits
 ### # # ### # #
 
@@ -12,7 +12,7 @@
   grok       Grok Build    anyrouter/free - exacto
   + show not installed (6)
   -- shortcuts
-  account    duyet - me@example.com
+  account    default - me@example.com
   model      anyrouter/auto  shared default
   settings   ~/.anyrouter/config.yaml
 

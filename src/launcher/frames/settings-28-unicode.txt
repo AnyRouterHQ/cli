@@ -9,4 +9,4 @@
 
 
 
-↵ choose  esc back  ? keys
+↵ edit   esc back   ? keys

@@ -1,6 +1,6 @@
 //! Pure picker / launcher state. Drive with `apply()` in tests — no terminal I/O.
 
-use super::keys::{Action, HINT};
+use super::keys::{self, Action};
 use super::table::PickTable;
 use crate::term::rank_ids;
 
@@ -121,8 +121,9 @@ impl PickerState {
         }
     }
 
-    pub fn hint(&self) -> &'static str {
-        self.table.as_ref().map_or(HINT, |t| t.keys)
+    /// The keys line for a screen `width` columns wide.
+    pub fn hint(&self, width: usize) -> &'static str {
+        keys::hint(width)
     }
 }
 

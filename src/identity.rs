@@ -109,26 +109,17 @@ pub fn remember(config_path: &Path, profile: &str, key: &str, id: &Identity) {
     crate::launch_cache::write_json(&path(config_path), &Value::Object(doc));
 }
 
-/// How an account reads where accounts are listed: who it is, then the key's
-/// name and the masked key. The profile name leads only when it says
-/// something (not `default`, or another account has the same owner).
-pub fn label(profile: &str, id: Option<&Identity>, key_masked: &str, name_it: bool) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    if name_it || id.and_then(Identity::who).is_none() {
-        parts.push(profile);
-    }
+/// How an account reads where accounts are listed: its profile name, then who
+/// it is, then the key's name and the masked key. Every screen leads with the
+/// profile name, so one account is never called two things.
+pub fn label(profile: &str, id: Option<&Identity>, key_masked: &str) -> String {
+    let mut parts: Vec<&str> = vec![profile];
     if let Some(id) = id {
         parts.extend(id.who());
         parts.extend(id.key_name.as_deref().filter(|s| !s.is_empty()));
     }
     parts.push(key_masked);
     parts.join(" · ")
-}
-
-/// Whether `profile` should be named next to its identity.
-pub fn name_profile(profile: &str, id: Option<&Identity>, others: &[Option<&Identity>]) -> bool {
-    let who = id.and_then(Identity::who);
-    profile != "default" || who.is_some_and(|w| others.iter().flatten().any(|o| o.who() == Some(w)))
 }
 
 #[cfg(test)]
@@ -177,22 +168,14 @@ mod tests {
     }
 
     #[test]
-    fn labels_lead_with_who_and_name_the_profile_only_when_it_helps() {
+    fn labels_lead_with_the_profile_then_who_then_the_key() {
         let me = id("a@b.c", "laptop");
-        assert_eq!(
-            label("default", Some(&me), "sk-ar-v1-…", false),
-            "a@b.c · laptop · sk-ar-v1-…"
-        );
-        assert_eq!(
-            label("work", Some(&me), "sk-ar-v1-…", true),
-            "work · a@b.c · laptop · sk-ar-v1-…"
-        );
-        assert_eq!(
-            label("default", None, "sk-ar-v1-…", false),
-            "default · sk-ar-v1-…"
-        );
-        assert!(name_profile("work", Some(&me), &[]));
-        assert!(!name_profile("default", Some(&me), &[None]));
-        assert!(name_profile("default", Some(&me), &[Some(&me)]));
+        for profile in ["default", "work"] {
+            assert_eq!(
+                label(profile, Some(&me), "sk-ar-v1-…"),
+                format!("{profile} · a@b.c · laptop · sk-ar-v1-…")
+            );
+        }
+        assert_eq!(label("default", None, "sk-ar-v1-…"), "default · sk-ar-v1-…");
     }
 }

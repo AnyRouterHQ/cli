@@ -13,7 +13,7 @@
   11  crush
   12  kilo
   -- shortcuts
-  13  account   duyet - me@example.com
+  13  account   default - me@example.com
   14  model     anyrouter/auto  shared default
   15  settings  ~/.anyrouter/config.yaml
 

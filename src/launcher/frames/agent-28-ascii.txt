@@ -9,4 +9,4 @@
   1M ctx   off
   v 5 more
 
-enter edit  esc back  ? keys
+esc back   ? keys

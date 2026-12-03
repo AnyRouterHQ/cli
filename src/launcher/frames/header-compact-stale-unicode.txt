@@ -1,5 +1,5 @@
      ▄▄▀█████▄
     ▄███    ▀█     anyr 0.1.46
-   ██  ▀█▄▄▄█▀     duyet · me@example.com · stale
+   ██  ▀█▄▄▄█▀     default · me@example.com · stale
  ▄█▀    ▀█▄██      $133.83 credits · stale
 ▄█▀      ▀█▄▀█▄

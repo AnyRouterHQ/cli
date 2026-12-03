@@ -97,11 +97,15 @@ fn translate(ev: crossterm::event::KeyEvent) -> Option<Key> {
     if ev.kind != KeyEventKind::Press {
         return None;
     }
-    // WHY: Alt+q is a window-manager or terminal chord, not the q key.
-    if ev.modifiers.contains(KeyModifiers::ALT) {
+    // WHY: Alt+q is a window-manager or terminal chord, not the q key. Windows
+    // reports AltGr as Ctrl+Alt, and that types a character ("@", "{").
+    let alt_gr = ev
+        .modifiers
+        .contains(KeyModifiers::ALT | KeyModifiers::CONTROL);
+    if ev.modifiers.contains(KeyModifiers::ALT) && !alt_gr {
         return None;
     }
-    let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
+    let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL) && !alt_gr;
     Some(match ev.code {
         KeyCode::Char(c) if ctrl => Key::Ctrl(c),
         KeyCode::Char(c) => Key::Char(c),
@@ -201,6 +205,16 @@ mod tests {
         assert_eq!(translate(plain), Some(Key::Char('q')));
         let ctrl = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(translate(ctrl), Some(Key::Ctrl('c')));
+    }
+
+    #[test]
+    fn alt_gr_types_its_character_on_windows() {
+        // WHY: Windows reports AltGr as Ctrl+Alt, so "@" and "{" on a German or
+        // French keyboard were dropped, in a key paste and an account name.
+        use crossterm::event::KeyEvent;
+        let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let at = KeyEvent::new(KeyCode::Char('@'), alt_gr);
+        assert_eq!(translate(at), Some(Key::Char('@')));
     }
 
     #[test]

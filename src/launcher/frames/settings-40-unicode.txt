@@ -11,4 +11,4 @@
 
 
 
-↵ choose  e editor  esc back  ? keys
+↵ edit   e editor   esc back   ? keys

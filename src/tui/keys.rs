@@ -54,7 +54,21 @@ pub fn map_key(key: KeyEvent) -> Action {
     }
 }
 
-pub const HINT: &str = "type to search    ↑↓  move    ↵  select    esc  cancel";
+/// The keys line, longest first. Every picker says the same keys the same way:
+/// the key, then its verb, three spaces between.
+const HINTS: [&str; 3] = [
+    "type to search   ↑↓ move   ↵ select   esc cancel",
+    "↑↓ move   ↵ select   esc cancel",
+    "↵ select   esc cancel",
+];
+
+/// The longest keys line that fits `width`; the way out is the last to go.
+pub fn hint(width: usize) -> &'static str {
+    HINTS
+        .into_iter()
+        .find(|h| crate::term::text_width(h) <= width)
+        .unwrap_or("esc cancel")
+}
 
 #[cfg(test)]
 mod tests {
@@ -65,6 +79,35 @@ mod tests {
             code,
             ctrl,
             shift: false,
+        }
+    }
+
+    #[test]
+    fn the_keys_line_shortens_before_the_way_out_goes() {
+        // WHY: at 40 columns the line was cut to "↵ conf…" and "esc cancel"
+        // was gone, so a user could not see how to leave.
+        assert_eq!(
+            hint(120),
+            "type to search   ↑↓ move   ↵ select   esc cancel"
+        );
+        assert_eq!(hint(40), "↑↓ move   ↵ select   esc cancel");
+        assert_eq!(hint(24), "↵ select   esc cancel");
+        assert_eq!(hint(12), "esc cancel");
+        for width in 10..120 {
+            let line = hint(width);
+            assert!(crate::term::text_width(line) <= width, "{width}: {line}");
+            assert!(line.ends_with("esc cancel"), "{width}: {line}");
+        }
+    }
+
+    #[test]
+    fn j_and_k_type_into_the_search_and_no_hint_says_otherwise() {
+        // WHY: a search box that also moved on j and k could not find "jan".
+        assert_eq!(map_key(key(KeyCode::Char('j'), false)), Action::Char('j'));
+        assert_eq!(map_key(key(KeyCode::Char('k'), false)), Action::Char('k'));
+        for width in [10, 30, 60, 120] {
+            let line = hint(width);
+            assert!(!line.contains("j/k") && !line.contains(" j "), "{line}");
         }
     }
 

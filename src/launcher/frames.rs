@@ -767,7 +767,6 @@ fn the_account_screen_names_each_key_once_and_keeps_its_info_while_scrolling() {
             key_masked: "sk-ar-v1-xxxxx…0000".into(),
             has_key: true,
             identity: None,
-            name_it: false,
         });
     }
     let mut m = Launcher::new(facts, Screen::Account);
@@ -861,7 +860,7 @@ fn the_header_says_why_credits_are_missing_and_that_r_retries() {
 }
 
 #[test]
-fn accounts_lead_with_their_owner_then_the_key_name_and_masked_key() {
+fn accounts_lead_with_their_profile_then_the_email_the_key_name_and_masked_key() {
     let me = crate::identity::Identity {
         email: Some("me@example.com".into()),
         username: None,
@@ -870,25 +869,26 @@ fn accounts_lead_with_their_owner_then_the_key_name_and_masked_key() {
     let mut facts = fixture_facts(&fixture_config(), true);
     facts.accounts[0].identity = Some(me.clone());
     facts.accounts[1].identity = Some(me);
-    facts.accounts[1].name_it = true;
     let t = {
         let mut m = Launcher::new(facts.clone(), Screen::Account);
         m.identity = Remote::Loading;
         text(&m, 100, 24)
     };
     let masked = &facts.accounts[0].key_masked;
-    // WHY: "default" says nothing about whose account it is.
+    // WHY: the same account was "default", "me@example.com · laptop" and
+    // "duyet · me@example.com" on different screens. Every row now reads
+    // profile, email, key name, key.
     assert!(
-        t.contains(&format!("me@example.com · laptop · {masked}")),
+        t.contains(&format!("default · me@example.com · laptop · {masked}")),
         "{t}"
     );
     let work = &facts.accounts[1];
     assert!(
         t.contains(&format!(
-            "me@example.com · work · laptop · {}",
+            "work · me@example.com · laptop · {}",
             work.key_masked
         )),
-        "two accounts with one owner name the profile:\n{t}"
+        "{t}"
     );
     assert_eq!(
         work.label(),
@@ -1014,7 +1014,6 @@ fn every_account_row_has_one_shape_and_a_keyless_one_says_no_key() {
         key_masked: "<none>".into(),
         has_key: false,
         identity: None,
-        name_it: false,
     });
     let t = text(&m, 80, 24);
     assert!(!t.contains("<none>"), "{t}");
@@ -1237,7 +1236,7 @@ fn the_default_agent_picker_lists_last_used_and_each_installed_agent() {
             "{want}:\n{t}"
         );
     }
-    assert!(t.contains("↵ choose"), "{t}");
+    assert!(t.contains("↵ select"), "{t}");
 }
 
 fn ready(m: &mut Launcher) {
@@ -1304,4 +1303,189 @@ fn a_failed_update_shows_its_reason_whole_and_offers_no_restart() {
     let flat = t.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(flat.contains(&format!("Update failed: {reason}")), "{t}");
     assert!(!t.contains("U restart"), "{t}");
+}
+
+/// The last non-blank line that is not the command echo: the footer.
+fn footer_of(t: &str) -> &str {
+    t.lines()
+        .rfind(|l| !l.trim().is_empty() && !l.starts_with("$ "))
+        .unwrap()
+}
+
+#[test]
+fn every_footer_says_key_then_verb_with_one_separator() {
+    // WHY: the footers spaced their keys two ways, a narrow one with two
+    // spaces and a wide one with three, and the pickers used dots.
+    let screens = [
+        Screen::Home,
+        Screen::Account,
+        Screen::Settings,
+        Screen::Login,
+        Screen::Agent(crate::agents::agent("claude").unwrap()),
+    ];
+    for screen in screens {
+        for cols in [28, 40, 60, 80, 120] {
+            let mut m = fixture(true);
+            m.screen = screen;
+            m.login = Login::Failed("no".into());
+            let t = text(&m, cols, 24);
+            let footer = footer_of(&t);
+            assert!(!footer.contains('·'), "{screen:?} {cols}: {footer}");
+            for pair in footer.split("   ") {
+                assert!(
+                    !pair.contains("  "),
+                    "{screen:?} {cols}: keys are one space from their verb, three apart: {footer:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn enter_has_one_verb_per_kind_of_row_and_a_question_says_yes_or_no() {
+    // WHY: Enter was labelled choose, edit, change, select or confirm for the
+    // same act, and the install question said "esc no" though n works too.
+    for screen in [
+        Screen::Settings,
+        Screen::Agent(crate::agents::agent("claude").unwrap()),
+    ] {
+        let mut m = fixture(true);
+        m.screen = screen;
+        for cursor in 0..m.len() {
+            m.cursor = cursor;
+            for b in super::bindings(&m).filter(|b| b.glyph == "↵" && b.acts(&m)) {
+                assert!(
+                    !["choose", "change", "confirm"].contains(&b.label),
+                    "{screen:?} row {cursor}: {}",
+                    b.label
+                );
+            }
+        }
+    }
+    let mut m = fixture(true);
+    m.screen = Screen::Settings;
+    m.cursor = super::PREFS
+        .iter()
+        .position(|p| *p == super::Pref::Agent)
+        .unwrap();
+    super::update(&mut m, Msg::Key(Key::Enter));
+    assert!(footer_of(&text(&m, 80, 24)).starts_with("↑↓ move   ↵ select   esc cancel"));
+    let mut m = fixture(true);
+    m.cursor = m.facts.rows.iter().position(|r| r.path.is_some()).unwrap();
+    m.modal = Some(super::Modal::Confirm {
+        question: "Switch?".into(),
+        yes: super::Effect::None,
+    });
+    assert_eq!(footer_of(&text(&m, 80, 24)), "y yes   n no");
+}
+
+#[test]
+fn the_help_overlay_offers_scroll_only_when_it_scrolls() {
+    // WHY: "↑↓ scroll" showed over a list that fits the window.
+    let mut m = fixture(true);
+    super::update(&mut m, Msg::Key(Key::Char('?')));
+    assert!(!footer_of(&text(&m, 80, 60)).contains("scroll"));
+    assert!(footer_of(&text(&m, 80, 10)).contains("↑↓ scroll"));
+}
+
+#[test]
+fn a_config_that_cannot_be_read_never_says_not_signed_in() {
+    // WHY: "not signed in" sent the user to sign in over a file that still
+    // held their keys.
+    let mut facts = (*fixture(false).facts).clone();
+    facts.config_error = Some("~/.anyrouter/config.yaml: line 4: bad".into());
+    let m = Launcher::new(facts.clone(), Screen::Home);
+    for (cols, rows) in [(120, 30), (80, 24), (60, 12), (40, 12)] {
+        let t = text(&m, cols, rows);
+        assert!(t.contains("config unreadable"), "{cols}: {t}");
+        assert!(!t.contains("not signed in"), "{cols}: {t}");
+    }
+    let t = text(&Launcher::new(facts.clone(), Screen::Account), 80, 24);
+    assert!(!t.contains("not signed in"), "{t}");
+    assert!(!super::view::listing(&facts).contains("not signed in"));
+}
+
+#[test]
+fn an_offline_header_says_retry_once() {
+    // WHY: the account and the credits both said "r retry".
+    let mut m = fixture(true);
+    m.identity = Remote::Failed("offline".into());
+    m.credits = Remote::Failed("offline".into());
+    std::rc::Rc::make_mut(&mut m.facts).accounts[0].identity = None;
+    for (cols, rows) in [(120, 30), (80, 24)] {
+        let t = text(&m, cols, rows);
+        assert_eq!(t.matches("· r retry").count(), 1, "{cols}: {t}");
+        assert_eq!(t.matches("offline").count(), 1, "{cols}: {t}");
+    }
+}
+
+#[test]
+fn one_account_reads_profile_then_email_on_every_screen() {
+    // WHY: the same account was "default", "me@example.com · laptop" and
+    // "duyet · me@example.com" on different screens.
+    let me = crate::identity::Identity {
+        email: Some("me@example.com".into()),
+        username: Some("duyet".into()),
+        key_name: Some("laptop".into()),
+    };
+    let mut facts = fixture_facts(&fixture_config(), true);
+    facts.accounts[0].identity = Some(me.clone());
+    facts.accounts[1].identity = Some(me);
+    let mut home = Launcher::new(facts.clone(), Screen::Home);
+    home.identity = fixture(true).identity;
+    let t = text(&home, 120, 30);
+    assert!(
+        row_with(&t, "account   ").contains("default · me@example.com"),
+        "{t}"
+    );
+    assert!(
+        t.contains("account  default · me@example.com"),
+        "header: {t}"
+    );
+    let agent = Launcher::new(
+        facts.clone(),
+        Screen::Agent(crate::agents::agent("claude").unwrap()),
+    );
+    let t = text(&agent, 120, 30);
+    assert!(
+        row_with(&t, "account").contains("work · me@example.com"),
+        "{t}"
+    );
+    let account = Launcher::new(facts, Screen::Account);
+    let t = text(&account, 120, 30);
+    assert!(t.contains("work · me@example.com · laptop"), "{t}");
+}
+
+#[test]
+fn a_notice_in_a_one_line_header_keeps_a_blank_line_below_it() {
+    // WHY: on a narrow window the notice sat against the header.
+    let mut m = fixture(true);
+    m.notice = Some("Removed \"work\".".into());
+    let t = text(&m, 40, 16);
+    let at = t.lines().position(|l| l.contains("Removed")).unwrap();
+    assert!(t.lines().nth(at - 1).unwrap().trim().is_empty(), "{t}");
+    assert!(t.lines().nth(at - 2).unwrap().starts_with('▲'), "{t}");
+}
+
+#[test]
+fn a_narrow_home_drops_the_note_before_it_cuts_the_model() {
+    // WHY: "model  anyrouter/a…  shared default" kept the note and cut the value.
+    let m = fixture(true);
+    let t = text(&m, 40, 16);
+    let row = row_with(&t, "model   ");
+    assert!(row.ends_with("anyrouter/auto"), "{row}");
+    assert!(text(&m, 80, 24).contains("anyrouter/auto  shared default"));
+}
+
+#[test]
+fn a_typed_list_cuts_the_path_and_keeps_the_file_name() {
+    // WHY: the number in front took room the row did not count, so the line
+    // was cut at the end and the file name read "confi...".
+    let m = fixture(true);
+    for cols in [30, 34, 40, 50] {
+        let t = view(&m, &caps(false, true, cols, 24), cols, 24).plain();
+        let row = row_with(&t, "settings");
+        assert!(row.ends_with("/config.yaml"), "{cols}: {row}");
+        assert!(text_width(row) <= cols, "{cols}: {row}");
+    }
 }

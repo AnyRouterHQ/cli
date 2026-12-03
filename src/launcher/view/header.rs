@@ -10,8 +10,7 @@
 //!
 //! A window under 20 rows drops the logo first and uses the one line.
 
-use super::{cached, handle, pad, piece, pretty_usd, why, Launcher, Remote};
-use crate::http::MeInfo;
+use super::{cached, email_of, pad, piece, pretty_usd, signed_out_text, why, Launcher, Remote};
 use crate::term::{
     text_width, Caps, GlyphSet, Glyphs, Layout, Styled, Tone, MARK_LINE, MARK_LINE_ASCII,
 };
@@ -92,15 +91,36 @@ fn width(line: &Styled) -> usize {
     line.iter().map(|(t, _)| text_width(t)).sum()
 }
 
-/// The account: `text` of the identity, or of the cached one while the lookup
-/// runs or fails.
-fn account(m: &Launcher, text: impl Fn(&MeInfo) -> String) -> Slot {
-    let held = || cached(m).and_then(|id| id.who()).map(str::to_string);
+/// The account as the header names it: its profile, then the email of the
+/// identity, or of the cached one while the lookup runs or fails. `named`
+/// is false where the room is tight, and the email stands alone.
+fn account(m: &Launcher, named: bool) -> Slot {
+    let shown = |who: String| {
+        if named {
+            format!("{} · {who}", m.facts.active)
+        } else {
+            who
+        }
+    };
+    let held = || {
+        cached(m)
+            .and_then(|id| id.who())
+            .map(|w| shown(w.to_string()))
+    };
     match &m.identity {
-        Remote::Ready(me) => Slot::Ready(text(me)),
-        Remote::Stale(me, _) => Slot::Stale(text(me)),
+        Remote::Ready(me) => Slot::Ready(shown(email_of(m, me))),
+        Remote::Stale(me, _) => Slot::Stale(shown(email_of(m, me))),
         Remote::Loading => held().map_or(Slot::Loading, Slot::Ready),
         Remote::Failed(reason) => held().map_or_else(|| Slot::Failed(why(reason)), Slot::Stale),
+    }
+}
+
+/// The account line where both lookups failed together: the profile alone, so
+/// the one failure note and its retry key, on the credits, are the only ones.
+fn account_beside(m: &Launcher, credit: &Slot) -> Slot {
+    match (account(m, true), credit) {
+        (Slot::Failed(_), Slot::Failed(_)) => Slot::Ready(m.facts.active.clone()),
+        (slot, _) => slot,
     }
 }
 
@@ -180,7 +200,7 @@ fn signed_out(m: &Launcher) -> [Styled; 2] {
         (None, false) => "press l to sign in".to_string(),
     };
     [
-        vec![piece("not signed in", Tone::Warn)],
+        vec![piece(signed_out_text(m), Tone::Warn)],
         vec![piece(how, Tone::Muted)],
     ]
 }
@@ -205,7 +225,8 @@ fn wide(m: &Launcher, g: &Glyphs, room: usize) -> [Styled; 3] {
     }
     let room = room.saturating_sub(LABEL);
     let mut second = vec![label("account")];
-    let slot = account(m, MeInfo::display_label);
+    let (credit_slot, credit_tone) = credits(m, false);
+    let slot = account_beside(m, &credit_slot);
     let key = cached(m).and_then(|id| id.key_name.clone());
     // The key name goes first when the line is short.
     let key = key.filter(|k| room >= MIN_EMAIL + 3 + text_width(k) + 12);
@@ -214,7 +235,7 @@ fn wide(m: &Launcher, g: &Glyphs, room: usize) -> [Styled; 3] {
     if let (Some(k), Slot::Ready(_) | Slot::Stale(_)) = (key, &slot) {
         second.push(piece(format!(" · {k}"), Tone::Muted));
     }
-    let (slot, tone) = credits(m, false);
+    let (slot, tone) = (credit_slot, credit_tone);
     let plan = m
         .identity
         .value()
@@ -254,7 +275,7 @@ fn compact(m: &Launcher, g: &Glyphs, room: usize) -> [Styled; 3] {
     let (credit, tone) = credits(m, true);
     [
         first,
-        line("account", &account(m, MeInfo::display_label), Tone::Normal),
+        line("account", &account_beside(m, &credit), Tone::Normal),
         line("credits", &credit, tone),
     ]
 }
@@ -266,16 +287,13 @@ fn one_line(m: &Launcher, g: &Glyphs, name: &str, version: Option<&str>, cols: u
         line.push(piece(format!(" {v}"), Tone::Muted));
     }
     if !m.facts.signed_in {
-        line.push(piece(" · not signed in", Tone::Warn));
+        line.push(piece(format!(" · {}", signed_out_text(m)), Tone::Warn));
         return line;
     }
     let typed = version.is_some();
     let (credit, tone) = credits(m, typed);
     // WHY: both lookups usually fail together, and the reason says it once.
-    let account = match (
-        account(m, |me| me.email.clone().unwrap_or_else(|| handle(m))),
-        &credit,
-    ) {
+    let account = match (account(m, false), &credit) {
         (Slot::Failed(_), Slot::Failed(_)) => Slot::Ready(m.facts.active.clone()),
         // The credits carry the one "stale".
         (Slot::Stale(v), Slot::Stale(_)) => Slot::Ready(v),

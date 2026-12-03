@@ -129,7 +129,6 @@ fn fmt_tokens(n: i64) -> String {
 }
 
 const GAUGE: usize = 24;
-pub(crate) const KEYS: &str = "type to search  ·  ↑↓ select  ·  ↵ confirm  ·  esc cancel";
 
 fn text(t: impl Into<String>, tone: Tone) -> Styled {
     vec![(t.into(), tone)]
@@ -261,7 +260,6 @@ pub(crate) fn model_table(rows: &[ModelRow]) -> PickTable {
         cells,
         details: rows.iter().map(|r| detail(r, rows)).collect(),
         legend,
-        keys: KEYS,
     }
 }
 
@@ -533,6 +531,26 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_line_keeps_esc_at_40_columns_and_the_table_fills_120() {
+        // WHY: at 40 columns the keys were cut to "↵ conf…" and "esc cancel"
+        // was gone; at 120 the table stayed as narrow as at 80.
+        let narrow = dump(&wide_catalog(), 40);
+        let keys = narrow.lines().rfind(|l| !l.is_empty()).unwrap();
+        assert!(
+            keys.ends_with("esc cancel") && !keys.contains('…'),
+            "{narrow}"
+        );
+        let width = |frame: &str| {
+            let header = frame.lines().find(|l| l.contains("output")).unwrap();
+            crate::term::text_width(header)
+        };
+        assert!(
+            width(&dump(&wide_catalog(), 120)) > width(&dump(&wide_catalog(), 80)),
+            "the header row spreads with the window"
+        );
+    }
+
+    #[test]
     fn the_apple_model_is_a_free_local_row_when_this_mac_runs_it() {
         let c = catalog(vec![priced("a/gpt", 2.0, 8.0, "credits")]);
         let ids = pick_ids(&c.models, true);
@@ -590,6 +608,9 @@ mod tests {
             frame.contains("output $1.875 / 1M"),
             "the detail is exact: {frame}"
         );
-        assert!(frame.contains(KEYS), "{frame}");
+        assert!(
+            frame.contains("type to search   ↑↓ move   ↵ select   esc cancel"),
+            "{frame}"
+        );
     }
 }

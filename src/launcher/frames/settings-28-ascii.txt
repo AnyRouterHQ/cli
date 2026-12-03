@@ -9,4 +9,4 @@
 
 
 
-e editor  esc back  ? keys
+e editor   esc back   ? keys

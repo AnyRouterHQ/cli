@@ -29,6 +29,11 @@ fn rule(width: u16) -> Paragraph<'static> {
     Paragraph::new(Span::styled(rule_text(width as usize), theme::muted()))
 }
 
+/// A table spans its window, so its line does too.
+fn table_rule(width: u16) -> Paragraph<'static> {
+    Paragraph::new(Span::styled("─".repeat(width as usize), theme::muted()))
+}
+
 fn hint(text: &str, width: u16) -> Paragraph<'static> {
     Paragraph::new(Span::styled(truncate(text, width as usize), theme::muted()))
 }
@@ -112,31 +117,31 @@ pub fn render_picker(frame: &mut Frame, state: &PickerState) {
     frame.render_widget(rule(area.width), chunks[PK_RULE]);
 
     let filtered = state.filtered();
-    let items: Vec<ListItem> = filtered
-        .iter()
-        .enumerate()
-        .map(|(i, (_, label))| {
-            let selected = i == state.cursor;
-            let icon = item_icon(label);
-            let room = width.saturating_sub(2 + text_width(icon));
-            ListItem::new(Line::from(vec![
-                Span::styled(if selected { "❯ " } else { "  " }, theme::accent()),
-                Span::styled(icon, item_icon_style(label)),
-                Span::styled(
-                    truncate(label, room),
-                    if selected {
-                        theme::selected()
-                    } else {
-                        theme::white()
-                    },
-                ),
-            ]))
-        })
-        .collect();
+    let mut items: Vec<ListItem> = Vec::new();
+    if filtered.is_empty() {
+        items.push(ListItem::new(Span::styled("  no matches", theme::muted())));
+    }
+    items.extend(filtered.iter().enumerate().map(|(i, (_, label))| {
+        let selected = i == state.cursor;
+        let icon = item_icon(label);
+        let room = width.saturating_sub(2 + text_width(icon));
+        ListItem::new(Line::from(vec![
+            Span::styled(if selected { "❯ " } else { "  " }, theme::accent()),
+            Span::styled(icon, item_icon_style(label)),
+            Span::styled(
+                truncate(label, room),
+                if selected {
+                    theme::selected()
+                } else {
+                    theme::white()
+                },
+            ),
+        ]))
+    }));
     let mut list_state = ListState::default()
-        .with_selected(Some(state.cursor.min(filtered.len().saturating_sub(1))));
+        .with_selected((!filtered.is_empty()).then(|| state.cursor.min(filtered.len() - 1)));
     frame.render_stateful_widget(List::new(items), chunks[PK_LIST], &mut list_state);
-    frame.render_widget(hint(state.hint(), area.width), chunks[PK_HINT]);
+    frame.render_widget(hint(state.hint(width), area.width), chunks[PK_HINT]);
 }
 
 // Table picker: title, header, search, line, column titles, list, gap, then
@@ -207,7 +212,7 @@ fn render_table_picker(frame: &mut Frame, state: &PickerState, t: &PickTable) {
         search.push(Span::styled("█", theme::accent()));
     }
     frame.render_widget(Paragraph::new(Line::from(search)), chunks[TB_SEARCH]);
-    frame.render_widget(rule(area.width), chunks[TB_RULE]);
+    frame.render_widget(table_rule(area.width), chunks[TB_RULE]);
 
     let widths = table::layout(t, width);
     frame.render_widget(
@@ -261,7 +266,10 @@ fn render_table_picker(frame: &mut Frame, state: &PickerState, t: &PickTable) {
             chunks[TB_LEGEND],
         );
     }
-    frame.render_widget(hint(state.hint(), area.width), chunks[chunks.len() - 1]);
+    frame.render_widget(
+        hint(state.hint(width), area.width),
+        chunks[chunks.len() - 1],
+    );
 }
 
 fn in_rect(r: Rect, col: u16, row: u16) -> bool {
@@ -315,7 +323,7 @@ pub fn plain_picker_lines(state: &PickerState, cols: usize) -> Vec<String> {
         }
     }
     lines.push(String::new());
-    lines.push(truncate(state.hint(), width));
+    lines.push(truncate(state.hint(width), width));
     lines
 }
 
@@ -326,7 +334,7 @@ fn plain_table_picker_lines(state: &PickerState, t: &PickTable, cols: usize) -> 
         lines.push(truncate(h, width));
     }
     lines.push(truncate(&format!("search: {}", state.query), width));
-    lines.push(rule_text(width));
+    lines.push("─".repeat(width));
     let widths = table::layout(t, width);
     lines.push(truncate(&format!("  {}", table::header(t, &widths)), width));
     let filtered = state.filtered();
@@ -346,7 +354,7 @@ fn plain_table_picker_lines(state: &PickerState, t: &PickTable, cols: usize) -> 
         lines.push(String::new());
     }
     lines.push(table::plain(&table::fit(&t.legend, width)));
-    lines.push(truncate(state.hint(), width));
+    lines.push(truncate(state.hint(width), width));
     lines
 }
 
@@ -464,13 +472,69 @@ mod tests {
             cells: vec![vec![cell("a")], vec![cell("b")]],
             details: vec![vec![vec![("detail".into(), Tone::Normal)]]; 2],
             legend: Styled::new(),
-            keys: "",
         });
         for state in [plain, tabled] {
             for rows in 0..16 {
                 let mut term = Terminal::new(TestBackend::new(40, rows)).unwrap();
                 term.draw(|f| render_picker(f, &state)).unwrap();
             }
+        }
+    }
+
+    fn screen(state: &PickerState, cols: u16, rows: u16) -> String {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let mut term = Terminal::new(TestBackend::new(cols, rows)).unwrap();
+        term.draw(|f| render_picker(f, state)).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..rows)
+            .map(|y| {
+                (0..cols)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_search_with_no_match_says_so_in_both_pickers() {
+        // WHY: a filter that matched nothing drew a blank list.
+        let mut plain = PickerState::new("Account", vec!["default".into(), "work".into()], Some(0));
+        plain.query = "zzz".into();
+        assert!(
+            screen(&plain, 50, 10).contains("no matches"),
+            "{}",
+            screen(&plain, 50, 10)
+        );
+        let mut tabled = plain.clone();
+        tabled.table = Some(PickTable {
+            columns: vec![table::Column {
+                title: "model",
+                align: table::Align::Left,
+                drop_rank: 0,
+            }],
+            cells: vec![vec![None], vec![None]],
+            details: vec![vec![], vec![]],
+            legend: Styled::new(),
+        });
+        assert!(
+            screen(&tabled, 50, 16).contains("no matches"),
+            "{}",
+            screen(&tabled, 50, 16)
+        );
+    }
+
+    #[test]
+    fn a_narrow_picker_cuts_its_keys_line_to_whole_keys_and_keeps_esc() {
+        let state = PickerState::new("Model", vec!["a".into()], Some(0));
+        for width in [24u16, 32, 40, 60, 100] {
+            let shown = screen(&state, width, 8);
+            let last = shown.lines().last().unwrap();
+            assert!(last.ends_with("esc cancel"), "{width}: {last:?}");
+            assert!(!last.contains('…'), "{width}: {last:?}");
         }
     }
 

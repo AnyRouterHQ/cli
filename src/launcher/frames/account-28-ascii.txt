@@ -9,4 +9,4 @@
 
 
 
-x log out  esc back  ? keys
+esc back   ? keys

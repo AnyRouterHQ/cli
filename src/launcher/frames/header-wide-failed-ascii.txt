@@ -1,5 +1,5 @@
 ### ##  # # ###
   # # # # # # #    anyr     0.1.46 - stable
-### # # ### ##     account  offline - r retry
+### # # ### ##     account  default
 # # # #   # # #    credits  offline - r retry
 ### # # ### # #

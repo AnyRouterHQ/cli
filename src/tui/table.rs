@@ -26,7 +26,6 @@ pub struct PickTable {
     /// Lines shown under the list for the highlighted item.
     pub details: Vec<Vec<Styled>>,
     pub legend: Styled,
-    pub keys: &'static str,
 }
 
 pub const MISSING: &str = "—";
@@ -34,6 +33,8 @@ const GAP: usize = 2;
 const MARKER: usize = 2;
 /// The name column keeps at least this many columns before others drop.
 pub const NAME_MIN: usize = 24;
+/// The most spare width one column takes on a wide window.
+const MAX_EXTRA: usize = 6;
 
 fn width_of(styled: &Styled) -> usize {
     styled.iter().map(|(t, _)| text_width(t)).sum()
@@ -78,13 +79,18 @@ pub fn layout(table: &PickTable, width: usize) -> Vec<Option<usize>> {
         };
         kept[drop] = false;
     }
-    let name = natural.first().copied().unwrap_or(0).min(name_room(&kept));
+    let natural_name = natural.first().copied().unwrap_or(0);
+    let name = natural_name.min(name_room(&kept));
+    // WHY: a wide window gave the table no more room than a narrow one, so the
+    // columns huddled at the left. The spare width goes between them.
+    let shown = (1..natural.len()).filter(|&c| kept[c]).count();
+    let extra = (name_room(&kept).saturating_sub(natural_name) / shown.max(1)).min(MAX_EXTRA);
     natural
         .iter()
         .enumerate()
         .map(|(c, w)| match c {
             0 => Some(name),
-            _ if kept[c] => Some(*w),
+            _ if kept[c] => Some(*w + extra),
             _ => None,
         })
         .collect()
@@ -195,7 +201,6 @@ mod tests {
             ],
             details: vec![vec![], vec![]],
             legend: Styled::new(),
-            keys: "",
         }
     }
 
@@ -223,6 +228,22 @@ mod tests {
         );
         assert_eq!(lines[0].find("1M"), head.find("ctx").map(|i| i + 1));
         assert_eq!(text_width(&lines[0]), text_width(&lines[1]));
+    }
+
+    #[test]
+    fn a_wide_window_spreads_the_columns_and_a_narrow_one_does_not() {
+        // WHY: the table stayed 60 columns wide in a 120-column window.
+        let t = table();
+        let at = |width| layout(&t, width).iter().flatten().sum::<usize>();
+        assert!(at(120) >= at(80), "{} {}", at(120), at(80));
+        assert!(at(80) > at(60), "{} {}", at(80), at(60));
+        assert_eq!(layout(&t, 120)[1], Some(6 + MAX_EXTRA));
+        assert_eq!(layout(&t, 40)[1], Some(6), "no spare room, no extra");
+        for width in [30, 40, 60, 80, 120, 200] {
+            for line in rows(&t, width) {
+                assert!(text_width(&line) + MARKER <= width, "{width}: {line:?}");
+            }
+        }
     }
 
     #[test]

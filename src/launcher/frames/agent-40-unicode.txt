@@ -11,4 +11,4 @@
     haiku  anyrouter/free
   ↓ 3 more
 
-↵ edit  esc back  ? keys
+↵ edit   esc back   ? keys

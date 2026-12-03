@@ -993,7 +993,7 @@ fn an_unreachable_gateway_says_which_one_and_why() {
     let screen = pty.wait_for(&[
         "credits  offline",
         "r retry",
-        "Could not reach 127.0.0.1:9. Check your connection, then press r to retry.",
+        "Could not reach 127.0.0.1:9. Check your connection.",
     ]);
     assert!(!screen.contents().contains('\u{1}'), "{}", dump(&screen));
     pty.send(b"q");
@@ -1049,7 +1049,7 @@ fn two_503s_tell_the_busy_message_once_with_no_tag_bytes() {
     let shell = PathBuf::from("/bin/sh");
     let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
     let screen = pty.wait_for(&[
-        "AnyRouter is busy right now (HTTP 503). Press r to retry.",
+        "AnyRouter is busy right now (HTTP 503).",
         "credits  HTTP 503",
         "r retry",
     ]);

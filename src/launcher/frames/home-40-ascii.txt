@@ -7,8 +7,8 @@
   grok      anyrouter/free - exacto
   + show not installed (6)
   -- shortcuts
-  account   duyet - me@example.com
-  model     anyrouter...  shared default
+  account   default - me@example.com
+  model     anyrouter/auto
   settings  ~/.anyrouter/config.yaml
 
-enter launch  m model  ? keys  q quit
+enter launch   m model   ? keys   q quit
