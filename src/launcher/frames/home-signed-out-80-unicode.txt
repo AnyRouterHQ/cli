@@ -1,6 +1,8 @@
-    ▄▄ ▄▄▄     anyr 0.1.46
-  ▄█▀▀█▄▄█▀    not signed in
- ▀▀    ▀▀▀▀    press l to sign in, or a to switch account
+     ▄▄▀█████▄
+    ▄███    ▀█     anyr 0.1.46
+   ██  ▀█▄▄▄█▀     not signed in
+ ▄█▀    ▀█▄██      press l to sign in, or a to switch account
+▄█▀      ▀█▄▀█▄
 
 ❯ claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto

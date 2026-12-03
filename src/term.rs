@@ -686,15 +686,28 @@ pub const MARK_LINES: [&str; 5] = [
     "▄███▀          ▀██▄▀███▄",
 ];
 
-/// Compact 3-row AR mark for TUI chrome. Recovered from the original
-/// half-block logo (`b7a313b`); not the later 5-line ligature.
-pub const TUI_MARK_LINES: [&str; 3] = ["    ▄▄ ▄▄▄ ", "  ▄█▀▀█▄▄█▀", " ▀▀    ▀▀▀▀"];
+// gen-mark: begin (python3 scripts/gen-mark.py --write)
+/// The AR mark from `plans/cli-redesign/mark.png` as half-blocks, for the
+/// launcher header. Half-blocks fill the cell in every font.
+pub const TUI_MARK_LINES: [&str; 5] = [
+    "     ▄▄▀█████▄",
+    "    ▄███    ▀█",
+    "   ██  ▀█▄▄▄█▀",
+    " ▄█▀    ▀█▄██",
+    "▄█▀      ▀█▄▀█▄",
+];
 
-/// The 3-row mark in plain ASCII, for terminals that cannot draw blocks. It
-/// traces `TUI_MARK_LINES` cell for cell: `▄` is `_`, `▀` is `'`, `█` is `|`.
-pub const MARK_ASCII_LINES: [&str; 3] = ["    __ ___ ", "  _|''|__|'", " ''    ''''"];
+/// `TUI_MARK_LINES` in plain ASCII, cell for cell: `▄` is `_`, `▀` is `'`, `█` is `|`.
+pub const MARK_ASCII_LINES: [&str; 5] = [
+    "     __'|||||_",
+    "    _|||    '|",
+    "   ||  '|___|'",
+    " _|'    '|_||",
+    "_|'      '|_'|_",
+];
+// gen-mark: end
 
-/// One-line mark where the 3-row logo does not fit.
+/// One-line mark where the block logo does not fit.
 pub const MARK_LINE: &str = "▲ anyr";
 pub const MARK_LINE_ASCII: &str = "^ anyr";
 
@@ -1576,7 +1589,7 @@ mod tests {
                 ColorDepth::True,
                 GlyphSet::Unicode,
                 Layout::Full,
-                3,
+                TUI_MARK_LINES.len(),
             );
             assert_eq!(got.mark(), TUI_MARK_LINES);
         }
@@ -1598,7 +1611,7 @@ mod tests {
             ColorDepth::True,
             GlyphSet::Unicode,
             Layout::Full,
-            3,
+            TUI_MARK_LINES.len(),
         );
     }
 
@@ -1625,7 +1638,7 @@ mod tests {
                 ColorDepth::C256,
                 GlyphSet::Unicode,
                 Layout::Full,
-                3,
+                TUI_MARK_LINES.len(),
             );
         }
     }
@@ -1640,7 +1653,7 @@ mod tests {
                 ColorDepth::C16,
                 GlyphSet::Unicode,
                 Layout::Full,
-                3,
+                TUI_MARK_LINES.len(),
             );
         }
     }
@@ -1660,7 +1673,7 @@ mod tests {
             ColorDepth::None,
             GlyphSet::Unicode,
             Layout::Full,
-            3,
+            TUI_MARK_LINES.len(),
         );
         assert_eq!(got.mark(), TUI_MARK_LINES);
         let empty = [("TERM", "xterm"), ("NO_COLOR", ""), UTF8];
@@ -1690,7 +1703,7 @@ mod tests {
             ColorDepth::True,
             GlyphSet::Ascii,
             Layout::Full,
-            3,
+            TUI_MARK_LINES.len(),
         );
         assert_eq!(got.mark(), MARK_ASCII_LINES);
     }
@@ -1744,7 +1757,7 @@ mod tests {
             ColorDepth::True,
             GlyphSet::Unicode,
             Layout::Full,
-            3,
+            TUI_MARK_LINES.len(),
         );
         let ascii = [("TERM", "xterm"), ("ANYR_ASCII", "1")];
         let got = caps(&ascii, true, 40, 16);
@@ -1902,8 +1915,9 @@ mod tests {
 
     #[test]
     fn every_mark_row_fits_the_narrowest_full_layout() {
+        // The header text needs the rest of the narrowest full-layout row.
         for line in TUI_MARK_LINES.iter().chain(MARK_ASCII_LINES.iter()) {
-            assert!(text_width(line) <= 12, "{line:?}");
+            assert!(text_width(line) <= FULL_FROM.0 / 4, "{line:?}");
         }
     }
 

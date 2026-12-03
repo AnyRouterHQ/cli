@@ -578,10 +578,13 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
             };
             let mark = caps.mark();
             let width = mark.iter().map(|l| text_width(l)).max().unwrap_or(0) + 4;
+            // The text sits in the middle of the taller logo.
+            let top = mark.len().saturating_sub(text.len()) / 2;
             (0..mark.len().max(text.len()))
                 .map(|i| {
                     let mut line = vec![piece(pad(mark.get(i).unwrap_or(&""), width), Tone::Brand)];
-                    line.extend(text.get(i).cloned().unwrap_or_default());
+                    let at = i.checked_sub(top);
+                    line.extend(at.and_then(|i| text.get(i)).cloned().unwrap_or_default());
                     line
                 })
                 .collect()

@@ -1,6 +1,8 @@
-    __ ___     anyr 0.1.46
-  _|''|__|'    not signed in
- ''    ''''    press l to sign in, or a to switch account
+     __'|||||_
+    _|||    '|     anyr 0.1.46
+   ||  '|___|'     not signed in
+ _|'    '|_||      press l to sign in, or a to switch acc...
+_|'      '|_'|_
 
 > claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto

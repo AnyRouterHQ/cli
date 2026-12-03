@@ -186,7 +186,7 @@ fn the_logo_is_the_block_mark_when_it_fits_and_one_line_when_it_does_not() {
         frame
             .plain()
             .lines()
-            .take(4)
+            .take(crate::term::TUI_MARK_LINES.len())
             .map(str::to_string)
             .collect::<Vec<_>>()
     };
@@ -226,6 +226,37 @@ fn credits_show_a_mark_while_loading_and_say_when_they_failed() {
     assert!(view(&m, &caps, 80, 24)
         .plain()
         .contains("credits unavailable"));
+}
+
+#[test]
+fn the_footer_fits_and_keeps_keys_and_quit_at_every_width() {
+    // WHY: at 90 columns the footer ran off the right edge and took
+    // "? keys" and "q quit" with it.
+    let mut failed = fixture(true);
+    failed.credits = Remote::Failed("offline".into());
+    let mut missing = fixture(true);
+    missing.cursor = missing
+        .facts
+        .rows
+        .iter()
+        .position(|r| r.path.is_none())
+        .unwrap();
+    let states = [
+        ("signed in", fixture(true)),
+        ("signed out", fixture(false)),
+        ("credits failed", failed),
+        ("missing agent", missing),
+    ];
+    for (name, m) in &states {
+        for cols in (60..=140).chain([90]) {
+            let t = text(m, cols, 30);
+            let footer = t.lines().last().unwrap();
+            assert!(text_width(footer) <= cols, "{name} {cols}: {footer}");
+            assert!(!footer.ends_with('…'), "{name} {cols}: cut: {footer}");
+            assert!(footer.contains("? keys"), "{name} {cols}: {footer}");
+            assert!(footer.ends_with("q quit"), "{name} {cols}: {footer}");
+        }
+    }
 }
 
 #[test]
@@ -444,8 +475,9 @@ fn credits_read_as_money_and_warn_at_zero_or_below() {
         let mut m = fixture(true);
         m.credits = Remote::Ready(raw.into());
         let frame = view(&m, &caps(false, false, 80, 24), 80, 24);
-        let money = frame.plain().lines().nth(2).unwrap().to_string();
-        let tone = frame.lines[2]
+        let at = frame.plain().lines().position(|l| l.contains('$')).unwrap();
+        let money = frame.plain().lines().nth(at).unwrap().to_string();
+        let tone = frame.lines[at]
             .iter()
             .find(|(t, _)| t.contains('$'))
             .map(|(_, tone)| *tone)
