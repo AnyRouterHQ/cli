@@ -280,6 +280,25 @@ fn goose_yolo_sets_its_mode_instead_of_a_flag() {
 }
 
 #[test]
+fn goose_portable_flags_land_after_run() {
+    // goose rejects these before `run`; they must follow it.
+    let (args, _) = dry_env("goose", &["--max-turns", "5", "run", "-t", "hi"]);
+    assert_eq!(args, ["run", "--max-turns", "5", "-t", "hi"]);
+    let (args, _) = dry_env("goose", &["--resume", "s1", "run", "-t", "hi"]);
+    assert_eq!(args, ["run", "--resume", "--session-id", "s1", "-t", "hi"]);
+    let (args, _) = dry_env("goose", &["--system", "be brief", "run", "-t", "hi"]);
+    assert_eq!(args, ["run", "--system", "be brief", "-t", "hi"]);
+    let (args, _) = dry_env("goose", &["--append-system", "be brief", "run", "-t", "hi"]);
+    assert_eq!(args, ["run", "--system", "be brief", "-t", "hi"]);
+    let (args, _) = dry_env("goose", &["session", "--max-turns", "5"]);
+    assert_eq!(
+        args,
+        ["session", "--max-turns", "5"],
+        "session takes it in place"
+    );
+}
+
+#[test]
 fn missing_binary_names_the_install_command() {
     for (agent, install) in [
         ("qwen", "@qwen-code/qwen-code"),
