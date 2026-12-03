@@ -55,6 +55,7 @@ pub(crate) fn facts_with(cfg: &Config, signed_in: bool, more: &[&str]) -> Facts 
         bin: "anyr".into(),
         preferred: Some("claude".into()),
         config_error: None,
+        identities: Default::default(),
     };
     let installed = |a: &'static crate::agents::Agent| {
         (INSTALLED.contains(&a.id) || more.contains(&a.id))
@@ -398,6 +399,8 @@ fn the_account_screen_names_each_key_once_and_keeps_its_info_while_scrolling() {
             name: format!("acct{i:02}"),
             key_masked: "sk-ar-v1-xxxxx…0000".into(),
             has_key: true,
+            identity: None,
+            name_it: false,
         });
     }
     let mut m = Launcher::new(facts, Screen::Account);
@@ -467,7 +470,61 @@ fn a_failed_credits_lookup_is_not_labelled_credits_twice() {
     let row = row_with(&t, "credits");
     assert_eq!(
         row.split_whitespace().collect::<Vec<_>>(),
-        ["credits", "unavailable"]
+        ["credits", "unavailable", "(offline)"],
+        "a failed lookup says why, never a bare 'unavailable'"
+    );
+}
+
+#[test]
+fn the_header_says_why_credits_are_missing_and_that_r_retries() {
+    let mut m = fixture(true);
+    m.credits = Remote::Failed("offline".into());
+    let t = text(&m, 80, 24);
+    assert!(t.contains("credits unavailable · r retry"), "{t}");
+    m.credits = Remote::Stale("$133.83".into(), "HTTP 503".into());
+    let t = text(&m, 80, 24);
+    assert!(t.contains("$133.83 credits · stale · r retry"), "{t}");
+    m.screen = Screen::Account;
+    let t = text(&m, 80, 24);
+    assert!(
+        row_with(&t, "credits").contains("$133.83 (stale: HTTP 503)"),
+        "{t}"
+    );
+}
+
+#[test]
+fn accounts_lead_with_their_owner_then_the_key_name_and_masked_key() {
+    let me = crate::identity::Identity {
+        email: Some("me@example.com".into()),
+        username: None,
+        key_name: Some("laptop".into()),
+    };
+    let mut facts = fixture_facts(&fixture_config(), true);
+    facts.accounts[0].identity = Some(me.clone());
+    facts.accounts[1].identity = Some(me);
+    facts.accounts[1].name_it = true;
+    let t = {
+        let mut m = Launcher::new(facts.clone(), Screen::Account);
+        m.identity = Remote::Loading;
+        text(&m, 100, 24)
+    };
+    let masked = &facts.accounts[0].key_masked;
+    // WHY: "default" says nothing about whose account it is.
+    assert!(
+        t.contains(&format!("me@example.com · laptop · {masked}")),
+        "{t}"
+    );
+    let work = &facts.accounts[1];
+    assert!(
+        t.contains(&format!(
+            "me@example.com · work · laptop · {}",
+            work.key_masked
+        )),
+        "two accounts with one owner name the profile:\n{t}"
+    );
+    assert_eq!(
+        work.label(),
+        format!("work · me@example.com · laptop · {}", work.key_masked)
     );
 }
 

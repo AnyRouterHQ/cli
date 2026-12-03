@@ -109,7 +109,7 @@ fn failed_key_lookup_is_short_on_stdout_and_full_with_verbose() {
     let (code, out, err) = run(&base, &["auth", "status", "--verbose"], None);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
-        err.contains("key lookup: Could not fetch key info (HTTP 500)."),
+        err.contains("key lookup: AnyRouter is busy right now (HTTP 500)."),
         "{err}"
     );
 }

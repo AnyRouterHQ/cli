@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::config::{resolve_config_path, write_config};
-use crate::http::fetch_credits;
 use crate::key::load_config_if_present;
 use crate::parse::{get_string_flag, FlagValue, ParsedArgs};
 use crate::spawn::{canonical_tool, resolve_tool};
@@ -658,67 +657,153 @@ pub(crate) fn persist_tool_command(path: &Path, id: &str, command: &str) -> Resu
     write_config(&cfg, path)
 }
 
+/// How long the launcher waits for each account lookup. It runs on a
+/// background thread, so a slow network never holds up the first frame.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
-pub(crate) struct CreditsCache {
-    pub(crate) value: Option<Result<String, String>>,
-    pub(crate) me: Option<Result<crate::http::MeInfo, String>>,
-    fetched_at: Option<std::time::Instant>,
-    pub(crate) gen: u64,
+pub(crate) const LOOKUP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// One lookup's outcome over time: the last good value, kept when a later
+/// refresh fails, and why the latest try failed (`None` when it worked).
+#[derive(Clone)]
+pub(crate) struct Looked<T> {
+    good: Option<T>,
+    failed: Option<String>,
+}
+
+impl<T: Clone> Looked<T> {
+    fn none() -> Self {
+        Self {
+            good: None,
+            failed: None,
+        }
+    }
+
+    /// Record a result. The failure text is stripped of its exit-code tag
+    /// here, so nothing downstream can show one.
+    fn take(&mut self, result: Result<T, String>) {
+        match result {
+            Ok(v) => {
+                self.good = Some(v);
+                self.failed = None;
+            }
+            Err(e) => self.failed = Some(crate::exit::classify(&e).1),
+        }
+    }
+
+    /// The value, only when the latest try worked.
+    pub(crate) fn fresh(&self) -> Option<&T> {
+        self.good.as_ref().filter(|_| self.failed.is_none())
+    }
+
+    pub(crate) fn failure(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
+    pub(crate) fn remote(&self) -> crate::launcher::Remote<T> {
+        use crate::launcher::Remote;
+        match (&self.good, &self.failed) {
+            (Some(v), None) => Remote::Ready(v.clone()),
+            (Some(v), Some(why)) => Remote::Stale(v.clone(), why.clone()),
+            (None, Some(why)) => Remote::Failed(why.clone()),
+            (None, None) => Remote::Failed("no lookup".into()),
+        }
+    }
 }
 
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
-pub(crate) const CREDITS_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+#[derive(Clone)]
+pub(crate) struct CreditsCache {
+    pub(crate) value: Looked<String>,
+    pub(crate) me: Looked<crate::http::MeInfo>,
+    pub(crate) key: Looked<crate::http::KeyInfo>,
+    pub(crate) gen: u64,
+}
 
 impl CreditsCache {
     pub(crate) fn fresh() -> Self {
         Self {
-            value: None,
-            me: None,
-            fetched_at: None,
+            value: Looked::none(),
+            me: Looked::none(),
+            key: Looked::none(),
             gen: 0,
         }
     }
 
-    /// Refresh both credits and identity when stale.
+    /// Look up identity, key and balance again. A lookup that fails leaves
+    /// the earlier good value in place.
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
-    pub(crate) fn refresh(&mut self, base_url: &str, api_key: Option<&str>) {
-        let expired = self
-            .fetched_at
-            .map(|t| t.elapsed() > CREDITS_TTL)
-            .unwrap_or(true);
-        if !expired {
-            return;
-        }
+    ///
+    /// `want_key_name` also asks for the key's name (`/v1/key`). It comes
+    /// after the account and the balance, so the lookups the screen waits on
+    /// are never queued behind it.
+    pub(crate) fn refresh(&mut self, base_url: &str, api_key: Option<&str>, want_key_name: bool) {
+        use crate::http::{fetch_credits_within, fetch_key_within, fetch_me_within, format_usd};
         match api_key {
             Some(key) => {
+                let me = fetch_me_within(base_url, key, LOOKUP_DEADLINE);
                 // /v1/me carries email + username + balance in one call; fall
-                // back to /v1/credits when it is unavailable (older gateway).
-                self.me = Some(crate::http::fetch_me(base_url, key));
-                let from_me = match &self.me {
-                    Some(Ok(me)) => me.balance.map(crate::http::format_usd),
-                    _ => None,
-                };
-                self.value = Some(match from_me {
+                // back to /v1/credits when it has no balance (older gateway).
+                let from_me = me.as_ref().ok().and_then(|m| m.balance).map(format_usd);
+                self.me.take(me);
+                self.value.take(match from_me {
                     Some(s) => Ok(s),
-                    None => fetch_credits(base_url, key)
-                        .map(|c| crate::http::format_usd(c["balance"].as_f64().unwrap_or(0.0))),
+                    None => fetch_credits_within(base_url, key, LOOKUP_DEADLINE)
+                        .map(|c| format_usd(c["balance"].as_f64().unwrap_or(0.0))),
                 });
+                if want_key_name {
+                    self.key
+                        .take(fetch_key_within(base_url, key, LOOKUP_DEADLINE));
+                }
             }
             None => {
-                self.me = Some(Err("No API key.".into()));
-                self.value = Some(Err("No API key.".into()));
+                self.me.take(Err("No API key.".into()));
+                self.key.take(Err("No API key.".into()));
+                self.value.take(Err("No API key.".into()));
             }
         }
-        self.fetched_at = Some(std::time::Instant::now());
         self.gen = self.gen.saturating_add(1);
     }
 }
 
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_lookup_keeps_the_last_good_value_and_says_why_without_a_tag() {
+        use crate::launcher::Remote;
+        let mut v: Looked<String> = Looked::none();
+        assert_eq!(v.remote(), Remote::Failed("no lookup".into()));
+        v.take(Ok("$5.00".into()));
+        assert_eq!(v.remote(), Remote::Ready("$5.00".into()));
+        v.take(Err(crate::exit::tag(
+            1,
+            "AnyRouter is busy right now (HTTP 503).",
+        )));
+        // WHY: replacing the value with "unavailable" hid a balance the user
+        // had just seen; the older figure is still the best answer.
+        assert_eq!(
+            v.remote(),
+            Remote::Stale(
+                "$5.00".into(),
+                "AnyRouter is busy right now (HTTP 503).".into()
+            )
+        );
+        assert!(v.fresh().is_none());
+        v.take(Ok("$6.00".into()));
+        assert_eq!(v.remote(), Remote::Ready("$6.00".into()));
+    }
+}
+
+/// Refresh the lookups on a background thread. The thread starts from what
+/// the cache holds, so a failed refresh keeps the last good value. When it
+/// learns who the account is, it saves that for `profile` beside `config`.
 #[cfg(feature = "native")]
 pub(crate) fn kick_credits_refresh(
     cache: &std::sync::Arc<std::sync::Mutex<CreditsCache>>,
     base: String,
     key: Option<String>,
+    remember: (PathBuf, String),
 ) {
     let Some(key) = key.filter(|s| !s.is_empty()) else {
         return;
@@ -727,8 +812,24 @@ pub(crate) fn kick_credits_refresh(
     let _ = std::thread::Builder::new()
         .name("anyr-credits".into())
         .spawn(move || {
-            let mut tmp = CreditsCache::fresh();
-            tmp.refresh(&base, Some(&key));
+            let mut tmp = cache
+                .lock()
+                .map(|c| c.clone())
+                .unwrap_or_else(|_| CreditsCache::fresh());
+            // The key's name changes only with the key, so ask once per key.
+            let (config, profile) = &remember;
+            let want_key_name = crate::identity::Store::read(config)
+                .get(profile, Some(&key))
+                .is_none_or(|id| id.key_name.is_none());
+            tmp.refresh(&base, Some(&key), want_key_name);
+            if let Some(me) = tmp.me.fresh() {
+                let id = crate::identity::Identity {
+                    email: me.email.clone().filter(|s| !s.is_empty()),
+                    username: me.username.clone().filter(|s| !s.is_empty()),
+                    key_name: tmp.key.fresh().and_then(|k| k.name.clone()),
+                };
+                crate::identity::remember(config, profile, &key, &id);
+            }
             if let Ok(mut slot) = cache.lock() {
                 *slot = tmp;
             }

@@ -63,6 +63,7 @@ pub(crate) fn run_launcher(
         inbox: Arc::new(Mutex::new(Vec::new())),
         login: None,
         tick: 0,
+        told: None,
     };
     let facts = host.gather();
     if tui_wants_dump(parsed, env) {
@@ -119,6 +120,8 @@ struct LauncherHost<'a> {
     login: Option<Arc<AtomicBool>>,
     /// The second the last `Tick` named.
     tick: u64,
+    /// The failure the last notice told, so a repeat is not told again.
+    told: Option<String>,
 }
 
 /// What a login worker checks before it saves the key.
@@ -210,6 +213,7 @@ impl LauncherHost<'_> {
             key,
             base_url,
             config_error: broken,
+            identities: crate::identity::Store::read(&self.path),
             config_path: tilde(&self.path, self.env),
             bin: self.bin(),
             preferred: cfg.preferred_agent(get_string_flag(&self.parsed.flags, "tool").as_deref()),
@@ -244,17 +248,36 @@ impl LauncherHost<'_> {
         }
     }
 
+    /// Look the account up again from nothing, for a new account.
     fn kick(&mut self) {
+        self.kick_from(true);
+    }
+
+    /// Look the account up again for the same account: what the cache holds
+    /// stays until the new answer, so a failed lookup keeps the last good one.
+    fn kick_again(&mut self) {
+        self.kick_from(false);
+    }
+
+    fn kick_from(&mut self, forget: bool) {
         #[cfg(feature = "native")]
         {
             let Ok(cfg) = self.config() else { return };
             let (key, base) = self.key_and_base(&cfg);
-            if let Ok(mut cache) = self.cache.lock() {
+            let Ok(mut cache) = self.cache.lock() else {
+                return;
+            };
+            if forget {
                 *cache = CreditsCache::fresh();
+                self.told = None;
             }
-            self.seen = 0;
-            crate::cmd::dispatch::kick_credits_refresh(&self.cache, base, key);
+            self.seen = cache.gen;
+            drop(cache);
+            let remember = (self.path.clone(), cfg.active_profile.clone());
+            crate::cmd::dispatch::kick_credits_refresh(&self.cache, base, key, remember);
         }
+        #[cfg(not(feature = "native"))]
+        let _ = forget;
     }
 
     fn set(&mut self, setting: &Setting, value: Option<&str>) -> Result<Vec<Msg>, String> {
@@ -300,11 +323,17 @@ impl LauncherHost<'_> {
         }
         let current = settings::get(&cfg, &Setting::Account(agent.id.into()))
             .unwrap_or_else(|| cfg.active_profile.clone());
+        let rows = self.gather().accounts;
         let labels: Vec<String> = names
             .iter()
             .map(|n| {
-                let key = mask_api_key(cfg.profiles[*n].api_key.as_deref());
-                format!("{n}  ·  {key}")
+                rows.iter().find(|a| &a.name == *n).map_or_else(
+                    || {
+                        let key = mask_api_key(cfg.profiles[*n].api_key.as_deref());
+                        format!("{n} · {key}")
+                    },
+                    |a| a.label(),
+                )
             })
             .collect();
         let idx = pick_list(
@@ -484,7 +513,7 @@ impl Host for LauncherHost<'_> {
                 })
             }
             Effect::Refresh => {
-                self.kick();
+                self.kick_again();
                 Ok(Vec::new())
             }
             Effect::EditConfig => self.edit_config(),
@@ -505,7 +534,7 @@ impl Host for LauncherHost<'_> {
         match done {
             Ok(more) => msgs.extend(more),
             Err(err) if err == "Cancelled." => {}
-            Err(err) => msgs.push(Msg::Notice(err)),
+            Err(err) => msgs.push(Msg::Notice(crate::exit::classify(&err).1)),
         }
         Ok(Flow::Continue(msgs))
     }
@@ -543,6 +572,24 @@ impl Host for LauncherHost<'_> {
     }
 }
 
+/// The notice for an account lookup that failed. `why` may still carry an
+/// exit-code tag; it is stripped here, where it becomes text for the screen.
+fn account_notice(why: &str, base: &str) -> String {
+    use crate::http::{BUSY, UNREACHABLE};
+    let why = crate::exit::classify(why).1;
+    let host = crate::cmd::models::gateway_host(base);
+    if why.starts_with(BUSY) {
+        format!("{why} Press r to retry.")
+    } else if why.to_ascii_lowercase().contains("timed out") {
+        let secs = crate::cmd::dispatch::LOOKUP_DEADLINE.as_secs();
+        format!("Timed out after {secs}s reaching {host}. Press r to retry.")
+    } else if why.starts_with(UNREACHABLE) {
+        format!("Could not reach {host}. Check your connection, then press r to retry.")
+    } else {
+        format!("Could not load your account from {base}: {why}")
+    }
+}
+
 impl LauncherHost<'_> {
     fn credits_report(&mut self) -> Vec<Msg> {
         let Ok(cache) = self.cache.lock() else {
@@ -552,33 +599,30 @@ impl LauncherHost<'_> {
             return Vec::new();
         }
         self.seen = cache.gen;
-        let identity = match &cache.me {
-            Some(Ok(me)) => Remote::Ready(me.clone()),
-            Some(Err(e)) => Remote::Failed(e.clone()),
-            None => Remote::Failed("no lookup".into()),
-        };
-        let credits = match &cache.value {
-            Some(Ok(s)) => Remote::Ready(s.clone()),
-            Some(Err(e)) => Remote::Failed(e.clone()),
-            None => Remote::Failed("no lookup".into()),
-        };
+        let (identity, credits) = (cache.me.remote(), cache.value.remote());
+        let learned = cache.me.fresh().is_some();
         // An older gateway without /v1/me still answers credits; that is not
         // worth a notice. No credits is.
-        let why = match &cache.value {
-            Some(Err(e)) => Some(e.clone()),
-            _ => None,
-        };
+        let why = cache.value.failure().map(str::to_string);
         drop(cache);
         let mut msgs = vec![Msg::Identity(identity), Msg::Credits(credits)];
+        // WHY: who the account is now sits in the identity cache; the screens
+        // read it from the facts.
+        if learned {
+            msgs.push(Msg::Reloaded(self.gather()));
+        }
         // WHY: "unavailable" alone cannot tell a bad key from an unreachable
         // gateway; say which gateway and why, once.
-        if let Some(why) = why {
-            // An unreadable file already shows its own notice on every screen.
-            if let Ok(cfg) = self.config() {
-                let base = self.key_and_base(&cfg).1;
-                msgs.push(Msg::Notice(format!(
-                    "Could not load your account from {base}: {why}"
-                )));
+        match why {
+            None => self.told = None,
+            Some(why) if self.told.as_deref() == Some(&why) => {}
+            Some(why) => {
+                // An unreadable file already shows its own notice on every screen.
+                if let Ok(cfg) = self.config() {
+                    let base = self.key_and_base(&cfg).1;
+                    msgs.push(Msg::Notice(account_notice(&why, &base)));
+                    self.told = Some(why);
+                }
             }
         }
         msgs
@@ -588,6 +632,46 @@ impl LauncherHost<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_lookup_reads_as_a_sentence_with_no_exit_code_in_front() {
+        let base = "https://anyrouter.dev/api";
+        // WHY: the credits lookup returns its error tagged with an exit code;
+        // the tag showed up on screen as a stray "1" before the message.
+        let busy = crate::exit::tag(1, "AnyRouter is busy right now (HTTP 503).");
+        let scope = crate::http::scope_error("credits");
+        for (why, want) in [
+            (
+                busy,
+                "AnyRouter is busy right now (HTTP 503). Press r to retry.".to_string(),
+            ),
+            (
+                "Could not reach AnyRouter: https://anyrouter.dev/api/v1/me: could not connect"
+                    .to_string(),
+                "Could not reach anyrouter.dev. Check your connection, then press r to retry."
+                    .to_string(),
+            ),
+            (
+                "Could not reach AnyRouter: https://anyrouter.dev/api/v1/me: timed out".to_string(),
+                "Timed out after 8s reaching anyrouter.dev. Press r to retry.".to_string(),
+            ),
+            (
+                scope.clone(),
+                format!(
+                    "Could not load your account from {base}: {}",
+                    crate::exit::classify(&scope).1
+                ),
+            ),
+        ] {
+            let notice = account_notice(&why, base);
+            assert_eq!(notice, want);
+            assert!(!notice.contains('\u{1}'), "{notice:?}");
+            assert!(
+                !notice.starts_with(|c: char| c.is_ascii_digit()),
+                "{notice:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_login_over_an_unreadable_config_fails_on_screen_and_asks_no_gateway() {
@@ -608,6 +692,7 @@ mod tests {
             inbox: Arc::new(Mutex::new(Vec::new())),
             login: None,
             tick: 0,
+            told: None,
         };
         let msgs = host.start_login(None, None).unwrap();
         assert!(host.login.is_none(), "no worker was started");

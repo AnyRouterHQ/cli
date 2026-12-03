@@ -281,8 +281,7 @@ pub(crate) fn models_for_picker(
 }
 
 /// `api.anyrouter.dev` from `https://api.anyrouter.dev/api`.
-#[cfg(feature = "native")]
-fn gateway_host(base: &str) -> String {
+pub(crate) fn gateway_host(base: &str) -> String {
     let rest = base.split_once("://").map_or(base, |(_, rest)| rest);
     rest.split('/').next().unwrap_or(rest).to_string()
 }

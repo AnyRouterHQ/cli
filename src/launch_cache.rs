@@ -409,7 +409,7 @@ fn read_json(path: &Path) -> Option<Value> {
 
 /// Write to a temp file unique to this process and call, then rename over
 /// the target, so a concurrent reader or writer never sees a torn file.
-fn write_json(path: &Path, value: &Value) {
+pub(crate) fn write_json(path: &Path, value: &Value) {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);

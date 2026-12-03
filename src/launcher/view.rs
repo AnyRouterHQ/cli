@@ -426,16 +426,47 @@ fn title(g: &Glyphs, text: &str) -> Styled {
     ]
 }
 
+/// What the identity cache holds for the active account.
+fn cached(m: &Launcher) -> Option<&crate::identity::Identity> {
+    m.facts
+        .accounts
+        .iter()
+        .find(|a| a.name == m.facts.active)
+        .and_then(|a| a.identity.as_ref())
+}
+
 fn handle(m: &Launcher) -> String {
-    match &m.identity {
-        Remote::Ready(me) => [&me.username, &me.name, &me.email]
+    match m.identity.value() {
+        Some(me) => [&me.username, &me.name, &me.email]
             .into_iter()
             .flatten()
             .find(|s| !s.is_empty())
             .cloned()
             .unwrap_or_else(|| m.facts.active.clone()),
+        None => cached(m)
+            .and_then(|id| id.who())
+            .map_or_else(|| m.facts.active.clone(), str::to_string),
+    }
+}
+
+/// Who the header names: the account's user and email once known, from this
+/// session or the identity cache; until then the profile and a note.
+fn who(m: &Launcher, g: &Glyphs) -> String {
+    if let Some(me) = m.identity.value() {
+        return me.display_label();
+    }
+    if let Some(who) = cached(m).and_then(|id| id.who()) {
+        return who.to_string();
+    }
+    match m.identity {
+        Remote::Loading => format!("{} · loading{}", m.facts.active, g.ellipsis),
         _ => m.facts.active.clone(),
     }
+}
+
+/// A short why for a failed lookup, for the places that have the room.
+fn why(reason: &str) -> String {
+    crate::cmd::status::short_reason(reason)
 }
 
 /// `$-12.50` as `-$12.50`, and thousands separated. True when nothing is left
@@ -466,12 +497,14 @@ fn pretty_usd(raw: &str) -> (String, bool) {
 /// for a row that already says it.
 fn credits_text(m: &Launcher, g: &Glyphs, bare: bool) -> (String, Tone) {
     match &m.credits {
-        Remote::Ready(s) => {
+        Remote::Ready(s) | Remote::Stale(s, _) => {
             let (text, spent) = pretty_usd(s);
             piece(text, if spent { Tone::Warn } else { Tone::Good })
         }
         Remote::Loading => piece(g.ellipsis, Tone::Muted),
-        Remote::Failed(_) if bare => piece("unavailable", Tone::Muted),
+        Remote::Failed(reason) if bare => {
+            piece(format!("unavailable ({})", why(reason)), Tone::Muted)
+        }
         Remote::Failed(_) => piece("credits unavailable", Tone::Muted),
     }
 }
@@ -502,21 +535,26 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
     let unavailable = matches!(m.credits, Remote::Failed(_));
     let header = match caps.layout {
         Layout::Full => {
-            let identity = match &m.identity {
-                Remote::Ready(me) => me.display_label(),
-                _ => f.active.clone(),
-            };
+            let mut line2 = vec![piece(who(m, g), Tone::Normal)];
+            if let Some(name) = cached(m).and_then(|id| id.key_name.as_deref()) {
+                line2.push(piece(format!(" · {name}"), Tone::Muted));
+            }
             let text: [Styled; 3] = if f.signed_in {
                 let mut line3 = vec![credits];
                 if !unavailable {
                     line3.push(piece(" credits", Tone::Muted));
+                }
+                match &m.credits {
+                    Remote::Stale(..) => line3.push(piece(" · stale · r retry", Tone::Muted)),
+                    Remote::Failed(_) => line3.push(piece(" · r retry", Tone::Muted)),
+                    _ => {}
                 }
                 [
                     vec![
                         piece("anyr ", Tone::Normal),
                         piece(f.version.clone(), Tone::Muted),
                     ],
-                    vec![piece(identity, Tone::Normal)],
+                    line2,
                     line3,
                 ]
             } else {
@@ -561,6 +599,12 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
                 line.push(credits);
                 if layout == Layout::Line && !unavailable {
                     line.push(piece(" credits", Tone::Muted));
+                }
+                if layout == Layout::Line && matches!(m.credits, Remote::Stale(..)) {
+                    line.push(piece(" stale", Tone::Muted));
+                }
+                if layout == Layout::Line && unavailable {
+                    line.push(piece(" · r retry", Tone::Muted));
                 }
                 line.push(piece(format!(" · {}", handle(m)), Tone::Normal));
             } else {
@@ -800,21 +844,28 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
         "not signed in".to_string()
     } else {
         match &m.identity {
-            Remote::Ready(me) if full => me.display_label(),
-            Remote::Ready(_) => handle(m),
+            Remote::Ready(me) | Remote::Stale(me, _) if full => me.display_label(),
+            Remote::Ready(_) | Remote::Stale(..) => handle(m),
             Remote::Loading => g.ellipsis.to_string(),
-            Remote::Failed(_) => "unavailable".to_string(),
+            Remote::Failed(reason) => match cached(m).and_then(|id| id.who()) {
+                Some(who) => format!("{who} (unavailable: {})", why(reason)),
+                None => format!("unavailable ({})", why(reason)),
+            },
         }
     };
     // The key shows once, on its account's row below.
     let mut info: Vec<(&str, (String, Tone))> = vec![("user", piece(user, Tone::Normal))];
-    if let Remote::Ready(me) = &m.identity {
+    if let Some(me) = m.identity.value() {
         if let Some(plan) = me.plan.as_ref().filter(|p| !p.is_empty()) {
             info.push(("plan", piece(plan.clone(), Tone::Normal)));
         }
     }
     if f.signed_in {
-        info.push(("credits", credits_text(m, g, true)));
+        let (mut text, tone) = credits_text(m, g, true);
+        if let Remote::Stale(_, reason) = &m.credits {
+            text = format!("{text} (stale: {})", why(reason));
+        }
+        info.push(("credits", (text, tone)));
     }
     if full {
         info.push(("gateway", piece(f.base_url.clone(), Tone::Muted)));
@@ -851,15 +902,33 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
             } else {
                 key_tail(&a.key_masked)
             };
-            vec![
+            // The owner leads when known; the profile name stays where it says
+            // something, and the key name and masked key follow, dim.
+            let who = a.identity.as_ref().and_then(|id| id.who());
+            let mut line = vec![
                 lead(layout, g, i, m.cursor, f.accounts.len()),
                 piece(
                     format!("{dot} "),
                     if active { Tone::Good } else { Tone::Muted },
                 ),
-                piece(pad(&a.name, name_w), Tone::Normal),
-                piece(key, Tone::Muted),
-            ]
+            ];
+            match who {
+                Some(who) => {
+                    line.push(piece(who, Tone::Normal));
+                    if a.name_it {
+                        line.push(piece(format!(" · {}", a.name), Tone::Muted));
+                    }
+                    let key_name = a.identity.as_ref().and_then(|id| id.key_name.as_deref());
+                    for part in key_name.into_iter().chain([key.as_str()]) {
+                        line.push(piece(format!(" · {part}"), Tone::Muted));
+                    }
+                }
+                None => {
+                    line.push(piece(pad(&a.name, name_w), Tone::Normal));
+                    line.push(piece(key, Tone::Muted));
+                }
+            }
+            line
         })
         .collect();
     let command = f.accounts.get(m.cursor).map(|a| {
@@ -1083,7 +1152,12 @@ pub fn listing(f: &Facts) -> String {
         out.push_str(&format!("config   {error}\n"));
     }
     if f.signed_in {
-        out.push_str(&format!("account  {}  {}\n", f.active, f.key_masked));
+        let row = f.accounts.iter().find(|a| a.name == f.active);
+        let account = row.map_or_else(
+            || format!("{}  {}", f.active, f.key_masked),
+            |a| a.label().replace(" · ", "  "),
+        );
+        out.push_str(&format!("account  {account}\n"));
         out.push_str(&format!("credits  not checked, run: {} credits\n", f.bin));
     } else {
         out.push_str(&format!(
