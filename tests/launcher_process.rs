@@ -348,7 +348,7 @@ fn the_account_shows_the_moment_me_answers_and_the_rest_load_side_by_side() {
     let sandbox = Sandbox::new(&base);
     let started = Instant::now();
     let mut pty = Pty::spawn(sandbox.launcher());
-    let screen = pty.wait_for(&["duyet · me@example.com"]);
+    let screen = pty.wait_for(&["default · me@example.com"]);
     let who_at = started.elapsed();
     assert!(
         who_at < Duration::from_millis(1200),
