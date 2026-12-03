@@ -11,6 +11,12 @@ runs:
       with:
         node-version: "22"
 
+    # aider-chat pins numpy and friends that have no wheels for the newest
+    # Python on the runner image.
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
     # Real agents, old and new where their key handling differs. OpenCode 2
     # has no public build, so its fake in tests/e2e.rs covers it. These four
     # must install: a failure here fails the job.
@@ -51,9 +57,9 @@ runs:
             fi
             reason="installed, but --version failed"
           else
-            reason="install failed: $(printf '%s' "$out" | tail -n 1)"
+            reason="install failed: $(printf '%s' "$out" | tail -n 4 | tr '\n' ' ')"
           fi
-          reason="$(printf '%s' "$reason" | tr ';=\n' ',, ' | cut -c1-160)"
+          reason="$(printf '%s' "$reason" | tr ';=\n' ',, ' | cut -c1-200)"
           echo "::warning title=live agent skipped::${label}: ${reason}"
           SKIPPED="${SKIPPED:+${SKIPPED};}${label}: ${reason}"
         }
@@ -62,7 +68,7 @@ runs:
         optional crush crush "$A/crush/node_modules/.bin/crush" "npm i --silent --no-audit --no-fund --prefix $A/crush @charmland/crush"
         optional kilo kilo "$A/kilo/node_modules/.bin/kilo" "npm i --silent --no-audit --no-fund --prefix $A/kilo @kilocode/cli"
         optional goose goose "$A/goose/goose" "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false GOOSE_BIN_DIR=$A/goose bash"
-        optional aider aider "$A/pipx-bin/aider" "PIPX_HOME=$A/pipx PIPX_BIN_DIR=$A/pipx-bin pipx install aider-chat"
+        optional aider aider "$A/pipx-bin/aider" "PIPX_HOME=$A/pipx PIPX_BIN_DIR=$A/pipx-bin pipx install --python $(command -v python3) aider-chat"
         {
           # A new ';' entry follows the required four, which end without one.
           [ -n "$AGENTS" ] && printf 'ANYR_E2E_AGENTS=%s%s\n' "$ANYR_E2E_AGENTS" "$AGENTS"
