@@ -978,7 +978,11 @@ fn agent_page(
         if Some(i) == first_tier {
             // The tier models belong to the account Claude launches with.
             body.push(vec![piece(
-                format!("  {} Claude tiers · {}", g.rule.repeat(2), row.account.text()),
+                format!(
+                    "  {} Claude tiers · {}",
+                    g.rule.repeat(2),
+                    row.account.text()
+                ),
                 Tone::Muted,
             )]);
         }
