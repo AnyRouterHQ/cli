@@ -1,4 +1,4 @@
-^ anyr 0.1.46 - $133.83 credits - duyet
+^ anyr 0.1.46 - me@example.com - $133.83 credits
 
   1  claude    @work anyrouter/auto
   2  opencode  anyrouter/auto

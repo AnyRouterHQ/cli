@@ -9,6 +9,8 @@ use super::{
 use crate::agents::Agent;
 use crate::term::{text_width, Caps, GlyphSet, Glyphs, Layout, Styled, Tone};
 
+mod header;
+
 pub struct Frame {
     pub lines: Vec<Styled>,
     /// The cursor row, drawn bold on a tint.
@@ -54,7 +56,7 @@ struct Page {
 pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
     let g = caps.glyphs.glyphs();
     let mut page = match m.screen {
-        Screen::Home => home(m, caps, g, cols),
+        Screen::Home => home(m, caps, g, cols, rows),
         Screen::Agent(agent) => agent_page(m, agent, caps.layout, g, cols),
         Screen::Account => account(m, caps.layout, g),
         Screen::Settings => settings(m, caps, g, cols),
@@ -662,103 +664,9 @@ fn clip(text: &str, room: usize, ellipsis: &str) -> String {
     out
 }
 
-fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
+fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize, rows: usize) -> Page {
     let f = &m.facts;
-    let credits = credits_text(m, g, false);
-    let unavailable = matches!(m.credits, Remote::Failed(_));
-    let header = match caps.layout {
-        Layout::Full => {
-            let mut line2 = vec![piece(who(m, g), Tone::Normal)];
-            if let Some(name) = cached(m).and_then(|id| id.key_name.as_deref()) {
-                line2.push(piece(format!(" · {name}"), Tone::Muted));
-            }
-            let text: [Styled; 3] = if f.signed_in {
-                let mut line3 = vec![credits];
-                if !unavailable {
-                    line3.push(piece(" credits", Tone::Muted));
-                }
-                match &m.credits {
-                    // A refused key is not helped by a retry.
-                    _ if m.key_rejected() => {
-                        let lead = if unavailable { "" } else { " · key rejected" };
-                        line3.push(piece(format!("{lead} · l sign in again"), Tone::Muted));
-                    }
-                    Remote::Stale(..) => line3.push(piece(" · stale · r retry", Tone::Muted)),
-                    Remote::Failed(_) => line3.push(piece(" · r retry", Tone::Muted)),
-                    _ => {}
-                }
-                [
-                    vec![
-                        piece("anyr ", Tone::Normal),
-                        piece(f.version.clone(), Tone::Muted),
-                    ],
-                    line2,
-                    line3,
-                ]
-            } else {
-                [
-                    vec![
-                        piece("anyr ", Tone::Normal),
-                        piece(f.version.clone(), Tone::Muted),
-                    ],
-                    vec![piece("not signed in", Tone::Warn)],
-                    vec![piece(
-                        match (&f.config_error, f.accounts.iter().any(|a| a.has_key)) {
-                            (Some(_), _) => format!("fix it: {} config edit", f.bin),
-                            (None, true) => {
-                                "press l to sign in, or a to switch account".to_string()
-                            }
-                            (None, false) => "press l to sign in".to_string(),
-                        },
-                        Tone::Muted,
-                    )],
-                ]
-            };
-            let mark = caps.mark();
-            let width = mark.iter().map(|l| text_width(l)).max().unwrap_or(0) + 4;
-            // The text sits in the middle of the taller logo.
-            let top = mark.len().saturating_sub(text.len()) / 2;
-            (0..mark.len().max(text.len()))
-                .map(|i| {
-                    let mut line = vec![piece(pad(mark.get(i).unwrap_or(&""), width), Tone::Brand)];
-                    let at = i.checked_sub(top);
-                    line.extend(at.and_then(|i| text.get(i)).cloned().unwrap_or_default());
-                    line
-                })
-                .collect()
-        }
-        layout => {
-            let mark = caps.mark().first().copied().unwrap_or("anyr");
-            let mut line = vec![piece(mark, Tone::Brand)];
-            if layout == Layout::Line {
-                line.push(piece(format!(" {}", f.version), Tone::Muted));
-            }
-            if f.signed_in {
-                // WHY: a narrow window cuts from the right, so the credits come
-                // before the handle, which can be as long as an email.
-                line.push(piece(" · ", Tone::Normal));
-                line.push(credits);
-                if layout == Layout::Line && !unavailable {
-                    line.push(piece(" credits", Tone::Muted));
-                }
-                if layout == Layout::Line && matches!(m.credits, Remote::Stale(..)) {
-                    line.push(piece(" stale", Tone::Muted));
-                }
-                if layout == Layout::Line && unavailable {
-                    let retry = if m.key_rejected() {
-                        " · l sign in again"
-                    } else {
-                        " · r retry"
-                    };
-                    line.push(piece(retry, Tone::Muted));
-                }
-                line.push(piece(format!(" · {}", handle(m)), Tone::Normal));
-            } else {
-                line.push(piece(" · not signed in", Tone::Warn));
-            }
-            vec![line]
-        }
-    };
+    let header = header::header(m, caps, g, cols, rows);
     let id_w = f.rows.iter().map(|r| r.agent.id.len()).max().unwrap_or(0);
     let name_w = f
         .rows

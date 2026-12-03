@@ -208,6 +208,174 @@ fn every_screen_matches_its_golden_frame_at_every_width() {
     }
 }
 
+/// The fixture with its two lookups in one state.
+fn header_state(name: &str) -> Launcher {
+    let mut m = fixture(true);
+    let me = match &m.identity {
+        Remote::Ready(me) => me.clone(),
+        _ => unreachable!("the fixture is signed in"),
+    };
+    let down = "Could not reach AnyRouter: https://x/api/v1/key: could not connect".to_string();
+    match name {
+        "loading" => {
+            m.identity = Remote::Loading;
+            m.credits = Remote::Loading;
+        }
+        "ready" => {}
+        "stale" => {
+            m.identity = Remote::Stale(me, down.clone());
+            m.credits = Remote::Stale("$133.83".into(), down);
+        }
+        "failed" => {
+            m.identity = Remote::Failed(down.clone());
+            m.credits = Remote::Failed(down);
+        }
+        _ => unreachable!("{name}"),
+    }
+    m
+}
+
+const HEADER_STATES: [&str; 4] = ["loading", "ready", "stale", "failed"];
+
+/// Rows the header takes: the logo, or one line.
+fn header_rows(caps: &Caps, rows: usize) -> usize {
+    if caps.layout == crate::term::Layout::Full && rows >= 20 {
+        caps.mark().len()
+    } else {
+        1
+    }
+}
+
+#[test]
+fn the_header_matches_its_golden_frame_at_every_breakpoint_in_every_state() {
+    // name, columns, rows
+    let sizes = [
+        ("wide", 120, 30),
+        ("compact", 80, 24),
+        ("one-line", 50, 24),
+        ("tiny", 32, 24),
+        ("short", 120, 16),
+    ];
+    for (size, cols, rows) in sizes {
+        for state in HEADER_STATES {
+            for ascii in [false, true] {
+                let set = if ascii { "ascii" } else { "unicode" };
+                let caps = caps(ascii, false, cols, rows);
+                let frame = view(&header_state(state), &caps, cols, rows);
+                let head = Frame {
+                    lines: frame.lines[..header_rows(&caps, rows)].to_vec(),
+                    selected: None,
+                };
+                golden(&format!("header-{size}-{state}-{set}"), &head, cols, ascii);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_header_keeps_its_height_and_fits_the_width_in_every_state() {
+    // WHY: a header that grows or shrinks when the account answers moves the
+    // agent list under the user's cursor.
+    for ascii in [false, true] {
+        for cols in 28..=140 {
+            for rows in [12, 17, 19, 20, 24, 40] {
+                let caps = caps(ascii, false, cols, rows);
+                let frames: Vec<(&str, String)> = HEADER_STATES
+                    .iter()
+                    .map(|s| (*s, view(&header_state(s), &caps, cols, rows).plain()))
+                    .collect();
+                let at = |text: &str| {
+                    text.lines()
+                        .position(|l| l.contains("claude"))
+                        .expect("the first agent row")
+                };
+                let want = (at(&frames[0].1), frames[0].1.lines().count());
+                for (state, text) in &frames {
+                    assert_eq!(
+                        (at(text), text.lines().count()),
+                        want,
+                        "{state} at {cols}x{rows}:\n{text}"
+                    );
+                    for line in text.lines() {
+                        assert!(
+                            text_width(line) <= cols,
+                            "{state} at {cols}x{rows}: wider than {cols}: {line:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_field_that_is_loading_says_so_in_its_own_place() {
+    let caps_at = |cols, rows| caps(false, false, cols, rows);
+    let text = |m: &Launcher, cols, rows| view(m, &caps_at(cols, rows), cols, rows).plain();
+    let loading = header_state("loading");
+    let ready = header_state("ready");
+    let wide = text(&loading, 120, 30);
+    assert!(wide.contains("account  loading…"), "{wide}");
+    assert!(wide.contains("credits  loading…"), "{wide}");
+    // The value lands where the placeholder was.
+    let col = |t: &str, label: &str, value: &str| {
+        let line = t.lines().find(|l| l.contains(label)).unwrap();
+        line.find(value).map(|i| line[..i].chars().count())
+    };
+    let done = text(&ready, 120, 30);
+    assert_eq!(
+        col(&wide, "credits", "loading"),
+        col(&done, "credits", "$133.83")
+    );
+    assert!(text(&loading, 50, 24).contains("▲ anyr · loading… · loading…"));
+    assert!(text(&loading, 32, 24).contains("▲ anyr · loading…"));
+    let stale = text(&header_state("stale"), 120, 30);
+    assert!(stale.contains("$133.83 · stale"), "{stale}");
+    let failed = text(&header_state("failed"), 120, 30);
+    assert!(failed.contains("credits  offline · r retry"), "{failed}");
+}
+
+#[test]
+fn credits_survive_where_the_email_is_cut_in_the_middle() {
+    let mut m = header_state("ready");
+    m.identity = Remote::Ready(MeInfo {
+        email: Some("a-very-long-address-indeed@a-long-company-domain.example".into()),
+        ..MeInfo::default()
+    });
+    for cols in 40..=59 {
+        let line = view(&m, &caps(false, false, cols, 24), cols, 24)
+            .plain()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(line.ends_with("· $133.83"), "{cols}: {line}");
+        assert!(
+            line.contains('…') && line.contains(".example"),
+            "{cols}: {line}"
+        );
+    }
+    for cols in 28..40 {
+        let line = view(&m, &caps(false, false, cols, 24), cols, 24).plain();
+        assert!(line.lines().next().unwrap().ends_with("$133.83"), "{cols}");
+    }
+}
+
+#[test]
+fn a_short_window_drops_the_logo_before_the_list_loses_room() {
+    let m = header_state("ready");
+    let top = |rows: usize| {
+        view(&m, &caps(false, false, 120, rows), 120, rows)
+            .plain()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert!(top(20).starts_with(crate::term::TUI_MARK_LINES[0]));
+    assert!(top(19).starts_with(crate::term::MARK_LINE));
+}
+
 #[test]
 fn the_logo_is_the_block_mark_when_it_fits_and_one_line_when_it_does_not() {
     let m = fixture(true);
@@ -260,11 +428,9 @@ fn credits_show_a_mark_while_loading_and_say_when_they_failed() {
     let mut m = fixture(true);
     m.credits = Remote::Loading;
     let caps = caps(false, false, 80, 24);
-    assert!(view(&m, &caps, 80, 24).plain().contains("… credits"));
+    assert!(view(&m, &caps, 80, 24).plain().contains("loading…"));
     m.credits = Remote::Failed("offline".into());
-    assert!(view(&m, &caps, 80, 24)
-        .plain()
-        .contains("credits unavailable"));
+    assert!(view(&m, &caps, 80, 24).plain().contains("offline"));
 }
 
 #[test]
@@ -682,10 +848,10 @@ fn the_header_says_why_credits_are_missing_and_that_r_retries() {
     let mut m = fixture(true);
     m.credits = Remote::Failed("offline".into());
     let t = text(&m, 80, 24);
-    assert!(t.contains("credits unavailable: offline · r retry"), "{t}");
+    assert!(t.contains("credits offline · r retry"), "{t}");
     m.credits = Remote::Stale("$133.83".into(), "HTTP 503".into());
     let t = text(&m, 80, 24);
-    assert!(t.contains("$133.83 credits · stale · r retry"), "{t}");
+    assert!(t.contains("$133.83 credits · stale"), "{t}");
     m.screen = Screen::Account;
     let t = text(&m, 80, 24);
     assert!(
