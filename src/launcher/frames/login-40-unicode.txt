@@ -11,4 +11,4 @@ Waiting. Expires in 9:41.
 
 
 
-p paste a key  esc cancel  ? keys
+p paste a key   esc cancel   ? keys

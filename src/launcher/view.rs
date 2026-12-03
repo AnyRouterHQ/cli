@@ -110,7 +110,79 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         page.hint = None;
         page.pinned.clear();
     }
-    let hint = hints(m, caps.layout, g, cols);
+    // The footer's height is known before its text, which depends on how much
+    // of the page the window cuts.
+    let footer_rows = if caps.layout == Layout::Line {
+        0
+    } else if caps.layout == Layout::Full {
+        1 + usize::from(page.hint.is_some()) + usize::from(page.command.is_some())
+    } else {
+        1
+    };
+    let mut lines = page.header;
+    // WHY: a notice set against the logo's last row read as part of it.
+    if caps.layout == Layout::Full && lines.len() > 1 {
+        lines.push(Vec::new());
+    }
+    // A file that cannot be read stays on every screen until a notice
+    // replaces it for a moment.
+    let unreadable = m
+        .facts
+        .config_error
+        .as_ref()
+        .filter(|_| m.screen == Screen::Settings)
+        .map(|e| format!("config unreadable, press e. {e}"));
+    match (
+        &m.notice,
+        unreadable.as_ref().or(m.facts.config_error.as_ref()),
+    ) {
+        (Some(n), _) | (None, Some(n)) => {
+            spacer(&mut lines);
+            // WHY: a cut notice hides the cause of an error, so it wraps.
+            let mut shown = wrap(n, cols);
+            if shown.len() > NOTICE_LINES {
+                shown.truncate(NOTICE_LINES);
+                shown.push(g.ellipsis.to_string());
+            }
+            lines.extend(shown.into_iter().map(|l| vec![piece(l, Tone::Warn)]));
+        }
+        (None, None) => match &m.update {
+            // WHY: one quiet line in the reserved row, so the list does not
+            // move. The footer names the key whatever the width cuts.
+            Update::Ready { version } => {
+                let full = format!("anyr {version} is ready {} U restart to apply", g.dots);
+                // A narrow footer drops the key, so the line keeps it.
+                let text = if text_width(&full) <= cols {
+                    full
+                } else {
+                    format!("anyr {version} ready {} U restart", g.dots)
+                };
+                lines.push(vec![piece(text, Tone::Muted)]);
+            }
+            // A failure is a cause, so it wraps like a notice.
+            Update::Failed { reason } => {
+                spacer(&mut lines);
+                let shown = wrap(&format!("Update failed: {reason}"), cols);
+                lines.extend(
+                    shown
+                        .into_iter()
+                        .take(NOTICE_LINES)
+                        .map(|l| vec![piece(l, Tone::Warn)]),
+                );
+            }
+            Update::Idle => lines.push(Vec::new()),
+        },
+    }
+    lines.extend(page.pinned);
+    let total = page.body.len();
+    let (start, end) = if caps.layout == Layout::Line {
+        (0, total)
+    } else {
+        let avail = rows.saturating_sub(lines.len() + 1 + footer_rows);
+        window(total, page.cursor.unwrap_or(0), avail)
+    };
+    let scrolls = start > 0 || end < total;
+    let hint = hints(m, caps.layout, g, cols, scrolls);
     // WHY: a typed line lists every key, and a cut list lost "q quit"; it
     // wraps between keys instead.
     let mut footer: Vec<Styled> = if caps.layout == Layout::Line {
@@ -139,66 +211,6 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
             footer.push(vec![piece(cmd, Tone::Muted)]);
         }
     }
-    let mut lines = page.header;
-    // WHY: a notice set against the logo's last row read as part of it.
-    if caps.layout == Layout::Full && lines.len() > 1 {
-        lines.push(Vec::new());
-    }
-    // A file that cannot be read stays on every screen until a notice
-    // replaces it for a moment.
-    let unreadable = m
-        .facts
-        .config_error
-        .as_ref()
-        .filter(|_| m.screen == Screen::Settings)
-        .map(|e| format!("config unreadable, press e. {e}"));
-    match (
-        &m.notice,
-        unreadable.as_ref().or(m.facts.config_error.as_ref()),
-    ) {
-        (Some(n), _) | (None, Some(n)) => {
-            // WHY: a cut notice hides the cause of an error, so it wraps.
-            let mut shown = wrap(n, cols);
-            if shown.len() > NOTICE_LINES {
-                shown.truncate(NOTICE_LINES);
-                shown.push(g.ellipsis.to_string());
-            }
-            lines.extend(shown.into_iter().map(|l| vec![piece(l, Tone::Warn)]));
-        }
-        (None, None) => match &m.update {
-            // WHY: one quiet line in the reserved row, so the list does not
-            // move. The footer names the key whatever the width cuts.
-            Update::Ready { version } => {
-                let full = format!("anyr {version} is ready {} U restart to apply", g.dots);
-                // A narrow footer drops the key, so the line keeps it.
-                let text = if text_width(&full) <= cols {
-                    full
-                } else {
-                    format!("anyr {version} ready {} U restart", g.dots)
-                };
-                lines.push(vec![piece(text, Tone::Muted)]);
-            }
-            // A failure is a cause, so it wraps like a notice.
-            Update::Failed { reason } => {
-                let shown = wrap(&format!("Update failed: {reason}"), cols);
-                lines.extend(
-                    shown
-                        .into_iter()
-                        .take(NOTICE_LINES)
-                        .map(|l| vec![piece(l, Tone::Warn)]),
-                );
-            }
-            Update::Idle => lines.push(Vec::new()),
-        },
-    }
-    lines.extend(page.pinned);
-    let total = page.body.len();
-    let (start, end) = if caps.layout == Layout::Line {
-        (0, total)
-    } else {
-        let avail = rows.saturating_sub(lines.len() + 1 + footer.len());
-        window(total, page.cursor.unwrap_or(0), avail)
-    };
     let mut selected = None;
     if start > 0 {
         lines.push(more(g.up, start));
@@ -226,6 +238,14 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         .map(|l| fit(l, caps.glyphs, g.ellipsis, cols))
         .collect();
     Frame { lines, selected }
+}
+
+/// A blank line between the header and a notice, so the notice never sits
+/// against the header's last row. The idle page already has the blank.
+fn spacer(lines: &mut Vec<Styled>) {
+    if lines.last().is_some_and(|l| !l.is_empty()) {
+        lines.push(Vec::new());
+    }
 }
 
 /// The most lines a notice takes before it is cut.
@@ -356,7 +376,7 @@ fn key_glyph<'a>(glyph: &'a str, g: &'a Glyphs) -> String {
 
 /// The keys that act right now. A key the overlay lists but that does
 /// nothing in this state never reaches the footer.
-fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Styled {
+fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize, scrolls: bool) -> Styled {
     // A slot is one key's place in the footer: its text, its rank when the
     // width runs out, the width it keeps even when it does nothing right now,
     // and whether it is drawn.
@@ -377,7 +397,8 @@ fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Styled {
     let slots: Vec<Slot> = match m.modal {
         Some(Modal::Help { .. }) => {
             let mut slots = Vec::new();
-            if layout != Layout::Line {
+            // A help list that fits has nothing to scroll.
+            if layout != Layout::Line && scrolls {
                 slots.push(fixed(key_glyph("↑↓", g), "scroll"));
             }
             slots.push(fixed("esc".into(), "close"));
@@ -388,11 +409,11 @@ fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Styled {
             if layout != Layout::Line {
                 slots.push(fixed(key_glyph("↑↓", g), "move"));
             }
-            slots.push(fixed(key_glyph("↵", g), "choose"));
+            slots.push(fixed(key_glyph("↵", g), "select"));
             slots.push(fixed("esc".into(), "cancel"));
             slots
         }
-        Some(Modal::Confirm { .. }) => vec![fixed("y".into(), "yes"), fixed("esc".into(), "no")],
+        Some(Modal::Confirm { .. }) => vec![fixed("y".into(), "yes"), fixed("n".into(), "no")],
         Some(Modal::Input { .. }) => vec![
             fixed(key_glyph("↵", g), "save"),
             fixed("esc".into(), "cancel"),
@@ -476,7 +497,9 @@ fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Styled {
             .collect();
         return text.into_iter().map(|t| piece(t, Tone::Muted)).collect();
     }
-    let gap = if layout == Layout::Full { "   " } else { "  " };
+    // One separator at every width: a narrow footer drops keys, it does not
+    // change how they are spaced.
+    let gap = "   ";
     let mut keep = vec![false; slots.len()];
     let mut used = 0;
     for rank in 0..4 {
@@ -584,15 +607,49 @@ fn handle(m: &Launcher) -> String {
 /// Who the header names: the account's user and email once known, from this
 /// session or the identity cache; until then the profile and a note.
 fn who(m: &Launcher, g: &Glyphs) -> String {
+    let active = &m.facts.active;
     if let Some(me) = m.identity.value() {
-        return me.display_label();
+        return format!("{active} · {}", email_of(m, me));
     }
     if let Some(who) = cached(m).and_then(|id| id.who()) {
-        return who.to_string();
+        return format!("{active} · {who}");
     }
     match m.identity {
-        Remote::Loading => format!("{} · loading{}", m.facts.active, g.ellipsis),
-        _ => m.facts.active.clone(),
+        Remote::Loading => format!("{active} · loading{}", g.ellipsis),
+        _ => active.clone(),
+    }
+}
+
+/// The email the gateway gave, or the next best name for the user.
+fn email_of(m: &Launcher, me: &crate::http::MeInfo) -> String {
+    me.email
+        .clone()
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| handle(m))
+}
+
+/// An account as every screen names it: its profile, then who it is when the
+/// identity cache knows.
+fn account_named(f: &Facts, name: &str) -> String {
+    match f
+        .accounts
+        .iter()
+        .find(|a| a.name == name)
+        .and_then(|a| a.identity.as_ref())
+        .and_then(|id| id.who())
+    {
+        Some(who) => format!("{name} · {who}"),
+        None => name.to_string(),
+    }
+}
+
+/// What a missing key reads as: a file that cannot be read says so, because
+/// the keys may well still be in it.
+fn signed_out_text(m: &Launcher) -> &'static str {
+    if m.facts.config_error.is_some() {
+        "config unreadable"
+    } else {
+        "not signed in"
     }
 }
 
@@ -712,7 +769,8 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize, rows: usize) -> Page
                     at = body.len();
                 }
                 let label = pad(shortcut_label(s), id_pad);
-                let room = cols.saturating_sub(2 + text_width(&label));
+                // The lead is wider in a typed list, where it holds the number.
+                let room = cols.saturating_sub(text_width(&line[0].0) + text_width(&label));
                 line.push(piece(label, Tone::Normal));
                 line.extend(shortcut_value(m, s, room, g));
                 body.push(line);
@@ -729,7 +787,9 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize, rows: usize) -> Page
         }
         let id = pad(r.agent.id, id_pad);
         let name = (caps.layout == Layout::Full).then(|| pad(r.agent.name, name_w + 3));
-        let room = cols.saturating_sub(2 + text_width(&id) + name.as_deref().map_or(0, text_width));
+        let room = cols.saturating_sub(
+            text_width(&line[0].0) + text_width(&id) + name.as_deref().map_or(0, text_width),
+        );
         line.push(piece(id, Tone::Normal));
         if let Some(name) = name {
             line.push(piece(name, Tone::Muted));
@@ -782,16 +842,22 @@ fn shortcut_label(s: Shortcut) -> &'static str {
 fn shortcut_value(m: &Launcher, s: Shortcut, room: usize, g: &Glyphs) -> Styled {
     let f = &m.facts;
     match s {
-        Shortcut::Account if !f.signed_in => vec![piece("not signed in", Tone::Warn)],
+        Shortcut::Account if !f.signed_in => vec![piece(signed_out_text(m), Tone::Warn)],
         Shortcut::Account => vec![piece(clip(&who(m, g), room, g.ellipsis), Tone::Normal)],
         Shortcut::Model => {
+            // WHY: the model is what the row is for, so the note after it goes
+            // before the model is cut.
             let tag = "  shared default";
-            let model = clip(
-                &f.default_model,
-                room.saturating_sub(tag.len()).max(4),
-                g.ellipsis,
-            );
-            vec![piece(model, Tone::Model), piece(tag, Tone::Muted)]
+            if text_width(&f.default_model) + text_width(tag) <= room {
+                return vec![
+                    piece(f.default_model.clone(), Tone::Model),
+                    piece(tag, Tone::Muted),
+                ];
+            }
+            vec![piece(
+                clip(&f.default_model, room.max(4), g.ellipsis),
+                Tone::Model,
+            )]
         }
         Shortcut::Config => vec![piece(
             shorten_path(&f.config_path, room, g.ellipsis),
@@ -923,7 +989,10 @@ fn agent_page(
         if i == m.cursor {
             at = body.len();
         }
-        let (value, own) = field_value(row, field);
+        let (mut value, own) = field_value(row, field);
+        if field == Field::Account {
+            value = account_named(f, &value);
+        }
         let tone = match field {
             Field::Model | Field::Tier(_) => Tone::Model,
             Field::Install => Tone::Muted,
@@ -1009,10 +1078,9 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
     let f = &m.facts;
     let full = layout == Layout::Full;
     let user = if !f.signed_in {
-        "not signed in".to_string()
+        signed_out_text(m).to_string()
     } else {
         match &m.identity {
-            Remote::Ready(me) | Remote::Stale(me, _) if full => me.display_label(),
             Remote::Ready(_) | Remote::Stale(..) => handle(m),
             Remote::Loading => g.ellipsis.to_string(),
             Remote::Failed(reason) => match cached(m).and_then(|id| id.who()) {
@@ -1073,16 +1141,11 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
                     if active { Tone::Good } else { Tone::Muted },
                 ),
             ];
-            // WHY: one shape for every row, `owner · profile · key name · key`,
-            // so rows with and without a known owner line up the same way.
-            match who {
-                Some(who) => {
-                    line.push(piece(who, Tone::Normal));
-                    if a.name_it {
-                        line.push(piece(format!(" · {}", a.name), Tone::Muted));
-                    }
-                }
-                None => line.push(piece(a.name.clone(), Tone::Normal)),
+            // WHY: one shape for every account, here and everywhere else it is
+            // named: `profile · email · key name · key`.
+            line.push(piece(a.name.clone(), Tone::Normal));
+            if let Some(who) = who {
+                line.push(piece(format!(" · {who}"), Tone::Normal));
             }
             let key_name = a.identity.as_ref().and_then(|id| id.key_name.as_deref());
             for part in key_name.into_iter().chain([key.as_str()]) {
@@ -1330,10 +1393,12 @@ pub fn listing(f: &Facts) -> String {
         out.push_str(&format!("account  {account}\n"));
         out.push_str(&format!("credits  not checked, run: {} credits\n", f.bin));
     } else {
-        out.push_str(&format!(
-            "account  {}  not signed in, run: {} login\n",
-            f.active, f.bin
-        ));
+        let state = if f.config_error.is_some() {
+            format!("config unreadable, run: {} config edit", f.bin)
+        } else {
+            format!("not signed in, run: {} login", f.bin)
+        };
+        out.push_str(&format!("account  {}  {state}\n", f.active));
     }
     let id_w = f.rows.iter().map(|r| r.agent.id.len()).max().unwrap_or(0) + 2;
     let details: Vec<String> = f

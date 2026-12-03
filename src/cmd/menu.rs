@@ -190,6 +190,34 @@ fn tilde(path: &Path, env: &BTreeMap<String, String>) -> String {
     }
 }
 
+/// `text` with the home directory written `~`, wherever it names a path. A
+/// notice that wraps an absolute path breaks it mid-word and pushes the list
+/// down, and the user knows `~/.anyrouter/config.yaml` on sight.
+fn untilde(text: &str, env: &BTreeMap<String, String>) -> String {
+    let mut out = text.to_string();
+    for key in ["HOME", "USERPROFILE"] {
+        let Some(home) = env.get(key).map(|h| h.trim_end_matches(['/', '\\'])) else {
+            continue;
+        };
+        if home.is_empty() {
+            continue;
+        }
+        // Only a whole path component: `/home/ab` is not the start of `/home/abc`.
+        let mut next = String::new();
+        let mut rest = out.as_str();
+        while let Some(at) = rest.find(home) {
+            let after = rest[at + home.len()..].chars().next();
+            let boundary = after.is_none_or(|c| matches!(c, '/' | '\\') || !c.is_alphanumeric());
+            next.push_str(&rest[..at]);
+            next.push_str(if boundary { "~" } else { home });
+            rest = &rest[at + home.len()..];
+        }
+        next.push_str(rest);
+        out = next;
+    }
+    out
+}
+
 /// What the model picker is titled: the agent it picks for, in the launcher's
 /// own words, not the config key.
 fn model_title(setting: Option<&Setting>) -> String {
@@ -519,18 +547,15 @@ impl LauncherHost<'_> {
         #[cfg(feature = "native")]
         {
             use crate::cmd::config_file::{edit_file, Os};
-            let before = std::fs::read(&self.path).ok();
-            edit_file(&self.path, self.env, Os::current())?;
+            let (changed, _) = edit_file(&self.path, self.env, Os::current())?;
             self.equivalent = Some(format!("{} config edit", self.bin()));
             let shown = tilde(&self.path, self.env);
             // WHY: quitting the editor without a change saved nothing.
-            Ok(vec![Msg::Notice(
-                if before == std::fs::read(&self.path).ok() {
-                    format!("No changes to {shown}")
-                } else {
-                    format!("Saved {shown}")
-                },
-            )])
+            Ok(vec![Msg::Notice(if changed {
+                format!("Saved {shown}")
+            } else {
+                format!("No changes to {shown}")
+            })])
         }
         #[cfg(not(feature = "native"))]
         Err(format!("Edit {} in your editor.", self.path.display()))
@@ -678,7 +703,10 @@ impl Host for LauncherHost<'_> {
         match done {
             Ok(more) => msgs.extend(more),
             Err(err) if err == "Cancelled." => {}
-            Err(err) => msgs.push(Msg::Notice(crate::exit::classify(&err).1)),
+            Err(err) => msgs.push(Msg::Notice(untilde(
+                &crate::exit::classify(&err).1,
+                self.env,
+            ))),
         }
         Ok(Flow::Continue(msgs))
     }
@@ -747,12 +775,12 @@ fn account_notice(why: &str, base: &str) -> String {
     if why.contains(crate::http::KEY_REJECTED) {
         "Key rejected, press l to sign in again.".to_string()
     } else if why.starts_with(BUSY) {
-        format!("{why} Press r to retry.")
+        why
     } else if why.to_ascii_lowercase().contains("timed out") {
         let secs = crate::cmd::dispatch::LOOKUP_DEADLINE.as_secs();
-        format!("Timed out after {secs}s reaching {host}. Press r to retry.")
+        format!("Timed out after {secs}s reaching {host}.")
     } else if why.starts_with(UNREACHABLE) {
-        format!("Could not reach {host}. Check your connection, then press r to retry.")
+        format!("Could not reach {host}. Check your connection.")
     } else {
         format!("Could not load your account from {base}: {why}")
     }
@@ -893,6 +921,25 @@ mod tests {
     use crate::launcher::update;
 
     #[test]
+    fn a_notice_shows_the_home_directory_as_a_tilde() {
+        // WHY: an absolute path wrapped mid-word and pushed the list down.
+        let env = BTreeMap::from([("HOME".to_string(), "/home/ab".to_string())]);
+        assert_eq!(
+            untilde(
+                "Could not write /home/ab/.anyrouter/config.yaml: denied",
+                &env
+            ),
+            "Could not write ~/.anyrouter/config.yaml: denied"
+        );
+        assert_eq!(
+            untilde("/home/abc/x and /home/ab", &env),
+            "/home/abc/x and ~",
+            "only whole path components"
+        );
+        assert_eq!(untilde("no path here", &env), "no path here");
+    }
+
+    #[test]
     fn a_failed_lookup_reads_as_a_sentence_with_no_exit_code_in_front() {
         let base = "https://anyrouter.dev/api";
         // WHY: the credits lookup returns its error tagged with an exit code;
@@ -900,19 +947,15 @@ mod tests {
         let busy = crate::exit::tag(1, "AnyRouter is busy right now (HTTP 503).");
         let scope = crate::http::scope_error("credits");
         for (why, want) in [
-            (
-                busy,
-                "AnyRouter is busy right now (HTTP 503). Press r to retry.".to_string(),
-            ),
+            (busy, "AnyRouter is busy right now (HTTP 503).".to_string()),
             (
                 "Could not reach AnyRouter: https://anyrouter.dev/api/v1/me: could not connect"
                     .to_string(),
-                "Could not reach anyrouter.dev. Check your connection, then press r to retry."
-                    .to_string(),
+                "Could not reach anyrouter.dev. Check your connection.".to_string(),
             ),
             (
                 "Could not reach AnyRouter: https://anyrouter.dev/api/v1/me: timed out".to_string(),
-                "Timed out after 8s reaching anyrouter.dev. Press r to retry.".to_string(),
+                "Timed out after 8s reaching anyrouter.dev.".to_string(),
             ),
             (
                 scope.clone(),

@@ -16,5 +16,5 @@
 
 
 
-enter choose   e editor   o open   esc back   ? keys
+enter edit   e editor   o open   esc back   ? keys
 $ anyr models use <id>

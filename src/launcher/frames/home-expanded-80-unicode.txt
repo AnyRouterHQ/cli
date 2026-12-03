@@ -1,6 +1,6 @@
      ▄▄▀█████▄
     ▄███    ▀█     anyr 0.1.46
-   ██  ▀█▄▄▄█▀     duyet · me@example.com
+   ██  ▀█▄▄▄█▀     default · me@example.com
  ▄█▀    ▀█▄██      $133.83 credits
 ▄█▀      ▀█▄▀█▄
 
@@ -18,7 +18,7 @@
   crush      Crush
   kilo       Kilo Code
   ── shortcuts
-  account    duyet · me@example.com
+  account    default · me@example.com
   ↓ 2 more
 
 ↵ launch   m model   c configure   a account   s settings   ? keys   q quit

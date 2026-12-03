@@ -897,7 +897,7 @@ fn a_pasted_key_signs_in_without_showing_the_key() {
     pty.send(PASTED_KEY.as_bytes());
     pty.wait_for(&["key  ****"]);
     pty.send(b"\r");
-    pty.wait_for(&["duyet · me@example.com", "$133.83 credits"]);
+    pty.wait_for(&["default · me@example.com", "$133.83 credits"]);
     pty.send(b"q");
     let raw = pty.raw();
     pty.finish();
@@ -993,7 +993,7 @@ fn an_unreachable_gateway_says_which_one_and_why() {
     let screen = pty.wait_for(&[
         "credits  offline",
         "r retry",
-        "Could not reach 127.0.0.1:9. Check your connection, then press r to retry.",
+        "Could not reach 127.0.0.1:9. Check your connection.",
     ]);
     assert!(!screen.contents().contains('\u{1}'), "{}", dump(&screen));
     pty.send(b"q");
@@ -1030,7 +1030,7 @@ fn a_503_then_200_loads_the_account_with_one_retry_and_no_notice() {
     let sandbox = Sandbox::new(&base);
     let shell = PathBuf::from("/bin/sh");
     let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
-    let screen = pty.wait_for(&["credits  $133.83", "duyet · me@example.com"]);
+    let screen = pty.wait_for(&["credits  $133.83", "default · me@example.com"]);
     assert_eq!(hits_on(&hits, "/api/v1/me"), 2, "one retry");
     let text = screen.contents();
     assert!(
@@ -1049,7 +1049,7 @@ fn two_503s_tell_the_busy_message_once_with_no_tag_bytes() {
     let shell = PathBuf::from("/bin/sh");
     let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
     let screen = pty.wait_for(&[
-        "AnyRouter is busy right now (HTTP 503). Press r to retry.",
+        "AnyRouter is busy right now (HTTP 503).",
         "credits  HTTP 503",
         "r retry",
     ]);

@@ -1,6 +1,6 @@
 ‹ Account
 
-  user       duyet · me@example.com
+  user       duyet
   plan       Pro
   credits    $133.83
   gateway    https://anyrouter.dev/api

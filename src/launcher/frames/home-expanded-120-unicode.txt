@@ -1,6 +1,6 @@
      ▄▄▀█████▄
     ▄███    ▀█     anyr     0.1.46 · stable
-   ██  ▀█▄▄▄█▀     account  duyet · me@example.com
+   ██  ▀█▄▄▄█▀     account  default · me@example.com
  ▄█▀    ▀█▄██      credits  $133.83 · Pro
 ▄█▀      ▀█▄▀█▄
 
@@ -18,7 +18,7 @@
   crush      Crush
   kilo       Kilo Code
   ── shortcuts
-  account    duyet · me@example.com
+  account    default · me@example.com
   model      anyrouter/auto  shared default
   settings   ~/.anyrouter/config.yaml
 

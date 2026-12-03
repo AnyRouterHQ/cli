@@ -9,4 +9,4 @@
   ── shortcuts
   ↓ 3 more
 
-↵ launch  ? keys  q quit
+↵ launch   ? keys   q quit

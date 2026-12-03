@@ -11,4 +11,4 @@
 
 
 
-enter choose  e editor  esc back  ? keys
+enter edit   o open   esc back   ? keys

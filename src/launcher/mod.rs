@@ -198,8 +198,6 @@ pub struct AccountRow {
     pub has_key: bool,
     /// Who the gateway last said this account is, from the identity cache.
     pub identity: Option<Identity>,
-    /// Whether the profile name is worth showing next to the identity.
-    pub name_it: bool,
 }
 
 /// What a key column says for an account that holds none.
@@ -216,7 +214,6 @@ impl AccountRow {
             } else {
                 NO_KEY
             },
-            self.name_it,
         )
     }
 }
@@ -329,33 +326,13 @@ impl Facts {
             key_masked: crate::key::mask_api_key(seen.key.as_deref()),
             base_url: seen.base_url,
             accounts: {
-                let known: Vec<Option<Identity>> = cfg
-                    .profiles
-                    .iter()
-                    .map(|(name, p)| seen.identities.get(name, p.api_key.as_deref()))
-                    .collect();
                 cfg.profiles
                     .iter()
-                    .zip(&known)
-                    .enumerate()
-                    .map(|(i, ((name, p), identity))| {
-                        let others: Vec<Option<&Identity>> = known
-                            .iter()
-                            .enumerate()
-                            .filter(|(j, _)| *j != i)
-                            .map(|(_, k)| k.as_ref())
-                            .collect();
-                        AccountRow {
-                            name: name.clone(),
-                            key_masked: crate::key::mask_api_key(p.api_key.as_deref()),
-                            has_key: nonempty(p.api_key.as_deref()).is_some(),
-                            name_it: crate::identity::name_profile(
-                                name,
-                                identity.as_ref(),
-                                &others,
-                            ),
-                            identity: identity.clone(),
-                        }
+                    .map(|(name, p)| AccountRow {
+                        name: name.clone(),
+                        key_masked: crate::key::mask_api_key(p.api_key.as_deref()),
+                        has_key: nonempty(p.api_key.as_deref()).is_some(),
+                        identity: seen.identities.get(name, p.api_key.as_deref()),
                     })
                     .collect()
             },
@@ -1445,26 +1422,8 @@ pub static KEYS: &[Binding] = &[
         always,
         |_| Effect::OpenDashboard,
     ),
-    bind(
-        S::Settings,
-        ENTER,
-        "↵",
-        "choose",
-        Show::Always,
-        true,
-        |m| matches!(m.pref(), Some(Pref::Model | Pref::Agent)),
-        edit_pref,
-    ),
-    bind(
-        S::Settings,
-        ENTER,
-        "↵",
-        "change",
-        Show::Always,
-        true,
-        |m| matches!(m.pref(), Some(Pref::AutoUpdate | Pref::Channel | Pref::Mcp)),
-        edit_pref,
-    ),
+    // WHY: Enter on a setting always edits it, whether that opens a list, flips
+    // a value or opens the file; one verb tells the user nothing to learn.
     bind(
         S::Settings,
         ENTER,
@@ -1472,7 +1431,7 @@ pub static KEYS: &[Binding] = &[
         "edit",
         Show::Always,
         true,
-        |m| m.pref() == Some(Pref::ConfigFile),
+        |m| m.pref().is_some(),
         edit_pref,
     ),
     bind(
@@ -2733,7 +2692,7 @@ mod tests {
             let m = &m;
             bindings(m).filter(|b| b.acts(m)).map(|b| b.label).collect()
         };
-        assert!(bindings.contains(&"change"), "{bindings:?}");
+        assert!(bindings.contains(&"edit"), "{bindings:?}");
     }
 
     fn all_states() -> Vec<Launcher> {

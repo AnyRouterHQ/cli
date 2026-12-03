@@ -11,4 +11,4 @@
   goose
   ↓ 7 more
 
-↵ launch  m model  ? keys  q quit
+↵ launch   m model   ? keys   q quit

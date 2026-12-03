@@ -462,8 +462,7 @@ fn status_picker(
     loop {
         // Inline, not the full-screen picker: the alternate screen hid the
         // summary printed just above it.
-        let Ok(idx) =
-            term::pick_inline(&[], "", &labels, "↑↓ move · enter select · esc quit", None)
+        let Ok(idx) = term::pick_inline(&[], "", &labels, "↑↓ move   ↵ select   esc quit", None)
         else {
             return Ok(0);
         };

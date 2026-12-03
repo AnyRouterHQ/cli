@@ -9,4 +9,4 @@
   pool
   v 9 more
 
-enter launch  ? keys  q quit
+m model   ? keys   q quit

@@ -8,7 +8,7 @@
   + show not installed (6)
   -- shortcuts
   account   not signed in
-  model     anyrouter...  shared default
+  model     anyrouter/auto
   settings  ~/.anyrouter/config.yaml
 
-enter sign in and launch  ? keys  q quit
+m model   ? keys   q quit

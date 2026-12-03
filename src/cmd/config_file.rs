@@ -80,19 +80,27 @@ fn create_if_missing(path: &Path) -> Result<(), String> {
 }
 
 /// Open `path` in the editor, then read it again and say what is active. A
-/// file that does not parse afterwards is an error, not "Saved".
+/// file that does not parse afterwards is an error, not "Saved". The flag is
+/// whether the editor changed the file: quitting without a change saved
+/// nothing, and the text says so.
 pub(crate) fn edit_file(
     path: &Path,
     env: &BTreeMap<String, String>,
     os: Os,
-) -> Result<String, String> {
+) -> Result<(bool, String), String> {
     create_if_missing(path)?;
+    let before = std::fs::read(path).ok();
     launch_editor(&editor_candidates(env, os), path)?;
+    let changed = before != std::fs::read(path).ok();
     let active = load_config(path)?.unwrap_or_default().active_profile;
-    Ok(format!(
-        "{} {}\nActive account  {active}",
-        term::ok("Saved"),
-        path.display()
+    let said = if changed {
+        term::ok("Saved")
+    } else {
+        "No changes to".to_string()
+    };
+    Ok((
+        changed,
+        format!("{said} {}\nActive account  {active}", path.display()),
     ))
 }
 
@@ -111,7 +119,7 @@ pub(crate) fn run(
             path.display()
         )));
     }
-    println!("{}", edit_file(&path, env, Os::current())?);
+    println!("{}", edit_file(&path, env, Os::current())?.1);
     Ok(0)
 }
 
@@ -214,7 +222,8 @@ mod tests {
                 ("VISUAL", &editor(&dir, "visual.sh", "from-visual")),
                 ("EDITOR", &editor(&dir, "editor.sh", "from-editor")),
             ]);
-            let said = edit_file(&path, &e, Os::Other).unwrap();
+            let (changed, said) = edit_file(&path, &e, Os::Other).unwrap();
+            assert!(changed, "the editor appended to the file");
             let body = std::fs::read_to_string(&path).unwrap();
             assert!(
                 body.contains("from-visual") && !body.contains("from-editor"),
@@ -226,6 +235,24 @@ mod tests {
             );
             // WHY: the account line comes from the file as saved, not from before.
             assert!(said.contains("Active account  work"), "{said}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn quitting_the_editor_without_a_change_says_no_changes() {
+            // WHY: "Saved" over a file nobody touched made the user wonder
+            // what had been written.
+            let dir = scratch("same");
+            let path = dir.join("config.yaml");
+            std::fs::write(&path, "active_profile: work\n").unwrap();
+            let (changed, said) = edit_file(&path, &env(&[("EDITOR", "true")]), Os::Other).unwrap();
+            assert!(!changed);
+            assert!(said.starts_with("No changes to"), "{said}");
+            assert!(!said.contains("Saved"), "{said}");
+            // A file the editor creates and leaves empty is no change either.
+            let fresh = dir.join("fresh.yaml");
+            let (changed, _) = edit_file(&fresh, &env(&[("EDITOR", "true")]), Os::Other).unwrap();
+            assert!(!changed);
             let _ = std::fs::remove_dir_all(&dir);
         }
 

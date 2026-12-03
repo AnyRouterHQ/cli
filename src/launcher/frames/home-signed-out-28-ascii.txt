@@ -9,4 +9,4 @@
   -- shortcuts
   v 3 more
 
-m model  ? keys  q quit
+m model   ? keys   q quit
