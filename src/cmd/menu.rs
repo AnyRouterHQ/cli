@@ -20,14 +20,14 @@ use crate::install::{agent_available, ensure_tool_installed, resolve_executable,
 use crate::key::{mask_api_key, no_key_error, resolve_api_key, resolve_base_url};
 use crate::launcher::view::{listing, view};
 use crate::launcher::{
-    Device, Effect, Facts, Flow, Host, Launcher, Msg, Remote, Screen, Seen, Update,
+    Device, Effect, Facts, Flow, Host, Launcher, Msg, Remote, Screen, Seen, Update, Wake,
 };
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::term::{self, Caps};
 
 pub(crate) fn run_menu(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, String> {
     let screen = env
-        .get("ANYR_TUI_SCREEN")
+        .get(crate::launcher::SCREEN_ENV)
         .and_then(|s| Screen::named(s))
         .unwrap_or(Screen::Home);
     run_launcher(parsed, env, screen)
@@ -64,6 +64,8 @@ pub(crate) fn run_launcher(
         equivalent: None,
         inbox: Arc::new(Mutex::new(Vec::new())),
         login: None,
+        login_id: 0,
+        wake: Wake::default(),
         tick: 0,
         told: None,
         update_dest: None,
@@ -102,10 +104,16 @@ pub(crate) fn run_launcher(
             .is_some()
             .then(|| crate::autoupdate::spawn_periodic_check(env.clone()))
     };
-    host.warm();
     let mut m = Launcher::new(facts, screen);
     let (cols, rows) = window_size(env);
     let caps = Caps::detect(env, true, cols, rows);
+    // The driver's wake goes in before the first lookup starts, so its answer
+    // ends the driver's sleep.
+    #[cfg(feature = "native")]
+    if caps.driver == term::Driver::Fullscreen {
+        host.set_wake(crate::launcher::live::wake());
+    }
+    host.warm();
     let code = match caps.driver {
         #[cfg(feature = "native")]
         term::Driver::Fullscreen => crate::launcher::live::run(&mut m, &mut host, env)?,
@@ -141,10 +149,16 @@ struct LauncherHost<'a> {
     seen: u64,
     /// The command for the last change, printed on the way out.
     equivalent: Option<String>,
-    /// What the login worker reports, picked up by `poll`.
-    inbox: Arc<Mutex<Vec<Msg>>>,
+    /// What the login workers report, each with the number of the login that
+    /// sent it, picked up by `poll`.
+    inbox: Arc<Mutex<Vec<(u64, Msg)>>>,
     /// The cancel flag of the login in progress.
     login: Option<Arc<AtomicBool>>,
+    /// The number of the login in progress. A report from any other number
+    /// is from a login the user left, and is dropped.
+    login_id: u64,
+    /// Ends the driver's sleep when a worker has a report.
+    wake: Wake,
     /// The second the last `Tick` named.
     tick: u64,
     /// The failure the last notice told, so a repeat is not told again.
@@ -365,6 +379,7 @@ impl LauncherHost<'_> {
                 key,
                 remember,
                 forget,
+                self.wake.clone(),
             );
         }
         #[cfg(not(feature = "native"))]
@@ -583,6 +598,9 @@ impl LauncherHost<'_> {
         if let Some(cancel) = self.login.take() {
             cancel.store(true, Ordering::SeqCst);
         }
+        // WHY: a report the worker queued before the flag was set is still in
+        // the inbox; it must not read as the next login's.
+        self.login_id += 1;
     }
 
     /// Run a login `job` for `account` on a worker, replacing any login in
@@ -595,15 +613,17 @@ impl LauncherHost<'_> {
         agent: Option<&'static Agent>,
     ) {
         self.cancel_login();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let (cancel, id) = (Arc::new(AtomicBool::new(false)), self.login_id);
         self.login = Some(cancel.clone());
         let (inbox, parsed, env) = (self.inbox.clone(), self.parsed.clone(), self.env.clone());
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             let send = |msg: Msg| {
                 if !cancel.load(Ordering::SeqCst) {
                     if let Ok(mut queue) = inbox.lock() {
-                        queue.push(msg);
+                        queue.push((id, msg));
                     }
+                    wake.ring();
                 }
             };
             let key = match job {
@@ -720,25 +740,38 @@ impl Host for LauncherHost<'_> {
             self.tick = now;
             msgs.push(Msg::Tick(now));
         }
-        let reports: Vec<Msg> = self
+        let reports: Vec<(u64, Msg)> = self
             .inbox
             .lock()
             .map(|mut q| std::mem::take(&mut *q))
             .unwrap_or_default();
-        for msg in reports {
-            let signed_in = matches!(msg, Msg::DeviceDone(Ok(_)));
+        for (id, msg) in reports {
+            if id != self.login_id {
+                continue;
+            }
+            let signed_in = match &msg {
+                Msg::DeviceDone(Ok(account)) => Some(account.clone()),
+                _ => None,
+            };
             if matches!(msg, Msg::DeviceDone(_)) {
                 self.login = None;
             }
             msgs.push(msg);
-            if signed_in {
+            if let Some(account) = signed_in {
                 self.equivalent = Some(format!("{} login", self.bin()));
-                self.kick();
-                msgs.extend([
-                    Msg::Reloaded(self.gather()),
-                    Msg::Identity(Remote::Loading),
-                    Msg::Credits(Remote::Loading),
-                ]);
+                // An agent's own account can sign in while another stays
+                // active; the header's account did not change, so it is not
+                // looked up again.
+                if self.config().is_ok_and(|c| c.active_profile == account) {
+                    self.kick();
+                    msgs.extend([
+                        Msg::Reloaded(self.gather()),
+                        Msg::Identity(Remote::Loading),
+                        Msg::Credits(Remote::Loading),
+                    ]);
+                } else {
+                    msgs.push(Msg::Reloaded(self.gather()));
+                }
             }
         }
         msgs.extend(self.update_report());
@@ -748,23 +781,43 @@ impl Host for LauncherHost<'_> {
 
     fn wait(&self) -> std::time::Duration {
         use std::time::Duration;
-        // A key ends any wait at once. What can arrive without one: a login's
-        // report and the clock beside it, and an account lookup's answer.
-        let reply_due = self.login.is_some()
-            || crate::cmd::dispatch::lookups_running()
-            || self.cache.lock().is_ok_and(|c| c.gen > self.seen);
-        if reply_due {
-            Duration::from_millis(50)
+        if !self.wake.is_armed() {
+            // Nothing ends the sleep but a key, so look often while a reply
+            // is due.
+            let reply_due = self.login.is_some()
+                || crate::cmd::dispatch::lookups_running()
+                || self.cache.lock().is_ok_and(|c| c.gen > self.seen);
+            return if reply_due {
+                Duration::from_millis(50)
+            } else {
+                IDLE_WAIT
+            };
+        }
+        // A key or a worker's report ends any wait at once (see `set_wake`).
+        // What comes by the clock: the second a waiting login shows, and the
+        // staged-build check.
+        if self.login.is_some() {
+            LOGIN_WAIT
         } else {
             IDLE_WAIT
         }
     }
+
+    fn set_wake(&mut self, wake: Wake) {
+        self.wake = wake;
+    }
 }
 
-/// How long an idle launcher sleeps between looks at its workers. Nothing is
-/// running then, so this only guards against a report that was missed.
+/// How long an idle launcher sleeps between looks at its workers. Workers
+/// ring the driver when they report, so this is the longest a clock-driven
+/// change (a staged build) waits to show.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 const IDLE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// While a login waits for approval the screen counts seconds, so the loop
+/// looks a few times a second to land each one on time.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+const LOGIN_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The notice for an account lookup that failed. `why` may still carry an
 /// exit-code tag; it is stripped here, where it becomes text for the screen.
@@ -846,6 +899,11 @@ impl LauncherHost<'_> {
                 return failed("this install cannot update itself".into());
             };
             let mut state = crate::autoupdate::UpdateState::load(self.env);
+            // WHY: the checks below can take seconds on a slow disk or a
+            // scanned exe, and the screen is already gone.
+            if let Some(version) = &self.staged {
+                println!("Updating to {version}…");
+            }
             let version = match crate::autoupdate::apply_staged(self.env, &dest, &mut state) {
                 None => {
                     let wait = "An update is still being written. Press U again in a moment.";
@@ -992,6 +1050,8 @@ mod tests {
             equivalent: None,
             inbox: Arc::new(Mutex::new(Vec::new())),
             login: None,
+            login_id: 0,
+            wake: Wake::default(),
             tick: 0,
             told: None,
             update_dest: None,
@@ -1020,6 +1080,8 @@ mod tests {
             equivalent: None,
             inbox: Arc::new(Mutex::new(Vec::new())),
             login: None,
+            login_id: 0,
+            wake: Wake::default(),
             tick: 0,
             told: None,
             update_dest: None,
@@ -1193,6 +1255,83 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    #[cfg(feature = "native")]
+    fn a_report_from_a_login_the_user_left_does_not_land_on_the_next_one() {
+        // WHY: the first login's "signed in" was still in the inbox when the
+        // user started another; it reached the new login's screen as done and
+        // cleared its cancel handle, so Esc could no longer stop it.
+        let base = gateway(&[("sk-ar-v1-first", 1.0, 0), ("sk-ar-v1-second", 1.0, 700)]);
+        let (dir, env) = home(
+            "stale-login",
+            &format!(
+                "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-old\n    base_url: {base}\n"
+            ),
+        );
+        let parsed = ParsedArgs::default();
+        let mut host = host_at(&parsed, &env, dir.join("config.yaml"));
+        host.login_worker(LoginJob::Paste("sk-ar-v1-first".into()), None, None);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while host.inbox.lock().unwrap().is_empty() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the first login never reported"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        host.login_worker(
+            LoginJob::Paste("sk-ar-v1-second".into()),
+            Some("second".into()),
+            None,
+        );
+        let msgs = host.poll();
+        assert!(
+            msgs.iter().all(|m| !matches!(m, Msg::DeviceDone(_))),
+            "the first login's result reached the second: {msgs:?}"
+        );
+        assert!(
+            host.login.is_some(),
+            "the second login can still be cancelled"
+        );
+        host.cancel_login();
+        // Let the cancelled worker finish before the directory goes.
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "native")]
+    fn signing_in_an_account_that_is_not_active_does_not_reload_the_active_ones_header() {
+        // WHY: an agent's own account signed in while default stayed active,
+        // and the header still went back to "loading" for default.
+        let base = gateway(&[("sk-ar-v1-main", 5.0, 0)]);
+        let (dir, env) = home(
+            "signed-in-other",
+            &format!(
+                "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-main\n    base_url: {base}\n  work:\n    base_url: {base}\n"
+            ),
+        );
+        let parsed = ParsedArgs::default();
+        let mut host = host_at(&parsed, &env, dir.join("config.yaml"));
+        let id = host.login_id;
+        host.inbox
+            .lock()
+            .unwrap()
+            .push((id, Msg::DeviceDone(Ok("work".into()))));
+        host.login = Some(Arc::new(AtomicBool::new(false)));
+        let msgs = host.poll();
+        assert!(
+            msgs.iter().any(|m| matches!(m, Msg::Reloaded(_))),
+            "{msgs:?}"
+        );
+        assert!(
+            msgs.iter()
+                .all(|m| !matches!(m, Msg::Identity(Remote::Loading))),
+            "{msgs:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

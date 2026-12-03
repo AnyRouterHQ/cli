@@ -720,7 +720,7 @@ pub(crate) fn relaunch_command(
     screen: &str,
 ) -> std::process::Command {
     let mut cmd = std::process::Command::new(dest);
-    cmd.args(args).env("ANYR_TUI_SCREEN", screen);
+    cmd.args(args).env(crate::launcher::SCREEN_ENV, screen);
     cmd
 }
 

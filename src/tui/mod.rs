@@ -8,6 +8,8 @@ pub mod keys;
 pub mod live;
 #[cfg(unix)]
 mod restore;
+#[cfg(unix)]
+pub(crate) use restore::give_back as give_back_terminal;
 pub mod state;
 pub mod table;
 pub mod theme;

@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::view::{view, Frame};
-use super::{feed, Host, Key, Launcher, Msg};
+use super::{feed, Host, Key, Launcher, Msg, Wake};
 use crate::term::{Caps, ColorDepth, Driver, Hue, Layout, Tone};
 use crate::tui::live::LiveTerminal;
 use crate::tui::theme::color;
@@ -47,6 +47,23 @@ impl Redraw {
     }
 }
 
+/// The way a worker thread ends the loop's sleep. crossterm turns SIGWINCH
+/// into a resize event that ends `event::poll`, so a worker sends one to its
+/// own process. The extra resize repaints nothing new and the loop then asks
+/// `Host::poll` for the report. Where there is no such signal the wake is
+/// not armed, and the host's `wait` says to look often while a reply is due.
+/// The host gets it before it starts any worker.
+pub(crate) fn wake() -> Wake {
+    #[cfg(unix)]
+    return Wake::new(|| {
+        // SAFETY: kill and getpid have no preconditions; a process with no
+        // SIGWINCH handler ignores the signal.
+        unsafe { libc::kill(libc::getpid(), libc::SIGWINCH) };
+    });
+    #[cfg(not(unix))]
+    Wake::default()
+}
+
 pub fn run(
     m: &mut Launcher,
     host: &mut dyn Host,
@@ -72,14 +89,26 @@ pub fn run(
                 .draw(|f| draw(f, &frame, caps.color))
                 .map_err(|e| e.to_string())?;
         }
-        let msgs = if event::poll(host.wait()).map_err(|e| e.to_string())? {
+        let mut msgs: Vec<Msg> = if event::poll(host.wait()).map_err(|e| e.to_string())? {
             match event::read().map_err(|e| e.to_string())? {
-                Event::Key(ev) => translate(ev).map(Msg::Key).into_iter().collect(),
+                Event::Key(ev) => {
+                    let key = translate(ev);
+                    // Test hook, like `ANYR_TEST_PANIC`: a dev build panics
+                    // on Ctrl-P with the screen up, to see the crash message.
+                    #[cfg(debug_assertions)]
+                    if key == Some(Key::Ctrl('p')) && env.contains_key("ANYR_TEST_PANIC_ON_KEY") {
+                        panic!("test panic: launcher key");
+                    }
+                    key.map(Msg::Key).into_iter().collect()
+                }
                 _ => Vec::new(),
             }
         } else {
-            host.poll()
+            Vec::new()
         };
+        // WHY: reports were read only on a pass with no key, so a held key
+        // starved them and credits never showed while it repeated.
+        msgs.extend(host.poll());
         // Any message can change the screen, and a key that maps to no
         // message (an unknown one) changes nothing.
         if !msgs.is_empty() {

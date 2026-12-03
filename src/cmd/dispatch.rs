@@ -666,7 +666,8 @@ pub(crate) const LOOKUP_DEADLINE: std::time::Duration = std::time::Duration::fro
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 static LOOKUPS_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Whether an account lookup is still running, so a screen knows to look for its report soon.
+/// Whether an account lookup is still running, so a driver that no worker can
+/// wake knows to look for its report soon.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 pub(crate) fn lookups_running() -> bool {
     LOOKUPS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0
@@ -766,12 +767,13 @@ impl CreditsCache {
     }
 
     /// Start a lookup for `owner`, and return its number. `forget` also drops
-    /// what the cache holds, for a different account. Any lookup started
-    /// before this one can no longer publish.
+    /// what the cache holds, for a different account; so does an `owner` that
+    /// is not the one the cache holds, such as the same account under a key
+    /// edited since. Any lookup started before this one can no longer publish.
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     pub(crate) fn begin(&mut self, owner: &str, forget: bool) -> u64 {
         let ask = self.ask + 1;
-        if forget {
+        if forget || self.owner != owner {
             *self = CreditsCache::fresh();
         }
         self.owner = owner.to_string();
@@ -861,6 +863,24 @@ mod lookup_tests {
     use super::*;
 
     #[test]
+    fn a_retry_after_the_key_changed_forgets_the_old_accounts_answer() {
+        // WHY: `r` after editing the key kept the old key's email and balance
+        // on screen while the new key's lookup ran, and kept them if it failed.
+        use crate::launcher::Remote;
+        let mut cache = CreditsCache::fresh();
+        cache.begin("default:old", true);
+        cache.value.take(Ok("$5.00".into()));
+        cache.begin("default:old", false);
+        assert_eq!(
+            cache.value.remote(),
+            Remote::Ready("$5.00".into()),
+            "the same key keeps its last answer while it refreshes"
+        );
+        cache.begin("default:new", false);
+        assert_eq!(cache.value.remote(), Remote::Loading);
+    }
+
+    #[test]
     fn a_failed_lookup_keeps_the_last_good_value_and_says_why_without_a_tag() {
         use crate::launcher::Remote;
         let mut v: Looked<String> = Looked::none();
@@ -893,7 +913,7 @@ mod lookup_tests {
 /// newer lookup, and no other account, has taken the cache since: a slow
 /// answer for the account the user left must not show as the new one's.
 /// When it learns who the account is, it saves that for `profile` beside
-/// `config`.
+/// `config`. Each answer rings `wake`, so the screen shows it at once.
 #[cfg(feature = "native")]
 pub(crate) fn kick_credits_refresh(
     cache: &std::sync::Arc<std::sync::Mutex<CreditsCache>>,
@@ -901,6 +921,7 @@ pub(crate) fn kick_credits_refresh(
     key: Option<String>,
     remember: (PathBuf, String),
     forget: bool,
+    wake: crate::launcher::Wake,
 ) -> u64 {
     let key = key.filter(|s| !s.is_empty());
     let owner = key
@@ -940,6 +961,7 @@ pub(crate) fn kick_credits_refresh(
                         *slot = c.clone();
                     }
                 }
+                wake.ring();
             };
             tmp.refresh(&base, Some(&key), want_key_name, &mut publish);
             publish(&tmp);

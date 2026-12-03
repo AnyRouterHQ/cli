@@ -6,14 +6,25 @@
 //! The handler runs async-signal-safe calls only: atomics, `write`,
 //! `tcsetattr`, `signal` and `raise`. It ends the process the way the signal
 //! would have, so a parent sees the real cause of death.
+//!
+//! The release build aborts on a panic, which is SIGABRT, and the panic hook
+//! runs first. The hook calls `give_back` before it prints, so its message
+//! lands on the shell's screen, not on the alternate one that is about to go.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 /// What ends a process while the user cannot answer: a `kill`, a closed
-/// terminal window, and the Ctrl-C and Ctrl-\ that raw mode turns into keys
-/// but another process can still send.
-const SIGNALS: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT];
+/// terminal window, the Ctrl-C and Ctrl-\ that raw mode turns into keys but
+/// another process can still send, and an abort (`panic = "abort"`, a failed
+/// allocation, a C library's `abort`).
+const SIGNALS: [libc::c_int; 5] = [
+    libc::SIGTERM,
+    libc::SIGHUP,
+    libc::SIGINT,
+    libc::SIGQUIT,
+    libc::SIGABRT,
+];
 
 /// Mouse capture off, colours reset, cursor shown, alternate screen left.
 /// Each is harmless when it was never turned on.
@@ -24,6 +35,10 @@ const LEAVE: &[u8] =
 static SAVED: OnceLock<libc::termios> = OnceLock::new();
 /// A screen owns the terminal.
 static LIVE: AtomicBool = AtomicBool::new(false);
+/// The terminal was already given back since the screen took it, so a second
+/// caller (the hook, then the abort it ends in) leaves it alone: leaving the
+/// alternate screen twice moves the cursor back to where it was saved.
+static GIVEN_BACK: AtomicBool = AtomicBool::new(false);
 /// The handlers that were there before ours, per entry of `SIGNALS`.
 static PREVIOUS: [AtomicUsize; SIGNALS.len()] = [const { AtomicUsize::new(0) }; SIGNALS.len()];
 
@@ -36,15 +51,24 @@ pub(super) fn save_terminal() {
     }
 }
 
-extern "C" fn on_signal(sig: libc::c_int) {
-    // SAFETY: only async-signal-safe calls, on statics set before arming.
-    unsafe {
-        if LIVE.load(Ordering::SeqCst) {
+/// Put the terminal back the way it was before the screen, once, if a screen
+/// owns it. Async-signal-safe.
+pub(crate) fn give_back() {
+    if LIVE.load(Ordering::SeqCst) && !GIVEN_BACK.swap(true, Ordering::SeqCst) {
+        // SAFETY: only async-signal-safe calls, on statics set before arming.
+        unsafe {
             if let Some(t) = SAVED.get() {
                 libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, t);
             }
             libc::write(libc::STDOUT_FILENO, LEAVE.as_ptr().cast(), LEAVE.len());
         }
+    }
+}
+
+extern "C" fn on_signal(sig: libc::c_int) {
+    give_back();
+    // SAFETY: only async-signal-safe calls.
+    unsafe {
         // The signal is blocked inside its handler: it is delivered with the
         // default action as soon as this returns.
         libc::signal(sig, libc::SIG_DFL);
@@ -54,6 +78,7 @@ extern "C" fn on_signal(sig: libc::c_int) {
 
 /// Start restoring the terminal on a fatal signal.
 pub(super) fn arm() {
+    GIVEN_BACK.store(false, Ordering::SeqCst);
     LIVE.store(true, Ordering::SeqCst);
     let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     for (slot, sig) in PREVIOUS.iter().zip(SIGNALS) {

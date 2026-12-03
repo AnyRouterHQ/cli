@@ -85,6 +85,19 @@ fn a_launch_says_when_it_went_ahead_without_the_mcp_lookup() {
 }
 
 #[test]
+fn a_cold_launch_on_a_dead_network_waits_one_short_deadline() {
+    // WHY: the first launch with no cache and no network held the agent for
+    // 2.5 s (the MCP lookup's cap) although the catalog gave up at 1.5 s.
+    let got = claude(&hung_gateway(), &[]);
+    assert_eq!(got.code, Some(0), "{}{}", got.stdout, got.stderr);
+    assert!(
+        got.took < Duration::from_millis(2200),
+        "the agent started after {:?}",
+        got.took
+    );
+}
+
+#[test]
 fn a_launch_says_when_it_went_ahead_without_the_model_catalog() {
     let got = claude(&hung_gateway(), &["--model", "openai/gpt-5"]);
     assert_eq!(got.code, Some(0), "{}{}", got.stdout, got.stderr);

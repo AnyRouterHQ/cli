@@ -313,7 +313,35 @@ fn lookup_agent(url: &str, timeout: std::time::Duration) -> ureq::Agent {
     builder_for(url)
         .timeout(timeout)
         .timeout_connect(timeout)
+        .resolver(move |netloc: &str| {
+            resolve_within(netloc, timeout, |name| {
+                std::net::ToSocketAddrs::to_socket_addrs(name).map(Iterator::collect)
+            })
+        })
         .build()
+}
+
+/// `lookup` of a host name, given up after `limit`. ureq starts its timeouts
+/// after the name is resolved, and the system resolver has none of its own, so
+/// a dead DNS server held a lookup for as long as it liked. The lookup keeps
+/// running on its thread; its answer is dropped.
+#[cfg(feature = "native")]
+fn resolve_within(
+    netloc: &str,
+    limit: std::time::Duration,
+    lookup: impl FnOnce(&str) -> std::io::Result<Vec<std::net::SocketAddr>> + Send + 'static,
+) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let name = netloc.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(lookup(&name));
+    });
+    rx.recv_timeout(limit).unwrap_or_else(|_| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("timed out resolving {netloc}"),
+        ))
+    })
 }
 
 /// GET with its own overall timeout, for optional lookups a launch must not wait on.
@@ -1426,6 +1454,34 @@ pub fn keys_newest_first(mut keys: Vec<RemoteKey>) -> Vec<RemoteKey> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "native")]
+    #[test]
+    fn a_name_lookup_that_hangs_gives_up_at_the_limit_with_a_reason() {
+        // WHY: the 8 s account deadline started after the name was resolved,
+        // so a dead DNS server held "loading…" for as long as it took.
+        use std::time::{Duration, Instant};
+        let started = Instant::now();
+        let err = super::resolve_within("gateway.example:443", Duration::from_millis(200), |_| {
+            std::thread::sleep(Duration::from_secs(3));
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(err
+            .to_string()
+            .contains("timed out resolving gateway.example:443"));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        let quick = super::resolve_within("x:1", Duration::from_secs(5), |_| Ok(Vec::new()));
+        assert!(
+            quick.unwrap().is_empty(),
+            "a lookup that answers is not cut short"
+        );
+    }
+
     #[test]
     fn the_gateway_field_is_can_route() {
         assert_eq!(ROUTABLE_FIELD, "can_route");
