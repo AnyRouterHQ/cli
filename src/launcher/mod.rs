@@ -202,6 +202,10 @@ pub struct AgentRow {
     pub path: Option<String>,
     pub model: Value,
     pub account: Value,
+    /// Whether a launch of this agent finds a key: its own, the one in the
+    /// environment, or the one of the account it launches with. The active
+    /// account's key says nothing about an agent bound to another account.
+    pub ready: bool,
     pub args: Value,
     pub yolo: Value,
     pub exacto: bool,
@@ -250,6 +254,8 @@ pub struct Seen {
     pub config_error: Option<String>,
     /// What the identity cache holds, read once.
     pub identities: crate::identity::Store,
+    /// The agents whose launch finds a key.
+    pub ready: Vec<&'static str>,
 }
 
 fn nonempty(v: Option<&str>) -> Option<String> {
@@ -271,7 +277,11 @@ impl Facts {
         );
         let all: Vec<AgentRow> = AGENTS
             .iter()
-            .map(|agent| agent_row(cfg, agent, installed(agent), &default_model))
+            .map(|agent| {
+                let mut row = agent_row(cfg, agent, installed(agent), &default_model);
+                row.ready = seen.ready.contains(&agent.id);
+                row
+            })
             .collect();
         let preferred = seen.preferred.as_deref();
         let rank = |r: &AgentRow| match (&r.path, Some(r.agent.id) == preferred) {
@@ -397,7 +407,7 @@ fn agent_row(
     let on = |s: Setting| settings::get(cfg, &s).is_some();
     let profile = cfg
         .profiles
-        .get(&cfg.active_profile)
+        .get(&settings::tier_account(cfg))
         .cloned()
         .unwrap_or_default();
     let tiers = if agent.id == "claude" {
@@ -429,6 +439,7 @@ fn agent_row(
             nonempty(binding.and_then(|b| b.profile.as_deref())),
             &cfg.active_profile,
         ),
+        ready: false,
         args: own(settings::get(cfg, &Setting::Args(id.clone())), "none"),
         yolo: own(
             settings::get(cfg, &Setting::Yolo(id.clone())).map(|v| on_off(v == "true").into()),
@@ -574,6 +585,8 @@ pub enum Effect {
         agent: Option<&'static Agent>,
     },
     Logout(String),
+    /// Remove an account that holds no key.
+    RemoveAccount(String),
     Refresh,
     EditConfig,
     OpenConfig,
@@ -609,6 +622,8 @@ pub struct Launcher {
     pub resume: Option<&'static Agent>,
     /// The account the login in progress is for; None is the active one.
     pub login_for: Option<String>,
+    /// The screen the login was started from, where it returns to.
+    pub login_from: Screen,
     /// Where the login screen is.
     pub login: Login,
     pub notice: Option<String>,
@@ -628,6 +643,7 @@ impl Launcher {
             credits: Remote::Loading,
             resume: None,
             login_for: None,
+            login_from: Screen::Home,
             login: Login::Starting,
             notice: None,
             now: 0,
@@ -700,6 +716,9 @@ impl Launcher {
     }
 
     fn sign_in(&mut self, account: Option<String>) -> Effect {
+        if self.screen != Screen::Login {
+            self.login_from = self.screen;
+        }
         self.go(Screen::Login);
         self.login = Login::Starting;
         self.login_for = account.clone();
@@ -707,6 +726,26 @@ impl Launcher {
             account,
             agent: self.resume,
         }
+    }
+
+    /// The gateway refused the active account's key, so only a new sign-in
+    /// can help; a retry would be refused again.
+    pub fn key_rejected(&self) -> bool {
+        fn refused<T>(r: &Remote<T>) -> bool {
+            match r {
+                Remote::Stale(_, why) | Remote::Failed(why) => {
+                    why.contains(crate::http::KEY_REJECTED)
+                }
+                Remote::Loading | Remote::Ready(_) => false,
+            }
+        }
+        self.facts.signed_in && (refused(&self.identity) || refused(&self.credits))
+    }
+
+    /// Whether the config file can take a sign-in: one that cannot be read
+    /// would be replaced by it.
+    fn config_ok(&self) -> bool {
+        self.facts.config_error.is_none()
     }
 
     fn ask(&mut self, question: String, yes: Effect) -> Effect {
@@ -800,6 +839,18 @@ fn always(_: &Launcher) -> bool {
 
 fn installed(m: &Launcher) -> Option<&'static Agent> {
     m.row().filter(|r| r.path.is_some()).map(|r| r.agent)
+}
+
+/// The agent under the cursor when it is installed and finds a key.
+fn launchable(m: &Launcher) -> Option<&'static Agent> {
+    m.row()
+        .filter(|r| r.path.is_some() && r.ready)
+        .map(|r| r.agent)
+}
+
+/// The installed agent under the cursor that has no key to launch with.
+fn unsigned(m: &Launcher) -> Option<&AgentRow> {
+    m.row().filter(|r| r.path.is_some() && !r.ready)
 }
 
 fn missing(m: &Launcher) -> Option<&'static Agent> {
@@ -974,6 +1025,36 @@ fn ask_logout(m: &mut Launcher) -> Effect {
     )
 }
 
+/// Sign in the account under the cursor. Its key is replaced, so a key that
+/// is there asks first.
+fn sign_in_row(m: &mut Launcher) -> Effect {
+    let Some(row) = m.facts.accounts.get(m.cursor) else {
+        return Effect::None;
+    };
+    let name = row.name.clone();
+    if row.has_key {
+        let question = format!("Replace the key of \"{name}\"? y/n");
+        let yes = Effect::StartLogin {
+            account: Some(name),
+            agent: None,
+        };
+        m.ask(question, yes)
+    } else {
+        m.sign_in(Some(name))
+    }
+}
+
+fn ask_remove(m: &mut Launcher) -> Effect {
+    let Some(row) = m.facts.accounts.get(m.cursor) else {
+        return Effect::None;
+    };
+    let name = row.name.clone();
+    m.ask(
+        format!("Remove \"{name}\"? It holds no key."),
+        Effect::RemoveAccount(name),
+    )
+}
+
 fn on_missing(m: &Launcher) -> bool {
     m.home_row() == Some(HomeRow::Missing)
 }
@@ -1034,8 +1115,8 @@ pub static KEYS: &[Binding] = &[
         "launch",
         Show::Always,
         true,
-        |m| m.facts.signed_in && installed(m).is_some(),
-        |m| installed(m).map_or(Effect::None, Effect::Launch),
+        |m| launchable(m).is_some(),
+        |m| launchable(m).map_or(Effect::None, Effect::Launch),
     ),
     bind(
         S::Home,
@@ -1044,11 +1125,29 @@ pub static KEYS: &[Binding] = &[
         "sign in and launch",
         Show::Always,
         true,
-        |m| !m.facts.signed_in && installed(m).is_some(),
+        |m| m.config_ok() && unsigned(m).is_some(),
         |m| {
-            m.resume = installed(m);
-            m.sign_in(None)
+            // WHY: sign in the account the agent launches with, which is its
+            // own binding when it has one, never the active account's.
+            let Some((agent, account)) = unsigned(m).map(|r| {
+                let account = r.account.is_own().then(|| r.account.text().to_string());
+                (r.agent, account)
+            }) else {
+                return Effect::None;
+            };
+            m.resume = Some(agent);
+            m.sign_in(account)
         },
+    ),
+    bind(
+        S::Home,
+        ENTER,
+        "↵",
+        "fix the config",
+        Show::Always,
+        true,
+        |m| !m.config_ok() && installed(m).is_some(),
+        |m| m.go(Screen::Settings),
     ),
     bind(
         S::Home,
@@ -1117,7 +1216,17 @@ pub static KEYS: &[Binding] = &[
         "sign in",
         Show::Full,
         false,
-        |m| !m.facts.signed_in,
+        |m| m.config_ok() && !m.facts.signed_in,
+        |m| m.sign_in(None),
+    ),
+    bind(
+        S::Home,
+        &[Char('l')],
+        "l",
+        "sign in again",
+        Show::Full,
+        false,
+        |m| m.config_ok() && m.key_rejected(),
         |m| m.sign_in(None),
     ),
     bind(
@@ -1222,8 +1331,40 @@ pub static KEYS: &[Binding] = &[
         "add",
         Show::Full,
         false,
-        always,
+        |m| m.config_ok(),
         |m| open_input(m, InputField::AccountName),
+    ),
+    bind(
+        S::Account,
+        &[Char('l')],
+        "l",
+        "sign in",
+        Show::Always,
+        true,
+        |m| m.config_ok() && m.facts.accounts.get(m.cursor).is_some_and(|a| !a.has_key),
+        sign_in_row,
+    ),
+    bind(
+        S::Account,
+        &[Char('l')],
+        "l",
+        "replace key",
+        Show::Help,
+        true,
+        |m| m.config_ok() && m.facts.accounts.get(m.cursor).is_some_and(|a| a.has_key),
+        sign_in_row,
+    ),
+    bind(
+        S::Account,
+        &[Char('x')],
+        "x",
+        "remove",
+        Show::Always,
+        true,
+        |m| {
+            m.facts.accounts.len() > 1 && m.facts.accounts.get(m.cursor).is_some_and(|a| !a.has_key)
+        },
+        ask_remove,
     ),
     bind(
         S::Account,
@@ -1348,7 +1489,7 @@ pub static KEYS: &[Binding] = &[
         always,
         |m| {
             m.resume = None;
-            m.go(Screen::Home);
+            m.go(m.login_from);
             Effect::CancelLogin
         },
     ),
@@ -1478,20 +1619,30 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
             }
             m.home_cursor = m.home_cursor.min(rows.len().saturating_sub(1));
             m.clamp();
-            if !m.facts.signed_in {
-                if was {
-                    m.go(Screen::Home);
-                    // Nothing of the account that left stays on screen.
-                    m.identity = Remote::Loading;
-                    m.credits = Remote::Loading;
+            // The agent the user signed in for starts once it finds a key,
+            // whichever account that key belongs to.
+            if let Some(agent) = m.resume {
+                if m.facts.row(agent).is_some_and(|r| r.ready) {
+                    m.resume = None;
+                    return Effect::Launch(agent);
                 }
                 if m.screen != Screen::Login {
                     m.resume = None;
                 }
-                return Effect::None;
             }
-            if let Some(agent) = m.resume.take() {
-                return Effect::Launch(agent);
+            if !m.facts.signed_in {
+                if was {
+                    // WHY: Account is where a log out happens and Settings is
+                    // where a broken file is fixed; leaving either hides what
+                    // the user just did.
+                    if !matches!(m.screen, Screen::Account | Screen::Settings) {
+                        m.go(Screen::Home);
+                    }
+                    // Nothing of the account that left stays on screen.
+                    m.identity = Remote::Loading;
+                    m.credits = Remote::Loading;
+                }
+                return Effect::None;
             }
             if was {
                 Effect::None
@@ -1526,8 +1677,9 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
         Msg::DeviceDone(done) => {
             if m.screen == Screen::Login {
                 match done {
-                    Ok(_) => {
-                        m.go(Screen::Home);
+                    Ok(account) => {
+                        m.go(m.login_from);
+                        m.notice = Some(format!("Signed in to \"{account}\"."));
                     }
                     Err(err) => m.login = Login::Failed(crate::exit::classify(&err).1),
                 }
@@ -1850,7 +2002,8 @@ mod tests {
         assert_eq!(
             press(&mut m, Key::Enter),
             Effect::StartLogin {
-                account: None,
+                // WHY: claude is bound to `work`, so that is the account to sign in.
+                account: Some("work".into()),
                 agent: Some(agent("claude"))
             },
             "enter tries again, still for the agent the user picked"
@@ -1963,13 +2116,15 @@ mod tests {
     }
 
     #[test]
-    fn log_out_asks_first_and_returns_home_signed_out() {
+    fn log_out_asks_first_and_stays_on_account_signed_out() {
         let mut m = on(Screen::Account);
         assert_eq!(press(&mut m, Char('x')), Effect::None);
         assert_eq!(press(&mut m, Char('y')), Effect::Logout("default".into()));
         assert!(matches!(m.identity, Remote::Ready(_)));
         update(&mut m, Msg::Reloaded((*fixture(false).facts).clone()));
-        assert_eq!(m.screen, Screen::Home);
+        // WHY: the log out dropped the user on Home with no word of it; they
+        // asked from Account and read the answer there.
+        assert_eq!(m.screen, Screen::Account);
         // WHY: the Account screen reads the plan from the identity, so a
         // stale one would show the account that just left.
         assert_eq!(
@@ -1983,7 +2138,202 @@ mod tests {
             .iter_mut()
             .for_each(|a| a.has_key = false);
         press(&mut out, Char('x'));
-        assert_eq!(out.modal, None, "no key: nothing to log out of");
+        assert_eq!(
+            out.modal,
+            Some(Modal::Confirm {
+                question: "Remove \"default\"? It holds no key.".into(),
+                yes: Effect::RemoveAccount("default".into())
+            }),
+            "no key: nothing to log out of, so x offers to remove the row"
+        );
+        assert_eq!(
+            press(&mut out, Char('y')),
+            Effect::RemoveAccount("default".into())
+        );
+    }
+
+    fn plain(m: &Launcher) -> String {
+        let caps = crate::term::Caps::detect(&Default::default(), true, 100, 30);
+        view::view(m, &caps, 100, 30).plain()
+    }
+
+    /// The fixture with `work` logged out: claude and pi are bound to it.
+    fn work_logged_out() -> Launcher {
+        let mut m = fixture(true);
+        let facts = std::rc::Rc::make_mut(&mut m.facts);
+        facts.accounts[1].has_key = false;
+        for row in facts.rows.iter_mut().filter(|r| r.account.text() == "work") {
+            row.ready = false;
+        }
+        m
+    }
+
+    #[test]
+    fn an_agent_bound_to_a_keyless_account_signs_that_account_in_not_the_active_one() {
+        // WHY: Home said "launch" because the active account had a key. Enter
+        // then left the launcher for the old device login and replaced the
+        // key of the account that worked.
+        let mut m = work_logged_out();
+        let frame = plain(&m);
+        assert!(frame.contains("sign in and launch"), "{frame}");
+        assert!(!frame.contains("↵ launch"), "{frame}");
+        assert_eq!(
+            press(&mut m, Key::Enter),
+            Effect::StartLogin {
+                account: Some("work".into()),
+                agent: Some(agent("claude"))
+            }
+        );
+        assert!(plain(&m).contains("Sign in · work"));
+        // Signed in, but not for claude yet: nothing launches.
+        let unchanged = (*m.facts).clone();
+        assert_eq!(update(&mut m, Msg::Reloaded(unchanged)), Effect::None);
+        assert_eq!(m.resume, Some(agent("claude")));
+        let mut ready = (*m.facts).clone();
+        ready.rows.iter_mut().for_each(|r| r.ready = true);
+        assert_eq!(
+            update(&mut m, Msg::Reloaded(ready)),
+            Effect::Launch(agent("claude"))
+        );
+        // An agent on the account that still has its key launches at once.
+        let mut m = work_logged_out();
+        press(&mut m, Key::Down);
+        assert_eq!(press(&mut m, Key::Enter), Effect::Launch(agent("opencode")));
+    }
+
+    #[test]
+    fn a_signed_out_active_account_does_not_stop_an_agent_with_its_own_key() {
+        // WHY: the active account lost its key, but claude launches with work.
+        let mut m = fixture(false);
+        let facts = std::rc::Rc::make_mut(&mut m.facts);
+        facts
+            .rows
+            .iter_mut()
+            .for_each(|r| r.ready = r.account.text() == "work");
+        assert_eq!(press(&mut m, Key::Enter), Effect::Launch(agent("claude")));
+    }
+
+    #[test]
+    fn adding_an_account_returns_to_account_with_a_notice() {
+        // WHY: a finished sign-in dropped the user on Home with no word.
+        let mut m = on(Screen::Account);
+        press(&mut m, Char('n'));
+        for c in "team".chars() {
+            press(&mut m, Char(c));
+        }
+        press(&mut m, Key::Enter);
+        assert_eq!(m.screen, Screen::Login);
+        update(&mut m, Msg::DeviceDone(Ok("team".into())));
+        assert_eq!(m.screen, Screen::Account);
+        assert!(
+            plain(&m).contains("Signed in to \"team\"."),
+            "{}",
+            plain(&m)
+        );
+        // Esc from the login goes back there too.
+        let mut m = on(Screen::Account);
+        press(&mut m, Char('l'));
+        press(&mut m, Char('y'));
+        assert_eq!(press(&mut m, Key::Esc), Effect::CancelLogin);
+        assert_eq!(m.screen, Screen::Account);
+    }
+
+    #[test]
+    fn account_signs_in_the_row_under_the_cursor_and_asks_before_replacing_a_key() {
+        // WHY: with no key there was no way to sign in from Account but `n`.
+        let mut m = work_logged_out();
+        m.screen = Screen::Account;
+        m.cursor = 1;
+        assert!(plain(&m).contains("l sign in"), "{}", plain(&m));
+        assert_eq!(
+            press(&mut m, Char('l')),
+            Effect::StartLogin {
+                account: Some("work".into()),
+                agent: None
+            }
+        );
+        let mut m = on(Screen::Account);
+        assert_eq!(press(&mut m, Char('l')), Effect::None);
+        assert!(matches!(
+            &m.modal,
+            Some(Modal::Confirm { question, .. }) if question.contains("default")
+        ));
+    }
+
+    #[test]
+    fn a_keyless_row_can_be_removed_after_a_yes() {
+        let mut m = work_logged_out();
+        m.screen = Screen::Account;
+        m.cursor = 1;
+        assert_eq!(press(&mut m, Char('x')), Effect::None);
+        assert_eq!(
+            press(&mut m, Char('y')),
+            Effect::RemoveAccount("work".into())
+        );
+        // A row with a key logs out, never removes.
+        let mut m = on(Screen::Account);
+        press(&mut m, Char('x'));
+        assert_eq!(press(&mut m, Char('y')), Effect::Logout("default".into()));
+    }
+
+    #[test]
+    fn a_broken_config_keeps_the_user_on_settings_and_offers_no_sign_in() {
+        // WHY: breaking the YAML in the editor moved the user to Home, which
+        // still offered a sign-in that failed with the error printed twice.
+        let mut m = on(Screen::Settings);
+        let mut broken = (*fixture(false).facts).clone();
+        broken.config_error = Some("~/.anyrouter/config.yaml: line 3: bad".into());
+        broken.rows.iter_mut().for_each(|r| r.ready = false);
+        assert_eq!(update(&mut m, Msg::Reloaded(broken)), Effect::None);
+        assert_eq!(m.screen, Screen::Settings);
+        let frame = plain(&m);
+        assert!(frame.contains("config unreadable, press e"), "{frame}");
+        press(&mut m, Key::Esc);
+        assert_eq!(m.screen, Screen::Home);
+        assert_eq!(press(&mut m, Char('l')), Effect::None, "no sign-in");
+        let frame = plain(&m);
+        assert!(!frame.contains("sign in"), "{frame}");
+        assert_eq!(press(&mut m, Key::Enter), Effect::None);
+        assert_eq!(m.screen, Screen::Settings, "enter leads to the fix");
+        m.screen = Screen::Account;
+        assert_eq!(press(&mut m, Char('n')), Effect::None);
+        assert_eq!(m.modal, None, "no add account either");
+    }
+
+    #[test]
+    fn a_rejected_key_says_so_and_l_signs_in_again() {
+        // WHY: a revoked key read "restricted key", and r retried forever.
+        let mut m = fixture(true);
+        let why = crate::exit::classify(&crate::http::key_rejected_error()).1;
+        m.credits = Remote::Failed(why.clone());
+        m.identity = Remote::Failed(why);
+        let frame = plain(&m);
+        assert!(frame.contains("key rejected"), "{frame}");
+        assert!(frame.contains("l sign in again"), "{frame}");
+        assert_eq!(
+            press(&mut m, Char('l')),
+            Effect::StartLogin {
+                account: None,
+                agent: None
+            }
+        );
+        // A key that works keeps l quiet.
+        assert_eq!(press(&mut fixture(true), Char('l')), Effect::None);
+    }
+
+    #[test]
+    fn the_claude_tiers_are_labelled_with_the_account_they_belong_to() {
+        // WHY: tiers are stored per account but the group read as shared.
+        let m = on(Screen::Agent(agent("claude")));
+        let frame = plain(&m);
+        assert!(frame.contains("Claude tiers · work"), "{frame}");
+        assert!(
+            !frame.contains("shared")
+                || !frame
+                    .lines()
+                    .any(|l| l.contains("haiku") && l.contains("shared")),
+            "{frame}"
+        );
     }
 
     #[test]
@@ -2249,11 +2599,24 @@ mod tests {
         let mut states = Vec::new();
         let mut pinned = fixture(true);
         std::rc::Rc::make_mut(&mut pinned.facts).channel = Some("beta".into());
+        let mut broken = fixture(false);
+        std::rc::Rc::make_mut(&mut broken.facts).config_error = Some("config.yaml: line 1".into());
+        let mut rejected = fixture(true);
+        rejected.credits = Remote::Failed(crate::http::KEY_REJECTED.into());
+        let mut keyless = fixture(true);
+        std::rc::Rc::make_mut(&mut keyless.facts).accounts[1].has_key = false;
+        std::rc::Rc::make_mut(&mut keyless.facts)
+            .rows
+            .iter_mut()
+            .for_each(|r| r.ready = false);
         for base in [
             fixture(true),
             fixture(false),
             pinned,
             super::frames::expanded(true),
+            broken,
+            rejected,
+            keyless,
         ] {
             let mut screens = vec![
                 Screen::Home,
@@ -2364,6 +2727,7 @@ mod tests {
             preferred: Some("grok".into()),
             config_error: None,
             identities: Default::default(),
+            ready: Vec::new(),
         };
         let facts = Facts::gather(&cfg, seen, &|a| {
             (a.id != "claude").then(|| a.bin.to_string())

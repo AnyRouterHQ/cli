@@ -12,7 +12,7 @@ use crate::cmd::dispatch::{
     config_path, persist_tool_command, tool_command_for, tui_wants_dump, CreditsCache,
 };
 use crate::cmd::launch::run_launch;
-use crate::cmd::login::save_login;
+use crate::cmd::login::save_login_unless;
 use crate::cmd::models::{models_for_picker, pick_list, pick_model, save_model_slot};
 use crate::cmd::settings::{self, Setting};
 use crate::config::{load_config, set_active_profile, write_config, Config, ConfigError};
@@ -180,6 +180,19 @@ fn quoted(value: &str) -> String {
     }
 }
 
+/// The accounts that hold a key, in config order.
+fn keyed_accounts(cfg: &Config) -> Vec<&String> {
+    cfg.profiles
+        .iter()
+        .filter(|(_, p)| has_key(p))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn has_key(p: &crate::config::Profile) -> bool {
+    p.api_key.as_deref().is_some_and(|k| !k.trim().is_empty())
+}
+
 impl LauncherHost<'_> {
     /// The config file, or an empty config when there is none yet. A file
     /// that cannot be read is an error, never an empty config: every write
@@ -209,11 +222,23 @@ impl LauncherHost<'_> {
             ),
         };
         let (key, base_url) = self.key_and_base(&cfg);
+        // WHY: an agent launches with its own account's key, so the active
+        // account's key says nothing about whether it can start.
+        let ready = crate::agents::IDS
+            .iter()
+            .copied()
+            .filter(|id| {
+                broken.is_none()
+                    && crate::key::resolve_launch_key(&self.parsed.flags, self.env, Some(&cfg), id)
+                        .is_some()
+            })
+            .collect();
         let seen = Seen {
             key,
             base_url,
             config_error: broken,
             identities: crate::identity::Store::read(&self.path),
+            ready,
             config_path: tilde(&self.path, self.env),
             bin: self.bin(),
             preferred: cfg.preferred_agent(get_string_flag(&self.parsed.flags, "tool").as_deref()),
@@ -264,17 +289,17 @@ impl LauncherHost<'_> {
         {
             let Ok(cfg) = self.config() else { return };
             let (key, base) = self.key_and_base(&cfg);
-            let Ok(mut cache) = self.cache.lock() else {
-                return;
-            };
             if forget {
-                *cache = CreditsCache::fresh();
                 self.told = None;
             }
-            self.seen = cache.gen;
-            drop(cache);
             let remember = (self.path.clone(), cfg.active_profile.clone());
-            crate::cmd::dispatch::kick_credits_refresh(&self.cache, base, key, remember);
+            self.seen = crate::cmd::dispatch::kick_credits_refresh(
+                &self.cache,
+                base,
+                key,
+                remember,
+                forget,
+            );
         }
         #[cfg(not(feature = "native"))]
         let _ = forget;
@@ -317,7 +342,9 @@ impl LauncherHost<'_> {
 
     fn pick_account(&mut self, agent: &Agent) -> Result<Vec<Msg>, String> {
         let cfg = self.config()?;
-        let names: Vec<&String> = cfg.profiles.keys().collect();
+        // WHY: an agent bound to an account with no key could not launch, and
+        // would sign in the wrong account.
+        let names = keyed_accounts(&cfg);
         if names.is_empty() {
             return Err(no_key_error());
         }
@@ -366,6 +393,88 @@ impl LauncherHost<'_> {
             Msg::Identity(Remote::Loading),
             Msg::Credits(Remote::Loading),
         ])
+    }
+
+    /// Remove `name`'s key and say so. The active account that loses its key
+    /// hands over to one that still has a key, so the launcher is not left
+    /// signed out with a working account beside it.
+    fn logout(&mut self, name: &str) -> Result<Vec<Msg>, String> {
+        let cfg = self.config()?;
+        let was_active = cfg.active_profile == name;
+        let bin = self.bin();
+        if crate::cmd::account::clear_keys(&self.path, Some(name.to_string()))?.is_none() {
+            return Ok(vec![Msg::Notice(format!(
+                "\"{name}\" has no key to remove."
+            ))]);
+        }
+        // WHY: a bare `logout` removes the active account's key, so the
+        // printed command must name any other account.
+        let mut equivalent = if was_active {
+            format!("{bin} logout")
+        } else {
+            format!("{bin} logout --profile {name}")
+        };
+        let mut notice = format!("Logged out of \"{name}\".");
+        if was_active {
+            let next = self.config()?;
+            let other = next
+                .profiles
+                .iter()
+                .find(|(n, p)| n.as_str() != name && has_key(p))
+                .map(|(n, _)| n.clone());
+            if let Some(other) = other {
+                write_config(&set_active_profile(next, &other)?, &self.path)?;
+                equivalent = format!("{equivalent} && {bin} account use {other}");
+                notice = format!("Logged out of \"{name}\". Now using \"{other}\".");
+            }
+            // The lookups were for the account that left.
+            self.kick();
+        }
+        self.equivalent = Some(equivalent);
+        let mut msgs = vec![Msg::Notice(notice)];
+        if was_active {
+            msgs.extend([
+                Msg::Identity(Remote::Loading),
+                Msg::Credits(Remote::Loading),
+            ]);
+        }
+        Ok(msgs)
+    }
+
+    fn remove_account(&mut self, name: &str) -> Result<Vec<Msg>, String> {
+        let mut cfg = self.config()?;
+        let bin = self.bin();
+        // Never leave the active account behind a removal.
+        let was_active = cfg.active_profile == name;
+        if was_active {
+            let other = cfg
+                .profiles
+                .iter()
+                .filter(|(n, _)| n.as_str() != name)
+                .max_by_key(|(_, p)| has_key(p))
+                .map(|(n, _)| n.clone())
+                .ok_or_else(|| format!("\"{name}\" is your only account."))?;
+            cfg = set_active_profile(cfg, &other)?;
+        }
+        let unbound = crate::cmd::account::remove_account(&mut cfg, name)?;
+        write_config(&cfg, &self.path)?;
+        self.equivalent = Some(format!("{bin} account remove {name}"));
+        let mut notice = format!("Removed \"{name}\".");
+        if !unbound.is_empty() {
+            notice = format!(
+                "{notice} {} now use the active account.",
+                unbound.join(", ")
+            );
+        }
+        let mut msgs = vec![Msg::Notice(notice)];
+        if was_active {
+            self.kick();
+            msgs.extend([
+                Msg::Identity(Remote::Loading),
+                Msg::Credits(Remote::Loading),
+            ]);
+        }
+        Ok(msgs)
     }
 
     fn edit_config(&mut self) -> Result<Vec<Msg>, String> {
@@ -451,7 +560,14 @@ impl LauncherHost<'_> {
             };
             let done = key
                 .and_then(|key| {
-                    save_login(&parsed, &env, &key, account.as_deref(), agent.map(|a| a.id))
+                    save_login_unless(
+                        &parsed,
+                        &env,
+                        &key,
+                        account.as_deref(),
+                        agent.map(|a| a.id),
+                        &|| cancel.load(Ordering::SeqCst),
+                    )
                 })
                 .map(|saved| saved.account);
             send(Msg::DeviceDone(done));
@@ -498,20 +614,8 @@ impl Host for LauncherHost<'_> {
                 self.login_worker(LoginJob::Paste(key), account, agent);
                 Ok(Vec::new())
             }
-            Effect::Logout(name) => {
-                let active = self.config().map_err(|e| e.to_string())?.active_profile;
-                crate::cmd::account::clear_keys(&self.path, Some(name.clone())).map(|_| {
-                    // WHY: a bare `logout` removes the active account's key, so
-                    // the printed command must name any other account.
-                    let bin = self.bin();
-                    self.equivalent = Some(if name == active {
-                        format!("{bin} logout")
-                    } else {
-                        format!("{bin} logout --profile {name}")
-                    });
-                    Vec::new()
-                })
-            }
+            Effect::Logout(name) => self.logout(&name),
+            Effect::RemoveAccount(name) => self.remove_account(&name),
             Effect::Refresh => {
                 self.kick_again();
                 Ok(Vec::new())
@@ -578,7 +682,9 @@ fn account_notice(why: &str, base: &str) -> String {
     use crate::http::{BUSY, UNREACHABLE};
     let why = crate::exit::classify(why).1;
     let host = crate::cmd::models::gateway_host(base);
-    if why.starts_with(BUSY) {
+    if why.contains(crate::http::KEY_REJECTED) {
+        "Key rejected, press l to sign in again.".to_string()
+    } else if why.starts_with(BUSY) {
         format!("{why} Press r to retry.")
     } else if why.to_ascii_lowercase().contains("timed out") {
         let secs = crate::cmd::dispatch::LOOKUP_DEADLINE.as_secs();
@@ -632,6 +738,7 @@ impl LauncherHost<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launcher::update;
 
     #[test]
     fn a_failed_lookup_reads_as_a_sentence_with_no_exit_code_in_front() {
@@ -701,5 +808,284 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn host_at<'a>(
+        parsed: &'a ParsedArgs,
+        env: &'a BTreeMap<String, String>,
+        path: PathBuf,
+    ) -> LauncherHost<'a> {
+        LauncherHost {
+            parsed,
+            env,
+            path,
+            cache: Arc::new(Mutex::new(CreditsCache::fresh())),
+            seen: 0,
+            equivalent: None,
+            inbox: Arc::new(Mutex::new(Vec::new())),
+            login: None,
+            tick: 0,
+            told: None,
+        }
+    }
+
+    /// A temp home with `config` in it, and the env that points at it.
+    fn home(tag: &str, config: &str) -> (PathBuf, BTreeMap<String, String>) {
+        let dir = std::env::temp_dir().join(format!("anyr-menu-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.yaml"), config).unwrap();
+        let env = BTreeMap::from([("ANYROUTER_HOME".to_string(), dir.display().to_string())]);
+        (dir, env)
+    }
+
+    /// A gateway whose every reply waits `delay_ms` for the key that asked:
+    /// `/v1/me` and `/v1/credits` answer with that key's balance, and every
+    /// other path is a 404. Keys it does not know are refused with a 401.
+    #[cfg(feature = "native")]
+    fn gateway(accounts: &[(&'static str, f64, u64)]) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/api", listener.local_addr().unwrap());
+        let accounts = accounts.to_vec();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let accounts = accounts.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line);
+                    let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let mut auth = String::new();
+                    loop {
+                        let mut h = String::new();
+                        if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                            break;
+                        }
+                        if let Some(v) = h.to_ascii_lowercase().strip_prefix("authorization:") {
+                            auth = v.trim().trim_start_matches("bearer ").to_string();
+                        }
+                    }
+                    let known = accounts
+                        .iter()
+                        .find(|(k, _, _)| k.to_ascii_lowercase() == auth);
+                    let (status, body) = match (known, path.as_str()) {
+                        (None, _) => (401, "{}".to_string()),
+                        (Some((_, balance, delay)), "/api/v1/me" | "/api/v1/credits") => {
+                            std::thread::sleep(std::time::Duration::from_millis(*delay));
+                            (
+                                200,
+                                format!(r#"{{"balance":{balance},"email":"{auth}@example.com"}}"#),
+                            )
+                        }
+                        _ => (404, "{}".to_string()),
+                    };
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                });
+            }
+        });
+        base
+    }
+
+    /// What the launcher shows for `msgs`, on the Account screen.
+    #[cfg(feature = "native")]
+    fn account_screen(host: &LauncherHost, msgs: Vec<Msg>) -> String {
+        let mut m = Launcher::new(host.gather(), Screen::Account);
+        for msg in msgs {
+            update(&mut m, msg);
+        }
+        let caps = Caps::detect(&BTreeMap::new(), true, 100, 30);
+        view(&m, &caps, 100, 30).plain()
+    }
+
+    #[cfg(feature = "native")]
+    fn wait_for(host: &mut LauncherHost, mut done: impl FnMut(&[Msg]) -> bool) -> Vec<Msg> {
+        let mut all = Vec::new();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < until {
+            all.extend(host.poll());
+            if done(&all) {
+                return all;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no answer in time: {all:?}");
+    }
+
+    #[test]
+    #[cfg(feature = "native")]
+    fn a_slow_answer_for_the_account_the_user_left_never_shows_as_the_new_one() {
+        // WHY: alice's lookup was still out when the user switched to bob;
+        // when it came back, the header and Account showed alice's name and
+        // balance on bob until a manual refresh.
+        let base = gateway(&[
+            ("sk-ar-v1-alice", 11.11, 400),
+            ("sk-ar-v1-bob", 99.99, 1200),
+        ]);
+        let (dir, env) = home(
+            "wrong-account",
+            &format!(
+                "active_profile: alice\nprofiles:\n  alice:\n    api_key: sk-ar-v1-alice\n    base_url: {base}\n  bob:\n    api_key: sk-ar-v1-bob\n    base_url: {base}\n"
+            ),
+        );
+        let parsed = ParsedArgs::default();
+        let mut host = host_at(&parsed, &env, dir.join("config.yaml"));
+        host.kick();
+        let mut msgs = host.switch_account("bob").unwrap();
+        // Alice's answer comes first, while bob's is still out.
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        msgs.extend(host.poll());
+        let early = account_screen(&host, msgs.clone());
+        assert!(!early.contains("$11.11"), "{early}");
+        msgs.extend(wait_for(&mut host, |m| {
+            m.iter()
+                .any(|m| matches!(m, Msg::Credits(Remote::Ready(s)) if s == "$99.99"))
+        }));
+        let screen = account_screen(&host, msgs);
+        assert!(screen.contains("$99.99"), "{screen}");
+        assert!(!screen.contains("$11.11"), "{screen}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "native")]
+    fn a_login_the_user_backed_out_of_saves_no_key() {
+        // WHY: Esc during the key check left the screen saying "not signed
+        // in", and seconds later the key was in config.yaml.
+        let base = gateway(&[("sk-ar-v1-pasted", 1.0, 700)]);
+        let before = format!(
+            "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-old\n    base_url: {base}\n"
+        );
+        let (dir, env) = home("cancelled-login", &before);
+        let parsed = ParsedArgs::default();
+        let mut host = host_at(&parsed, &env, dir.join("config.yaml"));
+        host.login_worker(LoginJob::Paste("sk-ar-v1-pasted".into()), None, None);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        host.cancel_login();
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+            before,
+            "the key was saved after the cancel"
+        );
+        assert!(host.poll().iter().all(|m| !matches!(m, Msg::DeviceDone(_))));
+        // Left alone, the same login saves.
+        host.login_worker(LoginJob::Paste("sk-ar-v1-pasted".into()), None, None);
+        let done = wait_for(&mut host, |m| {
+            m.iter().any(|m| matches!(m, Msg::DeviceDone(_)))
+        });
+        assert!(
+            done.iter().any(|m| matches!(m, Msg::DeviceDone(Ok(_)))),
+            "{done:?}"
+        );
+        assert!(std::fs::read_to_string(dir.join("config.yaml"))
+            .unwrap()
+            .contains("sk-ar-v1-pasted"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "native")]
+    fn logging_out_the_active_account_hands_over_to_one_that_still_has_a_key() {
+        // WHY: after a log out the active account had no key although another
+        // account had, so the launcher read "not signed in" and offered nothing
+        // but a new sign-in.
+        let base = gateway(&[("sk-ar-v1-work", 5.0, 0)]);
+        let (dir, env) = home(
+            "logout",
+            &format!(
+                "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-main\n    base_url: {base}\n  work:\n    api_key: sk-ar-v1-work\n    base_url: {base}\n"
+            ),
+        );
+        let parsed = ParsedArgs::default();
+        let mut host = host_at(&parsed, &env, dir.join("config.yaml"));
+        let msgs = host.logout("default").unwrap();
+        assert!(
+            msgs.contains(&Msg::Notice(
+                "Logged out of \"default\". Now using \"work\".".into()
+            )),
+            "{msgs:?}"
+        );
+        let cfg = host.config().unwrap();
+        assert_eq!(cfg.active_profile, "work");
+        assert!(cfg.profiles["default"].api_key.is_none());
+        assert!(host.gather().signed_in);
+        assert_eq!(
+            host.equivalent.as_deref(),
+            Some("anyr logout && anyr account use work")
+        );
+        // Another account's log out leaves the active one alone and says so.
+        let msgs = host.logout("default").unwrap();
+        assert_eq!(
+            msgs,
+            vec![Msg::Notice("\"default\" has no key to remove.".into())]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "native")]
+    fn removing_a_keyless_account_unbinds_its_agents_and_never_leaves_the_active_one_behind() {
+        let (dir, env) = home(
+            "remove",
+            "active_profile: ghost\nprofiles:\n  ghost:\n    base_url: http://127.0.0.1:9/api\n  work:\n    api_key: sk-ar-v1-work\n    base_url: http://127.0.0.1:9/api\nagents:\n  claude:\n    profile: ghost\n",
+        );
+        let parsed = ParsedArgs::default();
+        let mut host = host_at(&parsed, &env, dir.join("config.yaml"));
+        let msgs = host.remove_account("ghost").unwrap();
+        assert!(
+            msgs.iter().any(|m| matches!(m, Msg::Notice(n) if n.contains("Removed \"ghost\"") && n.contains("claude"))),
+            "{msgs:?}"
+        );
+        let cfg = host.config().unwrap();
+        assert_eq!(cfg.active_profile, "work", "the key holder took over");
+        assert!(!cfg.profiles.contains_key("ghost"));
+        assert!(cfg.agent_binding("claude").is_none(), "claude is unbound");
+        let err = host.remove_account("work").unwrap_err();
+        assert!(err.contains("only account"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_agent_is_ready_by_the_key_it_launches_with_not_the_active_accounts() {
+        let cfg_text = "active_profile: main\nprofiles:\n  main:\n    api_key: sk-ar-v1-main\n  work:\n    base_url: http://127.0.0.1:9/api\nagents:\n  claude:\n    profile: work\n";
+        let (dir, env) = home("ready", cfg_text);
+        let parsed = ParsedArgs::default();
+        let host = host_at(&parsed, &env, dir.join("config.yaml"));
+        let facts = host.gather();
+        let ready = |id: &str| facts.rows.iter().find(|r| r.agent.id == id).unwrap().ready;
+        assert!(facts.signed_in);
+        assert!(!ready("claude"), "bound to work, which has no key");
+        assert!(ready("opencode"), "unbound, so the active account's key");
+        // A key in the environment launches everything.
+        let mut with_env = env.clone();
+        with_env.insert("ANYROUTER_API_KEY".into(), "sk-ar-v1-env".into());
+        let facts = host_at(&parsed, &with_env, dir.join("config.yaml")).gather();
+        assert!(facts.rows.iter().all(|r| r.ready));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_accounts_with_a_key_are_offered_as_an_agents_account() {
+        let cfg = crate::config::parse_config(
+            "active_profile: main\nprofiles:\n  main:\n    api_key: sk-ar-v1-main\n  empty:\n    base_url: http://x/api\n  blank:\n    api_key: \"\"\n",
+        );
+        assert_eq!(keyed_accounts(&cfg), vec![&"main".to_string()]);
+    }
+
+    #[test]
+    fn a_rejected_key_notice_names_the_key_to_press() {
+        let why = crate::exit::classify(&crate::http::key_rejected_error()).1;
+        assert_eq!(
+            account_notice(&why, "https://anyrouter.dev/api"),
+            "Key rejected, press l to sign in again."
+        );
     }
 }

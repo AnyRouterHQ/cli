@@ -41,6 +41,21 @@ pub(crate) fn save_login(
     account: Option<&str>,
     launch_tool: Option<&str>,
 ) -> Result<Saved, String> {
+    save_login_unless(parsed, env, key, account, launch_tool, &|| false)
+}
+
+/// `save_login`, except that nothing is written when `cancelled` says so once
+/// the gateway has accepted the key: checking the key takes seconds, and a
+/// login the user backed out of must not save a key after the screen said
+/// "not signed in". That is the `Cancelled.` error.
+pub(crate) fn save_login_unless(
+    parsed: &ParsedArgs,
+    env: &BTreeMap<String, String>,
+    key: &str,
+    account: Option<&str>,
+    launch_tool: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Saved, String> {
     let path = config_path(parsed, env);
     let existing = load_config(&path)?;
     let name = account_name(parsed, existing.as_ref(), account);
@@ -52,6 +67,9 @@ pub(crate) fn save_login(
         .and_then(|c| c.profiles.get(&c.active_profile));
     let base = resolve_base_url(&parsed.flags, stored.or(active));
     validate_key(&base, key)?;
+    if cancelled() {
+        return Err("Cancelled.".into());
+    }
     let key = key.to_string();
     let previous_key = stored.and_then(|p| p.api_key.clone());
     let timeout = get_string_flag(&parsed.flags, "timeout").and_then(|s| s.parse().ok());
@@ -167,18 +185,22 @@ fn offer_revoke_after_relogin(
     }
 }
 
+/// Pin the agent the user signed in to launch, when they have none yet. A
+/// login with no agent behind it pins nothing: `anyr login` and a new account
+/// are not a choice of claude.
 pub(crate) fn apply_first_run_defaults(
     cfg: &mut crate::config::Config,
     profile_name: &str,
     launch_tool: Option<String>,
 ) {
+    let Some(tool) = launch_tool else { return };
     if let Some(p) = cfg.profiles.get_mut(profile_name) {
         if p.default_tool.is_none() {
-            p.default_tool = launch_tool.clone().or_else(|| Some("claude".into()));
+            p.default_tool = Some(tool.clone());
         }
     }
     if cfg.last_tool.is_none() {
-        cfg.last_tool = launch_tool.or_else(|| Some("claude".into()));
+        cfg.last_tool = Some(tool);
     }
 }
 
@@ -290,7 +312,8 @@ mod save_login_tests {
         assert_eq!(work2.relay_token, None);
         assert_eq!(work2.relay_device_id, None);
         assert_ne!(work2.default_model.as_deref(), Some("z/glm"));
-        assert_eq!(work2.default_tool.as_deref(), Some("claude"));
+        // WHY: adding an account is not choosing an agent.
+        assert_eq!(work2.default_tool, None);
         let old = &cfg.profiles["default"];
         assert_eq!(old.relay_token.as_deref(), Some("rk_default-device"));
         assert_eq!(old.api_key.as_deref(), Some("sk-ar-v1-old"));
@@ -375,18 +398,15 @@ mod persist_login_tests {
     use crate::config::{parse_config, serialize_config, Config, Profile};
 
     #[test]
-    fn first_run_defaults_to_claude_without_wizard() {
-        // WHY: install → login → claude. No model/agent picker in between.
+    fn a_login_with_no_agent_pins_none() {
+        // WHY: `l` and `n` in the launcher wrote default_tool and last_tool
+        // as claude for a user who had picked nothing, and Home then listed
+        // claude first for good.
         let mut cfg = Config::default();
         cfg.profiles.insert("default".into(), Profile::default());
         apply_first_run_defaults(&mut cfg, "default", None);
-        assert_eq!(cfg.last_tool.as_deref(), Some("claude"));
-        assert_eq!(
-            cfg.profiles
-                .get("default")
-                .and_then(|p| p.default_tool.as_deref()),
-            Some("claude")
-        );
+        assert_eq!(cfg.last_tool, None);
+        assert_eq!(cfg.profiles["default"].default_tool, None);
         assert!(login_next_hint("login"));
         assert!(login_next_hint("auth"));
         assert!(!login_next_hint("menu"));

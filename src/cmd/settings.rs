@@ -137,6 +137,17 @@ fn tier_slot(p: &mut crate::config::Profile, tier: Tier) -> &mut Option<String> 
     }
 }
 
+/// The account whose profile holds Claude's tier models: the one Claude
+/// launches with, which is its bound account when it has one, else the active
+/// one. A launch reads the tiers from that profile, so the settings must too.
+pub(crate) fn tier_account(cfg: &Config) -> String {
+    cfg.agent_binding("claude")
+        .and_then(|b| b.profile.as_deref())
+        .map(str::trim)
+        .filter(|name| cfg.profiles.contains_key(*name))
+        .map_or_else(|| cfg.active_profile.clone(), str::to_string)
+}
+
 fn nonempty(v: Option<&str>) -> Option<String> {
     v.map(str::trim)
         .filter(|s| !s.is_empty())
@@ -166,7 +177,7 @@ pub(crate) fn get(cfg: &Config, setting: &Setting) -> Option<String> {
         Setting::Tools(id) => routing_on(cfg, id, |r| r.requires_tools()),
         Setting::Context1m(id) => routing_on(cfg, id, |r| r.requires_1m_context()),
         Setting::ClaudeTier(tier) => {
-            let mut p = profile.cloned()?;
+            let mut p = cfg.profiles.get(&tier_account(cfg)).cloned()?;
             tier_slot(&mut p, *tier)
                 .clone()
                 .and_then(|v| nonempty(Some(&v)))
@@ -283,7 +294,8 @@ pub(crate) fn set(
             }
         }
         Setting::ClaudeTier(tier) => {
-            let profile = cfg.profiles.entry(active).or_default();
+            let account = tier_account(cfg);
+            let profile = cfg.profiles.entry(account).or_default();
             *tier_slot(profile, *tier) = value.filter(|v| !v.is_empty()).map(str::to_string);
         }
         Setting::McpAuto => cfg.mcp_auto = value.map(|v| parse_bool(key, v)).transpose()?,
@@ -615,5 +627,24 @@ mod tests {
             );
         }
         assert_eq!(c, cfg());
+    }
+
+    #[test]
+    fn claude_tiers_belong_to_the_account_claude_launches_with() {
+        // WHY: a launch reads the tier models from claude's bound account, but
+        // the setting wrote them to the active one, so a tier set on screen
+        // did nothing for the launch.
+        let mut c = crate::config::parse_config(
+            "active_profile: main\nprofiles:\n  main:\n    api_key: sk-ar-v1-main\n  work:\n    api_key: sk-ar-v1-work\n    claude_haiku: z/work-haiku\nagents:\n  claude:\n    profile: work\n",
+        );
+        let tier = Setting::ClaudeTier(Tier::Haiku);
+        assert_eq!(tier_account(&c), "work");
+        assert_eq!(get(&c, &tier).as_deref(), Some("z/work-haiku"));
+        set(&mut c, &tier.key(), &tier, Some("z/new")).unwrap();
+        assert_eq!(c.profiles["work"].claude_haiku.as_deref(), Some("z/new"));
+        assert_eq!(c.profiles["main"].claude_haiku, None);
+        // Unbound, or bound to an account that is gone: the active one.
+        c.agent_binding_mut("claude").profile = Some("gone".into());
+        assert_eq!(tier_account(&c), "main");
     }
 }

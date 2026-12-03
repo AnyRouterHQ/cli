@@ -12,6 +12,21 @@ use crate::cmd::dispatch::{config_path, hint};
 use crate::cmd::login::run_login;
 use crate::cmd::models::{clear_agent_account, flag_agent, save_agent_account};
 
+/// Remove account `name` and unbind the agents that launched with it.
+/// Returns those agents. The caller has already moved off the active account.
+pub(crate) fn remove_account(
+    cfg: &mut crate::config::Config,
+    name: &str,
+) -> Result<Vec<String>, String> {
+    if cfg.profiles.remove(name).is_none() {
+        return Err(crate::exit::tag(
+            crate::exit::NOT_FOUND,
+            format!("Account \"{name}\" was not found."),
+        ));
+    }
+    Ok(cfg.rebind_agents(name, None))
+}
+
 pub(crate) fn run_logout(
     parsed: &ParsedArgs,
     env: &BTreeMap<String, String>,
@@ -218,13 +233,7 @@ pub(crate) fn run_account(
                     "\"{name}\" is the active account. Switch first: {{bin}} account use <other>"
                 )));
             }
-            if cfg.profiles.remove(&name).is_none() {
-                return Err(crate::exit::tag(
-                    crate::exit::NOT_FOUND,
-                    format!("Account \"{name}\" was not found."),
-                ));
-            }
-            let unbound = cfg.rebind_agents(&name, None);
+            let unbound = remove_account(&mut cfg, &name)?;
             write_config(&cfg, &path)?;
             println!("{}  removed {}", term::ok("Removed"), term::accent(&name));
             if !unbound.is_empty() {

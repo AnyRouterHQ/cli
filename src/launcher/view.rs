@@ -144,7 +144,16 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
     }
     // A file that cannot be read stays on every screen until a notice
     // replaces it for a moment.
-    match (&m.notice, &m.facts.config_error) {
+    let unreadable = m
+        .facts
+        .config_error
+        .as_ref()
+        .filter(|_| m.screen == Screen::Settings)
+        .map(|e| format!("config unreadable, press e. {e}"));
+    match (
+        &m.notice,
+        unreadable.as_ref().or(m.facts.config_error.as_ref()),
+    ) {
         (Some(n), _) | (None, Some(n)) => {
             // WHY: a cut notice hides the cause of an error, so it wraps.
             let mut shown = wrap(n, cols);
@@ -602,6 +611,7 @@ fn credits_text(m: &Launcher, g: &Glyphs, bare: bool) -> (String, Tone) {
         Remote::Failed(reason) if bare => {
             piece(format!("unavailable ({})", why(reason)), Tone::Muted)
         }
+        Remote::Failed(_) if m.key_rejected() => piece("key rejected", Tone::Warn),
         Remote::Failed(_) => piece("credits unavailable", Tone::Muted),
     }
 }
@@ -642,6 +652,11 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
                     line3.push(piece(" credits", Tone::Muted));
                 }
                 match &m.credits {
+                    // A refused key is not helped by a retry.
+                    _ if m.key_rejected() => {
+                        let lead = if unavailable { "" } else { " · key rejected" };
+                        line3.push(piece(format!("{lead} · l sign in again"), Tone::Muted));
+                    }
                     Remote::Stale(..) => line3.push(piece(" · stale · r retry", Tone::Muted)),
                     Remote::Failed(_) => line3.push(piece(" · r retry", Tone::Muted)),
                     _ => {}
@@ -704,7 +719,12 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
                     line.push(piece(" stale", Tone::Muted));
                 }
                 if layout == Layout::Line && unavailable {
-                    line.push(piece(" · r retry", Tone::Muted));
+                    let retry = if m.key_rejected() {
+                        " · l sign in again"
+                    } else {
+                        " · r retry"
+                    };
+                    line.push(piece(retry, Tone::Muted));
                 }
                 line.push(piece(format!(" · {}", handle(m)), Tone::Normal));
             } else {
@@ -956,8 +976,9 @@ fn agent_page(
     let mut at = 0;
     for (i, &field) in fields.iter().enumerate() {
         if Some(i) == first_tier {
+            // The tier models belong to the account Claude launches with.
             body.push(vec![piece(
-                format!("  {} Claude tiers", g.rule.repeat(2)),
+                format!("  {} Claude tiers · {}", g.rule.repeat(2), row.account.text()),
                 Tone::Muted,
             )]);
         }
@@ -989,7 +1010,9 @@ fn agent_page(
                 // value gives way to it.
                 let marker = if own {
                     "set here"
-                } else if matches!(field, Field::Model | Field::Account | Field::Tier(_)) {
+                } else if matches!(field, Field::Tier(_)) {
+                    "account default"
+                } else if matches!(field, Field::Model | Field::Account) {
                     "shared"
                 } else {
                     "default"
@@ -1337,7 +1360,14 @@ fn login(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Page {
         }
     };
     Page {
-        header: vec![title(g, "Sign in")],
+        header: vec![match &m.login_for {
+            Some(name) => {
+                let mut head = title(g, "Sign in");
+                head.push(piece(format!(" · {name}"), Tone::Muted));
+                head
+            }
+            None => title(g, "Sign in"),
+        }],
         pinned: Vec::new(),
         body,
         cursor: None,

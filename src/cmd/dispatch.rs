@@ -717,6 +717,11 @@ pub(crate) struct CreditsCache {
     pub(crate) me: Looked<crate::http::MeInfo>,
     pub(crate) key: Looked<crate::http::KeyInfo>,
     pub(crate) gen: u64,
+    /// The account the lookups are for (`identity::entry`), empty when none.
+    owner: String,
+    /// The newest lookup started. A worker whose number is older, or whose
+    /// account is not `owner`, is answering a question nobody asks any more.
+    ask: u64,
 }
 
 impl CreditsCache {
@@ -726,7 +731,23 @@ impl CreditsCache {
             me: Looked::none(),
             key: Looked::none(),
             gen: 0,
+            owner: String::new(),
+            ask: 0,
         }
+    }
+
+    /// Start a lookup for `owner`, and return its number. `forget` also drops
+    /// what the cache holds, for a different account. Any lookup started
+    /// before this one can no longer publish.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    pub(crate) fn begin(&mut self, owner: &str, forget: bool) -> u64 {
+        let ask = self.ask + 1;
+        if forget {
+            *self = CreditsCache::fresh();
+        }
+        self.owner = owner.to_string();
+        self.ask = ask;
+        ask
     }
 
     /// Look up identity, key and balance again. A lookup that fails leaves
@@ -795,27 +816,37 @@ mod lookup_tests {
     }
 }
 
-/// Refresh the lookups on a background thread. The thread starts from what
-/// the cache holds, so a failed refresh keeps the last good value. When it
-/// learns who the account is, it saves that for `profile` beside `config`.
+/// Refresh the lookups on a background thread, and return the cache's
+/// generation the launcher has now seen. The thread starts from what the
+/// cache holds, so a failed refresh keeps the last good value. `forget`
+/// drops that first, for a different account. The answer is kept only if no
+/// newer lookup, and no other account, has taken the cache since: a slow
+/// answer for the account the user left must not show as the new one's.
+/// When it learns who the account is, it saves that for `profile` beside
+/// `config`.
 #[cfg(feature = "native")]
 pub(crate) fn kick_credits_refresh(
     cache: &std::sync::Arc<std::sync::Mutex<CreditsCache>>,
     base: String,
     key: Option<String>,
     remember: (PathBuf, String),
-) {
-    let Some(key) = key.filter(|s| !s.is_empty()) else {
-        return;
-    };
+    forget: bool,
+) -> u64 {
+    let key = key.filter(|s| !s.is_empty());
+    let owner = key
+        .as_deref()
+        .map_or_else(String::new, |k| crate::identity::entry(&remember.1, k));
+    let Ok(mut slot) = cache.lock() else { return 0 };
+    let ask = slot.begin(&owner, forget);
+    let mut tmp = slot.clone();
+    drop(slot);
+    let seen = tmp.gen;
+    // No key, nothing to ask; the call still retires any lookup in flight.
+    let Some(key) = key else { return seen };
     let cache = cache.clone();
     let _ = std::thread::Builder::new()
         .name("anyr-credits".into())
         .spawn(move || {
-            let mut tmp = cache
-                .lock()
-                .map(|c| c.clone())
-                .unwrap_or_else(|_| CreditsCache::fresh());
             // The key's name changes only with the key, so ask once per key.
             let (config, profile) = &remember;
             let want_key_name = crate::identity::Store::read(config)
@@ -831,9 +862,12 @@ pub(crate) fn kick_credits_refresh(
                 crate::identity::remember(config, profile, &key, &id);
             }
             if let Ok(mut slot) = cache.lock() {
-                *slot = tmp;
+                if slot.owner == owner && slot.ask == ask {
+                    *slot = tmp;
+                }
             }
         });
+    seen
 }
 
 pub(crate) fn should_open_launcher(raw: &[String], interactive: bool, dump: bool) -> bool {

@@ -109,7 +109,7 @@ pub fn refine(code: i32, message: &str) -> i32 {
     if code != ERROR {
         return code;
     }
-    if message.contains(crate::http::SCOPE_ERROR) {
+    if message.contains(crate::http::SCOPE_ERROR) || message.contains(crate::http::KEY_REJECTED) {
         return AUTH;
     }
     // A server status error always names `HTTP <status>`; only a request

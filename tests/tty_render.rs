@@ -921,7 +921,11 @@ fn log_out_on_the_account_screen_clears_the_key_and_says_signed_out() {
     pty.send(b"x");
     pty.wait_for(&["Log out of default?"]);
     pty.send(b"y");
-    pty.wait_for(&["not signed in", "press l to sign in"]);
+    // WHY: the log out used to drop the user on Home with no word of it.
+    let screen = pty.wait_for(&["‹ Account", "Logged out of \"default\".", "l sign in"]);
+    assert!(dump(&screen).contains("not signed in"), "{}", dump(&screen));
+    pty.send(b"\x1b");
+    pty.wait_for(&["press l to sign in"]);
     pty.send(b"q");
     pty.finish();
     let saved = std::fs::read_to_string(sandbox.config()).unwrap();
