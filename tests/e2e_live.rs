@@ -63,6 +63,34 @@ fn anyr(home: &Path, key: &str, args: &[&str]) -> (i32, String, String) {
     )
 }
 
+/// A gateway answer that clears in seconds: a 5xx, or the database blip
+/// (`HTTP 503: The database is briefly unavailable`) seen on prod.
+fn is_transient(text: &str) -> bool {
+    [
+        "briefly unavailable",
+        "HTTP 500",
+        "HTTP 502",
+        "HTTP 503",
+        "HTTP 504",
+    ]
+    .iter()
+    .any(|m| text.contains(m))
+}
+
+/// `anyr`, retried while the gateway answers with a transient error: a blip
+/// must not read as a regression, a longer outage still fails.
+fn anyr_retrying(home: &Path, key: &str, args: &[&str]) -> (i32, String, String) {
+    let mut last = anyr(home, key, args);
+    for _ in 0..3 {
+        if last.0 == 0 || !is_transient(&(last.1.clone() + &last.2)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        last = anyr(home, key, args);
+    }
+    last
+}
+
 fn json(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON ({e}):\n{text}"))
 }
@@ -175,7 +203,7 @@ fn live_chat_answers_on_a_free_model() {
     candidates.extend(free_candidates(&home, &key, false).into_iter().take(3));
     let mut failures = Vec::new();
     for model in &candidates {
-        let (code, out, err) = anyr(
+        let (code, out, err) = anyr_retrying(
             &home,
             &key,
             &["chat", "Reply with the single word: pong", "--model", model],
@@ -219,7 +247,7 @@ fn live_artifact_publish_private_then_delete() {
     )
     .unwrap();
 
-    let (code, out, err) = anyr(
+    let (code, out, err) = anyr_retrying(
         &home,
         &key,
         &[
@@ -479,16 +507,26 @@ fn tool_models(key: &str) -> &'static (Vec<String>, Vec<String>) {
             .collect();
         candidates.push("anyrouter/free".to_string());
         let (mut found, mut failures) = (Vec::new(), Vec::new());
-        for model in candidates {
-            match chat_reads_a_file(&home, key, &model) {
-                Ok(()) => {
-                    found.push(model);
-                    if found.len() == 3 {
-                        break;
+        // A gateway blip fails every model at once: wait it out twice
+        // before calling it a regression.
+        for round in 0..3 {
+            failures.clear();
+            for model in &candidates {
+                match chat_reads_a_file(&home, key, model) {
+                    Ok(()) => {
+                        found.push(model.clone());
+                        if found.len() == 3 {
+                            break;
+                        }
                     }
+                    Err(why) => failures.push(format!("{model}: {why}")),
                 }
-                Err(why) => failures.push(format!("{model}: {why}")),
             }
+            let blip = failures.iter().all(|f| is_transient(f));
+            if !found.is_empty() || !blip || round == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(30));
         }
         (found, failures)
     })
