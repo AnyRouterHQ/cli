@@ -984,12 +984,160 @@ fn an_unreachable_gateway_says_which_one_and_why() {
     let sandbox = Sandbox::new("http://127.0.0.1:9/api");
     let shell = PathBuf::from("/bin/sh");
     let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
-    let screen = pty.wait_for(&["credits unavailable", "http://127.0.0.1:9/api"]);
+    let screen = pty.wait_for(&[
+        "credits unavailable",
+        "r retry",
+        "Could not reach 127.0.0.1:9. Check your connection, then press r to retry.",
+    ]);
+    assert!(!screen.contents().contains('\u{1}'), "{}", dump(&screen));
+    pty.send(b"q");
+    pty.finish();
+}
+
+/// The launcher against a gateway whose `/v1/me` and `/v1/credits` follow a
+/// script of replies; `/v1/key` always answers.
+fn scripted(me: Vec<(u16, String)>, credits: Vec<(u16, String)>) -> (String, common::Hits) {
+    common::serve_scripted(vec![
+        ("/api/v1/me", me),
+        ("/api/v1/key", vec![(200, key_info())]),
+        ("/api/v1/credits", credits),
+    ])
+}
+
+fn busy() -> (u16, String) {
+    (
+        503,
+        r#"{"error":{"message":"upstream unavailable"}}"#.into(),
+    )
+}
+
+fn hits_on(hits: &common::Hits, path: &str) -> usize {
+    hits.lock().unwrap().get(path).copied().unwrap_or(0)
+}
+
+#[test]
+fn a_503_then_200_loads_the_account_with_one_retry_and_no_notice() {
+    let (base, hits) = scripted(
+        vec![busy(), (200, ME.into())],
+        vec![(200, r#"{"balance":133.83}"#.into())],
+    );
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
+    let screen = pty.wait_for(&["$133.83 credits", "duyet · me@example.com"]);
+    assert_eq!(hits_on(&hits, "/api/v1/me"), 2, "one retry");
+    let text = screen.contents();
     assert!(
-        screen.contents().contains("Could not load your account"),
+        !text.contains("busy") && !text.contains("unavailable"),
         "{}",
         dump(&screen)
     );
+    pty.send(b"q");
+    pty.finish();
+}
+
+#[test]
+fn two_503s_tell_the_busy_message_once_with_no_tag_bytes() {
+    let (base, hits) = scripted(vec![busy()], vec![busy()]);
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
+    let screen = pty.wait_for(&[
+        "AnyRouter is busy right now (HTTP 503). Press r to retry.",
+        "credits unavailable",
+        "r retry",
+    ]);
+    assert_eq!(
+        hits_on(&hits, "/api/v1/me"),
+        2,
+        "one retry, then the message"
+    );
+    assert!(
+        !screen.contents().contains("Could not load your account"),
+        "{}",
+        dump(&screen)
+    );
+    // WHY: the same failure is told once. A key press clears the notice; the
+    // second failed lookup must not bring it back.
+    pty.send(b"r");
+    let start = Instant::now();
+    while hits_on(&hits, "/api/v1/me") < 4 && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let screen = pty.screen();
+    assert!(
+        !screen.contents().contains("is busy right now"),
+        "told twice:\n{}",
+        dump(&screen)
+    );
+    assert!(
+        screen.contents().contains("credits unavailable"),
+        "{}",
+        dump(&screen)
+    );
+    let raw = String::from_utf8_lossy(&pty.raw()).into_owned();
+    assert!(!raw.contains('\u{1}'), "a tag byte reached the terminal");
+    pty.send(b"q");
+    pty.finish();
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_last_good_credits_and_marks_them_stale() {
+    let (base, _) = scripted(vec![(200, ME.into()), busy()], vec![busy()]);
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
+    pty.wait_for(&["$133.83 credits"]);
+    pty.send(b"r");
+    let screen = pty.wait_for(&["$133.83 credits", "stale", "r retry"]);
+    assert!(
+        !screen.contents().contains("credits unavailable"),
+        "{}",
+        dump(&screen)
+    );
+    pty.send(b"q");
+    pty.finish();
+}
+
+#[test]
+fn accounts_are_named_by_email_and_key_name_and_never_show_the_full_key() {
+    let (base, _) = scripted(
+        vec![(200, ME.into())],
+        vec![(200, r#"{"balance":133.83}"#.into())],
+    );
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
+    pty.wait_for(&["$133.83 credits"]);
+    pty.send(b"a");
+    let screen = pty.wait_for(&["me@example.com · laptop · sk-ar-v1-testk…6789"]);
+    assert!(!screen.contents().contains(KEY), "{}", dump(&screen));
+    let raw = pty.raw();
+    pty.send(b"\x1b");
+    pty.wait_for(&["q quit"]);
+    pty.send(b"q");
+    pty.finish();
+    assert!(
+        !String::from_utf8_lossy(&raw).contains(KEY),
+        "the full key reached the terminal"
+    );
+    let saved =
+        std::fs::read_to_string(sandbox.home.join(".anyrouter/identity-cache.json")).unwrap();
+    assert!(
+        saved.contains("me@example.com") && !saved.contains(KEY),
+        "{saved}"
+    );
+
+    // The gateway goes down: the header still says whose account it is.
+    let config = std::fs::read_to_string(sandbox.config()).unwrap();
+    std::fs::write(
+        sandbox.config(),
+        config.replace(&base, "http://127.0.0.1:9/api"),
+    )
+    .unwrap();
+    let mut pty = Pty::spawn(sandbox.launcher(&shell), 100, ROWS);
+    pty.wait_for(&["me@example.com", "credits unavailable"]);
     pty.send(b"q");
     pty.finish();
 }

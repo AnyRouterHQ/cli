@@ -77,7 +77,10 @@ fn usage_retries_a_503_and_then_prints_the_balance() {
         "/api/v1/credits",
         vec![
             (503, BUSY.into()),
-            (200, r#"{"data":{"balance":9.5,"total_credits":10,"total_usage":0.5}}"#.into()),
+            (
+                200,
+                r#"{"data":{"balance":9.5,"total_credits":10,"total_usage":0.5}}"#.into(),
+            ),
         ],
     )]);
     let (code, out, err) = run(&home(), &base, &["usage", "--json"]);
@@ -91,7 +94,10 @@ fn usage_that_stays_503_says_busy_and_exits_1_with_no_tag_bytes() {
     let (base, seen) = serve_scripted(vec![("/api/v1/credits", vec![(503, BUSY.into())])]);
     let (code, out, err) = run(&home(), &base, &["usage"]);
     assert_eq!(code, 1, "{out}{err}");
-    assert!(err.contains("AnyRouter is busy right now (HTTP 503)."), "{err}");
+    assert!(
+        err.contains("AnyRouter is busy right now (HTTP 503)."),
+        "{err}"
+    );
     assert!(!format!("{out}{err}").contains('\u{1}'), "{out}{err}");
     assert!(!err.contains("1Could"), "a stray exit code in front: {err}");
     assert_eq!(hits(&seen, "/api/v1/credits"), 2);

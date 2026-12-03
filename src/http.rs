@@ -143,11 +143,9 @@ fn is_transient(result: &Result<ureq::Response, ureq::Error>) -> bool {
     use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
     match result {
         Err(ureq::Error::Status(502..=504, _)) => true,
-        Err(ureq::Error::Transport(t)) => {
-            std::error::Error::source(t)
-                .and_then(|e| e.downcast_ref::<std::io::Error>())
-                .is_some_and(|e| matches!(e.kind(), ConnectionReset | ConnectionAborted))
-        }
+        Err(ureq::Error::Transport(t)) => std::error::Error::source(t)
+            .and_then(|e| e.downcast_ref::<std::io::Error>())
+            .is_some_and(|e| matches!(e.kind(), ConnectionReset | ConnectionAborted)),
         _ => false,
     }
 }
@@ -157,6 +155,7 @@ fn is_transient(result: &Result<ureq::Response, ureq::Error>) -> bool {
 /// `timeout`, the retry gets what is left of it and is skipped when too
 /// little is.
 #[cfg(feature = "native")]
+#[allow(clippy::result_large_err)]
 fn get_retrying(
     url: &str,
     api_key: Option<&str>,

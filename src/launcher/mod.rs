@@ -165,7 +165,12 @@ pub struct AccountRow {
 impl AccountRow {
     /// The row as the pickers and lists print it: who, key name, masked key.
     pub fn label(&self) -> String {
-        crate::identity::label(&self.name, self.identity.as_ref(), &self.key_masked, self.name_it)
+        crate::identity::label(
+            &self.name,
+            self.identity.as_ref(),
+            &self.key_masked,
+            self.name_it,
+        )
     }
 }
 

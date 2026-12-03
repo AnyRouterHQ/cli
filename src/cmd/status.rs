@@ -20,12 +20,12 @@ use crate::term;
 
 pub(crate) const DASHBOARD_URL: &str = "https://anyrouter.dev/dashboard";
 
-/// Account lookups must not hang an offline `status` for ever. Measured on
-/// prod, `/v1/key` answers in about 0.25 s warm and 1 s cold; a far-away
-/// network adds a slow first DNS + TLS handshake that overran 3 s and then
-/// 4 s, so the limit is 8 s. The launcher's lookups use the same limit, so
-/// whoami and the launcher fail alike.
-const IDENTITY_TIMEOUT: std::time::Duration = crate::cmd::dispatch::LOOKUP_DEADLINE;
+/// Account lookups must not hang an offline `status`: it answers within 5 s
+/// even when the gateway never replies. Measured on prod, `/v1/key` answers in
+/// about 0.25 s warm and 1 s cold, so 4 s leaves room for a slow first
+/// DNS + TLS handshake that overran the old 3 s. The launcher looks up in the
+/// background and waits longer (`dispatch::LOOKUP_DEADLINE`).
+const IDENTITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// One agent's launch credential as `anyr <agent>` would resolve it now.
 #[derive(Debug, Clone, PartialEq)]

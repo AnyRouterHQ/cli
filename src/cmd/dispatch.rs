@@ -765,6 +765,36 @@ impl CreditsCache {
     }
 }
 
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_lookup_keeps_the_last_good_value_and_says_why_without_a_tag() {
+        use crate::launcher::Remote;
+        let mut v: Looked<String> = Looked::none();
+        assert_eq!(v.remote(), Remote::Failed("no lookup".into()));
+        v.take(Ok("$5.00".into()));
+        assert_eq!(v.remote(), Remote::Ready("$5.00".into()));
+        v.take(Err(crate::exit::tag(
+            1,
+            "AnyRouter is busy right now (HTTP 503).",
+        )));
+        // WHY: replacing the value with "unavailable" hid a balance the user
+        // had just seen; the older figure is still the best answer.
+        assert_eq!(
+            v.remote(),
+            Remote::Stale(
+                "$5.00".into(),
+                "AnyRouter is busy right now (HTTP 503).".into()
+            )
+        );
+        assert!(v.fresh().is_none());
+        v.take(Ok("$6.00".into()));
+        assert_eq!(v.remote(), Remote::Ready("$6.00".into()));
+    }
+}
+
 /// Refresh the lookups on a background thread. The thread starts from what
 /// the cache holds, so a failed refresh keeps the last good value. When it
 /// learns who the account is, it saves that for `profile` beside `config`.

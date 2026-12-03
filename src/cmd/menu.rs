@@ -634,6 +634,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failed_lookup_reads_as_a_sentence_with_no_exit_code_in_front() {
+        let base = "https://anyrouter.dev/api";
+        // WHY: the credits lookup returns its error tagged with an exit code;
+        // the tag showed up on screen as a stray "1" before the message.
+        let busy = crate::exit::tag(1, "AnyRouter is busy right now (HTTP 503).");
+        let scope = crate::http::scope_error("credits");
+        for (why, want) in [
+            (
+                busy,
+                "AnyRouter is busy right now (HTTP 503). Press r to retry.".to_string(),
+            ),
+            (
+                "Could not reach AnyRouter: https://anyrouter.dev/api/v1/me: could not connect"
+                    .to_string(),
+                "Could not reach anyrouter.dev. Check your connection, then press r to retry."
+                    .to_string(),
+            ),
+            (
+                "Could not reach AnyRouter: https://anyrouter.dev/api/v1/me: timed out".to_string(),
+                "Timed out after 8s reaching anyrouter.dev. Press r to retry.".to_string(),
+            ),
+            (
+                scope.clone(),
+                format!(
+                    "Could not load your account from {base}: {}",
+                    crate::exit::classify(&scope).1
+                ),
+            ),
+        ] {
+            let notice = account_notice(&why, base);
+            assert_eq!(notice, want);
+            assert!(!notice.contains('\u{1}'), "{notice:?}");
+            assert!(
+                !notice.starts_with(|c: char| c.is_ascii_digit()),
+                "{notice:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_login_over_an_unreadable_config_fails_on_screen_and_asks_no_gateway() {
         // WHY: without a config there is no gateway to name, and the login
         // would go to production. The login screen must say why, not wait.

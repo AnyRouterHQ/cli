@@ -394,10 +394,15 @@ fn whoami(session: &Session, ctx: &Env<'_>, out: &mut dyn Write) -> Result<(), S
             }
         }
         Err(e) => {
-            writeln!(out, "{}", term::dim(&format!(
+            writeln!(
+                out,
+                "{}",
+                term::dim(&format!(
                     "Balance unavailable: {}",
                     crate::exit::classify(&e).1
-                ))).map_err(io_err)?;
+                ))
+            )
+            .map_err(io_err)?;
         }
     }
     Ok(())

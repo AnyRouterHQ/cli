@@ -93,7 +93,9 @@ impl Store {
 pub fn remember(config_path: &Path, profile: &str, key: &str, id: &Identity) {
     let mut store = Store::read(config_path).0;
     let name = entry(profile, key);
-    let merged = store.get(&name).map_or_else(|| id.clone(), |old| old.merged(id));
+    let merged = store
+        .get(&name)
+        .map_or_else(|| id.clone(), |old| old.merged(id));
     store.insert(name, merged);
     let doc: serde_json::Map<String, Value> = store
         .into_iter()
@@ -124,8 +126,7 @@ pub fn label(profile: &str, id: Option<&Identity>, key_masked: &str, name_it: bo
 /// Whether `profile` should be named next to its identity.
 pub fn name_profile(profile: &str, id: Option<&Identity>, others: &[Option<&Identity>]) -> bool {
     let who = id.and_then(Identity::who);
-    profile != "default"
-        || who.is_some_and(|w| others.iter().flatten().any(|o| o.who() == Some(w)))
+    profile != "default" || who.is_some_and(|w| others.iter().flatten().any(|o| o.who() == Some(w)))
 }
 
 #[cfg(test)]
@@ -145,7 +146,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("anyr-identity-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let config = dir.join("config.yaml");
-        remember(&config, "default", "sk-ar-v1-secretsecret", &id("a@b.c", "laptop"));
+        remember(
+            &config,
+            "default",
+            "sk-ar-v1-secretsecret",
+            &id("a@b.c", "laptop"),
+        );
         let store = Store::read(&config);
         assert_eq!(
             store.get("default", Some("sk-ar-v1-secretsecret")),
@@ -179,7 +185,10 @@ mod tests {
             label("work", Some(&me), "sk-ar-v1-…", true),
             "work · a@b.c · laptop · sk-ar-v1-…"
         );
-        assert_eq!(label("default", None, "sk-ar-v1-…", false), "default · sk-ar-v1-…");
+        assert_eq!(
+            label("default", None, "sk-ar-v1-…", false),
+            "default · sk-ar-v1-…"
+        );
         assert!(name_profile("work", Some(&me), &[]));
         assert!(!name_profile("default", Some(&me), &[None]));
         assert!(name_profile("default", Some(&me), &[Some(&me)]));

@@ -502,7 +502,9 @@ fn credits_text(m: &Launcher, g: &Glyphs, bare: bool) -> (String, Tone) {
             piece(text, if spent { Tone::Warn } else { Tone::Good })
         }
         Remote::Loading => piece(g.ellipsis, Tone::Muted),
-        Remote::Failed(reason) if bare => piece(format!("unavailable ({})", why(reason)), Tone::Muted),
+        Remote::Failed(reason) if bare => {
+            piece(format!("unavailable ({})", why(reason)), Tone::Muted)
+        }
         Remote::Failed(_) => piece("credits unavailable", Tone::Muted),
     }
 }
