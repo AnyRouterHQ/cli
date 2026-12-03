@@ -1348,6 +1348,16 @@ pub static KEYS: &[Binding] = &[
         S::Account,
         &[Char('l')],
         "l",
+        "sign in",
+        Show::Always,
+        false,
+        |m| m.config_ok() && m.facts.accounts.is_empty(),
+        |m| m.sign_in(None),
+    ),
+    bind(
+        S::Account,
+        &[Char('l')],
+        "l",
         "replace key",
         Show::Help,
         true,
@@ -2261,6 +2271,23 @@ mod tests {
     }
 
     #[test]
+    fn account_with_no_accounts_at_all_still_signs_in_with_l() {
+        // WHY: on a fresh home the Account screen has no row to act on, and
+        // offered only `n add`.
+        let mut m = fixture(false);
+        std::rc::Rc::make_mut(&mut m.facts).accounts.clear();
+        m.screen = Screen::Account;
+        assert!(plain(&m).contains("l sign in"), "{}", plain(&m));
+        assert_eq!(
+            press(&mut m, Char('l')),
+            Effect::StartLogin {
+                account: None,
+                agent: None
+            }
+        );
+    }
+
+    #[test]
     fn a_keyless_row_can_be_removed_after_a_yes() {
         let mut m = work_logged_out();
         m.screen = Screen::Account;
@@ -2603,6 +2630,8 @@ mod tests {
         std::rc::Rc::make_mut(&mut broken.facts).config_error = Some("config.yaml: line 1".into());
         let mut rejected = fixture(true);
         rejected.credits = Remote::Failed(crate::http::KEY_REJECTED.into());
+        let mut bare = fixture(false);
+        std::rc::Rc::make_mut(&mut bare.facts).accounts.clear();
         let mut keyless = fixture(true);
         std::rc::Rc::make_mut(&mut keyless.facts).accounts[1].has_key = false;
         std::rc::Rc::make_mut(&mut keyless.facts)
@@ -2617,6 +2646,7 @@ mod tests {
             broken,
             rejected,
             keyless,
+            bare,
         ] {
             let mut screens = vec![
                 Screen::Home,
