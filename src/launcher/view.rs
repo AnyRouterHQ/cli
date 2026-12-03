@@ -4,7 +4,7 @@
 
 use super::{
     bindings, on_off, AgentRow, Binding, Facts, Field, HomeRow, InputField, Launcher, Login, Modal,
-    Pref, Remote, Screen, ScreenKind, Shortcut, Show, Value, NO_KEY, PREFS,
+    Pref, Remote, Screen, ScreenKind, Shortcut, Show, Update, Value, NO_KEY, PREFS,
 };
 use crate::agents::Agent;
 use crate::term::{text_width, Caps, GlyphSet, Glyphs, Layout, Styled, Tone};
@@ -163,7 +163,31 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
             }
             lines.extend(shown.into_iter().map(|l| vec![piece(l, Tone::Warn)]));
         }
-        (None, None) => lines.push(Vec::new()),
+        (None, None) => match &m.update {
+            // WHY: one quiet line in the reserved row, so the list does not
+            // move. The footer names the key whatever the width cuts.
+            Update::Ready { version } => {
+                let full = format!("anyr {version} is ready {} U restart to apply", g.dots);
+                // A narrow footer drops the key, so the line keeps it.
+                let text = if text_width(&full) <= cols {
+                    full
+                } else {
+                    format!("anyr {version} ready {} U restart", g.dots)
+                };
+                lines.push(vec![piece(text, Tone::Muted)]);
+            }
+            // A failure is a cause, so it wraps like a notice.
+            Update::Failed { reason } => {
+                let shown = wrap(&format!("Update failed: {reason}"), cols);
+                lines.extend(
+                    shown
+                        .into_iter()
+                        .take(NOTICE_LINES)
+                        .map(|l| vec![piece(l, Tone::Warn)]),
+                );
+            }
+            Update::Idle => lines.push(Vec::new()),
+        },
     }
     lines.extend(page.pinned);
     let total = page.body.len();

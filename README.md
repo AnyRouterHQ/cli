@@ -680,6 +680,13 @@ Pipes and CI get `--help` instead, and never a prompt.
 | Settings | `↵` edit · `e` edit file · `o` open file · `x` reset | Default model and agent, auto-update, channel, MCP gateway, and the config file path |
 | Login | `p` paste a key · `esc` cancel | Shows the verification URL and the code, then waits for approval. A key you paste is never echoed |
 
+While the launcher is open, a new release downloads and verifies in the
+background. When it is ready, the line under the logo says so and `U` on any
+screen swaps it in and restarts the launcher on the screen you were on. If the
+swap fails, the reason shows and the version you have keeps running. Quit
+instead and it installs on the next start. `anyr config set update.auto false`,
+`ANYR_NO_UPDATE=1` and CI turn it off.
+
 `↑` `↓` `j` `k` move on every screen. `Ctrl-C` quits. There is no mouse
 capture, so the login URL and the config path stay selectable. Keys are always
 masked (`sk-ar-v1-testk…6789`).

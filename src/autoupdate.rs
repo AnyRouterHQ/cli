@@ -28,6 +28,11 @@
 //!   a hard link plus rename, keeping the old build as `.anyr.prev` for
 //!   `update --rollback`. A stale, tampered, cross-channel, or not-newer
 //!   build is discarded instead of installed.
+//! * Restart key: a launcher that sees a build staged during its session
+//!   offers `U`, which runs the same apply (`apply_staged`) and then starts
+//!   the installed build in place with the same arguments, on the screen the
+//!   user was on. Unix replaces the process; Windows runs the new build under
+//!   this one and exits with its code. A failure leaves the old build running.
 //! * Health check: a verified build must run `--version` within 10 seconds
 //!   before it is swapped in, and again right after (staged or `anyr
 //!   update`). On a failure before the swap the build is discarded; after
@@ -581,6 +586,33 @@ rename {} to {} to get it back",
     }
 }
 
+/// Is the staged file this install's own, newer than this build, and from
+/// the channel it follows? A stale, foreign or cross-channel build is never
+/// installed, and `staged_version` never offers it.
+fn installable(
+    state: &UpdateState,
+    dest: &Path,
+    channel: Channel,
+    path: &Path,
+    version: &str,
+) -> bool {
+    let prerelease = crate::channel::parse_version(version).is_some_and(|v| v.prerelease.is_some());
+    path == sibling(dest, "pending")
+        && path.is_file()
+        && crate::upgrade::needs_upgrade(VERSION, version)
+        && state.channel.as_deref() == Some(channel.as_str())
+        && !(prerelease && channel == Channel::Stable)
+}
+
+/// The version of the staged build `apply_pending` would install, read
+/// without touching it. The launcher offers a restart only for this one.
+pub fn staged_version(state: &UpdateState, dest: &Path, channel: Channel) -> Option<String> {
+    let path = PathBuf::from(state.pending_path.as_deref()?);
+    let version = state.pending_version.clone()?;
+    state.pending_sha256.as_ref()?;
+    installable(state, dest, channel, &path, &version).then_some(version)
+}
+
 /// Swap in a verified pending build. Returns the version now installed.
 /// The staged file is re-hashed, and a build not newer than this one, from
 /// another channel, or a prerelease on stable is discarded, so a stale or
@@ -611,19 +643,7 @@ pub fn apply_pending(
         }
         state.clear_pending();
     };
-    if path != own_pending || !path.is_file() {
-        discard(state, &path);
-        return Ok(None);
-    }
-    if !crate::upgrade::needs_upgrade(VERSION, &version) {
-        discard(state, &path);
-        return Ok(None);
-    }
-    let prerelease =
-        crate::channel::parse_version(&version).is_some_and(|v| v.prerelease.is_some());
-    if state.channel.as_deref() != Some(channel.as_str())
-        || (prerelease && channel == Channel::Stable)
-    {
+    if !installable(state, dest, channel, &path, &version) {
         discard(state, &path);
         return Ok(None);
     }
@@ -661,6 +681,68 @@ fn note(line: &str) {
     }
 }
 
+/// Swap in the staged build under the update lock: the same steps whether a
+/// start or the launcher's restart key asks. `state` is reloaded under the
+/// lock, since the checker may have just written it, and saved when this
+/// changed it. `None` means the lock is held (a checker is still writing), so
+/// nothing was touched; `Ok(None)` means nothing usable was staged.
+#[cfg(feature = "native")]
+pub(crate) fn apply_staged(
+    env: &BTreeMap<String, String>,
+    dest: &Path,
+    state: &mut UpdateState,
+) -> Option<Result<Option<String>, String>> {
+    let _lock = crate::upgrade::try_lock(env).ok()?;
+    *state = UpdateState::load(env);
+    let before = state.clone();
+    let channel = crate::upgrade::configured_channel(env);
+    let out = apply_pending(dest, state, channel, starts_ok).and_then(|applied| {
+        if let Some(version) = &applied {
+            keep_if_healthy(dest, version, state)?;
+        }
+        Ok(applied)
+    });
+    if let Err(err) = &out {
+        state.last_error = Some(err.clone());
+    }
+    if *state != before {
+        state.save(env);
+    }
+    Some(out)
+}
+
+/// `dest` run again with this run's arguments, on the screen the user was on.
+/// The environment is inherited as it is.
+#[cfg(feature = "native")]
+pub(crate) fn relaunch_command(
+    dest: &Path,
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    screen: &str,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(dest);
+    cmd.args(args).env("ANYR_TUI_SCREEN", screen);
+    cmd
+}
+
+/// Hand this process's place to `cmd`. Unix replaces the process, so it only
+/// returns when the new build could not start. Windows cannot, so it runs
+/// `cmd` to the end under this process and returns its exit code, which keeps
+/// the console with the new build until it is done.
+#[cfg(feature = "native")]
+pub(crate) fn run_in_place(mut cmd: std::process::Command) -> Result<i32, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(cmd.exec().to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        cmd.status()
+            .map(|s| s.code().unwrap_or(1))
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// Runs before every command: apply a pending build, print a package-manager
 /// hint once, and maybe start a detached check. Never touches the network.
 #[cfg(feature = "native")]
@@ -673,25 +755,10 @@ pub fn on_startup(command: &str, parsed: &ParsedArgs, env: &BTreeMap<String, Str
         return;
     }
     let mut state = UpdateState::load(env);
-    let before = state.clone();
     if state.pending_path.is_some() {
-        if let Ok(_lock) = crate::upgrade::try_lock(env) {
-            // Reload under the lock: the checker may have just written it.
-            state = UpdateState::load(env);
-            let channel = crate::upgrade::configured_channel(env);
-            match crate::upgrade::install_dest().and_then(|d| {
-                let applied = apply_pending(&d, &mut state, channel, starts_ok)?;
-                if let Some(version) = &applied {
-                    keep_if_healthy(&d, version, &mut state)?;
-                }
-                Ok(applied)
-            }) {
-                Ok(Some(to)) => note(&format!("anyr updated {VERSION} → {to}")),
-                Ok(None) => {}
-                Err(err) => state.last_error = Some(err),
-            }
-            if state != before {
-                state.save(env);
+        if let Ok(dest) = crate::upgrade::install_dest() {
+            if let Some(Ok(Some(to))) = apply_staged(env, &dest, &mut state) {
+                note(&format!("anyr updated {VERSION} → {to}"));
             }
         }
     }
@@ -1181,6 +1248,52 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&dest).unwrap(), "next");
         assert_eq!(state.pending_path, None);
+    }
+
+    #[test]
+    fn staged_version_offers_only_a_build_apply_pending_would_install() {
+        // WHY: the launcher offers a restart for this version, so a stale,
+        // foreign or cross-channel build must never be named.
+        let dir = tmp_dir("staged");
+        let dest = dir.join("anyr");
+        fs::write(&dest, "current").unwrap();
+        let state = pending_state(&dest, "next", "999.0.0");
+        assert_eq!(
+            staged_version(&state, &dest, Channel::Stable).as_deref(),
+            Some("999.0.0")
+        );
+        assert_eq!(staged_version(&state, &dest, Channel::Beta), None);
+        let older = pending_state(&dest, "old", "0.0.1");
+        assert_eq!(staged_version(&older, &dest, Channel::Stable), None);
+        let beta = pending_state(&dest, "next", "999.0.0-beta.1");
+        assert_eq!(staged_version(&beta, &dest, Channel::Stable), None);
+        let mut foreign = pending_state(&dest, "next", "999.0.0");
+        foreign.pending_path = Some(dir.join("elsewhere").to_string_lossy().into_owned());
+        assert_eq!(staged_version(&foreign, &dest, Channel::Stable), None);
+        fs::remove_file(sibling(&dest, "pending")).unwrap();
+        assert_eq!(staged_version(&state, &dest, Channel::Stable), None);
+        assert_eq!(
+            staged_version(&UpdateState::default(), &dest, Channel::Stable),
+            None
+        );
+    }
+
+    #[test]
+    fn relaunch_runs_the_installed_build_with_the_same_args_on_the_same_screen() {
+        let dest = Path::new("/opt/anyr/anyr");
+        let cmd = relaunch_command(
+            dest,
+            ["--tool", "claude"].map(std::ffi::OsString::from),
+            "agent:claude",
+        );
+        assert_eq!(cmd.get_program(), dest.as_os_str());
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["--tool", "claude"]);
+        let screen = cmd
+            .get_envs()
+            .find(|(k, _)| *k == "ANYR_TUI_SCREEN")
+            .and_then(|(_, v)| v);
+        assert_eq!(screen, Some(std::ffi::OsStr::new("agent:claude")));
     }
 
     #[test]

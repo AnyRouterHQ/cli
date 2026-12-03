@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::view::{view, Frame};
-use super::{Device, Facts, Key, Launcher, Login, Msg, Remote, Screen, Seen};
+use super::{Device, Facts, Key, Launcher, Login, Msg, Remote, Screen, Seen, Update};
 use crate::cmd::settings::{self, Setting};
 use crate::config::{Config, Profile};
 use crate::http::MeInfo;
@@ -1072,4 +1072,70 @@ fn the_default_agent_picker_lists_last_used_and_each_installed_agent() {
         );
     }
     assert!(t.contains("↵ choose"), "{t}");
+}
+
+fn ready(m: &mut Launcher) {
+    super::update(
+        m,
+        Msg::Update(Update::Ready {
+            version: "0.1.47".into(),
+        }),
+    );
+}
+
+#[test]
+fn a_staged_update_gets_one_quiet_line_and_a_footer_key_and_the_list_does_not_move() {
+    // WHY: the update is offered, never forced. Idle shows neither the line
+    // nor the key, and the line takes the notice row, so the list stays put.
+    let mut m = fixture(true);
+    let idle = text(&m, 80, 24);
+    assert!(!idle.contains("restart to apply"), "{idle}");
+    ready(&mut m);
+    let shown = text(&m, 80, 24);
+    assert!(
+        shown.contains("anyr 0.1.47 is ready · U restart to apply"),
+        "{shown}"
+    );
+    let footer = shown.lines().last().unwrap();
+    assert!(footer.contains("U restart to apply"), "{footer:?}");
+    let row_of = |t: &str| t.lines().position(|l| l.contains("claude  ")).unwrap();
+    assert_eq!(row_of(&idle), row_of(&shown), "{shown}");
+    super::update(&mut m, Msg::Key(Key::Char('?')));
+    assert!(text(&m, 80, 40).contains("restart to apply"));
+}
+
+#[test]
+fn the_update_line_is_ascii_in_an_ascii_frame_and_the_frame_is_pinned() {
+    let mut m = fixture(true);
+    ready(&mut m);
+    golden(
+        "home_update_ready",
+        &view(&m, &caps(false, false, 80, 24), 80, 24),
+        80,
+        false,
+    );
+    golden(
+        "home_update_ready_ascii",
+        &view(&m, &caps(true, false, 40, 14), 40, 14),
+        40,
+        true,
+    );
+}
+
+#[test]
+fn a_failed_update_shows_its_reason_whole_and_offers_no_restart() {
+    // WHY: a cut reason hides the cause, and the old version keeps running,
+    // so there is nothing to restart into.
+    let mut m = fixture(true);
+    let reason = "pending 0.1.47 changed on disk since it was verified; discarded";
+    super::update(
+        &mut m,
+        Msg::Update(Update::Failed {
+            reason: reason.into(),
+        }),
+    );
+    let t = text(&m, 40, 20);
+    let flat = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains(&format!("Update failed: {reason}")), "{t}");
+    assert!(!t.contains("U restart"), "{t}");
 }

@@ -1,0 +1,14 @@
+^ anyr - $133.83 - duyet
+anyr 0.1.47 ready - U restart
+> claude    @work anyrouter/auto
+  opencode  anyrouter/auto
+  pi        @work deepseek/deepseek-v...
+  fx        anyrouter/auto
+  grok      anyrouter/free - exacto
+  + show not installed (6)
+  -- shortcuts
+  account   duyet - me@example.com
+  model     anyrouter...  shared default
+  settings  ~/.anyrouter/config.yaml
+
+enter launch  m model  ? keys  q quit
