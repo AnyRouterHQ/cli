@@ -5,6 +5,7 @@
 ### # # ### # #
 
 
+
 > claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
@@ -18,7 +19,6 @@
   crush      Crush
   kilo       Kilo Code
   -- shortcuts
-  account    default - me@example.com
-  v 2 more
+  v 3 more
 
 enter launch   m model   c configure   a account   s settings   ? keys   q quit

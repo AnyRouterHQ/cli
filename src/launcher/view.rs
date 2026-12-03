@@ -63,7 +63,7 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         Screen::Login => login(m, caps.layout, g, cols),
     };
     match &m.modal {
-        Some(Modal::Help { .. }) => page.body = help(m, caps.layout, g),
+        Some(Modal::Help { .. }) => page.body = help(m, caps.layout, g, cols),
         Some(Modal::Pick { options, at }) => {
             let at = *at;
             page.body = options
@@ -131,20 +131,17 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         .config_error
         .as_ref()
         .filter(|_| m.screen == Screen::Settings)
-        .map(|e| format!("config unreadable, press e. {e}"));
+        .map(|_| signed_out_text(m).to_string());
     match (
         &m.notice,
         unreadable.as_ref().or(m.facts.config_error.as_ref()),
     ) {
         (Some(n), _) | (None, Some(n)) => {
             spacer(&mut lines);
-            // WHY: a cut notice hides the cause of an error, so it wraps.
-            let mut shown = wrap(n, cols);
-            if shown.len() > NOTICE_LINES {
-                shown.truncate(NOTICE_LINES);
-                shown.push(g.ellipsis.to_string());
-            }
-            lines.extend(shown.into_iter().map(|l| vec![piece(l, Tone::Warn)]));
+            // WHY: one line, so the list never moves by a notice's length. The
+            // full text is on `?`, and a blank row keeps it off the list.
+            let first = n.lines().next().unwrap_or_default();
+            lines.push(vec![piece(first.to_string(), Tone::Warn)]);
         }
         (None, None) => match &m.update {
             // WHY: one quiet line in the reserved row, so the list does not
@@ -172,6 +169,11 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
             }
             Update::Idle => lines.push(Vec::new()),
         },
+    }
+    // WHY: the row under the notice is always there, so the list never sits
+    // against it and does not move when one appears.
+    if caps.layout == Layout::Full {
+        lines.push(Vec::new());
     }
     lines.extend(page.pinned);
     let total = page.body.len();
@@ -538,7 +540,17 @@ fn acts_here(b: &Binding, m: &Launcher, layout: Layout) -> bool {
 }
 
 /// The overlay lists what the footer could show: keys that act now.
-fn help(m: &Launcher, layout: Layout, g: &Glyphs) -> Vec<Styled> {
+fn help(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Vec<Styled> {
+    // A notice shows one line on the page; its whole text is here.
+    let mut out: Vec<Styled> = Vec::new();
+    if let Some(full) = m.notice.as_ref().or(m.facts.config_error.as_ref()) {
+        out.extend(
+            wrap(full, cols)
+                .into_iter()
+                .map(|l| vec![piece(l, Tone::Warn)]),
+        );
+        out.push(Vec::new());
+    }
     let mut seen: Vec<(String, &str)> = Vec::new();
     for b in bindings(m) {
         // A typed line has no arrow keys, so movement is not a key there.
@@ -550,14 +562,13 @@ fn help(m: &Launcher, layout: Layout, g: &Glyphs) -> Vec<Styled> {
             seen.push(pair);
         }
     }
-    seen.into_iter()
-        .map(|(k, l)| {
-            vec![
-                piece(format!("  {}", pad(&k, 8)), Tone::Normal),
-                piece(l, Tone::Muted),
-            ]
-        })
-        .collect()
+    out.extend(seen.into_iter().map(|(k, l)| {
+        vec![
+            piece(format!("  {}", pad(&k, 8)), Tone::Normal),
+            piece(l, Tone::Muted),
+        ]
+    }));
+    out
 }
 
 /// The start of a list row: the cursor, a gap, or in line mode the number
@@ -645,9 +656,19 @@ fn account_named(f: &Facts, name: &str) -> String {
 
 /// What a missing key reads as: a file that cannot be read says so, because
 /// the keys may well still be in it.
+/// A sign-in error as the screen reads it. An error that already says
+/// "Sign-in failed" is not given a second prefix.
+fn sign_in_failed(err: &str) -> String {
+    if err.starts_with("Sign-in failed") {
+        err.to_string()
+    } else {
+        format!("Sign-in failed: {err}")
+    }
+}
+
 fn signed_out_text(m: &Launcher) -> &'static str {
     if m.facts.config_error.is_some() {
-        "config unreadable"
+        "config unreadable · e edit"
     } else {
         "not signed in"
     }
@@ -1184,7 +1205,10 @@ fn pref_row(f: &Facts, pref: Pref, full: bool) -> (&'static str, String) {
         ),
         Pref::AutoUpdate => (
             if full { "auto-update" } else { "update" },
-            on_off(f.auto_update.unwrap_or(true)).into(),
+            match f.update_off_by {
+                Some(var) => format!("off ({var})"),
+                None => on_off(f.auto_update.unwrap_or(true)).into(),
+            },
         ),
         Pref::Channel => (
             "channel",
@@ -1300,13 +1324,10 @@ fn login(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Page {
             format!("{indent}Contacting AnyRouter{}", g.ellipsis),
             Tone::Muted,
         )],
-        Login::Failed(err) => wrap(
-            &format!("Sign-in failed: {err}"),
-            cols.saturating_sub(indent.len()),
-        )
-        .into_iter()
-        .map(|l| line(format!("{indent}{l}"), Tone::Warn))
-        .collect(),
+        Login::Failed(err) => wrap(&sign_in_failed(err), cols.saturating_sub(indent.len()))
+            .into_iter()
+            .map(|l| line(format!("{indent}{l}"), Tone::Warn))
+            .collect(),
         Login::Waiting(d) => {
             let wait = if m.now == 0 {
                 String::new()
@@ -1394,7 +1415,7 @@ pub fn listing(f: &Facts) -> String {
         out.push_str(&format!("credits  not checked, run: {} credits\n", f.bin));
     } else {
         let state = if f.config_error.is_some() {
-            format!("config unreadable, run: {} config edit", f.bin)
+            format!("config unreadable · run: {} config edit", f.bin)
         } else {
             format!("not signed in, run: {} login", f.bin)
         };

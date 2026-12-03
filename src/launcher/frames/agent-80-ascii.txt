@@ -1,5 +1,6 @@
 < claude - Claude Code                                       ~/.local/bin/claude
 
+
 > model        anyrouter/auto                    shared
   account      work                              set here
   args         --verbose                         set here
@@ -12,7 +13,6 @@
     sonnet     anyrouter/free                    account default
     opus       anyrouter/free                    account default
     fable      anyrouter/free                    account default
-
 
 
 

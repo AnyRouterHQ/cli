@@ -5,6 +5,7 @@
 ▄█▀      ▀█▄▀█▄
 
 anyr 0.1.47 is ready · U restart to apply
+
 ❯ claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
@@ -15,7 +16,6 @@ anyr 0.1.47 is ready · U restart to apply
   account    default · me@example.com
   model      anyrouter/auto  shared default
   settings   ~/.anyrouter/config.yaml
-
 
 
 

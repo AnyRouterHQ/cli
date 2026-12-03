@@ -170,8 +170,8 @@ pub const PROXY_REFUSED: &str = "the proxy ";
 /// `HTTPS_PROXY=socks5://host:1 is not supported; anyr went direct`, for a
 /// request to `url` that the environment would have proxied.
 #[cfg(feature = "native")]
-fn ignored_proxy_note(url: &str) -> Option<String> {
-    let pick = env_pick(url);
+fn ignored_proxy_note_with(url: &str, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let pick = pick_proxy(url, var);
     if pick.used.is_some() {
         return None;
     }
@@ -261,6 +261,16 @@ fn with_auth(mut req: ureq::Request, api_key: Option<&str>) -> ureq::Request {
 /// repeats itself ("Network Error: Network Error: …"); name the cause once.
 #[cfg(feature = "native")]
 fn unreachable(service: &str, err: &ureq::Error) -> String {
+    unreachable_with(service, err, &|k| std::env::var(k).ok())
+}
+
+/// `unreachable` reading proxy variables through `var`.
+#[cfg(feature = "native")]
+fn unreachable_with(
+    service: &str,
+    err: &ureq::Error,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> String {
     crate::exit::set_request_id(None);
     let ureq::Error::Transport(t) = err else {
         return format!("Could not reach {service}: {err}");
@@ -318,7 +328,7 @@ fn unreachable(service: &str, err: &ureq::Error) -> String {
     // fails like any other; name the proxy, or the user never learns why.
     let note = t
         .url()
-        .and_then(|u| ignored_proxy_note(u.as_str()))
+        .and_then(|u| ignored_proxy_note_with(u.as_str(), var))
         .map(|n| format!(" ({n})"))
         .unwrap_or_default();
     match t.url() {
@@ -453,6 +463,21 @@ fn get_retrying(
     }
     std::thread::sleep(RETRY_BACKOFF);
     into_status_body(send(left))
+}
+
+/// What a lookup reads when its deadline passed before it started: the same
+/// words as one that timed out on the wire, with the ignored proxy named.
+#[cfg(feature = "native")]
+pub fn lookup_expired(url: &str) -> String {
+    expired_with(url, &|k| std::env::var(k).ok())
+}
+
+#[cfg(feature = "native")]
+fn expired_with(url: &str, var: &dyn Fn(&str) -> Option<String>) -> String {
+    let note = ignored_proxy_note_with(url, var)
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
+    format!("Could not reach AnyRouter: {url}: timed out{note}")
 }
 
 /// `http_get`, retried once on a transient failure. For reads the CLI shows.
@@ -1294,7 +1319,7 @@ fn credits_from_response((status, body): (u16, String)) -> Result<serde_json::Va
     if !(200..300).contains(&status) {
         return Err(crate::exit::tag(
             crate::exit::for_status(status),
-            status_failure("usage", status),
+            status_failure("credits", status),
         ));
     }
     serde_json::from_str(&body).map_err(|e| format!("Invalid credits response: {e}"))
@@ -1652,6 +1677,12 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_credits_route_says_credits_not_usage() {
+        let err = credits_from_response((404, String::new())).unwrap_err();
+        assert!(err.contains("Could not fetch credits (HTTP 404)."), "{err}");
+    }
+
+    #[test]
     fn the_gateway_field_is_can_route() {
         assert_eq!(ROUTABLE_FIELD, "can_route");
         let rows = parse_models_body(
@@ -1811,6 +1842,50 @@ mod tests {
         assert_eq!(p.ignored.map(|i| i.0), Some("https_proxy".into()));
         // Nothing set: nothing to say.
         assert_eq!(pick(&[]), ProxyPick::default());
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn a_timeout_and_a_refused_connect_both_name_the_ignored_proxy() {
+        // WHY: a gateway only the proxy could reach timed out with no word of
+        // the https/socks5 proxy anyr had skipped.
+        let vars = |k: &str| (k == "HTTP_PROXY").then(|| "socks5://127.0.0.1:1080".to_string());
+        let named = "HTTP_PROXY=socks5://127.0.0.1:1080 is not supported; anyr went direct";
+        // The name resolves to this machine, so nothing leaves it.
+        let call = |addr: std::net::SocketAddr| {
+            ureq::AgentBuilder::new()
+                .timeout(std::time::Duration::from_millis(300))
+                .resolver(move |_: &str| Ok(vec![addr]))
+                .build()
+                .get(&format!("http://gateway.example:{}/api/v1/me", addr.port()))
+                .call()
+                .unwrap_err()
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = call(listener.local_addr().unwrap());
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let a = l.local_addr().unwrap();
+            drop(l);
+            call(a)
+        };
+        let timed_out = unreachable_with("AnyRouter", &silent, &vars);
+        assert!(timed_out.contains("timed out"), "{timed_out}");
+        assert_eq!(ignored_proxy_in(&timed_out), Some(named), "{timed_out}");
+        let refused = unreachable_with("AnyRouter", &closed, &vars);
+        assert!(refused.contains("could not connect"), "{refused}");
+        assert_eq!(ignored_proxy_in(&refused), Some(named), "{refused}");
+        // A deadline that passed before the request started says the same.
+        let remote = "http://gateway.example/api/v1/me";
+        assert_eq!(
+            expired_with(remote, &vars),
+            format!("Could not reach AnyRouter: {remote}: timed out ({named})")
+        );
+        assert_eq!(
+            expired_with(remote, &|_| None),
+            format!("Could not reach AnyRouter: {remote}: timed out")
+        );
+        drop(listener);
     }
 
     #[cfg(feature = "native")]

@@ -254,13 +254,26 @@ fn in_ci(env: &BTreeMap<String, String>) -> bool {
         .unwrap_or(false)
 }
 
+/// The environment variable that turns auto-update off whatever the config
+/// says, for a screen that must explain why a setting does not apply.
+pub fn env_disabled_by(env: &BTreeMap<String, String>) -> Option<&'static str> {
+    if env_flag(env, "ANYR_NO_AUTO_UPDATE") == Some(true) {
+        Some("ANYR_NO_AUTO_UPDATE")
+    } else if env_flag(env, "ANYR_NO_UPDATE") == Some(true) {
+        Some("ANYR_NO_UPDATE")
+    } else if in_ci(env) {
+        Some("CI")
+    } else if env_flag(env, "ANYR_AUTO_UPDATE") == Some(false) {
+        Some("ANYR_AUTO_UPDATE")
+    } else {
+        None
+    }
+}
+
 /// Auto-update is on unless turned off. `ANYR_NO_AUTO_UPDATE`,
 /// `ANYR_NO_UPDATE` and `CI` always win; `ANYR_AUTO_UPDATE` beats the config.
 pub fn auto_update_enabled(env: &BTreeMap<String, String>) -> bool {
-    if env_flag(env, "ANYR_NO_AUTO_UPDATE") == Some(true)
-        || env_flag(env, "ANYR_NO_UPDATE") == Some(true)
-        || in_ci(env)
-    {
+    if env_disabled_by(env).is_some() {
         return false;
     }
     if let Some(v) = env_flag(env, "ANYR_AUTO_UPDATE") {
@@ -930,6 +943,26 @@ impl Drop for NoStdInherit {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_environment_variable_that_turned_auto_update_off_is_named() {
+        let env = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert_eq!(env_disabled_by(&env(&[])), None);
+        assert_eq!(
+            env_disabled_by(&env(&[("ANYR_NO_UPDATE", "1")])),
+            Some("ANYR_NO_UPDATE")
+        );
+        assert_eq!(env_disabled_by(&env(&[("CI", "true")])), Some("CI"));
+        assert_eq!(
+            env_disabled_by(&env(&[("ANYR_AUTO_UPDATE", "0")])),
+            Some("ANYR_AUTO_UPDATE")
+        );
+    }
+
     use super::*;
     use crate::parse::FlagValue;
     use std::collections::HashMap;

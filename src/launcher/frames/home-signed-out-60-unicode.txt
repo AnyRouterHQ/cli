@@ -5,6 +5,7 @@
 ▄█▀      ▀█▄▀█▄
 
 
+
 ❯ claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
@@ -15,6 +16,5 @@
   account    not signed in
   model      anyrouter/auto  shared default
   settings   ~/.anyrouter/config.yaml
-
 
 ↵ sign in and launch   m model   a account   ? keys   q quit

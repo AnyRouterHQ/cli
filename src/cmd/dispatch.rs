@@ -806,10 +806,7 @@ impl CreditsCache {
                 let left = || deadline.saturating_duration_since(Instant::now());
                 // What a lookup reads when the deadline passed before it started.
                 let expired = |path: &str| {
-                    format!(
-                        "Could not reach AnyRouter: {}: timed out",
-                        crate::http::join_api(base_url, path)
-                    )
+                    crate::http::lookup_expired(&crate::http::join_api(base_url, path))
                 };
                 let me = fetch_me_within(base_url, key, left());
                 // /v1/me carries email + username + balance in one call; fall

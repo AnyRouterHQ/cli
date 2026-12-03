@@ -55,6 +55,7 @@ pub(crate) fn facts_with(cfg: &Config, signed_in: bool, more: &[&str]) -> Facts 
         bin: "anyr".into(),
         preferred: Some("claude".into()),
         config_error: None,
+        update_off_by: None,
         identities: Default::default(),
         ready: if signed_in {
             crate::agents::IDS.to_vec()
@@ -684,15 +685,53 @@ fn a_row_names_its_own_account_before_its_model_even_in_a_narrow_window() {
 }
 
 #[test]
-fn a_long_notice_wraps_instead_of_losing_its_cause() {
+fn settings_says_why_auto_update_is_off_when_the_environment_turns_it_off() {
+    let mut f = (*fixture(true).facts).clone();
+    f.auto_update = Some(true);
+    f.update_off_by = Some("ANYR_NO_UPDATE");
+    let t = text(&Launcher::new(f, Screen::Settings), 80, 24);
+    assert!(t.contains("auto-update    off (ANYR_NO_UPDATE)"), "{t}");
+}
+
+#[test]
+fn a_failed_sign_in_never_says_failed_twice() {
+    let mut m = fixture(false);
+    m.screen = Screen::Login;
+    m.login = Login::Failed(crate::auth::device_start_failure(500));
+    let t = text(&m, 80, 14);
+    assert!(t.contains("Sign-in failed (HTTP 500)."), "{t}");
+    assert!(!t.contains("Failed to"), "{t}");
+    assert_eq!(t.matches("Sign-in failed").count(), 1, "{t}");
+}
+
+#[test]
+fn a_broken_config_reads_the_same_on_every_screen() {
+    let mut facts = (*fixture(false).facts).clone();
+    facts.config_error = Some("~/.anyrouter/config.yaml: line 4: bad".into());
+    for screen in [Screen::Home, Screen::Settings] {
+        let t = text(&Launcher::new(facts.clone(), screen), 80, 24);
+        assert!(t.contains("config unreadable · e edit"), "{t}");
+        assert!(!t.contains("fix it"), "{t}");
+    }
+}
+
+#[test]
+fn a_long_notice_is_one_line_and_its_cause_is_on_the_keys_screen() {
     let mut m = fixture(true);
     m.notice = Some(
         "Sign-in failed: Could not reach AnyRouter: http://127.0.0.1:9/auth/cli/device connection refused"
             .into(),
     );
+    // WHY: one line, cut to the width; the whole text is on `?`.
     let t = text(&m, 40, 14);
-    assert!(t.contains("connection refused"), "{t}");
+    let shown = t.lines().filter(|l| l.contains("Sign-in failed")).count();
+    assert_eq!(shown, 1, "{t}");
+    assert!(!t.contains("connection refused"), "{t}");
     assert!(t.lines().all(|l| text_width(l) <= 40), "{t}");
+    super::update(&mut m, Msg::Key(Key::Char('?')));
+    let help = text(&m, 40, 14);
+    let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("connection refused"), "{help}");
 }
 
 #[test]
@@ -1170,6 +1209,10 @@ fn a_notice_keeps_a_line_of_its_own_below_the_logo_and_the_list_does_not_move() 
     assert!(
         loud.lines().nth(at - 2).unwrap().contains('▀'),
         "the logo's last row:\n{loud}"
+    );
+    assert!(
+        loud.lines().nth(at + 1).unwrap().trim().is_empty(),
+        "a gap below the notice:\n{loud}"
     );
 }
 
