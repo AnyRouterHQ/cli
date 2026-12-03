@@ -37,7 +37,7 @@ jobs:
           if [ "$EVENT" != workflow_dispatch ] && [ -n "${BASE//0/}" ]; then
             if files="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE}...${HEAD}" --paginate -q '.files[].filename')"; then
               printf '%s\n' "$files"
-              printf '%s\n' "$files" | grep -qE '^(src/|scripts/|tests/|\.github/workflows/|Cargo\.toml$|Cargo\.lock$|build\.rs$|setup\.sh$|install\.ps1$)' \
+              printf '%s\n' "$files" | grep -qE '^(src/|scripts/|tests/|\.github/(workflows|actions)/|Cargo\.toml$|Cargo\.lock$|build\.rs$|setup\.sh$|install\.ps1$)' \
                 || product=false
             else
               echo "compare ${BASE}...${HEAD} failed; treating it as a product change"
@@ -82,13 +82,16 @@ jobs:
           python-version: "3.12"
 
       - name: python script syntax
-        run: python -m py_compile scripts/release_notes.py scripts/stamp_beta_version.py
+        run: python -m py_compile scripts/release_notes.py scripts/stamp_beta_version.py scripts/live_smoke_issue.py
 
       - name: release notes
         run: python tests/release_notes_test.py
 
       - name: stamp beta version script
         run: python tests/stamp_beta_version_test.py
+
+      - name: live smoke issue script
+        run: python tests/live_smoke_issue_test.py
 
   # Reruns the whole suite under llvm-cov, so it reports coverage but does
   # not gate the beta; the plain linux x86_64 test leg does.
@@ -398,9 +401,11 @@ jobs:
           name: bench-anyr.wasm
           path: bench/anyr.wasm.json
 
-  # Live e2e against https://anyrouter.dev: models, one free chat, and a
-  # private artifact publish + delete. Runs on main, on release-please PRs and
-  # on manual dispatch; skipped on other PRs (forks have no secret).
+  # Live e2e against https://anyrouter.dev: models, one free chat, a tool call,
+  # a private artifact publish + delete, and real coding agents writing and
+  # running code. Runs on main, on release-please PRs and on manual dispatch;
+  # skipped on other PRs (forks have no secret). live-smoke.yml runs it too, on
+  # a schedule.
   live-e2e:
     needs: [lint, changes]
     if: >-
@@ -409,7 +414,7 @@ jobs:
        (github.event.pull_request.head.repo.full_name == github.repository &&
         startsWith(github.head_ref, 'release-please--')))
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -419,27 +424,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      # Real agents, old and new where their key handling differs. OpenCode 2
-      # has no public build, so its fake in tests/e2e.rs covers it.
-      - name: install real agents
-        run: |
-          set -euo pipefail
-          A="$RUNNER_TEMP/agents"
-          npm i --silent --no-audit --no-fund --prefix "$A/pi-new" @earendil-works/pi-coding-agent@latest
-          npm i --silent --no-audit --no-fund --prefix "$A/pi-old" @mariozechner/pi-coding-agent@0.73.1
-          npm i --silent --no-audit --no-fund --prefix "$A/opencode" opencode-ai@1
-          npm i --silent --no-audit --no-fund --prefix "$A/claude" @anthropic-ai/claude-code@latest
-          {
-            printf 'ANYR_E2E_AGENTS='
-            printf 'pi-new=pi=%s;' "$A/pi-new/node_modules/.bin/pi"
-            printf 'pi-old=pi=%s;' "$A/pi-old/node_modules/.bin/pi"
-            printf 'opencode-1=opencode=%s;' "$A/opencode/node_modules/.bin/opencode"
-            printf 'claude=claude=%s\n' "$A/claude/node_modules/.bin/claude"
-          } >> "$GITHUB_ENV"
+      # Installs the real agents (the optional ones best effort) and exports
+      # ANYR_E2E_AGENTS and ANYR_E2E_SKIPPED.
+      - uses: ./.github/actions/live-agents
 
       - name: cargo test --test e2e_live
         env:
