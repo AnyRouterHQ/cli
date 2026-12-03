@@ -183,20 +183,41 @@ fn spawn_detached(program: &str, args: &[&str]) -> bool {
 /// `open_url_detached`.
 #[cfg(feature = "native")]
 pub fn open_url(url: &str) -> bool {
-    if cfg!(target_os = "macos") {
-        return spawn_opener("open", &[url]);
+    let os = std::env::consts::OS;
+    let mut candidates = openers(url, os);
+    if os == "windows" {
+        let (program, args) = candidates.remove(0);
+        return spawn_detached(program, &args);
     }
-    if cfg!(target_os = "windows") {
-        return spawn_detached("cmd", &["/C", "start", "", url]);
-    }
-    spawn_opener("xdg-open", &[url])
-        || spawn_opener("gio", &["open", url])
-        || spawn_opener("sensible-browser", &[url])
+    candidates
+        .into_iter()
+        .any(|(program, args)| spawn_opener(program, &args))
 }
 
 #[cfg(not(feature = "native"))]
 pub fn open_url_detached(_url: &str) -> bool {
     false
+}
+
+/// The programs that open `url` on `os`, in the order to try them, each with
+/// its argv.
+///
+/// Windows goes through `rundll32`, not `cmd /C start`: cmd reads `&` in a
+/// URL as the end of the command (a device-login link carries query
+/// parameters), and quoting for cmd is a different rule from the one Rust
+/// uses to build the command line. `rundll32` takes the URL as one argument
+/// and starts no shell.
+#[cfg(feature = "native")]
+fn openers<'a>(url: &'a str, os: &str) -> Vec<(&'static str, Vec<&'a str>)> {
+    match os {
+        "macos" => vec![("open", vec![url])],
+        "windows" => vec![("rundll32", vec!["url.dll,FileProtocolHandler", url])],
+        _ => vec![
+            ("xdg-open", vec![url]),
+            ("gio", vec!["open", url]),
+            ("sensible-browser", vec![url]),
+        ],
+    }
 }
 
 /// Start the opener and return at once. An opener can sit on a slow desktop
@@ -205,17 +226,7 @@ pub fn open_url_detached(_url: &str) -> bool {
 /// this thread, and when it fails the next opener runs there.
 #[cfg(feature = "native")]
 pub fn open_url_detached(url: &str) -> bool {
-    let candidates: Vec<(&str, Vec<&str>)> = if cfg!(target_os = "macos") {
-        vec![("open", vec![url])]
-    } else if cfg!(target_os = "windows") {
-        vec![("cmd", vec!["/C", "start", "", url])]
-    } else {
-        vec![
-            ("xdg-open", vec![url]),
-            ("gio", vec!["open", url]),
-            ("sensible-browser", vec![url]),
-        ]
-    };
+    let candidates = openers(url, std::env::consts::OS);
     let start = |program: &str, args: &[&str]| {
         Command::new(program)
             .args(args)
@@ -677,6 +688,31 @@ mod tests {
             parse_device_token(400, r#"{"error":"expired_token"}"#),
             DevicePoll::Expired
         ));
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn a_windows_url_with_an_ampersand_reaches_the_opener_as_one_argument() {
+        // WHY: `cmd /C start "" <url>` ended the command at the first `&`,
+        // so the browser got half of the device-login link and cmd tried to
+        // run the rest.
+        let url = "https://anyrouter.dev/auth/cli?code=AB-12&session=s1&next=%2Fhome";
+        let argv = openers(url, "windows");
+        assert_eq!(
+            argv,
+            vec![("rundll32", vec!["url.dll,FileProtocolHandler", url])]
+        );
+        // No shell in between: nothing here is parsed as a command line.
+        assert!(argv.iter().all(|(program, _)| *program != "cmd"));
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn other_systems_keep_their_openers() {
+        let url = "https://anyrouter.dev/a?b=1&c=2";
+        assert_eq!(openers(url, "macos"), vec![("open", vec![url])]);
+        let linux: Vec<&str> = openers(url, "linux").iter().map(|(p, _)| *p).collect();
+        assert_eq!(linux, ["xdg-open", "gio", "sensible-browser"]);
     }
 
     #[test]
