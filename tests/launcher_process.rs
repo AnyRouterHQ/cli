@@ -240,6 +240,8 @@ fn a_fatal_signal_gives_the_terminal_back_and_ends_the_process_by_that_signal() 
         ("HUP", libc::SIGHUP),
         ("INT", libc::SIGINT),
         ("QUIT", libc::SIGQUIT),
+        // A panic in the release build ends in this one.
+        ("ABRT", libc::SIGABRT),
     ] {
         let sandbox = Sandbox::new(&gateway());
         let mut pty = Pty::spawn(sandbox.launcher());
@@ -579,4 +581,109 @@ fn a_plain_sign_in_pins_no_default_agent() {
     }
     pty.send(b"q");
     pty.exit();
+}
+
+#[test]
+fn a_panic_with_the_screen_up_prints_its_message_where_the_shell_shows_it() {
+    // WHY: the release build aborts on a panic. The hook printed its message
+    // inside the alternate screen, which the abort then left behind: the user
+    // saw nothing, or a terminal still in raw mode.
+    let sandbox = Sandbox::new(&gateway());
+    let mut cmd = sandbox.launcher();
+    cmd.env("ANYR_TEST_PANIC_ON_KEY", "1");
+    let mut pty = Pty::spawn(cmd);
+    let on = pty.wait_for(&["claude", "$133.83"]);
+    assert!(on.alternate_screen());
+    pty.send(b"\x10");
+    pty.exit();
+    let off = pty.screen();
+    assert!(!off.alternate_screen(), "still on the alternate screen");
+    assert!(!off.hide_cursor(), "the cursor is still hidden");
+    let text = off.contents();
+    assert!(
+        text.contains("anyr crashed at") && text.contains("test panic: launcher key"),
+        "the crash message is not on the shell's screen:\n{text}"
+    );
+    let cooked = pty.termios();
+    assert_ne!(cooked.c_lflag & libc::ECHO, 0, "echo is still off");
+}
+
+#[test]
+fn a_held_key_does_not_hide_the_answer_the_gateway_just_gave() {
+    // WHY: reports from the lookups were read only on a pass with no key, so
+    // with a key repeating every 30 ms the credits never showed.
+    let base = common::serve_routes_slow(vec![(
+        "/api/v1/me",
+        200,
+        ME.into(),
+        Duration::from_millis(1200),
+    )]);
+    let sandbox = Sandbox::new(&base);
+    let mut pty = Pty::spawn(sandbox.launcher());
+    pty.wait_for(&["claude"]);
+    let held = Instant::now();
+    loop {
+        if pty.screen().contents().contains("$133.83") {
+            break;
+        }
+        assert!(
+            held.elapsed() < Duration::from_secs(5),
+            "no credits after {:?} of a held key:\n{}",
+            held.elapsed(),
+            pty.screen().contents()
+        );
+        for key in [&b"\x1b[B"[..], b"\x1b[A"] {
+            pty.send(key);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    pty.send(b"q");
+    pty.exit();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_launcher_waiting_on_the_gateway_sleeps_until_it_answers() {
+    // WHY: while a lookup ran the loop woke every 50 ms to ask for a report
+    // that was not there, and showed it up to 50 ms after it arrived.
+    let base = common::serve_routes_slow(vec![(
+        "/api/v1/me",
+        200,
+        ME.into(),
+        Duration::from_millis(2500),
+    )]);
+    let sandbox = Sandbox::new(&base);
+    let mut pty = Pty::spawn(sandbox.launcher());
+    pty.wait_for(&["claude"]);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = wakeups(pty.pid());
+    std::thread::sleep(Duration::from_millis(1500));
+    let woke = wakeups(pty.pid()) - before;
+    assert!(
+        woke <= 12,
+        "{woke} wake-ups in 1.5 s of waiting; polling every 50 ms makes 30"
+    );
+    // The answer still shows without a key.
+    pty.wait_for(&["$133.83"]);
+    pty.send(b"q");
+    pty.exit();
+}
+
+#[test]
+fn the_screen_name_the_launcher_started_on_is_not_handed_to_the_agent() {
+    // WHY: the agent inherited ANYR_TUI_SCREEN, so every `anyr` it ran
+    // opened on that screen.
+    let sandbox = Sandbox::new(&gateway());
+    let marker = sandbox.home.join("screen");
+    sandbox.script(
+        "claude",
+        &format!("echo \"[$ANYR_TUI_SCREEN]\" > {}", marker.display()),
+    );
+    let mut cmd = sandbox.launcher();
+    cmd.env("ANYR_TUI_SCREEN", "home");
+    let mut pty = Pty::spawn(cmd);
+    pty.wait_for(&["claude", "$133.83"]);
+    pty.send(b"\r");
+    pty.exit();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "[]");
 }

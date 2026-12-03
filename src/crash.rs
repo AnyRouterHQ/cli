@@ -191,6 +191,10 @@ mod native {
     }
 
     fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
+        // The message below must reach the shell, not a screen that is about
+        // to go: a panic in the fullscreen launcher ends in an abort.
+        #[cfg(unix)]
+        crate::tui::give_back_terminal();
         let raw = info
             .payload()
             .downcast_ref::<&str>()

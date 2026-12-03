@@ -33,6 +33,11 @@ pub enum Key {
     Ctrl(char),
 }
 
+/// The environment variable that names the screen the launcher opens on. It
+/// belongs to the launcher: an agent it starts never gets it.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub const SCREEN_ENV: &str = "ANYR_TUI_SCREEN";
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Screen {
     Home,
@@ -1839,18 +1844,48 @@ pub enum Flow {
     Exit(i32),
 }
 
+/// How a worker thread tells the driver that it has something to report, so
+/// the driver can sleep until a key or a report instead of looking every few
+/// milliseconds. Cheap to clone. Ringing one that nobody listens to does
+/// nothing.
+#[derive(Clone, Default)]
+pub struct Wake(Option<std::sync::Arc<dyn Fn() + Send + Sync>>);
+
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+impl Wake {
+    pub fn new(ring: impl Fn() + Send + Sync + 'static) -> Self {
+        Wake(Some(std::sync::Arc::new(ring)))
+    }
+
+    pub fn ring(&self) {
+        if let Some(ring) = &self.0 {
+            ring();
+        }
+    }
+
+    /// Whether ringing reaches a driver.
+    pub fn is_armed(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 /// Runs effects and reports what changed. `cmd::menu` is the real one.
 pub trait Host {
     fn run(&mut self, effect: Effect) -> Result<Flow, String>;
     /// Reports that arrived since the last call, such as credits.
     fn poll(&mut self) -> Vec<Msg>;
     /// How long the driver may sleep waiting for a key before it asks `poll`
-    /// again. A key always ends the sleep, so this only bounds how late a
-    /// report from a worker thread shows. The default is a quick poll.
+    /// again. A key always ends the sleep, and so does a ring of the `Wake`
+    /// the driver gave to `set_wake`, so this only bounds the news that comes
+    /// by the clock. The default is a quick poll.
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     fn wait(&self) -> std::time::Duration {
         std::time::Duration::from_millis(50)
     }
+    /// The way for a worker to end the driver's sleep. A host with no workers
+    /// ignores it.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    fn set_wake(&mut self, _wake: Wake) {}
 }
 
 /// Feed one message, run the effects it leads to, and return the exit code

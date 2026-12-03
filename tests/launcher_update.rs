@@ -232,7 +232,14 @@ fn a_build_staged_while_the_launcher_is_open_is_offered_and_u_restarts_into_it()
     assert!(!install.pending().exists());
     // WHY: exec skips destructors, so the screen must have been given back first.
     let raw = String::from_utf8_lossy(&pty.raw()).into_owned();
-    assert!(raw.contains("\x1b[?1049l"), "left the alternate screen");
+    let left = raw.find("\x1b[?1049l").expect("left the alternate screen");
+    // WHY: the health checks that follow can take seconds, and the screen
+    // was blank until the new build drew.
+    let said = raw.find("Updating to 0.1.99…");
+    assert!(
+        said.is_some_and(|at| at > left),
+        "the user is told what is happening once the screen is back:\n{raw:?}"
+    );
     pty.finish();
 }
 

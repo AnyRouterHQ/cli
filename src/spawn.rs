@@ -1804,6 +1804,9 @@ pub fn spawn_child(
     unset: &[&str],
 ) -> i32 {
     let mut cmd = Command::new(command);
+    // WHY: the launcher's screen name is for the launcher. An agent that
+    // inherited it opened every `anyr` it ran on that screen.
+    cmd.env_remove(crate::launcher::SCREEN_ENV);
     for name in unset {
         cmd.env_remove(name);
     }

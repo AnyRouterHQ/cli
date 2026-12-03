@@ -32,8 +32,10 @@ const COLD_FETCH: std::time::Duration = std::time::Duration::from_millis(1500);
 const LIST_FETCH: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// How long a launch waits for one lookup it can go ahead without: the MCP
-/// setting, the preset check.
-pub(crate) const LOOKUP_CAP: std::time::Duration = std::time::Duration::from_millis(2500);
+/// setting, the preset check. The same as `COLD_FETCH`: a cold launch asks for
+/// all of them at once, so a dead network costs it one wait, not the longest
+/// of three.
+pub(crate) const LOOKUP_CAP: std::time::Duration = std::time::Duration::from_millis(1500);
 
 pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()

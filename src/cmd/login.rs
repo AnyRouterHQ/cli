@@ -32,7 +32,9 @@ fn account_name(parsed: &ParsedArgs, existing: Option<&Config>, account: Option<
 }
 
 /// Check the key with the gateway and store it as the account's key, the
-/// active account from now on. `launch_tool` is the agent the user is signing
+/// active account from now on, except when an agent bound to it asked for
+/// the sign-in and another account is signed in and active (see
+/// `keeps_active`). `launch_tool` is the agent the user is signing
 /// in to launch, if any. Prints nothing, so the launcher can call it.
 pub(crate) fn save_login(
     parsed: &ParsedArgs,
@@ -70,6 +72,7 @@ pub(crate) fn save_login_unless(
     if cancelled() {
         return Err("Cancelled.".into());
     }
+    let keeps_active = keeps_active(existing.as_ref(), &name);
     let key = key.to_string();
     let previous_key = stored.and_then(|p| p.api_key.clone());
     let timeout = get_string_flag(&parsed.flags, "timeout").and_then(|s| s.parse().ok());
@@ -101,7 +104,9 @@ pub(crate) fn save_login_unless(
         profile.extra = prev.extra.clone();
     }
     let mut cfg = upsert_profile(existing.unwrap_or_default(), &name, profile);
-    cfg.active_profile = name.clone();
+    if !keeps_active {
+        cfg.active_profile = name.clone();
+    }
     apply_first_run_defaults(&mut cfg, &name, launch_tool.map(str::to_string));
     write_config(&cfg, &path)?;
     Ok(Saved {
@@ -110,6 +115,24 @@ pub(crate) fn save_login_unless(
         base,
         previous_key,
     })
+}
+
+/// Whether signing in `name` leaves the active account alone. An agent bound
+/// to `name` signs it in so that agent can launch; moving every unbound agent
+/// to `name` as well would change accounts behind the user's back. Only when
+/// the active account has no key is there nothing to keep.
+fn keeps_active(existing: Option<&Config>, name: &str) -> bool {
+    let Some(cfg) = existing else { return false };
+    let bound = cfg
+        .agents
+        .values()
+        .any(|b| b.profile.as_deref().map(str::trim) == Some(name));
+    let active_has_key = cfg
+        .profiles
+        .get(&cfg.active_profile)
+        .and_then(|p| p.api_key.as_deref())
+        .is_some_and(|k| !k.trim().is_empty());
+    bound && cfg.active_profile != name && active_has_key
 }
 
 pub(crate) fn persist_login(
@@ -333,6 +356,61 @@ mod save_login_tests {
             cfg.profiles["work"].relay_token.as_deref(),
             Some("rk_work-device")
         );
+        assert_eq!(cfg.active_profile, "work");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signing_in_an_agents_own_account_leaves_the_active_account_alone() {
+        // WHY: Enter on a keyless bound agent signed `work` in and made it
+        // active, so every unbound agent moved to `work` too.
+        let base = gateway();
+        let (dir, env) = home(
+            "bound",
+            "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-old\n  work:\n    default_model: z/glm\nagents:\n  claude:\n    profile: work\n",
+        );
+        save_login(
+            &parsed(&base),
+            &env,
+            "sk-ar-v1-new",
+            Some("work"),
+            Some("claude"),
+        )
+        .unwrap();
+        let cfg = load_config(&dir.join("config.yaml")).unwrap().unwrap();
+        assert_eq!(
+            cfg.profiles["work"].api_key.as_deref(),
+            Some("sk-ar-v1-new")
+        );
+        assert_eq!(
+            cfg.active_profile, "default",
+            "unbound agents stay on default"
+        );
+        assert_eq!(
+            cfg.agent_binding("claude").unwrap().profile.as_deref(),
+            Some("work")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signing_in_a_bound_account_activates_it_when_no_active_account_has_a_key() {
+        // WHY: with nothing signed in, the account just signed in is the only
+        // one every unbound agent could use.
+        let base = gateway();
+        let (dir, env) = home(
+            "bound-none",
+            "active_profile: default\nprofiles:\n  default:\n    default_model: z/glm\n  work:\n    default_model: z/glm\nagents:\n  claude:\n    profile: work\n",
+        );
+        save_login(
+            &parsed(&base),
+            &env,
+            "sk-ar-v1-new",
+            Some("work"),
+            Some("claude"),
+        )
+        .unwrap();
+        let cfg = load_config(&dir.join("config.yaml")).unwrap().unwrap();
         assert_eq!(cfg.active_profile, "work");
         let _ = std::fs::remove_dir_all(&dir);
     }
