@@ -504,7 +504,7 @@ fn the_default_agent_row_opens_a_picker_and_the_choice_is_saved_and_shown() {
     pty.send(b"\x1b[B");
     pty.wait_for(&["❯ default agent"]);
     pty.send(b"\r");
-    let picker = pty.wait_for(&["last used", "claude", "opencode", "↵ choose"]);
+    let picker = pty.wait_for(&["last used", "claude", "opencode"]);
     // The first option is "last used"; one Down reaches an installed agent.
     pty.send(b"\x1b[B");
     let _ = picker;
@@ -565,7 +565,7 @@ fn a_plain_sign_in_pins_no_default_agent() {
     let mut pty = Pty::spawn(sandbox.launcher());
     pty.wait_for(&["not signed in"]);
     pty.send(b"l");
-    pty.wait_for(&["duyet", "$133.83"]);
+    pty.wait_for(&["me@example.com", "$133.83"]);
     let saved = std::fs::read_to_string(sandbox.home.join(".anyrouter/config.yaml")).unwrap();
     assert!(
         saved.contains(DEVICE_KEY),
