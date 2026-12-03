@@ -42,6 +42,20 @@ pub enum Screen {
     Login,
 }
 
+/// What the launcher knows about a newer build. The check and the download
+/// run in the background updater (`autoupdate`), a detached process that
+/// shows no progress, so the launcher only learns how it ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Update {
+    #[default]
+    Idle,
+    /// A verified build is staged beside the binary; `U` swaps it in and
+    /// restarts into it.
+    Ready { version: String },
+    /// The staged build could not be installed. The running version stays.
+    Failed { reason: String },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Login {
     Starting,
@@ -79,6 +93,18 @@ impl Screen {
             Screen::Account => ScreenKind::Account,
             Screen::Settings => ScreenKind::Settings,
             Screen::Login => ScreenKind::Login,
+        }
+    }
+
+    /// The `ANYR_TUI_SCREEN` name that reopens this screen. A login in
+    /// progress dies with the process, so it reopens on Home.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    pub fn name(&self) -> String {
+        match self {
+            Screen::Home | Screen::Login => "home".into(),
+            Screen::Agent(agent) => format!("agent:{}", agent.id),
+            Screen::Account => "account".into(),
+            Screen::Settings => "settings".into(),
         }
     }
 
@@ -558,6 +584,8 @@ pub enum Msg {
     DeviceStarted(Device),
     /// The account a login saved, or why it failed.
     DeviceDone(Result<String, String>),
+    /// The updater's outcome, from the host.
+    Update(Update),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -588,6 +616,8 @@ pub enum Effect {
     /// Remove an account that holds no key.
     RemoveAccount(String),
     Refresh,
+    /// Swap in the staged build and start it on the screen the user is on.
+    Restart(Screen),
     EditConfig,
     OpenConfig,
     OpenDashboard,
@@ -599,6 +629,7 @@ impl Effect {
         matches!(
             self,
             Effect::Launch(_)
+                | Effect::Restart(_)
                 | Effect::Install(_)
                 | Effect::PickModel(_)
                 | Effect::PickAccount(_)
@@ -627,6 +658,7 @@ pub struct Launcher {
     /// Where the login screen is.
     pub login: Login,
     pub notice: Option<String>,
+    pub update: Update,
     /// Unix seconds, from the host.
     pub now: u64,
 }
@@ -646,6 +678,7 @@ impl Launcher {
             login_from: Screen::Home,
             login: Login::Starting,
             notice: None,
+            update: Update::Idle,
             now: 0,
         }
     }
@@ -835,6 +868,12 @@ const BACK: &[Key] = &[Key::Esc, Key::Left, Key::Char('q')];
 
 fn always(_: &Launcher) -> bool {
     true
+}
+
+/// A staged build waits, and the screen is not a login, which a restart
+/// would cancel.
+fn update_ready(m: &Launcher) -> bool {
+    matches!(m.update, Update::Ready { .. }) && m.screen != Screen::Login
 }
 
 fn installed(m: &Launcher) -> Option<&'static Agent> {
@@ -1566,6 +1605,16 @@ pub static KEYS: &[Binding] = &[
             Effect::None
         },
     ),
+    bind(
+        S::Any,
+        &[Char('U')],
+        "U",
+        "restart to apply",
+        Show::Always,
+        false,
+        update_ready,
+        |m| Effect::Restart(m.screen),
+    ),
     // WHY: Esc is how you leave a screen or a question, so on Home it does
     // nothing; one Esc too many must never close the launcher.
     bind(
@@ -1676,6 +1725,10 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
         }
         Msg::Tick(now) => {
             m.now = now;
+            Effect::None
+        }
+        Msg::Update(update) => {
+            m.update = update;
             Effect::None
         }
         Msg::DeviceStarted(device) => {
@@ -1918,6 +1971,60 @@ mod tests {
         for key in [Char('q'), Ctrl('c'), Ctrl('d')] {
             assert_eq!(press(&mut fixture(true), key), Effect::Quit, "{key:?}");
         }
+    }
+
+    #[test]
+    fn u_restarts_into_the_staged_build_only_when_one_is_ready() {
+        let ready = Update::Ready {
+            version: "0.1.47".into(),
+        };
+        let failed = Update::Failed {
+            reason: "no".into(),
+        };
+        for (update, screen, want) in [
+            (Update::Idle, Screen::Home, Effect::None),
+            (failed, Screen::Home, Effect::None),
+            (ready.clone(), Screen::Home, Effect::Restart(Screen::Home)),
+            (
+                ready.clone(),
+                Screen::Account,
+                Effect::Restart(Screen::Account),
+            ),
+            (
+                ready.clone(),
+                Screen::Agent(agent("claude")),
+                Effect::Restart(Screen::Agent(agent("claude"))),
+            ),
+            // WHY: a restart would cancel the login the user is in the middle of.
+            (ready.clone(), Screen::Login, Effect::None),
+        ] {
+            let mut m = on(screen);
+            update_to(&mut m, update.clone());
+            assert_eq!(press(&mut m, Char('U')), want, "{update:?} on {screen:?}");
+        }
+        assert!(Effect::Restart(Screen::Home).needs_terminal());
+        // WHY: a key typed into a question belongs to the question.
+        let mut m = fixture(true);
+        update_to(&mut m, ready);
+        m.modal = Some(Modal::Input {
+            field: InputField::Key,
+            text: String::new(),
+        });
+        assert_eq!(press(&mut m, Char('U')), Effect::None);
+    }
+
+    fn update_to(m: &mut Launcher, update: Update) {
+        super::update(m, Msg::Update(update));
+    }
+
+    #[test]
+    fn a_screen_names_itself_so_a_restart_reopens_it() {
+        let mut screens = vec![Screen::Home, Screen::Account, Screen::Settings];
+        screens.extend(AGENTS.iter().map(Screen::Agent));
+        for screen in screens {
+            assert_eq!(Screen::named(&screen.name()), Some(screen), "{screen:?}");
+        }
+        assert_eq!(Screen::named(&Screen::Login.name()), Some(Screen::Home));
     }
 
     #[test]
@@ -2645,9 +2752,14 @@ mod tests {
             .rows
             .iter_mut()
             .for_each(|r| r.ready = false);
+        let mut staged = fixture(true);
+        staged.update = Update::Ready {
+            version: "0.1.47".into(),
+        };
         for base in [
             fixture(true),
             fixture(false),
+            staged,
             pinned,
             super::frames::expanded(true),
             broken,

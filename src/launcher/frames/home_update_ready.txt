@@ -1,0 +1,24 @@
+     ▄▄▀█████▄
+    ▄███    ▀█     anyr 0.1.46
+   ██  ▀█▄▄▄█▀     duyet · me@example.com
+ ▄█▀    ▀█▄██      $133.83 credits
+▄█▀      ▀█▄▀█▄
+
+anyr 0.1.47 is ready · U restart to apply
+❯ claude     Claude Code   @work anyrouter/auto
+  opencode   OpenCode      anyrouter/auto
+  pi         Pi            @work deepseek/deepseek-v4-flash
+  fx         fx            anyrouter/auto
+  grok       Grok Build    anyrouter/free · exacto
+  + show not installed (6)
+  ── shortcuts
+  account    duyet · me@example.com
+  model      anyrouter/auto  shared default
+  settings   ~/.anyrouter/config.yaml
+
+
+
+
+
+
+↵ launch   m model   c configure   ? keys   U restart to apply   q quit

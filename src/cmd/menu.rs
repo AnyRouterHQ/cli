@@ -19,7 +19,9 @@ use crate::config::{load_config, set_active_profile, write_config, Config, Confi
 use crate::install::{agent_available, ensure_tool_installed, resolve_executable, Install};
 use crate::key::{mask_api_key, no_key_error, resolve_api_key, resolve_base_url};
 use crate::launcher::view::{listing, view};
-use crate::launcher::{Device, Effect, Facts, Flow, Host, Launcher, Msg, Remote, Screen, Seen};
+use crate::launcher::{
+    Device, Effect, Facts, Flow, Host, Launcher, Msg, Remote, Screen, Seen, Update,
+};
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::term::{self, Caps};
 
@@ -64,6 +66,9 @@ pub(crate) fn run_launcher(
         login: None,
         tick: 0,
         told: None,
+        update_dest: None,
+        staged: None,
+        update_read: 0,
     };
     let facts = host.gather();
     if tui_wants_dump(parsed, env) {
@@ -80,9 +85,23 @@ pub(crate) fn run_launcher(
         return Ok(0);
     }
     // A long-lived launcher keeps the background check fresh; staging never
-    // swaps, so a running agent is undisturbed.
+    // swaps, so a running agent is undisturbed. The same opt-outs as the
+    // startup check apply: auto-update off, CI, `ANYR_NO_UPDATE`, a dev build.
     #[cfg(feature = "native")]
-    let _check_ticker = crate::autoupdate::spawn_periodic_check(env.clone());
+    let _check_ticker = {
+        let skip = crate::autoupdate::skip_reason(
+            "menu",
+            parsed,
+            env,
+            crate::autoupdate::RunContext::detect(),
+        );
+        if skip.is_none() {
+            host.update_dest = crate::upgrade::install_dest().ok();
+        }
+        host.update_dest
+            .is_some()
+            .then(|| crate::autoupdate::spawn_periodic_check(env.clone()))
+    };
     host.warm();
     let mut m = Launcher::new(facts, screen);
     let (cols, rows) = window_size(env);
@@ -101,6 +120,14 @@ pub(crate) fn run_launcher(
     };
     if let Some(line) = &host.equivalent {
         eprintln!("{}", term::dim(line));
+    }
+    // A build staged during the session, or while an agent ran, installs on
+    // the next start; say so once.
+    if let Some(version) = host.staged_version() {
+        eprintln!(
+            "{}",
+            term::dim(&format!("Updated to {version} on next start"))
+        );
     }
     Ok(code)
 }
@@ -122,7 +149,18 @@ struct LauncherHost<'a> {
     tick: u64,
     /// The failure the last notice told, so a repeat is not told again.
     told: Option<String>,
+    /// The install a staged build goes to. None when the updater is off for
+    /// this run (see `autoupdate::skip_reason`).
+    update_dest: Option<PathBuf>,
+    /// The staged version the launcher was last told of.
+    staged: Option<String>,
+    /// The second the update state was last read, so a wake of the loop does
+    /// not read the file again.
+    update_read: u64,
 }
+
+/// How many seconds pass between two looks at the update state.
+const UPDATE_LOOK_SECS: u64 = 3;
 
 /// What a login worker checks before it saves the key.
 enum LoginJob {
@@ -634,6 +672,7 @@ impl Host for LauncherHost<'_> {
                 Ok(self.open(crate::cmd::status::DASHBOARD_URL, "the dashboard"))
             }
             Effect::None | Effect::Quit => Ok(Vec::new()),
+            Effect::Restart(screen) => return self.restart(screen),
         };
         let mut msgs = vec![Msg::Reloaded(self.gather())];
         match done {
@@ -674,6 +713,7 @@ impl Host for LauncherHost<'_> {
                 ]);
             }
         }
+        msgs.extend(self.update_report());
         msgs.extend(self.credits_report());
         msgs
     }
@@ -719,6 +759,96 @@ fn account_notice(why: &str, base: &str) -> String {
 }
 
 impl LauncherHost<'_> {
+    /// The version staged beside the binary and ready to install, when the
+    /// updater is on.
+    fn staged_version(&self) -> Option<String> {
+        let dest = self.update_dest.as_ref()?;
+        crate::autoupdate::staged_version(
+            &crate::autoupdate::UpdateState::load(self.env),
+            dest,
+            crate::upgrade::configured_channel(self.env),
+        )
+    }
+
+    /// Tell the launcher when a build gets staged, or the staged one goes
+    /// away. Reads the state file, never the network, and only every few
+    /// seconds.
+    fn update_report(&mut self) -> Option<Msg> {
+        self.update_dest.as_ref()?;
+        let now = unix_now();
+        if now.saturating_sub(self.update_read) < UPDATE_LOOK_SECS {
+            return None;
+        }
+        self.update_read = now;
+        let staged = self.staged_version();
+        if staged == self.staged {
+            return None;
+        }
+        self.staged = staged.clone();
+        Some(Msg::Update(match staged {
+            Some(version) => Update::Ready { version },
+            None => Update::Idle,
+        }))
+    }
+
+    /// Swap in the staged build and start it where the user was, with the
+    /// same arguments and environment. The terminal is already restored. The
+    /// old version keeps running when anything fails.
+    fn restart(&mut self, screen: Screen) -> Result<Flow, String> {
+        #[cfg(feature = "native")]
+        let run = crate::autoupdate::run_in_place;
+        #[cfg(not(feature = "native"))]
+        let run = |_: std::process::Command| Err("this build cannot restart".to_string());
+        self.restart_with(screen, std::env::args_os().skip(1).collect(), run)
+    }
+
+    /// `restart`, with the arguments to start again with and the way to
+    /// start them, so a test can see both without replacing its process.
+    fn restart_with(
+        &mut self,
+        screen: Screen,
+        args: Vec<std::ffi::OsString>,
+        run: impl FnOnce(std::process::Command) -> Result<i32, String>,
+    ) -> Result<Flow, String> {
+        let failed =
+            |reason: String| Ok(Flow::Continue(vec![Msg::Update(Update::Failed { reason })]));
+        #[cfg(feature = "native")]
+        {
+            let Some(dest) = self.update_dest.clone() else {
+                return failed("this install cannot update itself".into());
+            };
+            let mut state = crate::autoupdate::UpdateState::load(self.env);
+            let version = match crate::autoupdate::apply_staged(self.env, &dest, &mut state) {
+                None => {
+                    let wait = "An update is still being written. Press U again in a moment.";
+                    return Ok(Flow::Continue(vec![Msg::Notice(wait.into())]));
+                }
+                Some(Err(err)) => {
+                    self.staged = None;
+                    return failed(err);
+                }
+                Some(Ok(None)) => {
+                    self.staged = None;
+                    return failed("the staged build is gone; it will be fetched again".into());
+                }
+                Some(Ok(Some(version))) => version,
+            };
+            self.staged = None;
+            let cmd = crate::autoupdate::relaunch_command(&dest, args, &screen.name());
+            match run(cmd) {
+                Ok(code) => Ok(Flow::Exit(code)),
+                Err(err) => failed(format!(
+                    "anyr {version} is installed but did not start: {err}. Run anyr again to use it."
+                )),
+            }
+        }
+        #[cfg(not(feature = "native"))]
+        {
+            let _ = (screen, args, run);
+            failed("this build cannot update itself".into())
+        }
+    }
+
     fn credits_report(&mut self) -> Vec<Msg> {
         let Ok(cache) = self.cache.lock() else {
             return Vec::new();
@@ -822,6 +952,9 @@ mod tests {
             login: None,
             tick: 0,
             told: None,
+            update_dest: None,
+            staged: None,
+            update_read: 0,
         };
         let msgs = host.start_login(None, None).unwrap();
         assert!(host.login.is_none(), "no worker was started");
@@ -848,6 +981,9 @@ mod tests {
             login: None,
             tick: 0,
             told: None,
+            update_dest: None,
+            staged: None,
+            update_read: 0,
         }
     }
 
@@ -1109,5 +1245,148 @@ mod tests {
             account_notice(&why, "https://anyrouter.dev/api"),
             "Key rejected, press l to sign in again."
         );
+    }
+
+    /// A host with a staged `999.0.0` beside `dir/anyr`, as the background
+    /// updater leaves it. The staged file is a script that starts.
+    #[cfg(unix)]
+    fn staged_host<'a>(
+        parsed: &'a ParsedArgs,
+        env: &'a BTreeMap<String, String>,
+        dir: &Path,
+    ) -> LauncherHost<'a> {
+        use std::os::unix::fs::PermissionsExt;
+        let dest = dir.join("anyr");
+        std::fs::write(&dest, "#!/bin/sh\necho old\n").unwrap();
+        let pending = crate::autoupdate::sibling(&dest, "pending");
+        std::fs::write(&pending, "#!/bin/sh\nexit 0\n").unwrap();
+        for p in [&dest, &pending] {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let state = crate::autoupdate::UpdateState {
+            pending_path: Some(pending.display().to_string()),
+            pending_version: Some("999.0.0".into()),
+            pending_sha256: Some(crate::upgrade::sha256_hex_file(&pending).unwrap()),
+            channel: Some(crate::upgrade::configured_channel(env).as_str().into()),
+            ..Default::default()
+        };
+        state.save(env);
+        let mut host = host_at(parsed, env, dir.join("config.yaml"));
+        host.update_dest = Some(dest);
+        host
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_build_is_reported_once_and_withdrawn_once_it_is_gone() {
+        // WHY: the launcher repaints on a message, so the same news twice
+        // would repaint an idle screen every few seconds.
+        let (dir, env) = home("staged", "");
+        let parsed = ParsedArgs::default();
+        let mut host = staged_host(&parsed, &env, &dir);
+        let ready = Msg::Update(Update::Ready {
+            version: "999.0.0".into(),
+        });
+        assert_eq!(host.update_report(), Some(ready));
+        host.update_read = 0;
+        assert_eq!(host.update_report(), None, "already told");
+        std::fs::remove_file(crate::autoupdate::sibling(&dir.join("anyr"), "pending")).unwrap();
+        assert_eq!(host.update_report(), None, "looked a moment ago");
+        host.update_read = 0;
+        assert_eq!(host.update_report(), Some(Msg::Update(Update::Idle)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_with_the_updater_off_never_looks_for_a_staged_build() {
+        // WHY: `ANYR_NO_UPDATE`, CI and `update.auto: false` leave
+        // `update_dest` empty, and a build staged by another anyr is then not
+        // offered either.
+        let (dir, env) = home("off", "");
+        let parsed = ParsedArgs::default();
+        let mut host = staged_host(&parsed, &env, &dir);
+        host.update_dest = None;
+        assert_eq!(host.update_report(), None);
+        assert_eq!(host.staged_version(), None);
+        let flow = host.restart_with(Screen::Home, Vec::new(), |_| panic!("must not start"));
+        match flow {
+            Ok(Flow::Continue(msgs)) => assert!(
+                matches!(msgs.as_slice(), [Msg::Update(Update::Failed { .. })]),
+                "{msgs:?}"
+            ),
+            _ => panic!("expected a failure"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_swaps_in_the_staged_build_and_starts_it_on_the_same_screen() {
+        let (dir, env) = home("restart", "");
+        let parsed = ParsedArgs::default();
+        let mut host = staged_host(&parsed, &env, &dir);
+        let dest = dir.join("anyr");
+        let mut started = None;
+        let args = vec!["--tool".into(), "claude".into()];
+        let flow = host.restart_with(
+            Screen::Agent(crate::agents::agent("claude").unwrap()),
+            args,
+            |cmd| {
+                started = Some(cmd);
+                Ok(7)
+            },
+        );
+        assert!(matches!(flow, Ok(Flow::Exit(7))));
+        let cmd = started.expect("the new build was started");
+        assert_eq!(cmd.get_program(), dest.as_os_str(), "the installed path");
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["--tool", "claude"]);
+        let screen = cmd.get_envs().find(|(k, _)| *k == "ANYR_TUI_SCREEN");
+        assert_eq!(
+            screen.and_then(|(_, v)| v),
+            Some(std::ffi::OsStr::new("agent:claude"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            "#!/bin/sh\nexit 0\n"
+        );
+        let prev = crate::autoupdate::sibling(&dest, "prev");
+        assert_eq!(
+            std::fs::read_to_string(prev).unwrap(),
+            "#!/bin/sh\necho old\n"
+        );
+        assert_eq!(host.staged, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_build_that_changed_on_disk_is_refused_and_the_old_one_keeps_running() {
+        // WHY: the staged file sits in a user-writable dir; a restart must
+        // never run bytes that were not verified, and must say why not.
+        let (dir, env) = home("tamper", "");
+        let parsed = ParsedArgs::default();
+        let mut host = staged_host(&parsed, &env, &dir);
+        let dest = dir.join("anyr");
+        std::fs::write(crate::autoupdate::sibling(&dest, "pending"), "evil").unwrap();
+        let flow = host.restart_with(Screen::Home, Vec::new(), |_| panic!("must not start"));
+        let Ok(Flow::Continue(msgs)) = flow else {
+            panic!("expected the launcher to carry on");
+        };
+        match msgs.as_slice() {
+            [Msg::Update(Update::Failed { reason })] => {
+                assert!(
+                    reason.contains("changed on disk since it was verified"),
+                    "{reason}"
+                )
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            "#!/bin/sh\necho old\n"
+        );
+        assert!(!crate::autoupdate::sibling(&dest, "prev").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
