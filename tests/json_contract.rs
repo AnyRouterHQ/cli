@@ -204,17 +204,8 @@ fn schema_outputs() -> std::collections::BTreeMap<String, Value> {
         .collect()
 }
 
-fn tempdir() -> std::path::PathBuf {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "anyr-json-contract-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn tempdir() -> common::TempDir {
+    common::unique_temp_dir("anyr-json-contract")
 }
 
 fn tree() -> Value {

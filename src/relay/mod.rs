@@ -4486,8 +4486,8 @@ profiles:
         env
     }
 
-    fn temp_home(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("anyr-relay-{tag}-{}", std::process::id()));
+    fn temp_home(tag: &str) -> crate::test_dir::TestDir {
+        let dir = crate::test_dir::TestDir::new(&format!("anyr-relay-{tag}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

@@ -979,8 +979,7 @@ mod tests {
     fn a_login_over_an_unreadable_config_fails_on_screen_and_asks_no_gateway() {
         // WHY: without a config there is no gateway to name, and the login
         // would go to production. The login screen must say why, not wait.
-        let dir = std::env::temp_dir().join(format!("anyr-menu-broken-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("anyr-menu-broken");
         let path = dir.join("config.yaml");
         std::fs::write(&path, "profiles: [\n").unwrap();
         let (parsed, env) = (ParsedArgs::default(), BTreeMap::new());
@@ -1005,7 +1004,6 @@ mod tests {
             [Msg::DeviceDone(Err(why))] => assert!(why.contains("line 1"), "{why}"),
             other => panic!("{other:?}"),
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn host_at<'a>(
@@ -1031,10 +1029,8 @@ mod tests {
     }
 
     /// A temp home with `config` in it, and the env that points at it.
-    fn home(tag: &str, config: &str) -> (PathBuf, BTreeMap<String, String>) {
-        let dir = std::env::temp_dir().join(format!("anyr-menu-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn home(tag: &str, config: &str) -> (crate::test_dir::TestDir, BTreeMap<String, String>) {
+        let dir = crate::test_dir::TestDir::new(&format!("anyr-menu-{tag}"));
         std::fs::write(dir.join("config.yaml"), config).unwrap();
         let env = BTreeMap::from([("ANYROUTER_HOME".to_string(), dir.display().to_string())]);
         (dir, env)
@@ -1152,7 +1148,6 @@ mod tests {
         let screen = account_screen(&host, msgs);
         assert!(screen.contains("$99.99"), "{screen}");
         assert!(!screen.contains("$11.11"), "{screen}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1189,7 +1184,15 @@ mod tests {
         assert!(std::fs::read_to_string(dir.join("config.yaml"))
             .unwrap()
             .contains("sk-ar-v1-pasted"));
-        let _ = std::fs::remove_dir_all(&dir);
+        // The sign-in caches who it is a moment after it reports done; wait
+        // for that write so it cannot land in the directory after it is gone.
+        let cache = dir.join("identity-cache.json");
+        for _ in 0..200 {
+            if cache.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]
@@ -1228,7 +1231,6 @@ mod tests {
             msgs,
             vec![Msg::Notice("\"default\" has no key to remove.".into())]
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1251,7 +1253,6 @@ mod tests {
         assert!(cfg.agent_binding("claude").is_none(), "claude is unbound");
         let err = host.remove_account("work").unwrap_err();
         assert!(err.contains("only account"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1270,7 +1271,6 @@ mod tests {
         with_env.insert("ANYROUTER_API_KEY".into(), "sk-ar-v1-env".into());
         let facts = host_at(&parsed, &with_env, dir.join("config.yaml")).gather();
         assert!(facts.rows.iter().all(|r| r.ready));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1337,7 +1337,6 @@ mod tests {
         assert_eq!(host.update_report(), None, "looked a moment ago");
         host.update_read = 0;
         assert_eq!(host.update_report(), Some(Msg::Update(Update::Idle)));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -1360,7 +1359,6 @@ mod tests {
             ),
             _ => panic!("expected a failure"),
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -1399,7 +1397,6 @@ mod tests {
             "#!/bin/sh\necho old\n"
         );
         assert_eq!(host.staged, None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -1430,6 +1427,5 @@ mod tests {
             "#!/bin/sh\necho old\n"
         );
         assert!(!crate::autoupdate::sibling(&dest, "prev").exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

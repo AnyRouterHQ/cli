@@ -39,6 +39,8 @@ pub mod spawn;
 pub mod spinner;
 pub mod telemetry;
 pub mod term;
+#[cfg(test)]
+pub(crate) mod test_dir;
 #[cfg(feature = "native")]
 pub mod tui;
 pub mod upgrade;

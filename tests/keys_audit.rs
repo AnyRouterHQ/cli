@@ -2,9 +2,10 @@
 //! `keys revoke <last4>` against a local scripted server. Nothing touches
 //! anyrouter.dev and nothing is revoked without a yes.
 
+mod common;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
@@ -63,8 +64,8 @@ fn serve(replies: Vec<(u16, String)>) -> (String, mpsc::Receiver<Seen>) {
     (base, rx)
 }
 
-fn home_with_key(tag: &str, key: &str) -> PathBuf {
-    let home = std::env::temp_dir().join(format!("anyr-keys-audit-{tag}-{}", std::process::id()));
+fn home_with_key(tag: &str, key: &str) -> common::TempDir {
+    let home = common::unique_temp_dir(&format!("anyr-keys-audit-{tag}"));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(
@@ -75,7 +76,7 @@ fn home_with_key(tag: &str, key: &str) -> PathBuf {
     home
 }
 
-fn run(home: &PathBuf, base: &str, args: &[&str]) -> (i32, String, String) {
+fn run(home: &std::path::Path, base: &str, args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
         .env("ANYR_NO_UPDATE", "1")
         .env("NO_COLOR", "1")

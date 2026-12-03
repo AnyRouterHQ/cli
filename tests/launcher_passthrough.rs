@@ -717,7 +717,7 @@ fn launch_help_lists_portable_flags_for_that_agent() {
 #[test]
 fn launch_failure_names_the_flag_the_agent_does_not_list() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("anyr-hint-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-hint");
     std::fs::create_dir_all(&dir).unwrap();
     let agent = dir.join("qwen");
     std::fs::write(
@@ -758,7 +758,7 @@ fn launch_failure_names_the_flag_the_agent_does_not_list() {
 #[cfg(unix)]
 fn failing_agent(agent: &str, extra: &[&str]) -> String {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("anyr-fail-{agent}-{}", std::process::id()));
+    let dir = common::unique_temp_dir(&format!("anyr-fail-{agent}"));
     std::fs::create_dir_all(&dir).unwrap();
     let bin = dir.join(agent);
     std::fs::write(

@@ -1,11 +1,13 @@
 //! `anyr schema`: the typed command map agents read before calling anyr.
 
+mod common;
+
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
 fn anyr(args: &[&str]) -> (i32, String, String) {
-    let home = std::env::temp_dir().join(format!("anyr-schema-{}", std::process::id()));
+    let home = common::unique_temp_dir("anyr-schema");
     std::fs::create_dir_all(&home).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
         .env_clear()

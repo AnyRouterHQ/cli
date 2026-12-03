@@ -4,7 +4,7 @@
 mod common;
 use common::{serve, unique_temp_dir};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 const DEFAULT_KEY: &str = "sk-ar-v1-defaultaccountkey000000aaaa";
@@ -14,7 +14,7 @@ const QWEN_KEY: &str = "sk-ar-v1-qwenownkey0000000000000dddd";
 const MINTED_KEY: &str = "sk-ar-v1-mintedforqwen0000000000eeee";
 const ALL_KEYS: [&str; 5] = [DEFAULT_KEY, WORK_KEY, CLAUDE_KEY, QWEN_KEY, MINTED_KEY];
 
-fn home() -> PathBuf {
+fn home() -> common::TempDir {
     let dir = unique_temp_dir("anyr-agent-keys");
     std::fs::write(
         dir.join("config.yaml"),

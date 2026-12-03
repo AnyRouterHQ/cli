@@ -78,7 +78,7 @@ const USER_FILES: &[(&str, &str, &str)] = &[
     ("kilo", ".config/kilo/kilo.json", r#"{"theme":"mine"}"#),
 ];
 
-fn temp_dir(tag: &str) -> PathBuf {
+fn temp_dir(tag: &str) -> common::TempDir {
     common::unique_temp_dir(&format!("anyr-more-{tag}"))
 }
 
@@ -726,7 +726,7 @@ fn fx_conn() -> serde_json::Value {
     )
 }
 
-fn fx_settings_file(tag: &str, body: &[u8]) -> (PathBuf, PathBuf) {
+fn fx_settings_file(tag: &str, body: &[u8]) -> (common::TempDir, PathBuf) {
     let dir = temp_dir(tag);
     let path = dir.join(".fx").join("settings.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

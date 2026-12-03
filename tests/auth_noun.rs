@@ -36,7 +36,7 @@ fn anyr(home: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String, Strin
 }
 
 /// Two accounts; `base_url` points nowhere, so any request would fail.
-fn two_accounts(tag: &str) -> std::path::PathBuf {
+fn two_accounts(tag: &str) -> common::TempDir {
     let home = common::unique_temp_dir(&format!("anyr-auth-noun-{tag}"));
     std::fs::write(
         home.join("config.yaml"),

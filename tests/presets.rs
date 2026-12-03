@@ -2,6 +2,7 @@
 
 mod common;
 use common::{serve, Seen, KEY};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -9,20 +10,25 @@ use std::time::Duration;
 const MK: &str = "ak_testmanagement0123";
 const CODING: &str = r#"{"id":"preset_1","object":"preset","slug":"coding","name":"Coding","description":null,"config":{"model":"a/one","models":["a/one","b/two"],"paid_fallback":true,"provider":{"sort":"price"},"system":"keep"},"created_at":"2026-10-24T00:00:00Z","updated_at":"2026-10-24T01:00:00Z"}"#;
 
-fn home(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("anyr-presets-{tag}-{}", std::process::id()));
+fn home(tag: &str) -> common::TempDir {
+    let d = common::unique_temp_dir(&format!("anyr-presets-{tag}"));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
 
-fn run_with(base: &str, args: &[&str], envs: &[(&str, &str)], tag: &str) -> (i32, String, String) {
+fn run_with(
+    base: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    home: &Path,
+) -> (i32, String, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
     cmd.env("ANYR_NO_UPDATE", "1")
         .env("ANYR_NO_CATALOG", "1")
         .env("NO_COLOR", "1")
         .env("ANYROUTER_API_KEY", KEY)
         .env_remove("ANYROUTER_MANAGEMENT_KEY")
-        .env("ANYROUTER_HOME", home(tag))
+        .env("ANYROUTER_HOME", home)
         .args(args)
         .args(["--base-url", base])
         .stdout(Stdio::piped())
@@ -39,8 +45,8 @@ fn run_with(base: &str, args: &[&str], envs: &[(&str, &str)], tag: &str) -> (i32
     )
 }
 
-fn managed(base: &str, args: &[&str], tag: &str) -> (i32, String, String) {
-    run_with(base, args, &[("ANYROUTER_MANAGEMENT_KEY", MK)], tag)
+fn managed(base: &str, args: &[&str], home: &Path) -> (i32, String, String) {
+    run_with(base, args, &[("ANYROUTER_MANAGEMENT_KEY", MK)], home)
 }
 
 fn next(rx: &Receiver<Seen>) -> Seen {
@@ -53,7 +59,7 @@ fn list_uses_the_management_key_and_prints_models_and_routing() {
         200,
         format!(r#"{{"object":"list","data":[{CODING}]}}"#),
     )]);
-    let (code, out, err) = managed(&base, &["presets"], "list");
+    let (code, out, err) = managed(&base, &["presets"], &home("list"));
     assert_eq!(code, 0, "{out}{err}");
     let seen = next(&rx);
     assert_eq!(
@@ -74,7 +80,7 @@ fn list_json_is_the_raw_body() {
         200,
         format!(r#"{{"object":"list","data":[{CODING}]}}"#),
     )]);
-    let (code, out, _) = managed(&base, &["presets", "list", "--json"], "listjson");
+    let (code, out, _) = managed(&base, &["presets", "list", "--json"], &home("listjson"));
     assert_eq!(code, 0);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["data"][0]["slug"], "coding");
@@ -83,7 +89,7 @@ fn list_json_is_the_raw_body() {
 #[test]
 fn show_gets_one_slug() {
     let (base, rx) = serve(vec![(200, CODING.into())]);
-    let (code, out, err) = managed(&base, &["presets", "show", "coding"], "show");
+    let (code, out, err) = managed(&base, &["presets", "show", "coding"], &home("show"));
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(next(&rx).path, "/api/v1/presets/coding");
     assert!(
@@ -109,7 +115,7 @@ fn create_posts_slug_name_and_config_from_flags() {
             "--name",
             "Coding",
         ],
-        "create",
+        &home("create"),
     );
     assert_eq!(code, 0, "{err}");
     let seen = next(&rx);
@@ -138,7 +144,7 @@ fn edit_reads_then_patches_only_the_asked_fields() {
             "--model",
             "a/one,b/two,c/three",
         ],
-        "edit",
+        &home("edit"),
     );
     assert_eq!(code, 0, "{err}");
     assert_eq!(next(&rx).method, "GET");
@@ -162,14 +168,14 @@ fn edit_reads_then_patches_only_the_asked_fields() {
 #[test]
 fn rm_needs_yes_and_sends_nothing_without_it() {
     let (base, rx) = serve(vec![(200, r#"{"deleted":true,"slug":"coding"}"#.into())]);
-    let (code, _, err) = managed(&base, &["presets", "rm", "coding"], "rmno");
+    let (code, _, err) = managed(&base, &["presets", "rm", "coding"], &home("rmno"));
     assert_ne!(code, 0);
     assert!(err.contains("--yes"), "{err}");
     assert!(
         rx.recv_timeout(Duration::from_millis(300)).is_err(),
         "no request without --yes"
     );
-    let (code, _, err) = managed(&base, &["presets", "rm", "coding", "--yes"], "rmyes");
+    let (code, _, err) = managed(&base, &["presets", "rm", "coding", "--yes"], &home("rmyes"));
     assert_eq!(code, 0, "{err}");
     let seen = next(&rx);
     assert_eq!(
@@ -181,7 +187,7 @@ fn rm_needs_yes_and_sends_nothing_without_it() {
 #[test]
 fn missing_management_key_says_how_to_get_one_and_sends_nothing() {
     let (base, rx) = serve(vec![(200, "{}".into())]);
-    let (code, _, err) = run_with(&base, &["presets"], &[], "nokey");
+    let (code, _, err) = run_with(&base, &["presets"], &[], &home("nokey"));
     assert_eq!(
         code, 4,
         "a missing management key is an auth failure: {err}"
@@ -199,13 +205,13 @@ fn create_without_model_or_with_bad_slug_is_a_usage_error() {
     let (code, _, err) = managed(
         "http://127.0.0.1:1/api",
         &["presets", "create", "coding"],
-        "u1",
+        &home("u1"),
     );
     assert_eq!(code, 2, "{err}");
     let (code, _, err) = managed(
         "http://127.0.0.1:1/api",
         &["presets", "create", "Bad Slug", "--model", "a"],
-        "u2",
+        &home("u2"),
     );
     assert_eq!(code, 2, "{err}");
 }
@@ -251,7 +257,7 @@ fn launch_with_a_missing_preset_fails_before_the_agent_starts() {
             &agent,
             "--yes",
         ],
-        "launch404",
+        &dir,
     );
     assert_eq!(code, 3, "a missing preset is not found: {err}");
     assert!(
@@ -280,7 +286,7 @@ fn launch_with_an_existing_preset_runs_the_agent_on_the_preset_model() {
             &agent,
             "--yes",
         ],
-        "launchok",
+        &dir,
     );
     assert_eq!(code, 0, "{err}");
     let seen = next(&rx);
@@ -317,7 +323,7 @@ fn launch_with_only_an_inference_key_runs_the_agent_when_presets_are_forbidden()
             "--yes",
         ],
         &[],
-        "launchapikey",
+        &dir,
     );
     assert_eq!(code, 0, "{err}");
     let seen = next(&rx);
@@ -343,7 +349,7 @@ fn preset_with_model_is_rejected_before_anything_runs() {
             "--dry-run",
             "--yes",
         ],
-        "combo",
+        &home("combo"),
     );
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("cannot be combined"), "{err}");
@@ -355,13 +361,13 @@ fn rm_if_exists_of_a_missing_preset_is_success_and_without_it_exit_3() {
     let (code, out, err) = managed(
         &base,
         &["presets", "rm", "gone", "--yes", "--if-exists", "--json"],
-        "rmgone",
+        &home("rmgone"),
     );
     assert_eq!(code, 0, "{out}{err}");
     let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
     assert_eq!(v["deleted"], false);
     let (base, _rx) = serve(vec![(404, r#"{"error":{"message":"no preset"}}"#.into())]);
-    let (code, _, err) = managed(&base, &["presets", "rm", "gone", "--yes"], "rmgone3");
+    let (code, _, err) = managed(&base, &["presets", "rm", "gone", "--yes"], &home("rmgone3"));
     assert_eq!(code, 3, "{err}");
 }
 
@@ -371,7 +377,7 @@ fn rm_if_exists_keeps_a_server_error() {
     let (code, _, err) = managed(
         &base,
         &["presets", "rm", "x", "--yes", "--if-exists"],
-        "rm500",
+        &home("rm500"),
     );
     assert_eq!(code, 1, "{err}");
 }

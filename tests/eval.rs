@@ -74,7 +74,7 @@ fn one_failing_model_is_reported_and_the_others_still_print() {
 
 #[test]
 fn json_prints_one_line_per_prompt_and_model_in_order() {
-    let dir = std::env::temp_dir().join(format!("anyr-eval-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-eval");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("cases.jsonl");
     std::fs::write(&file, "{\"prompt\":\"p1\"}\n{\"prompt\":\"p2\"}\n").unwrap();

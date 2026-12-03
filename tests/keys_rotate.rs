@@ -4,7 +4,7 @@
 mod common;
 use common::{serve, unique_temp_dir};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -48,7 +48,7 @@ fn rotated() -> (u16, String) {
 
 /// A home whose default account and claude's own key are the key being
 /// rotated; the work account holds another key.
-fn home(base: &str, management_key: bool) -> PathBuf {
+fn home(base: &str, management_key: bool) -> common::TempDir {
     let dir = unique_temp_dir("anyr-keys-rotate");
     let mk = if management_key {
         format!("    management_key: {MGMT}\n")

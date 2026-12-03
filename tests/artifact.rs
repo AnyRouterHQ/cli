@@ -1,6 +1,8 @@
 //! `anyr artifact` end to end against a scripted local HTTP server, so
 //! nothing touches anyrouter.dev.
 
+mod common;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -90,8 +92,8 @@ fn refs(v: &[String]) -> Vec<&str> {
     v.iter().map(String::as_str).collect()
 }
 
-fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("anyr-artifact-{name}-{}", std::process::id()));
+fn tmp(name: &str) -> common::TempDir {
+    let d = common::unique_temp_dir(&format!("anyr-artifact-{name}"));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d

@@ -3,6 +3,8 @@
 //! wait for the catalog instead of writing a one-model list, and a catalog
 //! that cannot be loaded must not shrink the list an earlier launch wrote.
 
+mod common;
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -11,8 +13,8 @@ use std::time::Duration;
 
 const KEY: &str = "sk-ar-v1-fxlisttest0123456789";
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("anyr-fxlist-{tag}-{}", std::process::id()));
+fn temp_dir(tag: &str) -> common::TempDir {
+    let dir = common::unique_temp_dir(&format!("anyr-fxlist-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

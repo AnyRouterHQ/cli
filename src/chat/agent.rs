@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn a_mutating_call_the_user_refuses_never_runs_and_the_model_is_told() {
-        let dir = std::env::temp_dir().join(format!("anyr-agent-no-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("anyr-agent-no");
         let path = dir.join("f.txt");
         let args = json!({"path": path, "content": "x"}).to_string();
         let (content, _) = run(

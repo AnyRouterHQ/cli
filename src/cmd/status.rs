@@ -729,16 +729,15 @@ mod tests {
         assert_eq!(v.json()["identity_error"], "timed out");
     }
 
-    fn two_profile_config(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("anyr-status-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn two_profile_config(tag: &str) -> (crate::test_dir::TestDir, std::path::PathBuf) {
+        let dir = crate::test_dir::TestDir::new(&format!("anyr-status-{tag}"));
         let path = dir.join("config.yaml");
         std::fs::write(
             &path,
             "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-defaultdefaultdefault\n    default_model: a/one\n  work:\n    api_key: sk-ar-v1-workworkworkwork\n    default_model: b/two\n",
         )
         .unwrap();
-        path
+        (dir, path)
     }
 
     fn saved_default(path: &Path, profile: &str) -> String {
@@ -752,7 +751,7 @@ mod tests {
         // WHY: the picker used to save into the config's active profile even
         // when --profile or ANYROUTER_PROFILE pointed the view at another one.
         for via_env in [false, true] {
-            let path = two_profile_config(if via_env { "env" } else { "flag" });
+            let (_dir, path) = two_profile_config(if via_env { "env" } else { "flag" });
             let mut parsed = ParsedArgs {
                 command: "status".into(),
                 flags: HashMap::new(),
@@ -779,7 +778,6 @@ mod tests {
             assert_eq!(key.as_deref(), Some("sk-ar-v1-workworkworkwork"));
             assert_eq!(saved_default(&path, "work"), "c/three");
             assert_eq!(saved_default(&path, "default"), "a/one");
-            let _ = std::fs::remove_dir_all(path.parent().unwrap());
         }
     }
 

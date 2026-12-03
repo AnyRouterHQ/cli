@@ -37,7 +37,7 @@ fn run(home: &std::path::Path, base: &str, args: &[&str]) -> (i32, String, Strin
     )
 }
 
-fn home() -> std::path::PathBuf {
+fn home() -> common::TempDir {
     common::unique_temp_dir("anyr-account-load")
 }
 

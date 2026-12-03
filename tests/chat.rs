@@ -684,7 +684,7 @@ mod stream {
     }
 
     #[cfg(unix)]
-    fn config_home(key: Option<&str>) -> (std::path::PathBuf, std::path::PathBuf) {
+    fn config_home(key: Option<&str>) -> (super::common::TempDir, std::path::PathBuf) {
         let home = super::common::unique_temp_dir("anyr-chat-home");
         let cfg = home.join("config.yaml");
         let stored = key.map_or(String::new(), |k| format!("    api_key: {k}\n"));
@@ -1049,7 +1049,7 @@ mod stream {
 
 #[test]
 fn yolo_runs_a_streamed_tool_call_and_sends_its_result_back() {
-    let dir = std::env::temp_dir().join(format!("anyr-chat-tool-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-chat-tool");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("note.txt");
     std::fs::write(&file, "alpha\nbeta\n").unwrap();
@@ -1190,7 +1190,7 @@ fn max_turns_sets_how_many_rounds_a_prompt_may_take_and_rejects_nonsense() {
 
 #[test]
 fn a_tool_that_writes_runs_under_yolo_and_the_file_is_there() {
-    let dir = std::env::temp_dir().join(format!("anyr-chat-write-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-chat-write");
     let path = dir.join("out/new.txt");
     let args = serde_json::json!({"path": path, "content": "hello"}).to_string();
     let (base, _rx) = serve(vec![

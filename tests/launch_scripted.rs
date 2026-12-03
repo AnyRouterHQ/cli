@@ -7,7 +7,6 @@ use common::{serve, KEY};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,8 +14,8 @@ use std::time::{Duration, Instant};
 /// A base URL nothing listens on: any request fails at once.
 const DEAD: &str = "http://127.0.0.1:9/api";
 
-fn home(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("anyr-scripted-{tag}-{}", std::process::id()));
+fn home(tag: &str) -> common::TempDir {
+    let dir = common::unique_temp_dir(&format!("anyr-scripted-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("empty-path")).unwrap();
     dir
@@ -24,7 +23,7 @@ fn home(tag: &str) -> PathBuf {
 
 /// `anyr` with a fresh home and a PATH that has no agents and no `sh`, so a
 /// wrongly started installer fails instead of touching the machine.
-fn anyr(home: &PathBuf) -> Command {
+fn anyr(home: &std::path::Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
     cmd.env_clear()
         .env("ANYROUTER_HOME", home)
@@ -212,7 +211,7 @@ fn ok_agent(home: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn pi(home: &PathBuf, base: &str, extra: &[&str]) -> std::process::Output {
+fn pi(home: &std::path::Path, base: &str, extra: &[&str]) -> std::process::Output {
     anyr(home)
         .args(["pi", "--model", "owner/m", "--key", KEY, "--base-url", base])
         .args(extra)

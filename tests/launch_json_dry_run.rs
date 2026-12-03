@@ -10,16 +10,13 @@ use std::process::{Command, Stdio};
 
 const KEY: &str = "sk-ar-v1-fixture-key-0001";
 
-fn anyr(extra_env: &[(&str, &str)]) -> Command {
+fn anyr(home: &std::path::Path, extra_env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
     cmd.env("ANYR_NO_UPDATE", "1")
         .env("ANYR_NO_CATALOG", "1")
         .env("NO_COLOR", "1")
         .env("TERM", "dumb")
-        .env(
-            "ANYROUTER_HOME",
-            common::unique_temp_dir("anyr-json-dry-run"),
-        )
+        .env("ANYROUTER_HOME", home)
         .env_remove("ANYROUTER_API_KEY");
     for (k, v) in extra_env {
         cmd.env(k, v);
@@ -33,7 +30,7 @@ fn anyr(extra_env: &[(&str, &str)]) -> Command {
 /// `anyr <agent> --json --dry-run ...` with a nonexistent agent binary so no
 /// version probe can add flags (opencode) or hit the network.
 fn json_dry_run(agent: &str, extra: &[&str], extra_env: &[(&str, &str)]) -> (i32, String, String) {
-    let out = anyr(extra_env)
+    let out = anyr(&common::unique_temp_dir("anyr-json-dry-run"), extra_env)
         .args([
             agent,
             "--json",
@@ -127,7 +124,7 @@ fn json_flag_is_owned_and_raw_separator_forwards_json() {
 
     // After `--`, the agent's own --json reaches the plan (text dry-run, so
     // it is not confused with anyr's json flag).
-    let out = anyr(&[])
+    let out = anyr(&common::unique_temp_dir("anyr-json-dry-run"), &[])
         .args([
             "claude",
             "--dry-run",
@@ -153,19 +150,22 @@ fn json_flag_is_owned_and_raw_separator_forwards_json() {
 
 #[test]
 fn anyr_output_json_env_also_prints_the_json_plan() {
-    let out = anyr(&[("ANYR_OUTPUT", "json")])
-        .args([
-            "claude",
-            "--dry-run",
-            "--yes",
-            "--no-mcp",
-            "--key",
-            KEY,
-            "--command-path",
-            "/nonexistent/agent-bin",
-        ])
-        .output()
-        .expect("spawn anyr");
+    let out = anyr(
+        &common::unique_temp_dir("anyr-json-dry-run"),
+        &[("ANYR_OUTPUT", "json")],
+    )
+    .args([
+        "claude",
+        "--dry-run",
+        "--yes",
+        "--no-mcp",
+        "--key",
+        KEY,
+        "--command-path",
+        "/nonexistent/agent-bin",
+    ])
+    .output()
+    .expect("spawn anyr");
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let v = parse_plan(&stdout);
@@ -175,7 +175,7 @@ fn anyr_output_json_env_also_prints_the_json_plan() {
 
 #[test]
 fn text_dry_run_is_unchanged_without_json() {
-    let out = anyr(&[])
+    let out = anyr(&common::unique_temp_dir("anyr-json-dry-run"), &[])
         .args([
             "claude",
             "--dry-run",

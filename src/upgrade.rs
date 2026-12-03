@@ -1554,15 +1554,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    fn isolated_home() -> (BTreeMap<String, String>, PathBuf) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static N: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "anyr-upd-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::create_dir_all(&dir);
+    fn isolated_home() -> (BTreeMap<String, String>, crate::test_dir::TestDir) {
+        let dir = crate::test_dir::TestDir::new("anyr-upd");
         let mut env = BTreeMap::new();
         env.insert("ANYROUTER_HOME".into(), dir.to_string_lossy().into_owned());
         (env, dir)
@@ -1932,15 +1925,7 @@ mod tests {
   {"tag_name":"v0.1.11","prerelease":false,"assets":[]},
   {"tag_name":"v0.1.12-beta.98","prerelease":true,"assets":[{"name":"anyr-linux-x86_64","browser_download_url":"https://github.com/anyrouter-dev/cli/releases/download/v0.1.12-beta.98/anyr-linux-x86_64"}]}
 ]"#;
-        let dir = std::env::temp_dir().join(format!(
-            "anyr-empty-stable-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let _ = fs::create_dir_all(&dir);
+        let dir = crate::test_dir::TestDir::new("anyr-empty-stable");
         let path = dir.join("releases.json");
         fs::write(&path, json).unwrap();
         let rels = load_releases(Some(path.to_str().unwrap()), &BTreeMap::new(), None).unwrap();
@@ -2092,7 +2077,7 @@ mod tests {
         // WHY: a staged build is re-checked against this hash before the swap;
         // hashing it again after the rename would bless a file swapped in
         // between verification and staging.
-        let dir = std::env::temp_dir().join(format!("anyr-verify-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("anyr-verify");
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("asset");
         fs::write(&file, b"build").unwrap();

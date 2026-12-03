@@ -37,7 +37,7 @@ except urllib.error.HTTPError:
 #[test]
 fn a_saved_grok_session_does_not_replace_the_anyrouter_key() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("anyr-grok-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-grok");
     let _ = std::fs::remove_dir_all(&dir);
     let user_home = dir.join("home");
     std::fs::create_dir_all(user_home.join(".grok")).unwrap();

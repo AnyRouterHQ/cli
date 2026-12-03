@@ -955,11 +955,8 @@ mod picker_catalog_tests {
 
     const KEY: &str = "sk-ar-v1-pickertest";
 
-    fn cache_dir(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("anyr-picker-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn cache_dir(tag: &str) -> crate::test_dir::TestDir {
+        crate::test_dir::TestDir::new(&format!("anyr-picker-{tag}"))
     }
 
     fn offline_models(_: &str, _: Option<&str>) -> Result<Vec<CatalogModel>, String> {
