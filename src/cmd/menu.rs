@@ -1026,15 +1026,15 @@ mod tests {
             // no word of the proxy.
             (
                 "Could not reach AnyRouter: https://anyrouter.dev/api/v1/me: timed out (HTTPS_PROXY=socks5://127.0.0.1:1080 is not supported; anyr went direct)".to_string(),
-                "Timed out after 8s reaching anyrouter.dev. HTTPS_PROXY=socks5://127.0.0.1:1080 is not supported; anyr went direct. Press r to retry.".to_string(),
+                "Timed out after 8s reaching anyrouter.dev. HTTPS_PROXY=socks5://127.0.0.1:1080 is not supported; anyr went direct.".to_string(),
             ),
             (
                 "Could not reach AnyRouter: https://anyrouter.dev/api/v1/me: could not connect (all_proxy=https://p:1 is not supported; anyr went direct)".to_string(),
-                "Could not reach anyrouter.dev. all_proxy=https://p:1 is not supported; anyr went direct. Check your connection, then press r to retry.".to_string(),
+                "Could not reach anyrouter.dev. all_proxy=https://p:1 is not supported; anyr went direct. Check your connection.".to_string(),
             ),
             (
                 "Could not reach AnyRouter: http://x/api/v1/me: the proxy http://p:8080 (HTTP_PROXY) answered 502, not the gateway".to_string(),
-                "Could not reach anyrouter.dev: the proxy http://p:8080 (HTTP_PROXY) answered 502, not the gateway. Press r to retry.".to_string(),
+                "Could not reach anyrouter.dev: the proxy http://p:8080 (HTTP_PROXY) answered 502, not the gateway.".to_string(),
             ),
             (
                 scope.clone(),
