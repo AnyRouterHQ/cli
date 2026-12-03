@@ -255,7 +255,7 @@ fn in_ci(env: &BTreeMap<String, String>) -> bool {
 }
 
 /// The environment variable that turns auto-update off whatever the config
-/// says, for a screen that must explain why a setting does not apply.
+/// says, for a screen that must show why a setting does not apply.
 pub fn env_disabled_by(env: &BTreeMap<String, String>) -> Option<&'static str> {
     if env_flag(env, "ANYR_NO_AUTO_UPDATE") == Some(true) {
         Some("ANYR_NO_AUTO_UPDATE")

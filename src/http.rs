@@ -467,9 +467,11 @@ fn get_retrying(
 
 /// What a lookup reads when its deadline passed before it started: the same
 /// words as one that timed out on the wire, with the ignored proxy named.
-#[cfg(feature = "native")]
 pub fn lookup_expired(url: &str) -> String {
-    expired_with(url, &|k| std::env::var(k).ok())
+    #[cfg(feature = "native")]
+    return expired_with(url, &|k| std::env::var(k).ok());
+    #[cfg(not(feature = "native"))]
+    format!("Could not reach AnyRouter: {url}: timed out")
 }
 
 #[cfg(feature = "native")]
