@@ -1,8 +1,9 @@
-     __'|||||_
-    _|||    '|     anyr 0.1.46
-   ||  '|___|'     duyet - me@example.com
- _|'    '|_||      $133.83 credits
-_|'      '|_'|_
+### ##  # # ###
+  # # # # # # #    anyr 0.1.46
+### # # ### ##     duyet - me@example.com
+# # # #   # # #    $133.83 credits
+### # # ### # #
+
 
 > claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
@@ -14,7 +15,6 @@ _|'      '|_'|_
   qwen       Qwen Code
   goose      Goose
   aider      Aider
-  crush      Crush
-  v 5 more
+  v 6 more
 
-enter launch   i hide missing   m model   ? keys   q quit
+enter launch   m model   c configure   ? keys   q quit

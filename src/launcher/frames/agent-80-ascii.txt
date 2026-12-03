@@ -4,14 +4,21 @@
   account      work                              set here
   args         --verbose                         set here
   yolo         off                               default
-  exacto       off
-  tools        off
-  1M ctx       off
-  Claude tiers
-  haiku        anyrouter/free                    shared
-  sonnet       anyrouter/free                    shared
-  opus         anyrouter/free                    shared
-  fable        anyrouter/free                    shared
+  exacto       off                               default
+  tools        off                               default
+  1M ctx       off                               default
+  -- Claude tiers
+    haiku      anyrouter/free                    shared
+    sonnet     anyrouter/free                    shared
+    opus       anyrouter/free                    shared
+    fable      anyrouter/free                    shared
+
+
+
+
+
+
+
 
 enter edit   esc back   ? keys
 $ anyr config set launcher.claude.model <id>

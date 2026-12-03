@@ -5,8 +5,8 @@
   pi        @work deepsee...
   fx        anyrouter/auto
   grok      anyr... - exacto
-  + 6 not installed
-  -- settings
+  + show not installed (6)
+  -- shortcuts
   v 3 more
 
 enter launch  ? keys  q quit

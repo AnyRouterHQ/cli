@@ -5,8 +5,26 @@
   credits    $133.83
   gateway    https://anyrouter.dev/api
 
-❯ ● default  sk-ar-v1-testk…6789
-  ○ work     sk-ar-v1-workk…3210
+❯ ● default · sk-ar-v1-testk…6789
+  ○ work · sk-ar-v1-workk…3210
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 n add   x log out   r refresh   d dashboard   esc back   ? keys
 $ anyr whoami

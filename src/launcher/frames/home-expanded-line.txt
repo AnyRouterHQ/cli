@@ -12,10 +12,9 @@
   10  aider
   11  crush
   12  kilo
-  -- settings
+  -- shortcuts
   13  account   duyet - me@example.com
   14  model     anyrouter/auto  shared default
-  15  config    ~/.anyrouter/config.yaml
+  15  settings  ~/.anyrouter/config.yaml
 
-number launch, i hide missing, m<n> model, c<n> configure, a account, s settings
-? keys, q quit
+number launch, m<n> model, c<n> configure, a account, s settings, ? keys, q quit

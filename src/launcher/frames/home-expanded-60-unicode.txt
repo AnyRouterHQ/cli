@@ -4,6 +4,7 @@
  ▄█▀    ▀█▄██      $133.83 credits
 ▄█▀      ▀█▄▀█▄
 
+
 ❯ claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
@@ -14,7 +15,6 @@
   qwen       Qwen Code
   goose      Goose
   aider      Aider
-  crush      Crush
-  ↓ 5 more
+  ↓ 6 more
 
-↵ launch   i hide missing   m model   ? keys   q quit
+↵ launch   m model   c configure   ? keys   q quit

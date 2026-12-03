@@ -1,18 +1,30 @@
-     __'|||||_
-    _|||    '|     anyr 0.1.46
-   ||  '|___|'     not signed in
- _|'    '|_||      press l to sign in, or a to switch account
-_|'      '|_'|_
+### ##  # # ###
+  # # # # # # #    anyr 0.1.46
+### # # ### ##     not signed in
+# # # #   # # #    press l to sign in, or a to switch account
+### # # ### # #
+
 
 > claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free - exacto
-  + 6 not installed
-  -- settings
+  + show not installed (6)
+  -- shortcuts
   account    not signed in
   model      anyrouter/auto  shared default
-  config     ~/.anyrouter/config.yaml
+  settings   ~/.anyrouter/config.yaml
 
-enter sign in and launch   i show all   l sign in   m model   c configure   a account   s settings   ? keys   q quit
+
+
+
+
+
+
+
+
+
+
+
+enter sign in and launch   l sign in   m model   c configure   a account   s settings   ? keys   q quit

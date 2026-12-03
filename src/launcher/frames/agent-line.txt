@@ -7,10 +7,10 @@
   5   exacto   off
   6   tools    off
   7   1M ctx   off
-  Claude tiers
-  8   haiku    anyrouter/free
-  9   sonnet   anyrouter/free
-  10  opus     anyrouter/free
-  11  fable    anyrouter/free
+  -- Claude tiers
+  8     haiku  anyrouter/free
+  9     sonnet anyrouter/free
+  10    opus   anyrouter/free
+  11    fable  anyrouter/free
 
 number edit, x<n> reset, esc back, ? keys

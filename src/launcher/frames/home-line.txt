@@ -5,11 +5,10 @@
   3  pi        @work deepseek/deepseek-v4-flash
   4  fx        anyrouter/auto
   5  grok      anyrouter/free - exacto
-  6  + 6 not installed
-  -- settings
+  6  + show not installed (6)
+  -- shortcuts
   7  account   duyet - me@example.com
   8  model     anyrouter/auto  shared default
-  9  config    ~/.anyrouter/config.yaml
+  9  settings  ~/.anyrouter/config.yaml
 
-number launch, i show all, m<n> model, c<n> configure, a account, s settings
-? keys, q quit
+number launch, m<n> model, c<n> configure, a account, s settings, ? keys, q quit

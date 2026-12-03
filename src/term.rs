@@ -697,13 +697,14 @@ pub const TUI_MARK_LINES: [&str; 5] = [
     "▄█▀      ▀█▄▀█▄",
 ];
 
-/// `TUI_MARK_LINES` in plain ASCII, cell for cell: `▄` is `_`, `▀` is `'`, `█` is `|`.
+/// The word `anyr` in plain `#`, as tall as `TUI_MARK_LINES`, for `ANYR_ASCII` and
+/// terminals that cannot draw half-blocks.
 pub const MARK_ASCII_LINES: [&str; 5] = [
-    "     __'|||||_",
-    "    _|||    '|",
-    "   ||  '|___|'",
-    " _|'    '|_||",
-    "_|'      '|_'|_",
+    "### ##  # # ###",
+    "  # # # # # # #",
+    "### # # ### ##",
+    "# # # #   # # #",
+    "### # # ### # #",
 ];
 // gen-mark: end
 
@@ -1703,7 +1704,7 @@ mod tests {
             ColorDepth::True,
             GlyphSet::Ascii,
             Layout::Full,
-            TUI_MARK_LINES.len(),
+            MARK_ASCII_LINES.len(),
         );
         assert_eq!(got.mark(), MARK_ASCII_LINES);
     }
@@ -1869,22 +1870,14 @@ mod tests {
     }
 
     #[test]
-    fn the_ascii_mark_traces_the_block_mark_cell_for_cell() {
-        // WHY: one logo identity, whatever the terminal can draw.
-        let traced: Vec<String> = TUI_MARK_LINES
-            .iter()
-            .map(|row| {
-                row.chars()
-                    .map(|c| match c {
-                        '▄' => '_',
-                        '▀' => '\'',
-                        '█' => '|',
-                        other => other,
-                    })
-                    .collect()
-            })
-            .collect();
-        assert_eq!(traced, MARK_ASCII_LINES);
+    fn the_ascii_logo_spells_the_word_in_hashes_and_is_as_tall_as_the_mark() {
+        // WHY: tracing the mark with `_|'` read as noise in a plain font; the
+        // word reads in any font, and the header keeps its shape.
+        assert_eq!(MARK_ASCII_LINES.len(), TUI_MARK_LINES.len());
+        for line in MARK_ASCII_LINES {
+            assert!(line.chars().all(|c| c == '#' || c == ' '), "{line:?}");
+        }
+        assert_eq!(MARK_ASCII_LINES[0], "### ##  # # ###");
     }
 
     fn through_sgr16(chunks: &[&[u8]], active: bool) -> String {

@@ -7,4 +7,8 @@
   MCP      follow workspace
   config   ~/.anyrouter/config.yaml
 
-enter edit  e editor  esc back  ? keys
+
+
+
+
+enter choose  e editor  esc back  ? keys

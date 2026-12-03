@@ -7,5 +7,24 @@
   MCP gateway    follow workspace
   config file    ~/.anyrouter/config.yaml
 
-↵ edit   e editor   o open   esc back   ? keys
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+↵ choose   e editor   o open   esc back   ? keys
 $ anyr models use <id>

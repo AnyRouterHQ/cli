@@ -4,15 +4,21 @@
  ▄█▀    ▀█▄██      $133.83 credits
 ▄█▀      ▀█▄▀█▄
 
+
 ❯ claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free · exacto
-  + 6 not installed
-  ── settings
+  + show not installed (6)
+  ── shortcuts
   account    duyet · me@example.com
   model      anyrouter/auto  shared default
-  config     ~/.anyrouter/config.yaml
+  settings   ~/.anyrouter/config.yaml
 
-↵ launch   i show all   m model   c configure   a account   ? keys   q quit
+
+
+
+
+
+↵ launch   m model   c configure   a account   s settings   ? keys   q quit

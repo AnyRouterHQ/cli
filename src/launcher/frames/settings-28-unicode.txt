@@ -7,4 +7,6 @@
   MCP      follow workspace
   config   ~/.a…/config.yaml
 
-↵ edit  esc back  ? keys
+
+
+↵ choose  esc back  ? keys

@@ -101,11 +101,27 @@ fn keys_for(m: &mut Launcher, line: &str) -> Vec<Key> {
             let yes = line.eq_ignore_ascii_case("y") || line.eq_ignore_ascii_case("yes");
             return vec![if yes { Key::Char('y') } else { Key::Esc }];
         }
-        Some(Modal::Help) => return vec![Key::Esc],
+        Some(Modal::Help { .. }) => return vec![Key::Esc],
+        Some(Modal::Pick { options, at }) => {
+            // A typed line names the row to take; anything else leaves.
+            return match line.parse::<usize>() {
+                Ok(n) if (1..=options.len()).contains(&n) => {
+                    *at = n - 1;
+                    vec![Key::Enter]
+                }
+                _ => vec![Key::Esc],
+            };
+        }
         None => {}
     }
+    // WHY: a typed line has no Enter key; an empty line is the Enter of the
+    // sign-in screen, whose "try again" has no row number to type.
     if line.is_empty() {
-        return Vec::new();
+        return if m.screen == Screen::Login {
+            vec![Key::Enter]
+        } else {
+            Vec::new()
+        };
     }
     if line == "esc" {
         return vec![Key::Esc];
@@ -204,6 +220,43 @@ mod tests {
         let second = out.split("\n> \n").nth(1).unwrap();
         assert!(second.contains("hide not installed"), "{second}");
         assert!(second.contains("kilo"), "{second}");
+    }
+
+    #[test]
+    fn an_empty_line_is_enter_on_the_sign_in_screen_and_its_footer_says_so() {
+        // WHY: after a failed device start the footer said "number try again",
+        // "1" was refused and an empty line did nothing, so no typed line
+        // could try again.
+        let mut m = fixture(false);
+        m.screen = Screen::Login;
+        m.login = Login::Failed("The gateway answered 500.".into());
+        assert_eq!(keys_for(&mut m, ""), vec![Key::Enter]);
+        let caps = Caps::detect(&Default::default(), true, 80, 24);
+        let caps = Caps {
+            layout: Layout::Line,
+            ..caps
+        };
+        let shown = view(&m, &caps, 80, usize::MAX).plain();
+        assert!(shown.contains("enter try again"), "{shown}");
+        assert!(!shown.contains("number try again"), "{shown}");
+        let mut home = fixture(true);
+        assert_eq!(
+            keys_for(&mut home, ""),
+            Vec::<Key>::new(),
+            "Home ignores it"
+        );
+    }
+
+    #[test]
+    fn the_default_agent_picker_takes_a_row_number_in_a_typed_line() {
+        let mut m = fixture(true);
+        m.modal = Some(Modal::Pick {
+            options: vec![None, Some("claude".into()), Some("opencode".into())],
+            at: 0,
+        });
+        assert_eq!(keys_for(&mut m, "3"), vec![Key::Enter]);
+        assert!(matches!(m.modal, Some(Modal::Pick { at: 2, .. })));
+        assert_eq!(keys_for(&mut m, "9"), vec![Key::Esc]);
     }
 
     #[test]

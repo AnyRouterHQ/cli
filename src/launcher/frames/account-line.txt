@@ -4,7 +4,7 @@
   plan     Pro
   credits  $133.83
 
-  1  * default  ...6789
-  2  o work     ...3210
+  1  * default - ...6789
+  2  o work - ...3210
 
 number switch, n add, x<n> log out, r refresh, d dashboard, esc back, ? keys

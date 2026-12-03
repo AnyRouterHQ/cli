@@ -4,7 +4,7 @@
 
 use super::{
     bindings, on_off, AgentRow, Binding, Facts, Field, HomeRow, InputField, Launcher, Login, Modal,
-    Pref, Remote, Screen, ScreenKind, Shortcut, Show, Value, PREFS,
+    Pref, Remote, Screen, ScreenKind, Shortcut, Show, Value, NO_KEY, PREFS,
 };
 use crate::agents::Agent;
 use crate::term::{text_width, Caps, GlyphSet, Glyphs, Layout, Styled, Tone};
@@ -47,6 +47,8 @@ struct Page {
     cursor: Option<usize>,
     /// The command that does what the cursor row does, at full width.
     command: Option<String>,
+    /// One dim line on what the cursor row means, at full width.
+    hint: Option<String>,
 }
 
 pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
@@ -59,7 +61,20 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         Screen::Login => login(m, caps.layout, g, cols),
     };
     match &m.modal {
-        Some(Modal::Help) => page.body = help(m, caps.layout, g),
+        Some(Modal::Help { .. }) => page.body = help(m, caps.layout, g),
+        Some(Modal::Pick { options, at }) => {
+            let at = *at;
+            page.body = options
+                .iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    vec![
+                        lead(caps.layout, g, i, at, options.len()),
+                        piece(o.as_deref().unwrap_or("last used"), Tone::Normal),
+                    ]
+                })
+                .collect();
+        }
         Some(Modal::Confirm { question, .. }) => {
             page.body = wrap(question, cols)
                 .into_iter()
@@ -72,16 +87,25 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
                 InputField::Key => ("key", "*".repeat(text.chars().count())),
                 InputField::AccountName => ("account name", text.clone()),
             };
+            let prefix = format!("  {label}  ");
+            // WHY: what is typed last is what the user is checking, so a line
+            // too long for the window loses its start, not its end.
+            let room = cols.saturating_sub(text_width(&prefix) + 1);
+            let shown = clip_start(&shown, room, g.ellipsis);
             page.body = vec![vec![
-                piece(format!("  {label}  "), Tone::Muted),
+                piece(prefix, Tone::Muted),
                 piece(format!("{shown}_"), Tone::Normal),
             ]];
         }
         None => {}
     }
     if m.modal.is_some() {
-        page.cursor = None;
+        page.cursor = match &m.modal {
+            Some(Modal::Help { at } | Modal::Pick { at, .. }) => Some(*at),
+            _ => None,
+        };
         page.command = None;
+        page.hint = None;
         page.pinned.clear();
     }
     let hint = hints(m, caps.layout, g, cols);
@@ -105,10 +129,19 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
     } else {
         vec![hint]
     };
-    if let (Layout::Full, Some(cmd)) = (caps.layout, page.command) {
-        footer.push(vec![piece(cmd, Tone::Muted)]);
+    if caps.layout == Layout::Full {
+        if let Some(text) = page.hint {
+            footer.insert(0, vec![piece(text, Tone::Muted)]);
+        }
+        if let Some(cmd) = page.command {
+            footer.push(vec![piece(cmd, Tone::Muted)]);
+        }
     }
     let mut lines = page.header;
+    // WHY: a notice set against the logo's last row read as part of it.
+    if caps.layout == Layout::Full && lines.len() > 1 {
+        lines.push(Vec::new());
+    }
     // A file that cannot be read stays on every screen until a notice
     // replaces it for a moment.
     match (&m.notice, &m.facts.config_error) {
@@ -143,6 +176,13 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
     }
     if end < total {
         lines.push(more(g.down, total - end));
+    }
+    // The footer sits on the bottom row, so it does not float up under a
+    // short list.
+    if caps.layout != Layout::Line && rows != usize::MAX {
+        while lines.len() + 1 + footer.len() < rows {
+            lines.push(Vec::new());
+        }
     }
     lines.push(Vec::new());
     lines.extend(footer);
@@ -213,6 +253,26 @@ fn more(arrow: &str, n: usize) -> Styled {
     vec![piece(format!("  {arrow} {n} more"), Tone::Muted)]
 }
 
+/// The end of `text` that fits `room` columns, behind an ellipsis.
+fn clip_start(text: &str, room: usize, ellipsis: &str) -> String {
+    use unicode_width::UnicodeWidthChar;
+    if text_width(text) <= room {
+        return text.to_string();
+    }
+    let mut left = room.saturating_sub(text_width(ellipsis));
+    let mut tail: Vec<char> = Vec::new();
+    for c in text.chars().rev() {
+        let w = c.width().unwrap_or(0);
+        if w > left {
+            break;
+        }
+        left -= w;
+        tail.push(c);
+    }
+    let tail: String = tail.into_iter().rev().collect();
+    format!("{ellipsis}{tail}")
+}
+
 /// Fold to the glyph set, then cut to the width with the set's ellipsis, so an
 /// ASCII line never grows past the width.
 fn fit(line: Styled, set: GlyphSet, ellipsis: &str, cols: usize) -> Styled {
@@ -280,7 +340,23 @@ fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Styled {
         live: true,
     };
     let slots: Vec<Slot> = match m.modal {
-        Some(Modal::Help) => vec![fixed("esc".into(), "close")],
+        Some(Modal::Help { .. }) => {
+            let mut slots = Vec::new();
+            if layout != Layout::Line {
+                slots.push(fixed(key_glyph("↑↓", g), "scroll"));
+            }
+            slots.push(fixed("esc".into(), "close"));
+            slots
+        }
+        Some(Modal::Pick { .. }) => {
+            let mut slots = Vec::new();
+            if layout != Layout::Line {
+                slots.push(fixed(key_glyph("↑↓", g), "move"));
+            }
+            slots.push(fixed(key_glyph("↵", g), "choose"));
+            slots.push(fixed("esc".into(), "cancel"));
+            slots
+        }
         Some(Modal::Confirm { .. }) => vec![fixed("y".into(), "yes"), fixed("esc".into(), "no")],
         Some(Modal::Input { .. }) => vec![
             fixed(key_glyph("↵", g), "save"),
@@ -309,7 +385,8 @@ fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Styled {
                     continue;
                 }
                 let key = match (layout, b.glyph, b.row) {
-                    (Layout::Line, "↵", _) => "number".to_string(),
+                    (Layout::Line, "↵", true) => "number".to_string(),
+                    (Layout::Line, "↵", false) => "enter".to_string(),
                     (Layout::Line, k, true) => format!("{k}<n>"),
                     (_, k, _) => key_glyph(k, g),
                 };
@@ -664,7 +741,7 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
                 let text = if f.show_uninstalled {
                     "− hide not installed".to_string()
                 } else {
-                    format!("+ {} not installed", f.missing_count())
+                    format!("+ show not installed ({})", f.missing_count())
                 };
                 if i == m.cursor {
                     at = body.len();
@@ -675,7 +752,7 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
             }
             HomeRow::Shortcut(s) => {
                 if !matches!(before, Some(HomeRow::Shortcut(_))) {
-                    body.push(divider("settings"));
+                    body.push(divider("shortcuts"));
                 }
                 if i == m.cursor {
                     at = body.len();
@@ -712,14 +789,37 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
         body,
         cursor: Some(at),
         command: None,
+        hint: match m.home_row() {
+            Some(HomeRow::Agent(agent)) => f.row(agent).and_then(tag_hint),
+            _ => None,
+        },
     }
 }
+
+/// What the tags on an agent row mean, for the tags that row shows.
+fn tag_hint(r: &AgentRow) -> Option<String> {
+    let parts: Vec<&str> = [
+        (r.exacto, FIELD_HINT_EXACTO),
+        (r.tools, FIELD_HINT_TOOLS),
+        (r.context_1m, FIELD_HINT_1M),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, text)| text)
+    .collect();
+    (!parts.is_empty() && r.path.is_some()).then(|| parts.join(" · "))
+}
+
+const FIELD_HINT_EXACTO: &str = "exacto: providers that follow tool calls exactly";
+const FIELD_HINT_TOOLS: &str = "tools: only providers with tool support";
+const FIELD_HINT_1M: &str = "1M: only models with a 1M-token context";
+const FIELD_HINT_YOLO: &str = "yolo: skip the agent's permission prompts on every launch";
 
 fn shortcut_label(s: Shortcut) -> &'static str {
     match s {
         Shortcut::Account => "account",
         Shortcut::Model => "model",
-        Shortcut::Config => "config",
+        Shortcut::Config => "settings",
     }
 }
 
@@ -807,9 +907,10 @@ fn field_value(r: &AgentRow, field: Field) -> (String, Option<bool>) {
         Field::Account => of(&r.account),
         Field::Args => of(&r.args),
         Field::Yolo => of(&r.yolo),
-        Field::Exacto => (on_off(r.exacto).into(), None),
-        Field::Tools => (on_off(r.tools).into(), None),
-        Field::Context1m => (on_off(r.context_1m).into(), None),
+        // A routing switch is set here when it is on, and the default is off.
+        Field::Exacto => (on_off(r.exacto).into(), Some(r.exacto)),
+        Field::Tools => (on_off(r.tools).into(), Some(r.tools)),
+        Field::Context1m => (on_off(r.context_1m).into(), Some(r.context_1m)),
         Field::Tier(t) => r
             .tiers
             .iter()
@@ -836,6 +937,7 @@ fn agent_page(
             body: Vec::new(),
             cursor: None,
             command: None,
+            hint: None,
         };
     };
     if let (Layout::Full, Some(path)) = (layout, &row.path) {
@@ -854,7 +956,10 @@ fn agent_page(
     let mut at = 0;
     for (i, &field) in fields.iter().enumerate() {
         if Some(i) == first_tier {
-            body.push(vec![piece("  Claude tiers", Tone::Muted)]);
+            body.push(vec![piece(
+                format!("  {} Claude tiers", g.rule.repeat(2)),
+                Tone::Muted,
+            )]);
         }
         if i == m.cursor {
             at = body.len();
@@ -865,9 +970,18 @@ fn agent_page(
             Field::Install => Tone::Muted,
             _ => Tone::Normal,
         };
+        // The tiers sit one step in under their heading.
+        let indent = if matches!(field, Field::Tier(_)) {
+            "  "
+        } else {
+            ""
+        };
         let mut line = vec![
             lead(layout, g, i, m.cursor, fields.len()),
-            piece(pad(field_label(field), label_w), Tone::Muted),
+            piece(
+                pad(&format!("{indent}{}", field_label(field)), label_w),
+                Tone::Muted,
+            ),
         ];
         match (layout, own) {
             (Layout::Full, Some(own)) => {
@@ -912,6 +1026,13 @@ fn agent_page(
         body,
         cursor: Some(at),
         command,
+        hint: match m.field() {
+            Some(Field::Exacto) => Some(FIELD_HINT_EXACTO.to_string()),
+            Some(Field::Tools) => Some(FIELD_HINT_TOOLS.to_string()),
+            Some(Field::Context1m) => Some(FIELD_HINT_1M.to_string()),
+            Some(Field::Yolo) => Some(FIELD_HINT_YOLO.to_string()),
+            _ => None,
+        },
     }
 }
 
@@ -969,13 +1090,6 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
         })
         .collect();
     pinned.push(Vec::new());
-    let name_w = f
-        .accounts
-        .iter()
-        .map(|a| text_width(&a.name))
-        .max()
-        .unwrap_or(0)
-        + 2;
     let body = f
         .accounts
         .iter()
@@ -983,10 +1097,10 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
         .map(|(i, a)| {
             let active = a.name == f.active;
             let dot = if active { g.on } else { g.off };
-            let key = if full {
-                a.key_masked.clone()
-            } else {
-                key_tail(&a.key_masked)
+            let key = match (a.has_key, full) {
+                (false, _) => NO_KEY.to_string(),
+                (true, true) => a.key_masked.clone(),
+                (true, false) => key_tail(&a.key_masked),
             };
             // The owner leads when known; the profile name stays where it says
             // something, and the key name and masked key follow, dim.
@@ -998,21 +1112,20 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
                     if active { Tone::Good } else { Tone::Muted },
                 ),
             ];
+            // WHY: one shape for every row, `owner · profile · key name · key`,
+            // so rows with and without a known owner line up the same way.
             match who {
                 Some(who) => {
                     line.push(piece(who, Tone::Normal));
                     if a.name_it {
                         line.push(piece(format!(" · {}", a.name), Tone::Muted));
                     }
-                    let key_name = a.identity.as_ref().and_then(|id| id.key_name.as_deref());
-                    for part in key_name.into_iter().chain([key.as_str()]) {
-                        line.push(piece(format!(" · {part}"), Tone::Muted));
-                    }
                 }
-                None => {
-                    line.push(piece(pad(&a.name, name_w), Tone::Normal));
-                    line.push(piece(key, Tone::Muted));
-                }
+                None => line.push(piece(a.name.clone(), Tone::Normal)),
+            }
+            let key_name = a.identity.as_ref().and_then(|id| id.key_name.as_deref());
+            for part in key_name.into_iter().chain([key.as_str()]) {
+                line.push(piece(format!(" · {part}"), Tone::Muted));
             }
             line
         })
@@ -1030,6 +1143,7 @@ fn account(m: &Launcher, layout: Layout, g: &Glyphs) -> Page {
         cursor: (!f.accounts.is_empty()).then_some(m.cursor),
         body,
         command,
+        hint: None,
     }
 }
 
@@ -1149,6 +1263,7 @@ fn settings(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
         body,
         cursor: Some(m.cursor),
         command,
+        hint: None,
     }
 }
 
@@ -1227,6 +1342,7 @@ fn login(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Page {
         body,
         cursor: None,
         command: Some(format!("$ {} login --device", m.facts.bin)),
+        hint: None,
     }
 }
 
