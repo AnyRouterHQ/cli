@@ -36,9 +36,7 @@ sha2 = "0.10"
 unicode-width = "0.2"
 # Inflates the packed help pages (build.rs); already linked through ureq gzip.
 miniz_oxide = "0.9"
-# socks-proxy: an `all_proxy=socks5://…` (Clash, V2Ray, ssh -D) is the proxy many
-# users set; without it ureq would fail every request instead of using it.
-ureq = { version = "2.12", optional = true, features = ["socks-proxy"] }
+ureq = { version = "2.12", optional = true }
 ratatui = { version = "=0.29.0", default-features = false, features = ["crossterm"], optional = true }
 crossterm = { version = "=0.28.1", optional = true }
 tungstenite = { version = "0.24", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"], optional = true }

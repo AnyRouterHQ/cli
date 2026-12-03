@@ -61,7 +61,7 @@ fn bypassed(host: &str, port: u16, list: &str) -> bool {
 ///
 /// A scheme's own variable wins (`https_proxy` for https, `http_proxy` for
 /// http), then `all_proxy`; lowercase before uppercase, as curl reads them. An
-/// empty value is unset. `no_proxy` is a comma list of hosts (a name also
+/// empty value is unset, and so is a `socks` one (not supported). `no_proxy` is a comma list of hosts (a name also
 /// matches its subdomains, with or without a leading dot or `*.`), each with an
 /// optional port, or `*`; CIDR ranges are not read. Loopback never goes
 /// through a proxy: a gateway or relay on this machine is not reachable from
@@ -74,7 +74,9 @@ pub(crate) fn proxy_for(url: &str, var: &dyn Fn(&str) -> Option<String>) -> Opti
             .iter()
             .filter_map(|n| var(n))
             .map(|v| v.trim().to_string())
-            .find(|v| !v.is_empty())
+            // SOCKS needs ureq's `socks-proxy` feature, and its connect has a
+            // race that can hang a fast local proxy for the full timeout.
+            .find(|v| !v.is_empty() && !v.to_ascii_lowercase().starts_with("socks"))
     };
     if is_loopback(&host) {
         return None;
@@ -95,11 +97,7 @@ pub(crate) fn proxy_for(url: &str, var: &dyn Fn(&str) -> Option<String>) -> Opti
 #[cfg(feature = "native")]
 pub(crate) fn builder_for(url: &str) -> ureq::AgentBuilder {
     let builder = ureq::AgentBuilder::new().user_agent(&format!("anyr-cli/{VERSION}"));
-    let proxy = proxy_for(url, &|k| std::env::var(k).ok())
-        // `socks5h` asks the proxy to resolve names; ureq always does, and
-        // does not know the name.
-        .map(|p| p.replacen("socks5h://", "socks5://", 1))
-        .and_then(|p| ureq::Proxy::new(p).ok());
+    let proxy = proxy_for(url, &|k| std::env::var(k).ok()).and_then(|p| ureq::Proxy::new(p).ok());
     match proxy {
         Some(proxy) => builder.proxy(proxy),
         None => builder,
@@ -1596,10 +1594,30 @@ mod tests {
         assert_eq!(
             proxy_of(
                 "https://anyrouter.dev/api",
-                &[("ALL_PROXY", "socks5://all:3")]
+                &[("ALL_PROXY", "http://all:3")]
             )
             .as_deref(),
-            Some("socks5://all:3")
+            Some("http://all:3")
+        );
+        // A socks proxy is not supported: it is skipped, so the next one or a
+        // direct connection is used instead of failing every request.
+        assert_eq!(
+            proxy_of(
+                "https://anyrouter.dev/api",
+                &[("ALL_PROXY", "socks5://all:3")]
+            ),
+            None
+        );
+        assert_eq!(
+            proxy_of(
+                "https://a.dev",
+                &[
+                    ("https_proxy", "socks5h://s:1"),
+                    ("all_proxy", "http://h:2")
+                ]
+            )
+            .as_deref(),
+            Some("http://h:2")
         );
         assert_eq!(proxy_of("https://anyrouter.dev/api", &[]), None);
         // Lowercase wins over uppercase, and an empty value is unset.
