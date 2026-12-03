@@ -20,6 +20,7 @@ pub mod demo;
 pub mod exit;
 pub mod help;
 pub mod http;
+pub mod identity;
 pub mod install;
 pub mod key;
 pub(crate) mod launch_cache;

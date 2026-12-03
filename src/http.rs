@@ -127,6 +127,71 @@ pub fn http_get(url: &str, api_key: Option<&str>) -> Result<(u16, String), Strin
     into_status_body(with_auth(agent().get(url), api_key).call())
 }
 
+/// Wait before the one retry of an idempotent GET.
+#[cfg(feature = "native")]
+const RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// A retry that would get less than this of a lookup's limit is not worth it.
+#[cfg(feature = "native")]
+const MIN_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether an idempotent GET that ended this way may be sent once more: a
+/// gateway that answered 502/503/504, or a connection the peer reset. A
+/// timeout is not retried; that would double the wait.
+#[cfg(feature = "native")]
+fn is_transient(result: &Result<ureq::Response, ureq::Error>) -> bool {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
+    match result {
+        Err(ureq::Error::Status(502..=504, _)) => true,
+        Err(ureq::Error::Transport(t)) => {
+            std::error::Error::source(t)
+                .and_then(|e| e.downcast_ref::<std::io::Error>())
+                .is_some_and(|e| matches!(e.kind(), ConnectionReset | ConnectionAborted))
+        }
+        _ => false,
+    }
+}
+
+/// GET that is sent a second time after a short pause when the first try hit
+/// a transient failure. Only for idempotent reads: never a POST. With a
+/// `timeout`, the retry gets what is left of it and is skipped when too
+/// little is.
+#[cfg(feature = "native")]
+fn get_retrying(
+    url: &str,
+    api_key: Option<&str>,
+    timeout: Option<std::time::Duration>,
+) -> Result<(u16, String), String> {
+    let start = std::time::Instant::now();
+    let send = |limit: Option<std::time::Duration>| {
+        let agent = limit.map_or_else(agent, lookup_agent);
+        with_auth(agent.get(url), api_key).call()
+    };
+    let first = send(timeout);
+    let left = timeout.map(|t| t.saturating_sub(start.elapsed() + RETRY_BACKOFF));
+    if !is_transient(&first) || left.is_some_and(|l| l < MIN_RETRY_BUDGET) {
+        return into_status_body(first);
+    }
+    std::thread::sleep(RETRY_BACKOFF);
+    into_status_body(send(left))
+}
+
+/// `http_get`, retried once on a transient failure. For reads the CLI shows.
+#[cfg(feature = "native")]
+pub fn http_get_retrying(url: &str, api_key: Option<&str>) -> Result<(u16, String), String> {
+    get_retrying(url, api_key, None)
+}
+
+/// `http_get_timeout`, retried once inside the same overall limit.
+#[cfg(feature = "native")]
+pub fn http_get_retrying_within(
+    url: &str,
+    api_key: Option<&str>,
+    timeout: std::time::Duration,
+) -> Result<(u16, String), String> {
+    get_retrying(url, api_key, Some(timeout))
+}
+
 /// An agent for one optional lookup. ureq bounds a connect by `timeout_connect`
 /// (30 s unless set), not by a request's overall `timeout`, so a blackholed
 /// host would hold the lookup for 30 s past its limit. Here both share one limit.
@@ -436,6 +501,9 @@ pub fn http_get_timeout(
 }
 
 #[cfg(not(feature = "native"))]
+pub use self::{http_get as http_get_retrying, http_get_timeout as http_get_retrying_within};
+
+#[cfg(not(feature = "native"))]
 pub fn http_get_github(_url: &str, _token: &str) -> Result<(u16, String), String> {
     no_network()
 }
@@ -568,9 +636,9 @@ pub fn fetch_models_sorted(
 ) -> Result<Vec<CatalogModel>, String> {
     let path = format!("/v1/models?privacy=0&sort={sort}");
     let url = join_api(base_url, &path);
-    let (status, body) = http_get(&url, api_key)?;
+    let (status, body) = http_get_retrying(&url, api_key)?;
     if !(200..300).contains(&status) {
-        return Err(format!("Could not fetch models (HTTP {status})."));
+        return Err(status_failure("models", status));
     }
     parse_models_body(&body)
 }
@@ -583,9 +651,9 @@ pub fn fetch_models_timeout(
     timeout: std::time::Duration,
 ) -> Result<Vec<CatalogModel>, String> {
     let url = join_api(base_url, "/v1/models?privacy=0&sort=usage");
-    let (status, body) = http_get_timeout(&url, api_key, timeout)?;
+    let (status, body) = http_get_retrying_within(&url, api_key, timeout)?;
     if !(200..300).contains(&status) {
-        return Err(format!("Could not fetch models (HTTP {status})."));
+        return Err(status_failure("models", status));
     }
     parse_models_body(&body)
 }
@@ -833,6 +901,18 @@ pub const SCOPE_ERROR: &str = "this key lacks scope";
 /// How every request that got no HTTP answer starts (`exit::refine` → 7).
 pub const UNREACHABLE: &str = "Could not reach ";
 
+/// How a 5xx from the gateway reads, in every view that shows it.
+pub const BUSY: &str = "AnyRouter is busy right now";
+
+/// What went wrong when a read of `what` got HTTP `status`.
+fn status_failure(what: &str, status: u16) -> String {
+    if (500..600).contains(&status) {
+        format!("{BUSY} (HTTP {status}).")
+    } else {
+        format!("Could not fetch {what} (HTTP {status}).")
+    }
+}
+
 /// Clear message for a 401/403 on an endpoint the key is not allowed to call.
 pub fn scope_error(scope: &str) -> String {
     crate::exit::tag(
@@ -861,14 +941,27 @@ pub fn key_management_auth_error(what: &str) -> String {
 
 pub fn fetch_credits(base_url: &str, api_key: &str) -> Result<serde_json::Value, String> {
     let url = join_api(base_url, "/v1/credits");
-    let (status, body) = http_get(&url, Some(api_key))?;
+    credits_from_response(http_get_retrying(&url, Some(api_key))?)
+}
+
+/// `fetch_credits` with an overall deadline, for the launcher's lookup.
+pub fn fetch_credits_within(
+    base_url: &str,
+    api_key: &str,
+    timeout: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    let url = join_api(base_url, "/v1/credits");
+    credits_from_response(http_get_retrying_within(&url, Some(api_key), timeout)?)
+}
+
+fn credits_from_response((status, body): (u16, String)) -> Result<serde_json::Value, String> {
     if status == 401 || status == 403 {
         return Err(scope_error("credits"));
     }
     if !(200..300).contains(&status) {
         return Err(crate::exit::tag(
             crate::exit::for_status(status),
-            format!("Could not fetch usage (HTTP {status})."),
+            status_failure("usage", status),
         ));
     }
     serde_json::from_str(&body).map_err(|e| format!("Invalid credits response: {e}"))
@@ -930,7 +1023,7 @@ pub fn parse_me(body: &str) -> Result<MeInfo, String> {
 
 pub fn fetch_me(base_url: &str, api_key: &str) -> Result<MeInfo, String> {
     let url = join_api(base_url, "/v1/me");
-    me_from_response(http_get(&url, Some(api_key))?)
+    me_from_response(http_get_retrying(&url, Some(api_key))?)
 }
 
 /// `fetch_me` with an overall deadline, for views that must not hang offline.
@@ -940,7 +1033,7 @@ pub fn fetch_me_within(
     timeout: std::time::Duration,
 ) -> Result<MeInfo, String> {
     let url = join_api(base_url, "/v1/me");
-    me_from_response(http_get_timeout(&url, Some(api_key), timeout)?)
+    me_from_response(http_get_retrying_within(&url, Some(api_key), timeout)?)
 }
 
 fn me_from_response((status, body): (u16, String)) -> Result<MeInfo, String> {
@@ -948,7 +1041,7 @@ fn me_from_response((status, body): (u16, String)) -> Result<MeInfo, String> {
         return Err(scope_error("me"));
     }
     if !(200..300).contains(&status) {
-        return Err(format!("Could not fetch account info (HTTP {status})."));
+        return Err(status_failure("account info", status));
     }
     parse_me(&body)
 }
@@ -998,12 +1091,12 @@ pub fn fetch_key_within(
     timeout: std::time::Duration,
 ) -> Result<KeyInfo, String> {
     let url = join_api(base_url, "/v1/key");
-    let (status, body) = http_get_timeout(&url, Some(api_key), timeout)?;
+    let (status, body) = http_get_retrying_within(&url, Some(api_key), timeout)?;
     if status == 401 || status == 403 {
         return Err(scope_error("key"));
     }
     if !(200..300).contains(&status) {
-        return Err(format!("Could not fetch key info (HTTP {status})."));
+        return Err(status_failure("key info", status));
     }
     parse_key_info(&body)
 }

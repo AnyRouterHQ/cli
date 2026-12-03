@@ -20,11 +20,12 @@ use crate::term;
 
 pub(crate) const DASHBOARD_URL: &str = "https://anyrouter.dev/dashboard";
 
-/// Account lookups must not hang an offline `status`: it answers within 5 s
-/// even when the gateway never replies. Measured on prod, `/v1/key` answers in
-/// about 0.25 s warm and 1 s cold, so 4 s leaves room for a slow first
-/// DNS + TLS handshake that overran the old 3 s.
-const IDENTITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+/// Account lookups must not hang an offline `status` for ever. Measured on
+/// prod, `/v1/key` answers in about 0.25 s warm and 1 s cold; a far-away
+/// network adds a slow first DNS + TLS handshake that overran 3 s and then
+/// 4 s, so the limit is 8 s. The launcher's lookups use the same limit, so
+/// whoami and the launcher fail alike.
+const IDENTITY_TIMEOUT: std::time::Duration = crate::cmd::dispatch::LOOKUP_DEADLINE;
 
 /// One agent's launch credential as `anyr <agent>` would resolve it now.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +85,8 @@ pub(crate) struct StatusView {
     pub key: Option<KeyInfo>,
     /// Set only when the key lookup failed.
     pub key_error: Option<String>,
+    /// The key's name from an earlier lookup, for when this one failed.
+    pub saved_key_name: Option<String>,
     pub key_masked: String,
     pub default_model: String,
     pub default_agent: Option<String>,
@@ -170,7 +173,12 @@ impl StatusView {
         }
         let mut key_rows = vec![(
             "key",
-            match self.key.as_ref().and_then(|k| k.name.as_deref()) {
+            match self
+                .key
+                .as_ref()
+                .and_then(|k| k.name.as_deref())
+                .or(self.saved_key_name.as_deref())
+            {
                 Some(name) => format!("{name} · {}", self.key_masked),
                 None => self.key_masked.clone(),
             },
@@ -330,10 +338,29 @@ fn build_view(
     let me = me.map_err(|err| crate::exit::classify(&err).1);
     let key_info = key_info.map_err(|err| crate::exit::classify(&err).1);
     let identity_error = me.as_ref().err().cloned();
-    let username = me.as_ref().ok().and_then(|m| m.username.clone());
+    let mut username = me.as_ref().ok().and_then(|m| m.username.clone());
     let balance = me.as_ref().ok().and_then(|m| m.balance);
     let plan_name = me.as_ref().ok().and_then(|m| m.plan.clone());
-    let (name, email, identity_note) = identity_from_me(me);
+    let store = crate::identity::Store::read(path);
+    let saved = store.get(&account, Some(&key));
+    if let Ok(me) = &me {
+        let id = crate::identity::Identity {
+            email: me.email.clone().filter(|s| !s.is_empty()),
+            username: me.username.clone().filter(|s| !s.is_empty()),
+            key_name: key_info.as_ref().ok().and_then(|k| k.name.clone()),
+        };
+        crate::identity::remember(path, &account, &key, &id);
+    }
+    let lookup_failed = me.is_err();
+    let (mut name, mut email, mut identity_note) = identity_from_me(me);
+    // WHY: with the gateway down, the last good lookup still says whose
+    // account this is; the failure stays in `identity_error`.
+    if let (true, Some(saved)) = (lookup_failed, &saved) {
+        username = saved.username.clone();
+        name = saved.username.clone();
+        email = saved.email.clone();
+        identity_note = Some("from the last successful lookup".into());
+    }
     Ok(StatusView {
         account,
         name,
@@ -344,6 +371,7 @@ fn build_view(
         identity_note,
         identity_error,
         key_error: key_info.as_ref().err().cloned(),
+        saved_key_name: saved.and_then(|s| s.key_name),
         key: key_info.ok(),
         key_masked: mask_api_key(Some(&key)),
         default_model: display_model_id(profile.default_model()),

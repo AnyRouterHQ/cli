@@ -55,6 +55,7 @@ pub(crate) fn facts_with(cfg: &Config, signed_in: bool, more: &[&str]) -> Facts 
         bin: "anyr".into(),
         preferred: Some("claude".into()),
         config_error: None,
+        identities: Default::default(),
     };
     let installed = |a: &'static crate::agents::Agent| {
         (INSTALLED.contains(&a.id) || more.contains(&a.id))
@@ -398,6 +399,8 @@ fn the_account_screen_names_each_key_once_and_keeps_its_info_while_scrolling() {
             name: format!("acct{i:02}"),
             key_masked: "sk-ar-v1-xxxxx…0000".into(),
             has_key: true,
+            identity: None,
+            name_it: false,
         });
     }
     let mut m = Launcher::new(facts, Screen::Account);
@@ -467,7 +470,8 @@ fn a_failed_credits_lookup_is_not_labelled_credits_twice() {
     let row = row_with(&t, "credits");
     assert_eq!(
         row.split_whitespace().collect::<Vec<_>>(),
-        ["credits", "unavailable"]
+        ["credits", "unavailable", "(offline)"],
+        "a failed lookup says why, never a bare 'unavailable'"
     );
 }
 

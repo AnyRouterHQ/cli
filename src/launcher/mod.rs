@@ -17,6 +17,7 @@ use crate::agents::{Agent, AGENTS};
 use crate::cmd::settings::{self, Setting, Tier};
 use crate::config::Config;
 use crate::http::MeInfo;
+use crate::identity::Identity;
 
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +116,19 @@ pub enum InputField {
 pub enum Remote<T> {
     Loading,
     Ready(T),
+    /// The last good value, and why the refresh after it failed.
+    Stale(T, String),
     Failed(String),
+}
+
+impl<T> Remote<T> {
+    /// The value, fresh or stale.
+    pub fn value(&self) -> Option<&T> {
+        match self {
+            Remote::Ready(v) | Remote::Stale(v, _) => Some(v),
+            Remote::Loading | Remote::Failed(_) => None,
+        }
+    }
 }
 
 /// A value an agent either sets itself or takes from the shared default.
@@ -143,6 +156,17 @@ pub struct AccountRow {
     pub key_masked: String,
     /// Whether the account holds a key, so there is something to log out of.
     pub has_key: bool,
+    /// Who the gateway last said this account is, from the identity cache.
+    pub identity: Option<Identity>,
+    /// Whether the profile name is worth showing next to the identity.
+    pub name_it: bool,
+}
+
+impl AccountRow {
+    /// The row as the pickers and lists print it: who, key name, masked key.
+    pub fn label(&self) -> String {
+        crate::identity::label(&self.name, self.identity.as_ref(), &self.key_masked, self.name_it)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -196,6 +220,8 @@ pub struct Seen {
     /// `--tool`, the pinned agent, or the last one launched.
     pub preferred: Option<String>,
     pub config_error: Option<String>,
+    /// What the identity cache holds, read once.
+    pub identities: crate::identity::Store,
 }
 
 fn nonempty(v: Option<&str>) -> Option<String> {
@@ -238,15 +264,37 @@ impl Facts {
             active: cfg.active_profile.clone(),
             key_masked: crate::key::mask_api_key(seen.key.as_deref()),
             base_url: seen.base_url,
-            accounts: cfg
-                .profiles
-                .iter()
-                .map(|(name, p)| AccountRow {
-                    name: name.clone(),
-                    key_masked: crate::key::mask_api_key(p.api_key.as_deref()),
-                    has_key: nonempty(p.api_key.as_deref()).is_some(),
-                })
-                .collect(),
+            accounts: {
+                let known: Vec<Option<Identity>> = cfg
+                    .profiles
+                    .iter()
+                    .map(|(name, p)| seen.identities.get(name, p.api_key.as_deref()))
+                    .collect();
+                cfg.profiles
+                    .iter()
+                    .zip(&known)
+                    .enumerate()
+                    .map(|(i, ((name, p), identity))| {
+                        let others: Vec<Option<&Identity>> = known
+                            .iter()
+                            .enumerate()
+                            .filter(|(j, _)| *j != i)
+                            .map(|(_, k)| k.as_ref())
+                            .collect();
+                        AccountRow {
+                            name: name.clone(),
+                            key_masked: crate::key::mask_api_key(p.api_key.as_deref()),
+                            has_key: nonempty(p.api_key.as_deref()).is_some(),
+                            name_it: crate::identity::name_profile(
+                                name,
+                                identity.as_ref(),
+                                &others,
+                            ),
+                            identity: identity.clone(),
+                        }
+                    })
+                    .collect()
+            },
             default_model,
             default_agent: settings::get(cfg, &Setting::DefaultAgent),
             last_agent: cfg.last_tool.clone(),
@@ -585,9 +633,15 @@ impl Launcher {
         Effect::None
     }
 
+    /// Look the account up again. What is on screen stays until the answer
+    /// comes, so a lookup that fails still leaves the last good figures.
     fn refresh(&mut self) -> Effect {
-        self.identity = Remote::Loading;
-        self.credits = Remote::Loading;
+        if self.identity.value().is_none() {
+            self.identity = Remote::Loading;
+        }
+        if self.credits.value().is_none() {
+            self.credits = Remote::Loading;
+        }
         Effect::Refresh
     }
 
@@ -928,6 +982,16 @@ pub static KEYS: &[Binding] = &[
     ),
     bind(
         S::Home,
+        &[Char('r')],
+        "r",
+        "retry the account lookup",
+        Show::Help,
+        false,
+        |m| m.facts.signed_in,
+        |m| m.refresh(),
+    ),
+    bind(
+        S::Home,
         &[Char('s')],
         "s",
         "settings",
@@ -1239,7 +1303,9 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
             Effect::None
         }
         Msg::Notice(text) => {
-            m.notice = Some(text);
+            // WHY: an error from a command carries its exit-code tag; the tag
+            // is for the exit status, never for the screen.
+            m.notice = Some(crate::exit::classify(&text).1);
             Effect::None
         }
         Msg::Tick(now) => {
@@ -1258,7 +1324,7 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
                     Ok(_) => {
                         m.go(Screen::Home);
                     }
-                    Err(err) => m.login = Login::Failed(err),
+                    Err(err) => m.login = Login::Failed(crate::exit::classify(&err).1),
                 }
             }
             Effect::None
@@ -1805,6 +1871,11 @@ mod tests {
             Effect::SwitchAccount("work".into())
         );
         assert_eq!(press(&mut m, Char('r')), Effect::Refresh);
+        // WHY: the figures on screen stay until the new answer, so a lookup
+        // that fails still leaves the last good ones.
+        assert!(matches!(m.identity, Remote::Ready(_)), "{:?}", m.identity);
+        m.identity = Remote::Failed("offline".into());
+        press(&mut m, Char('r'));
         assert_eq!(m.identity, Remote::Loading);
         assert_eq!(press(&mut m, Char('d')), Effect::OpenDashboard);
     }
@@ -1959,6 +2030,7 @@ mod tests {
             bin: "anyr".into(),
             preferred: Some("grok".into()),
             config_error: None,
+            identities: Default::default(),
         };
         let facts = Facts::gather(&cfg, seen, &|a| {
             (a.id != "claude").then(|| a.bin.to_string())
