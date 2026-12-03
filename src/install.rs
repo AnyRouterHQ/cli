@@ -183,14 +183,47 @@ pub fn run_installer(_install_command: &str) -> bool {
     false
 }
 
+/// Run the installer in a scratch directory. A download script writes its
+/// tarballs and logs into its working directory, which must not be the
+/// project the user launched anyr from.
 #[cfg(feature = "native")]
 pub fn run_installer(install_command: &str) -> bool {
-    Command::new("sh")
+    let Some(scratch) = scratch_dir() else {
+        return false;
+    };
+    let ok = Command::new("sh")
         .arg("-c")
         .arg(install_command)
+        .current_dir(&scratch)
         .status()
         .map(|s| s.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    let _ = std::fs::remove_dir_all(&scratch);
+    ok
+}
+
+/// A new, empty, private directory under the temp dir. `create_dir` fails on
+/// an existing path, so a planted directory or link is never reused.
+#[cfg(feature = "native")]
+fn scratch_dir() -> Option<std::path::PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    for attempt in 0..8 {
+        let dir = std::env::temp_dir().join(format!(
+            "anyr-install-{}-{stamp}-{attempt}",
+            std::process::id()
+        ));
+        let mut make = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        match make.create(&dir) {
+            Ok(()) => return Some(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 /// What a launch may do when the agent binary is missing.
