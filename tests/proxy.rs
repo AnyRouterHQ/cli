@@ -217,6 +217,13 @@ fn plain_proxy(status: u16, extra: &'static str) -> String {
     });
     url
 }
+/// Windows has one environment variable for `HTTP_PROXY` and `http_proxy`, so
+/// the name anyr prints may be either; compare without case.
+fn says(err: &str, want: &str) -> bool {
+    err.to_ascii_lowercase()
+        .contains(&want.to_ascii_lowercase())
+}
+
 #[test]
 fn a_proxy_that_turns_a_plain_request_down_is_named_not_the_gateway() {
     // WHY: a proxy's 502 for a plain-http gateway read "AnyRouter is busy
@@ -226,9 +233,10 @@ fn a_proxy_that_turns_a_plain_request_down_is_named_not_the_gateway() {
     assert_eq!(code, 7, "{err}");
     assert!(!err.contains("busy"), "{err}");
     assert!(
-        err.contains(&format!(
-            "the proxy {proxy} (HTTP_PROXY) answered 502, not the gateway"
-        )),
+        says(
+            &err,
+            &format!("the proxy {proxy} (HTTP_PROXY) answered 502, not the gateway")
+        ),
         "{err}"
     );
 }
@@ -239,7 +247,10 @@ fn a_proxy_that_wants_credentials_is_named_for_a_plain_request() {
     let (code, _, err) = credits("http://gateway.invalid/api", &[("http_proxy", &proxy)]);
     assert_eq!(code, 7, "{err}");
     assert!(
-        err.contains(&format!("the proxy {proxy} (http_proxy) answered 407")),
+        says(
+            &err,
+            &format!("the proxy {proxy} (http_proxy) answered 407")
+        ),
         "{err}"
     );
 }
@@ -250,17 +261,19 @@ fn a_proxy_that_refuses_a_tunnel_is_named_and_the_user_is_told_how_to_fix_it() {
     let (code, _, err) = credits("https://gateway.invalid/api", &[("HTTPS_PROXY", &proxy)]);
     assert_eq!(code, 7, "{err}");
     assert!(
-        err.contains(&format!(
-            "the proxy {proxy} (HTTPS_PROXY) wants a user and password"
-        )),
+        says(
+            &err,
+            &format!("the proxy {proxy} (HTTPS_PROXY) wants a user and password")
+        ),
         "{err}"
     );
     let (proxy, _seen) = fake_proxy(502);
     let (_, _, err) = credits("https://gateway.invalid/api", &[("HTTPS_PROXY", &proxy)]);
     assert!(
-        err.contains(&format!(
-            "the proxy {proxy} (HTTPS_PROXY) would not open a tunnel"
-        )),
+        says(
+            &err,
+            &format!("the proxy {proxy} (HTTPS_PROXY) would not open a tunnel")
+        ),
         "{err}"
     );
 }
@@ -298,9 +311,10 @@ fn an_unsupported_proxy_is_named_when_the_request_that_went_direct_fails() {
         let (code, _, err) = credits("https://gateway.invalid/api", &[(var, value)]);
         assert_eq!(code, 7, "{var}: {err}");
         assert!(
-            err.contains(&format!(
-                "({var}={shown} is not supported; anyr went direct)"
-            )),
+            says(
+                &err,
+                &format!("({var}={shown} is not supported; anyr went direct)")
+            ),
             "{var}: {err}"
         );
         assert!(!err.contains("hunter2"), "{err}");
