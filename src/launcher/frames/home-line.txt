@@ -1,16 +1,15 @@
 ^ anyr 0.1.46 - $133.83 credits - duyet
 
-  1   claude    @work anyrouter/auto
-  2   opencode  anyrouter/auto
-  3   pi        @work deepseek/deepseek-v4-flash
-  4   fx        anyrouter/auto
-  5   grok      anyrouter/free - exacto
-  -- not installed
-  6   pool
-  7   qwen
-  8   goose
-  9   aider
-  10  crush
-  11  kilo
+  1  claude    @work anyrouter/auto
+  2  opencode  anyrouter/auto
+  3  pi        @work deepseek/deepseek-v4-flash
+  4  fx        anyrouter/auto
+  5  grok      anyrouter/free - exacto
+  6  + 6 not installed
+  -- settings
+  7  account   duyet - me@example.com
+  8  model     anyrouter/auto  shared default
+  9  config    ~/.anyrouter/config.yaml
 
-number launch, m<n> model, c<n> configure, a account, s settings, ? keys, q quit
+number launch, i show all, m<n> model, c<n> configure, a account, s settings
+? keys, q quit

@@ -267,7 +267,7 @@ impl GlyphSet {
         for c in text.chars() {
             match c {
                 '…' => out.push_str("..."),
-                '·' => out.push('-'),
+                '·' | '−' => out.push('-'),
                 c if c.is_ascii() => out.push(c),
                 _ => out.push('?'),
             }

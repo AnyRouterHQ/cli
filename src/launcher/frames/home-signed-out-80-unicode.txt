@@ -9,12 +9,10 @@
   pi         Pi            @work deepseek/deepseek-v4-flash
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free · exacto
-  ── not installed
-  pool       Poolside
-  qwen       Qwen Code
-  goose      Goose
-  aider      Aider
-  crush      Crush
-  kilo       Kilo Code
+  + 6 not installed
+  ── settings
+  account    not signed in
+  model      anyrouter/auto  shared default
+  config     ~/.anyrouter/config.yaml
 
-↵ sign in and launch   m model   a account   s settings   ? keys   q quit
+↵ sign in and launch   i show all   a account   s settings   ? keys   q quit

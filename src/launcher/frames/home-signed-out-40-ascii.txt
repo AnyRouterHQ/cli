@@ -5,10 +5,10 @@
   pi        @work deepseek/deepseek-v...
   fx        anyrouter/auto
   grok      anyrouter/free - exacto
-  -- not installed
-  pool
-  qwen
-  goose
-  v 3 more
+  + 6 not installed
+  -- settings
+  account   not signed in
+  model     anyrouter...  shared default
+  config    ~/.anyrouter/config.yaml
 
 enter sign in and launch  ? keys  q quit

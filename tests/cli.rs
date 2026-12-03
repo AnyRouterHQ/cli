@@ -1987,7 +1987,7 @@ agents:
         "dump must be ANSI-free: {stdout}"
     );
     // WHY: the logo leads at full size, then the agents, then the keys.
-    assert!(stdout.starts_with("    ▄▄ ▄▄▄"), "{stdout}");
+    assert!(stdout.starts_with("     ▄▄▀█████▄"), "{stdout}");
     assert!(
         stdout.contains(&format!("anyr {}", env!("CARGO_PKG_VERSION"))),
         "{stdout}"

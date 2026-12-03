@@ -1,0 +1,12 @@
+^ anyr - $133.83 - duyet
+
+> claude    @work anyrout...
+  opencode  anyrouter/auto
+  pi        @work deepsee...
+  fx        anyrouter/auto
+  grok      anyr... - exacto
+  - hide not installed
+  pool
+  v 9 more
+
+enter launch  ? keys  q quit

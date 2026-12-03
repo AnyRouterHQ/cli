@@ -3,8 +3,8 @@
 //! `--dump-tui` print them.
 
 use super::{
-    bindings, on_off, AgentRow, Binding, Facts, Field, InputField, Launcher, Login, Modal, Pref,
-    Remote, Screen, ScreenKind, Show, Value, PREFS,
+    bindings, on_off, AgentRow, Binding, Facts, Field, HomeRow, InputField, Launcher, Login, Modal,
+    Pref, Remote, Screen, ScreenKind, Shortcut, Show, Value, PREFS,
 };
 use crate::agents::Agent;
 use crate::term::{text_width, Caps, GlyphSet, Glyphs, Layout, Styled, Tone};
@@ -84,7 +84,27 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         page.command = None;
         page.pinned.clear();
     }
-    let mut footer = vec![hints(m, caps.layout, g, cols)];
+    let hint = hints(m, caps.layout, g, cols);
+    // WHY: a typed line lists every key, and a cut list lost "q quit"; it
+    // wraps between keys instead.
+    let mut footer: Vec<Styled> = if caps.layout == Layout::Line {
+        let mut lines: Vec<String> = Vec::new();
+        for (key, _) in hint {
+            match lines.last_mut() {
+                Some(line) if text_width(line) + 2 + text_width(&key) <= cols => {
+                    line.push_str(", ");
+                    line.push_str(&key);
+                }
+                _ => lines.push(key),
+            }
+        }
+        lines
+            .into_iter()
+            .map(|l| vec![piece(l, Tone::Muted)])
+            .collect()
+    } else {
+        vec![hint]
+    };
     if let (Layout::Full, Some(cmd)) = (caps.layout, page.command) {
         footer.push(vec![piece(cmd, Tone::Muted)]);
     }
@@ -342,7 +362,7 @@ fn hints(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Styled {
             .iter()
             .map(|s| format!("{} {}", s.key, s.label))
             .collect();
-        return vec![piece(text.join(", "), Tone::Muted)];
+        return text.into_iter().map(|t| piece(t, Tone::Muted)).collect();
     }
     let gap = if layout == Layout::Full { "   " } else { "  " };
     let mut keep = vec![false; slots.len()];
@@ -623,29 +643,61 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
         .map(|r| text_width(r.agent.name))
         .max()
         .unwrap_or(0);
-    // Installed agents come first, so the missing ones sit under one divider.
-    let ready = f.rows.iter().take_while(|r| r.path.is_some()).count();
+    let id_pad = if caps.layout == Layout::Full {
+        id_w + 3
+    } else {
+        id_w + 2
+    };
+    let rows = f.home_rows();
+    let divider = |text: &str| vec![piece(format!("  {} {text}", g.rule.repeat(2)), Tone::Muted)];
     let mut body: Vec<Styled> = Vec::new();
     let mut at = 0;
-    for (i, r) in f.rows.iter().enumerate() {
-        if i == ready {
-            body.push(vec![piece(
-                format!("  {} not installed", g.rule.repeat(2)),
-                Tone::Muted,
-            )]);
+    for (i, row) in rows.iter().enumerate() {
+        let before = i.checked_sub(1).map(|j| rows[j]);
+        let mut line = vec![lead(caps.layout, g, i, m.cursor, rows.len())];
+        let r = match *row {
+            HomeRow::Agent(agent) => match f.row(agent) {
+                Some(r) => r,
+                None => continue,
+            },
+            HomeRow::Missing => {
+                let text = if f.show_uninstalled {
+                    "− hide not installed".to_string()
+                } else {
+                    format!("+ {} not installed", f.missing_count())
+                };
+                if i == m.cursor {
+                    at = body.len();
+                }
+                line.push(piece(text, Tone::Muted));
+                body.push(line);
+                continue;
+            }
+            HomeRow::Shortcut(s) => {
+                if !matches!(before, Some(HomeRow::Shortcut(_))) {
+                    body.push(divider("settings"));
+                }
+                if i == m.cursor {
+                    at = body.len();
+                }
+                let label = pad(shortcut_label(s), id_pad);
+                let room = cols.saturating_sub(2 + text_width(&label));
+                line.push(piece(label, Tone::Normal));
+                line.extend(shortcut_value(m, s, room, g));
+                body.push(line);
+                continue;
+            }
+        };
+        // With nothing installed there is no toggle row: every agent shows,
+        // under one divider.
+        if i == 0 && r.path.is_none() {
+            body.push(divider("not installed"));
         }
         if i == m.cursor {
             at = body.len();
         }
-        let mut line = vec![lead(caps.layout, g, i, m.cursor, f.rows.len())];
-        let (id, name) = if caps.layout == Layout::Full {
-            (
-                pad(r.agent.id, id_w + 3),
-                Some(pad(r.agent.name, name_w + 3)),
-            )
-        } else {
-            (pad(r.agent.id, id_w + 2), None)
-        };
+        let id = pad(r.agent.id, id_pad);
+        let name = (caps.layout == Layout::Full).then(|| pad(r.agent.name, name_w + 3));
         let room = cols.saturating_sub(2 + text_width(&id) + name.as_deref().map_or(0, text_width));
         line.push(piece(id, Tone::Normal));
         if let Some(name) = name {
@@ -660,6 +712,37 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize) -> Page {
         body,
         cursor: Some(at),
         command: None,
+    }
+}
+
+fn shortcut_label(s: Shortcut) -> &'static str {
+    match s {
+        Shortcut::Account => "account",
+        Shortcut::Model => "model",
+        Shortcut::Config => "config",
+    }
+}
+
+/// What a shortcut row shows: who is signed in, the shared model, or where
+/// the config file is.
+fn shortcut_value(m: &Launcher, s: Shortcut, room: usize, g: &Glyphs) -> Styled {
+    let f = &m.facts;
+    match s {
+        Shortcut::Account if !f.signed_in => vec![piece("not signed in", Tone::Warn)],
+        Shortcut::Account => vec![piece(clip(&who(m, g), room, g.ellipsis), Tone::Normal)],
+        Shortcut::Model => {
+            let tag = "  shared default";
+            let model = clip(
+                &f.default_model,
+                room.saturating_sub(tag.len()).max(4),
+                g.ellipsis,
+            );
+            vec![piece(model, Tone::Model), piece(tag, Tone::Muted)]
+        }
+        Shortcut::Config => vec![piece(
+            shorten_path(&f.config_path, room, g.ellipsis),
+            Tone::Muted,
+        )],
     }
 }
 
