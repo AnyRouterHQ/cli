@@ -732,28 +732,28 @@ impl CreditsCache {
     /// Look up identity, key and balance again. A lookup that fails leaves
     /// the earlier good value in place.
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
-    pub(crate) fn refresh(&mut self, base_url: &str, api_key: Option<&str>) {
+    ///
+    /// `want_key_name` also asks for the key's name (`/v1/key`). It comes
+    /// after the account and the balance, so the lookups the screen waits on
+    /// are never queued behind it.
+    pub(crate) fn refresh(&mut self, base_url: &str, api_key: Option<&str>, want_key_name: bool) {
         use crate::http::{fetch_credits_within, fetch_key_within, fetch_me_within, format_usd};
         match api_key {
             Some(key) => {
-                let (me, key_info) = std::thread::scope(|s| {
-                    let key_info = s.spawn(|| fetch_key_within(base_url, key, LOOKUP_DEADLINE));
-                    let me = fetch_me_within(base_url, key, LOOKUP_DEADLINE);
-                    let key_info = key_info
-                        .join()
-                        .unwrap_or_else(|_| Err("key lookup panicked".into()));
-                    (me, key_info)
-                });
+                let me = fetch_me_within(base_url, key, LOOKUP_DEADLINE);
                 // /v1/me carries email + username + balance in one call; fall
                 // back to /v1/credits when it has no balance (older gateway).
                 let from_me = me.as_ref().ok().and_then(|m| m.balance).map(format_usd);
                 self.me.take(me);
-                self.key.take(key_info);
                 self.value.take(match from_me {
                     Some(s) => Ok(s),
                     None => fetch_credits_within(base_url, key, LOOKUP_DEADLINE)
                         .map(|c| format_usd(c["balance"].as_f64().unwrap_or(0.0))),
                 });
+                if want_key_name {
+                    self.key
+                        .take(fetch_key_within(base_url, key, LOOKUP_DEADLINE));
+                }
             }
             None => {
                 self.me.take(Err("No API key.".into()));
@@ -816,9 +816,13 @@ pub(crate) fn kick_credits_refresh(
                 .lock()
                 .map(|c| c.clone())
                 .unwrap_or_else(|_| CreditsCache::fresh());
-            tmp.refresh(&base, Some(&key));
+            // The key's name changes only with the key, so ask once per key.
+            let (config, profile) = &remember;
+            let want_key_name = crate::identity::Store::read(config)
+                .get(profile, Some(&key))
+                .is_none_or(|id| id.key_name.is_none());
+            tmp.refresh(&base, Some(&key), want_key_name);
             if let Some(me) = tmp.me.fresh() {
-                let (config, profile) = &remember;
                 let id = crate::identity::Identity {
                     email: me.email.clone().filter(|s| !s.is_empty()),
                     username: me.username.clone().filter(|s| !s.is_empty()),
