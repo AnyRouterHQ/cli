@@ -1,18 +1,18 @@
-    __ ___     anyr 0.1.46
-  _|''|__|'    duyet - me@example.com
- ''    ''''    $133.83 credits
+     __'|||||_
+    _|||    '|     anyr 0.1.46
+   ||  '|___|'     duyet - me@example.com
+ _|'    '|_||      $133.83 credits
+_|'      '|_'|_
 
 > claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free - exacto
-  -- not installed
-  pool       Poolside
-  qwen       Qwen Code
-  goose      Goose
-  aider      Aider
-  crush      Crush
-  kilo       Kilo Code
+  + 6 not installed
+  -- settings
+  account    duyet - me@example.com
+  model      anyrouter/auto  shared default
+  config     ~/.anyrouter/config.yaml
 
-enter launch   m model   c configure   a account   s settings   ? keys   q quit
+enter launch   i show all   m model   c configure   a account   ? keys   q quit

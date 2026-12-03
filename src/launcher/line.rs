@@ -190,6 +190,23 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_row_number_acts_on_the_row_printed_with_it() {
+        // WHY: the numbers skip the dividers; typing one must reach the row
+        // printed next to it, or "6" would launch a hidden agent.
+        let out = run_typed("");
+        let toggle = out
+            .lines()
+            .find(|l| l.contains("not installed"))
+            .and_then(|l| l.split_whitespace().next())
+            .unwrap()
+            .to_string();
+        let out = run_typed(&format!("{toggle}\nq\n"));
+        let second = out.split("\n> \n").nth(1).unwrap();
+        assert!(second.contains("hide not installed"), "{second}");
+        assert!(second.contains("kilo"), "{second}");
+    }
+
+    #[test]
     fn the_key_overlay_of_a_typed_line_names_no_arrow_keys() {
         let out = run_typed("?\n\nq\n");
         assert!(out.contains("keys"), "{out}");

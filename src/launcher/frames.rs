@@ -83,6 +83,30 @@ pub(crate) fn fixture(signed_in: bool) -> Launcher {
     m
 }
 
+/// The fixture with the agents that are not installed listed as well.
+pub(crate) fn expanded(signed_in: bool) -> Launcher {
+    let mut m = fixture(signed_in);
+    std::rc::Rc::make_mut(&mut m.facts).show_uninstalled = true;
+    m
+}
+
+/// Put the cursor on the first agent that is not installed, and name it.
+pub(crate) fn cursor_on_missing(m: &mut Launcher) -> &'static crate::agents::Agent {
+    let rows = m.facts.home_rows();
+    let (i, agent) = rows
+        .iter()
+        .enumerate()
+        .find_map(|(i, r)| match r {
+            super::HomeRow::Agent(a) if m.facts.row(a).is_some_and(|r| r.path.is_none()) => {
+                Some((i, *a))
+            }
+            _ => None,
+        })
+        .expect("a missing agent in sight");
+    m.cursor = i;
+    agent
+}
+
 const SIZES: [(usize, usize); 5] = [(28, 12), (40, 14), (60, 20), (80, 24), (120, 30)];
 
 fn caps(ascii: bool, dumb: bool, cols: usize, rows: usize) -> Caps {
@@ -142,6 +166,7 @@ fn screens() -> Vec<(&'static str, Launcher)> {
     vec![
         ("home", on.clone()),
         ("home-signed-out", fixture(false)),
+        ("home-expanded", expanded(true)),
         (
             "agent",
             at(Screen::Agent(crate::agents::agent("claude").unwrap())),
@@ -186,7 +211,7 @@ fn the_logo_is_the_block_mark_when_it_fits_and_one_line_when_it_does_not() {
         frame
             .plain()
             .lines()
-            .take(4)
+            .take(crate::term::TUI_MARK_LINES.len())
             .map(str::to_string)
             .collect::<Vec<_>>()
     };
@@ -203,17 +228,26 @@ fn the_logo_is_the_block_mark_when_it_fits_and_one_line_when_it_does_not() {
 
 #[test]
 fn a_list_longer_than_the_window_marks_what_is_cut_and_scrolls_to_the_cursor() {
-    let mut m = fixture(true);
+    let mut m = expanded(true);
     let caps = caps(false, false, 40, 14);
     let text = view(&m, &caps, 40, 14).plain();
-    assert!(text.contains("↓ 3 more"), "{text}");
+    assert!(text.contains("↓ ") && text.contains(" more"), "{text}");
     assert!(!text.contains("kilo"), "{text}");
-    for _ in 0..m.facts.rows.len() {
+    let kilo = super::HomeRow::Agent(crate::agents::agent("kilo").unwrap());
+    while m.home_row() != Some(kilo) {
         super::update(&mut m, Msg::Key(Key::Down));
     }
     let text = view(&m, &caps, 40, 14).plain();
-    assert!(text.contains("↑ 3 more") && text.contains("kilo"), "{text}");
+    assert!(text.contains("↑ ") && text.contains("kilo"), "{text}");
     assert_eq!(text.lines().count(), 14, "{text}");
+    for _ in 0..m.len() {
+        super::update(&mut m, Msg::Key(Key::Down));
+    }
+    let text = view(&m, &caps, 40, 14).plain();
+    assert!(
+        text.contains("config"),
+        "the list ends on the last shortcut:\n{text}"
+    );
 }
 
 #[test]
@@ -226,6 +260,40 @@ fn credits_show_a_mark_while_loading_and_say_when_they_failed() {
     assert!(view(&m, &caps, 80, 24)
         .plain()
         .contains("credits unavailable"));
+}
+
+#[test]
+fn the_footer_fits_and_keeps_keys_and_quit_at_every_width() {
+    // WHY: at 90 columns the footer ran off the right edge and took
+    // "? keys" and "q quit" with it.
+    let mut failed = fixture(true);
+    failed.credits = Remote::Failed("offline".into());
+    let mut missing = fixture(true);
+    missing.cursor = missing
+        .facts
+        .rows
+        .iter()
+        .position(|r| r.path.is_none())
+        .unwrap();
+    let states = [
+        ("signed in", fixture(true)),
+        ("signed out", fixture(false)),
+        ("credits failed", failed),
+        ("missing agent", missing),
+    ];
+    for (name, m) in &states {
+        for cols in (60..=140).chain([90]) {
+            let t = text(m, cols, 30);
+            let footer = t.lines().last().unwrap();
+            assert!(text_width(footer) <= cols, "{name} {cols}: {footer}");
+            assert!(!footer.ends_with('…'), "{name} {cols}: cut: {footer}");
+            assert!(footer.contains("? keys"), "{name} {cols}: {footer}");
+            assert!(footer.ends_with("q quit"), "{name} {cols}: {footer}");
+        }
+        let typed = view(m, &caps(false, true, 80, 24), 80, 24).plain();
+        let last = typed.lines().last().unwrap();
+        assert!(last.ends_with("q quit"), "{name} typed line: {typed}");
+    }
 }
 
 #[test]
@@ -271,34 +339,149 @@ fn agent_screen(id: &str) -> Launcher {
 }
 
 #[test]
-fn missing_agents_sit_under_one_divider_below_the_installed_ones() {
-    let t = text(&fixture(true), 80, 24);
+fn missing_agents_hide_behind_one_row_below_the_installed_ones() {
+    // WHY: seven agents the user does not have made Home a long list; one
+    // row says how many there are and opens them.
+    let m = fixture(true);
+    let t = text(&m, 80, 30);
+    let missing = m.facts.rows.iter().filter(|r| r.path.is_none()).count();
+    let row = row_with(&t, "not installed");
+    assert_eq!(row.trim(), format!("+ {missing} not installed"), "{t}");
+    assert!(!t.contains("pool"), "{t}");
+    let at = |t: &str, id: &str| t.lines().position(|l| l.contains(id)).unwrap();
+    assert!(at(&t, "grok") < at(&t, "not installed"), "{t}");
+    let t = text(&expanded(true), 80, 30);
     assert_eq!(t.matches("not installed").count(), 1, "{t}");
-    let divider = t.lines().position(|l| l.contains("not installed")).unwrap();
-    let at = |id: &str| t.lines().position(|l| l.contains(id)).unwrap();
-    assert!(at("grok") < divider && divider < at("pool"), "{t}");
+    assert!(row_with(&t, "not installed").contains("− hide"), "{t}");
+    assert!(at(&t, "grok") < at(&t, "not installed"), "{t}");
+    assert!(at(&t, "not installed") < at(&t, "pool"), "{t}");
+}
+
+#[test]
+fn with_nothing_installed_every_agent_shows_and_there_is_no_toggle() {
+    // WHY: a new user must see what they can install, not "+ 12 not installed".
+    let facts = Facts {
+        rows: fixture_facts(&fixture_config(), true)
+            .rows
+            .into_iter()
+            .map(|r| super::AgentRow { path: None, ..r })
+            .collect(),
+        ..fixture_facts(&fixture_config(), true)
+    };
+    let m = Launcher::new(facts, Screen::Home);
+    assert!(!m.facts.home_rows().contains(&super::HomeRow::Missing));
+    let t = text(&m, 80, 40);
+    for r in &m.facts.rows {
+        assert!(t.contains(r.agent.id), "{} hidden:\n{t}", r.agent.id);
+    }
+    assert!(!t.contains("+ ") && !t.contains("hide"), "{t}");
+    assert!(!t.contains("i show all"), "no toggle, no key for it: {t}");
+}
+
+#[test]
+fn the_toggle_keeps_the_cursor_on_its_agent_or_lands_on_the_toggle_row() {
+    let mut m = expanded(true);
+    let kilo = super::HomeRow::Agent(crate::agents::agent("kilo").unwrap());
+    m.cursor = m.facts.home_rows().iter().position(|r| *r == kilo).unwrap();
+    // Collapsing hides kilo, so the cursor moves to the row that shows it.
+    assert_eq!(
+        super::update(&mut m, Msg::Key(Key::Char('i'))),
+        super::Effect::Set(crate::cmd::settings::Setting::ShowUninstalled, None)
+    );
+    assert_eq!(m.home_row(), Some(super::HomeRow::Missing));
+    assert_eq!(
+        super::update(&mut m, Msg::Key(Key::Enter)),
+        super::Effect::Set(
+            crate::cmd::settings::Setting::ShowUninstalled,
+            Some("true".into())
+        )
+    );
+    assert_eq!(m.home_row(), Some(super::HomeRow::Missing));
+    // An agent that stays in sight keeps the cursor.
+    let grok = super::HomeRow::Agent(crate::agents::agent("grok").unwrap());
+    m.cursor = m.facts.home_rows().iter().position(|r| *r == grok).unwrap();
+    super::update(&mut m, Msg::Key(Key::Char('i')));
+    assert_eq!(m.home_row(), Some(grok));
+    assert!(!m.facts.show_uninstalled);
+}
+
+#[test]
+fn down_from_the_last_agent_reaches_the_toggle_then_each_shortcut() {
+    use super::{Effect, HomeRow, Shortcut};
+    let mut m = fixture(true);
+    let installed = m.facts.rows.iter().filter(|r| r.path.is_some()).count();
+    m.cursor = installed - 1;
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        super::update(&mut m, Msg::Key(Key::Down));
+        seen.push(m.home_row().unwrap());
+    }
+    assert_eq!(
+        seen,
+        [
+            HomeRow::Missing,
+            HomeRow::Shortcut(Shortcut::Account),
+            HomeRow::Shortcut(Shortcut::Model),
+            HomeRow::Shortcut(Shortcut::Config),
+        ]
+    );
+    let enter_on = |s: Shortcut| {
+        let mut m = fixture(true);
+        m.cursor = m
+            .facts
+            .home_rows()
+            .iter()
+            .position(|r| *r == HomeRow::Shortcut(s))
+            .unwrap();
+        let effect = super::update(&mut m, Msg::Key(Key::Enter));
+        (effect, m.screen)
+    };
+    assert_eq!(enter_on(Shortcut::Account), (Effect::None, Screen::Account));
+    assert_eq!(
+        enter_on(Shortcut::Model),
+        (Effect::PickModel(None), Screen::Home)
+    );
+    assert_eq!(enter_on(Shortcut::Config), (Effect::None, Screen::Settings));
+}
+
+#[test]
+fn the_footer_names_what_enter_does_on_the_row_under_the_cursor() {
+    let footer = |m: &Launcher| text(m, 100, 30).lines().last().unwrap().to_string();
+    let mut m = fixture(true);
+    let on_agent = footer(&m);
+    assert!(
+        on_agent.starts_with("↵ launch") && on_agent.contains("c configure"),
+        "{on_agent}"
+    );
+    assert!(on_agent.contains("i show all"), "{on_agent}");
+    m.cursor = m
+        .facts
+        .home_rows()
+        .iter()
+        .position(|r| *r == super::HomeRow::Missing)
+        .unwrap();
+    assert!(footer(&m).starts_with("↵ show"), "{}", footer(&m));
+    m.cursor = m.len() - 3;
+    let on_account = footer(&m);
+    assert!(on_account.starts_with("↵ open"), "{on_account}");
+    assert!(!on_account.contains("launch"), "{on_account}");
 }
 
 #[test]
 fn the_cursor_stays_on_its_agent_when_a_reload_reorders_the_rows() {
     // WHY: installing an agent moves it up the list; the next Enter must still
     // launch the agent the cursor was on.
-    let mut m = fixture(true);
-    m.cursor = m
-        .facts
-        .rows
-        .iter()
-        .position(|r| r.agent.id == "kilo")
-        .unwrap();
-    let facts = facts_with(&fixture_config(), true, &["kilo"]);
-    let moved = facts
-        .rows
-        .iter()
-        .position(|r| r.agent.id == "kilo")
-        .unwrap();
+    let mut m = expanded(true);
+    let kilo = super::HomeRow::Agent(crate::agents::agent("kilo").unwrap());
+    m.cursor = m.facts.home_rows().iter().position(|r| *r == kilo).unwrap();
+    let facts = Facts {
+        show_uninstalled: true,
+        ..facts_with(&fixture_config(), true, &["kilo"])
+    };
+    let moved = facts.home_rows().iter().position(|r| *r == kilo).unwrap();
     assert_ne!(moved, m.cursor, "the fixture must reorder");
     super::update(&mut m, Msg::Reloaded(facts));
-    assert_eq!(m.facts.rows[m.cursor].agent.id, "kilo");
+    assert_eq!(m.home_row(), Some(kilo));
     assert_eq!(
         super::update(&mut m, Msg::Key(Key::Enter)),
         super::Effect::Launch(crate::agents::agent("kilo").unwrap())
@@ -329,11 +512,10 @@ fn a_long_notice_wraps_instead_of_losing_its_cause() {
 
 #[test]
 fn an_install_question_shows_the_command_it_would_run() {
-    let mut m = fixture(true);
-    m.cursor = m.facts.rows.iter().position(|r| r.path.is_none()).unwrap();
+    let mut m = expanded(true);
+    let agent = cursor_on_missing(&mut m);
     super::update(&mut m, Msg::Key(Key::Enter));
     let t = text(&m, 40, 14);
-    let agent = m.facts.rows[m.cursor].agent;
     let squeeze = |s: &str| s.split_whitespace().collect::<String>();
     assert!(squeeze(&t).contains(&squeeze(agent.install)), "{t}");
 }
@@ -444,8 +626,9 @@ fn credits_read_as_money_and_warn_at_zero_or_below() {
         let mut m = fixture(true);
         m.credits = Remote::Ready(raw.into());
         let frame = view(&m, &caps(false, false, 80, 24), 80, 24);
-        let money = frame.plain().lines().nth(2).unwrap().to_string();
-        let tone = frame.lines[2]
+        let at = frame.plain().lines().position(|l| l.contains('$')).unwrap();
+        let money = frame.plain().lines().nth(at).unwrap().to_string();
+        let tone = frame.lines[at]
             .iter()
             .find(|(t, _)| t.contains('$'))
             .map(|(_, tone)| *tone)

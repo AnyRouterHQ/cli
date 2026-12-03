@@ -48,6 +48,8 @@ pub(crate) enum Setting {
     ClaudeTier(Tier),
     /// `launcher.mcp_auto` → `mcp.auto`
     McpAuto,
+    /// `launcher.show_uninstalled` → `show_uninstalled`
+    ShowUninstalled,
     /// `update.auto` → `auto_update`
     UpdateAuto,
     /// `update.channel` → `channel`
@@ -57,7 +59,7 @@ pub(crate) enum Setting {
 const KEYS_HELP: &str = "launcher.agent, launcher.<agent>.model, launcher.<agent>.args, \
 launcher.<agent>.yolo, launcher.<agent>.account, launcher.<agent>.exacto, \
 launcher.<agent>.tools, launcher.<agent>.context_1m, launcher.claude.{haiku,sonnet,opus,fable}, \
-launcher.mcp_auto, update.auto, update.channel";
+launcher.mcp_auto, launcher.show_uninstalled, update.auto, update.channel";
 
 impl Setting {
     /// The dotted name `config set` takes for this setting.
@@ -77,6 +79,7 @@ impl Setting {
                 field("claude", name)
             }
             Setting::McpAuto => "launcher.mcp_auto".into(),
+            Setting::ShowUninstalled => "launcher.show_uninstalled".into(),
             Setting::UpdateAuto => "update.auto".into(),
             Setting::UpdateChannel => "update.channel".into(),
         }
@@ -97,6 +100,7 @@ pub(crate) fn parse_key(key: &str) -> Result<Setting, String> {
     Ok(match parts.as_slice() {
         ["launcher", "agent"] => Setting::DefaultAgent,
         ["launcher", "mcp_auto"] => Setting::McpAuto,
+        ["launcher", "show_uninstalled"] => Setting::ShowUninstalled,
         ["update", "auto"] => Setting::UpdateAuto,
         ["update", "channel"] => Setting::UpdateChannel,
         ["launcher", "claude", tier] if TIERS.iter().any(|(n, _)| n == tier) => {
@@ -168,6 +172,7 @@ pub(crate) fn get(cfg: &Config, setting: &Setting) -> Option<String> {
                 .and_then(|v| nonempty(Some(&v)))
         }
         Setting::McpAuto => cfg.mcp_auto.map(|on| on.to_string()),
+        Setting::ShowUninstalled => cfg.show_uninstalled.map(|on| on.to_string()),
         Setting::UpdateAuto => cfg.auto_update.map(|on| on.to_string()),
         Setting::UpdateChannel => nonempty(cfg.channel.as_deref()),
     }
@@ -282,6 +287,9 @@ pub(crate) fn set(
             *tier_slot(profile, *tier) = value.filter(|v| !v.is_empty()).map(str::to_string);
         }
         Setting::McpAuto => cfg.mcp_auto = value.map(|v| parse_bool(key, v)).transpose()?,
+        Setting::ShowUninstalled => {
+            cfg.show_uninstalled = value.map(|v| parse_bool(key, v)).transpose()?
+        }
         Setting::UpdateAuto => cfg.auto_update = value.map(|v| parse_bool(key, v)).transpose()?,
         Setting::UpdateChannel => {
             cfg.channel = match value {
@@ -456,6 +464,7 @@ mod tests {
         let mut all = vec![
             Setting::DefaultAgent,
             Setting::McpAuto,
+            Setting::ShowUninstalled,
             Setting::UpdateAuto,
             Setting::UpdateChannel,
         ];

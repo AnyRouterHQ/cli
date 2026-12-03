@@ -5,8 +5,8 @@
   pi        @work deepseek/…
   fx        anyrouter/auto
   grok      anyrou… · exacto
-  ── not installed
-  pool
-  ↓ 5 more
+  + 6 not installed
+  ── settings
+  ↓ 3 more
 
 ↵ launch  ? keys  q quit

@@ -211,6 +211,8 @@ pub struct Facts {
     pub auto_update: Option<bool>,
     pub channel: Option<String>,
     pub mcp_auto: Option<bool>,
+    /// Home lists the agents that are not installed, not just their count.
+    pub show_uninstalled: bool,
     /// Why the config file cannot be used, when it cannot. Nothing is written
     /// until it parses again.
     pub config_error: Option<String>,
@@ -307,6 +309,7 @@ impl Facts {
             auto_update: cfg.auto_update,
             channel: cfg.channel.clone(),
             mcp_auto: cfg.mcp_auto,
+            show_uninstalled: cfg.show_uninstalled.unwrap_or(false),
             config_error: seen.config_error,
         }
     }
@@ -314,7 +317,49 @@ impl Facts {
     pub fn row(&self, agent: &Agent) -> Option<&AgentRow> {
         self.rows.iter().find(|r| r.agent == agent)
     }
+
+    /// Home, top to bottom: the installed agents, the row that shows or hides
+    /// the missing ones, those when shown, then the shortcuts. With nothing
+    /// installed every agent shows, so a new user sees what there is.
+    pub fn home_rows(&self) -> Vec<HomeRow> {
+        let (installed, missing): (Vec<&AgentRow>, Vec<&AgentRow>) =
+            self.rows.iter().partition(|r| r.path.is_some());
+        let mut rows: Vec<HomeRow> = installed.iter().map(|r| HomeRow::Agent(r.agent)).collect();
+        let none_installed = rows.is_empty();
+        if !none_installed && !missing.is_empty() {
+            rows.push(HomeRow::Missing);
+        }
+        if none_installed || self.show_uninstalled {
+            rows.extend(missing.iter().map(|r| HomeRow::Agent(r.agent)));
+        }
+        rows.extend(SHORTCUTS.map(HomeRow::Shortcut));
+        rows
+    }
+
+    pub fn missing_count(&self) -> usize {
+        self.rows.iter().filter(|r| r.path.is_none()).count()
+    }
 }
+
+/// A row of Home.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HomeRow {
+    Agent(&'static Agent),
+    /// Shows or hides the agents that are not installed.
+    Missing,
+    Shortcut(Shortcut),
+}
+
+/// The rows under the agents that open another screen, so Home does not
+/// lean on hotkeys alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    Account,
+    Model,
+    Config,
+}
+
+pub const SHORTCUTS: [Shortcut; 3] = [Shortcut::Account, Shortcut::Model, Shortcut::Config];
 
 fn agent_row(
     cfg: &Config,
@@ -570,7 +615,7 @@ impl Launcher {
 
     pub fn len(&self) -> usize {
         match self.screen {
-            Screen::Home => self.facts.rows.len(),
+            Screen::Home => self.facts.home_rows().len(),
             Screen::Agent(_) => self.fields().len(),
             Screen::Account => self.facts.accounts.len(),
             Screen::Settings => PREFS.len(),
@@ -580,8 +625,18 @@ impl Launcher {
 
     fn row(&self) -> Option<&AgentRow> {
         match self.screen {
-            Screen::Home => self.facts.rows.get(self.cursor),
+            Screen::Home => match self.home_row() {
+                Some(HomeRow::Agent(agent)) => self.facts.row(agent),
+                _ => None,
+            },
             Screen::Agent(agent) => self.facts.row(agent),
+            _ => None,
+        }
+    }
+
+    pub fn home_row(&self) -> Option<HomeRow> {
+        match self.screen {
+            Screen::Home => self.facts.home_rows().get(self.cursor).copied(),
             _ => None,
         }
     }
@@ -890,6 +945,44 @@ fn ask_logout(m: &mut Launcher) -> Effect {
     )
 }
 
+fn on_missing(m: &Launcher) -> bool {
+    m.home_row() == Some(HomeRow::Missing)
+}
+
+fn has_missing_row(m: &Launcher) -> bool {
+    m.screen == Screen::Home && m.facts.home_rows().contains(&HomeRow::Missing)
+}
+
+/// Show or hide the agents that are not installed, and save the choice. A
+/// cursor on an agent that goes out of sight lands on the toggle row.
+fn toggle_missing(m: &mut Launcher) -> Effect {
+    let was = m.home_row();
+    let show = !m.facts.show_uninstalled;
+    std::rc::Rc::make_mut(&mut m.facts).show_uninstalled = show;
+    let rows = m.facts.home_rows();
+    m.cursor = was
+        .and_then(|w| rows.iter().position(|r| *r == w))
+        .or_else(|| rows.iter().position(|r| *r == HomeRow::Missing))
+        .unwrap_or(0);
+    Effect::Set(Setting::ShowUninstalled, show.then(|| "true".into()))
+}
+
+fn shortcut(m: &Launcher) -> Option<Shortcut> {
+    match m.home_row() {
+        Some(HomeRow::Shortcut(s)) => Some(s),
+        _ => None,
+    }
+}
+
+fn open_shortcut(m: &mut Launcher) -> Effect {
+    match shortcut(m) {
+        Some(Shortcut::Account) => m.go(Screen::Account),
+        Some(Shortcut::Model) => Effect::PickModel(None),
+        Some(Shortcut::Config) => m.go(Screen::Settings),
+        None => Effect::None,
+    }
+}
+
 fn open_input(m: &mut Launcher, field: InputField) -> Effect {
     m.modal = Some(Modal::Input {
         field,
@@ -937,6 +1030,56 @@ pub static KEYS: &[Binding] = &[
         true,
         |m| missing(m).is_some(),
         |m| missing(m).map_or(Effect::None, |agent| offer_install(m, agent)),
+    ),
+    bind(
+        S::Home,
+        ENTER,
+        "↵",
+        "show",
+        Show::Always,
+        true,
+        |m| on_missing(m) && !m.facts.show_uninstalled,
+        toggle_missing,
+    ),
+    bind(
+        S::Home,
+        ENTER,
+        "↵",
+        "hide",
+        Show::Always,
+        true,
+        |m| on_missing(m) && m.facts.show_uninstalled,
+        toggle_missing,
+    ),
+    bind(
+        S::Home,
+        ENTER,
+        "↵",
+        "open",
+        Show::Always,
+        true,
+        |m| shortcut(m).is_some(),
+        open_shortcut,
+    ),
+    bind(
+        S::Home,
+        &[Char('i')],
+        "i",
+        "show all",
+        Show::Full,
+        false,
+        |m| has_missing_row(m) && !m.facts.show_uninstalled,
+        toggle_missing,
+    ),
+    bind(
+        S::Home,
+        &[Char('i')],
+        "i",
+        "hide missing",
+        Show::Full,
+        false,
+        |m| has_missing_row(m) && m.facts.show_uninstalled,
+        toggle_missing,
     ),
     bind(
         S::Home,
@@ -1267,16 +1410,24 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
             // agent; the next Enter must launch what the user pointed at.
             let on_home = m.screen == Screen::Home;
             let at = if on_home { m.cursor } else { m.home_cursor };
-            let pointed = m.facts.rows.get(at).map(|r| r.agent);
+            let pointed = m.facts.home_rows().get(at).copied();
             m.facts = std::rc::Rc::new(facts);
-            if let Some(i) = pointed.and_then(|a| m.facts.rows.iter().position(|r| r.agent == a)) {
+            let rows = m.facts.home_rows();
+            // An agent that went out of sight leaves the cursor on the row
+            // that would show it.
+            let found = pointed.and_then(|p| {
+                rows.iter()
+                    .position(|r| *r == p)
+                    .or_else(|| rows.iter().position(|r| *r == HomeRow::Missing))
+            });
+            if let Some(i) = found {
                 if on_home {
                     m.cursor = i;
                 } else {
                     m.home_cursor = i;
                 }
             }
-            m.home_cursor = m.home_cursor.min(m.facts.rows.len().saturating_sub(1));
+            m.home_cursor = m.home_cursor.min(rows.len().saturating_sub(1));
             m.clamp();
             if !m.facts.signed_in {
                 if was {
@@ -1769,9 +1920,8 @@ mod tests {
 
     #[test]
     fn enter_on_a_missing_agent_asks_before_installing() {
-        let mut m = fixture(true);
-        m.cursor = m.facts.rows.iter().position(|r| r.path.is_none()).unwrap();
-        let missing = m.facts.rows[m.cursor].agent;
+        let mut m = super::frames::expanded(true);
+        let missing = super::frames::cursor_on_missing(&mut m);
         assert_eq!(press(&mut m, Key::Enter), Effect::None);
         assert!(matches!(m.modal, Some(Modal::Confirm { .. })));
         assert_eq!(press(&mut m, Char('y')), Effect::Install(missing));
@@ -1926,7 +2076,12 @@ mod tests {
         let mut states = Vec::new();
         let mut pinned = fixture(true);
         std::rc::Rc::make_mut(&mut pinned.facts).channel = Some("beta".into());
-        for base in [fixture(true), fixture(false), pinned] {
+        for base in [
+            fixture(true),
+            fixture(false),
+            pinned,
+            super::frames::expanded(true),
+        ] {
             let mut screens = vec![
                 Screen::Home,
                 Screen::Account,

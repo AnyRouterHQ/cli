@@ -1,18 +1,18 @@
-    __ ___     anyr 0.1.46
-  _|''|__|'    not signed in
- ''    ''''    press l to sign in, or a to switch account
+     __'|||||_
+    _|||    '|     anyr 0.1.46
+   ||  '|___|'     not signed in
+ _|'    '|_||      press l to sign in, or a to switch acc...
+_|'      '|_'|_
 
 > claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free - exacto
-  -- not installed
-  pool       Poolside
-  qwen       Qwen Code
-  goose      Goose
-  aider      Aider
-  crush      Crush
-  kilo       Kilo Code
+  + 6 not installed
+  -- settings
+  account    not signed in
+  model      anyrouter/auto  shared default
+  config     ~/.anyrouter/config.yaml
 
 enter sign in and launch   a account   ? keys   q quit

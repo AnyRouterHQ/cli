@@ -1,0 +1,14 @@
+^ anyr - $133.83 - duyet
+
+> claude    @work anyrouter/auto
+  opencode  anyrouter/auto
+  pi        @work deepseek/deepseek-v...
+  fx        anyrouter/auto
+  grok      anyrouter/free - exacto
+  - hide not installed
+  pool
+  qwen
+  goose
+  v 7 more
+
+enter launch  m model  ? keys  q quit

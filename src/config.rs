@@ -319,6 +319,9 @@ pub struct Config {
     /// `mcp.auto`: `None` follows the workspace setting; `false` never wires the
     /// AnyRouter MCP gateway into a launched agent on this machine.
     pub mcp_auto: Option<bool>,
+    /// `show_uninstalled`: Home lists the agents that are not installed too.
+    /// `None` hides them behind one row.
+    pub show_uninstalled: Option<bool>,
     pub profiles: BTreeMap<String, Profile>,
     /// Per-agent model / account / key. Keys are canonical tool ids (`claude`, …).
     pub agents: BTreeMap<String, AgentBinding>,
@@ -335,6 +338,7 @@ impl Default for Config {
             telemetry_endpoint: None,
             channel: None,
             mcp_auto: None,
+            show_uninstalled: None,
             profiles: BTreeMap::new(),
             agents: BTreeMap::new(),
             tools: create_default_tools(),
@@ -799,6 +803,9 @@ pub fn parse_config(source: &str) -> Config {
     {
         config.mcp_auto = yaml_bool(v);
     }
+    if let Some(v) = root.get("show_uninstalled") {
+        config.show_uninstalled = yaml_bool(v);
+    }
     if let Some(s) = root
         .get("channel")
         .or_else(|| root.get("update_channel"))
@@ -866,6 +873,9 @@ pub fn serialize_config(config: &Config) -> String {
     if let Some(v) = config.mcp_auto {
         lines.push("mcp:".into());
         lines.push(format!("  auto: {v}"));
+    }
+    if let Some(v) = config.show_uninstalled {
+        lines.push(format!("show_uninstalled: {v}"));
     }
     lines.push("profiles:".into());
     for (name, profile) in &config.profiles {
@@ -1454,6 +1464,20 @@ tools:
         let again = parse_config(&serialize_config(&off));
         assert_eq!(again.mcp_auto, Some(false));
         assert_eq!(again.profiles["default"].api_key.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn show_uninstalled_is_off_by_default_and_survives_a_rewrite() {
+        let missing =
+            parse_config("active_profile: default\nprofiles:\n  default:\n    api_key: x\n");
+        assert_eq!(missing.show_uninstalled, None);
+        assert!(!serialize_config(&missing).contains("show_uninstalled"));
+        let on = parse_config(
+            "active_profile: default\nshow_uninstalled: true\nprofiles:\n  default:\n    api_key: x\n",
+        );
+        assert_eq!(on.show_uninstalled, Some(true));
+        let again = parse_config(&serialize_config(&on));
+        assert_eq!(again.show_uninstalled, Some(true));
     }
 
     #[test]

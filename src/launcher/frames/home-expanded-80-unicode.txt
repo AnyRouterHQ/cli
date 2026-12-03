@@ -1,0 +1,24 @@
+     ▄▄▀█████▄
+    ▄███    ▀█     anyr 0.1.46
+   ██  ▀█▄▄▄█▀     duyet · me@example.com
+ ▄█▀    ▀█▄██      $133.83 credits
+▄█▀      ▀█▄▀█▄
+
+❯ claude     Claude Code   @work anyrouter/auto
+  opencode   OpenCode      anyrouter/auto
+  pi         Pi            @work deepseek/deepseek-v4-flash
+  fx         fx            anyrouter/auto
+  grok       Grok Build    anyrouter/free · exacto
+  − hide not installed
+  pool       Poolside
+  qwen       Qwen Code
+  goose      Goose
+  aider      Aider
+  crush      Crush
+  kilo       Kilo Code
+  ── settings
+  account    duyet · me@example.com
+  model      anyrouter/auto  shared default
+  config     ~/.anyrouter/config.yaml
+
+↵ launch   i hide missing   m model   c configure   a account   ? keys   q quit
