@@ -677,6 +677,7 @@ pub(crate) fn lookups_running() -> bool {
 struct LookupRunning;
 
 impl LookupRunning {
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     fn start() -> Self {
         LOOKUPS_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Self

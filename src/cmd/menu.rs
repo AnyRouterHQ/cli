@@ -547,7 +547,8 @@ impl LauncherHost<'_> {
                 LoginJob::Paste(key) => Ok(key),
                 LoginJob::Device { base, browser } => crate::auth::start_device_flow(&base, None)
                     .and_then(|start| {
-                        let opened = browser && crate::auth::open_url(&start.verification_uri);
+                        let opened =
+                            browser && crate::auth::open_url_detached(&start.verification_uri);
                         send(Msg::DeviceStarted(Device {
                             uri: start.verification_uri.clone(),
                             code: start.user_code.clone(),
@@ -575,7 +576,7 @@ impl LauncherHost<'_> {
     }
 
     fn open(&mut self, target: &str, what: &str) -> Vec<Msg> {
-        let note = if crate::auth::open_url(target) {
+        let note = if crate::auth::open_url_detached(target) {
             format!("Opened {what}.")
         } else {
             format!("No opener worked here. Open {target} yourself.")
@@ -694,6 +695,7 @@ impl Host for LauncherHost<'_> {
 
 /// How long an idle launcher sleeps between looks at its workers. Nothing is
 /// running then, so this only guards against a report that was missed.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 const IDLE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The notice for an account lookup that failed. `why` may still carry an

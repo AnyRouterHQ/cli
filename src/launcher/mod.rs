@@ -1835,6 +1835,7 @@ pub trait Host {
     /// How long the driver may sleep waiting for a key before it asks `poll`
     /// again. A key always ends the sleep, so this only bounds how late a
     /// report from a worker thread shows. The default is a quick poll.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     fn wait(&self) -> std::time::Duration {
         std::time::Duration::from_millis(50)
     }

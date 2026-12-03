@@ -306,7 +306,7 @@ fn a_gateway_that_never_answers_says_why_within_one_deadline_and_in_the_header()
     let sandbox = Sandbox::new(&common::hung_gateway());
     let started = Instant::now();
     let mut pty = Pty::spawn(sandbox.launcher());
-    let screen = pty.wait_for(&["credits unavailable: timed out", "r retry"]);
+    pty.wait_for(&["credits unavailable: timed out", "r retry"]);
     assert!(
         started.elapsed() < Duration::from_secs(12),
         "the reason took {:?}",
