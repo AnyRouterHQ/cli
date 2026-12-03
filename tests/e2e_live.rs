@@ -645,8 +645,8 @@ fn live_launcher_menu_piped_lists_every_agent() {
     }
 }
 
-/// The fullscreen launcher's frame, dumped as text: version, agents and the
-/// keys line. It renders before any lookup, so it says nothing about identity
+/// The fullscreen launcher's frame, dumped as text: version and every agent
+/// (listed or folded). It renders before any lookup, so it says nothing about identity
 /// or credits; whoami and credits above cover those.
 #[test]
 fn live_launcher_menu_dump_tui_draws_the_home_screen() {
@@ -655,13 +655,28 @@ fn live_launcher_menu_dump_tui_draws_the_home_screen() {
     let (code, out, err) = anyr(&home, &key, &["menu", "--dump-tui"]);
     assert_eq!(code, 0, "menu --dump-tui failed: {out}{err}");
     assert!(out.contains("anyr 0."), "no version in the header:\n{out}");
-    for id in anyr_cli::agents::IDS {
-        assert!(
-            out.lines()
-                .any(|l| l.trim_start_matches(['❯', ' ']).split_whitespace().next() == Some(id)),
-            "{id} missing from the Home screen:\n{out}"
-        );
-    }
+    // Home lists the installed agents and folds the rest into
+    // "+ N not installed"; together they are every agent.
+    let rows = out
+        .lines()
+        .filter_map(|l| l.trim_start_matches(['❯', ' ']).split_whitespace().next())
+        .filter(|w| anyr_cli::agents::IDS.contains(w))
+        .count();
+    let folded: usize = out
+        .lines()
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("+ ")?
+                .strip_suffix(" not installed")?
+                .parse()
+                .ok()
+        })
+        .unwrap_or(0);
+    assert_eq!(
+        rows + folded,
+        anyr_cli::agents::IDS.len(),
+        "Home must account for every agent:\n{out}"
+    );
 }
 
 #[test]
