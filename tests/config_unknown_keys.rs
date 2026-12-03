@@ -173,6 +173,4 @@ fn keys_anyr_does_not_read_survive_set_launch_and_login() {
     assert_eq!(code, 0, "{said}");
     let cfg = assert_kept(&home, "login");
     assert!(cfg.contains(KEY), "login must store the new key:\n{cfg}");
-
-    let _ = std::fs::remove_dir_all(&home);
 }
