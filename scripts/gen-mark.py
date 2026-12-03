@@ -19,7 +19,18 @@ from PIL import Image
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "plans/cli-redesign/mark.png"
 COLS, ROWS, THRESHOLD = 15, 5, 128
-ASCII = {"\u2588": "|", "\u2580": "'", "\u2584": "_", " ": " "}
+# A 3- and a 4-row grid were drawn in DejaVu Sans Mono and tried (--png with
+# ROWS = 3 or 4): the loop of the R closes into a blob and the legs of the A
+# lose their slant, so the mark no longer reads as the AR mark. Five rows stay.
+# The ASCII logo is the word, not a trace of the mark: tracing it with `_|'`
+# gave noise in a plain font. Each letter is 3 cells wide and as tall as the mark.
+WORDMARK = {
+    "a": ["###", "  #", "###", "# #", "###"],
+    "n": ["## ", "# #", "# #", "# #", "# #"],
+    "y": ["# #", "# #", "###", "  #", "###"],
+    "r": ["###", "# #", "## ", "# #", "# #"],
+}
+ASCII_ROWS = [" ".join(WORDMARK[c][i] for c in "anyr").rstrip() for i in range(ROWS)]
 BEGIN = "// gen-mark: begin"
 END = "// gen-mark: end"
 
@@ -39,7 +50,7 @@ def grid(path, cols, rows, threshold):
 
 
 def rust(lines):
-    ascii_lines = ["".join(ASCII[c] for c in line) for line in lines]
+    ascii_lines = ASCII_ROWS
     n = len(lines)
 
     def array(items):
@@ -50,7 +61,8 @@ def rust(lines):
         f"/// The AR mark from `plans/cli-redesign/mark.png` as half-blocks, for the\n"
         f"/// launcher header. Half-blocks fill the cell in every font.\n"
         f"pub const TUI_MARK_LINES: [&str; {n}] = {array(lines)};\n\n"
-        f"/// `TUI_MARK_LINES` in plain ASCII, cell for cell: `\u2584` is `_`, `\u2580` is `'`, `\u2588` is `|`.\n"
+        f"/// The word `anyr` in plain `#`, as tall as `TUI_MARK_LINES`, for `ANYR_ASCII` and\n"
+        f"/// terminals that cannot draw half-blocks.\n"
         f"pub const MARK_ASCII_LINES: [&str; {n}] = {array(ascii_lines)};\n"
         f"{END}\n"
     )

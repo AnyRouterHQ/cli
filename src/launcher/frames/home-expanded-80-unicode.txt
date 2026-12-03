@@ -4,6 +4,7 @@
  ▄█▀    ▀█▄██      $133.83 credits
 ▄█▀      ▀█▄▀█▄
 
+
 ❯ claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
@@ -16,9 +17,8 @@
   aider      Aider
   crush      Crush
   kilo       Kilo Code
-  ── settings
+  ── shortcuts
   account    duyet · me@example.com
-  model      anyrouter/auto  shared default
-  config     ~/.anyrouter/config.yaml
+  ↓ 2 more
 
-↵ launch   i hide missing   m model   c configure   a account   ? keys   q quit
+↵ launch   m model   c configure   a account   s settings   ? keys   q quit

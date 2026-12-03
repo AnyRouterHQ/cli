@@ -4,7 +4,9 @@
   plan     Pro
   credits  $133.83
 
-> * default  ...6789
-  o work     ...3210
+> * default - ...6789
+  o work - ...3210
+
+
 
 x log out  esc back  ? keys

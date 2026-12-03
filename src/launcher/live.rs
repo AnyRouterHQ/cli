@@ -98,6 +98,10 @@ fn translate(ev: crossterm::event::KeyEvent) -> Option<Key> {
     if ev.kind != KeyEventKind::Press {
         return None;
     }
+    // WHY: Alt+q is a window-manager or terminal chord, not the q key.
+    if ev.modifiers.contains(KeyModifiers::ALT) {
+        return None;
+    }
     let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
     Some(match ev.code {
         KeyCode::Char(c) if ctrl => Key::Ctrl(c),
@@ -150,11 +154,20 @@ pub fn draw(f: &mut ratatui::Frame, frame: &Frame, depth: ColorDepth) {
         .enumerate()
         .map(|(i, line)| {
             let selected = frame.selected == Some(i);
-            Line::from(
-                line.iter()
-                    .map(|(text, tone)| Span::styled(text.clone(), style(*tone, depth, selected)))
-                    .collect::<Vec<_>>(),
-            )
+            let mut spans: Vec<Span> = line
+                .iter()
+                .map(|(text, tone)| Span::styled(text.clone(), style(*tone, depth, selected)))
+                .collect();
+            if selected {
+                // The bar runs to the edge, not just to the end of the text.
+                let used: usize = line.iter().map(|(t, _)| crate::term::text_width(t)).sum();
+                let fill = usize::from(f.area().width).saturating_sub(used);
+                spans.push(Span::styled(
+                    " ".repeat(fill),
+                    style(Tone::Normal, depth, true),
+                ));
+            }
+            Line::from(spans)
         })
         .collect();
     f.render_widget(Paragraph::new(lines), f.area());
@@ -176,6 +189,30 @@ mod tests {
         assert!(redraw.needed((80, 24)), "a message repaints");
         assert!(!redraw.needed((80, 24)));
         assert!(redraw.needed((100, 30)), "a resize repaints");
+    }
+
+    #[test]
+    fn an_alt_chord_is_not_the_key_under_it() {
+        // WHY: Alt+q quit the launcher, though Alt chords belong to the
+        // terminal and the window manager.
+        use crossterm::event::KeyEvent;
+        let alt_q = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT);
+        assert_eq!(translate(alt_q), None);
+        let plain = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
+        assert_eq!(translate(plain), Some(Key::Char('q')));
+        let ctrl = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(translate(ctrl), Some(Key::Ctrl('c')));
+    }
+
+    #[test]
+    fn the_cursor_bar_runs_to_the_edge_of_the_window() {
+        // WHY: the bar ended where the text ended, so it looked ragged.
+        let (buf, frame) = render(100, 30, ColorDepth::True);
+        let row = frame.selected.expect("home has a cursor row") as u16;
+        let bg = buf[(2, row)].bg;
+        assert_ne!(bg, Color::Reset, "the bar has a color");
+        assert_eq!(buf[(99, row)].bg, bg, "the last column is on the bar");
+        assert_ne!(buf[(99, row + 1)].bg, bg, "the next row is not");
     }
 
     use crate::launcher::frames::fixture;

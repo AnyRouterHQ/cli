@@ -346,13 +346,21 @@ fn missing_agents_hide_behind_one_row_below_the_installed_ones() {
     let t = text(&m, 80, 30);
     let missing = m.facts.rows.iter().filter(|r| r.path.is_none()).count();
     let row = row_with(&t, "not installed");
-    assert_eq!(row.trim(), format!("+ {missing} not installed"), "{t}");
+    assert_eq!(
+        row.trim(),
+        format!("+ show not installed ({missing})"),
+        "{t}"
+    );
     assert!(!t.contains("pool"), "{t}");
     let at = |t: &str, id: &str| t.lines().position(|l| l.contains(id)).unwrap();
     assert!(at(&t, "grok") < at(&t, "not installed"), "{t}");
     let t = text(&expanded(true), 80, 30);
     assert_eq!(t.matches("not installed").count(), 1, "{t}");
-    assert!(row_with(&t, "not installed").contains("− hide"), "{t}");
+    assert_eq!(
+        row_with(&t, "not installed").trim(),
+        "− hide not installed",
+        "{t}"
+    );
     assert!(at(&t, "grok") < at(&t, "not installed"), "{t}");
     assert!(at(&t, "not installed") < at(&t, "pool"), "{t}");
 }
@@ -375,7 +383,10 @@ fn with_nothing_installed_every_agent_shows_and_there_is_no_toggle() {
         assert!(t.contains(r.agent.id), "{} hidden:\n{t}", r.agent.id);
     }
     assert!(!t.contains("+ ") && !t.contains("hide"), "{t}");
-    assert!(!t.contains("i show all"), "no toggle, no key for it: {t}");
+    assert!(
+        !t.contains("show not installed"),
+        "no toggle, no key for it: {t}"
+    );
 }
 
 #[test]
@@ -453,14 +464,17 @@ fn the_footer_names_what_enter_does_on_the_row_under_the_cursor() {
         on_agent.starts_with("↵ launch") && on_agent.contains("c configure"),
         "{on_agent}"
     );
-    assert!(on_agent.contains("i show all"), "{on_agent}");
     m.cursor = m
         .facts
         .home_rows()
         .iter()
         .position(|r| *r == super::HomeRow::Missing)
         .unwrap();
-    assert!(footer(&m).starts_with("↵ show"), "{}", footer(&m));
+    assert!(
+        footer(&m).starts_with("↵ show not installed"),
+        "{}",
+        footer(&m)
+    );
     m.cursor = m.len() - 3;
     let on_account = footer(&m);
     assert!(on_account.starts_with("↵ open"), "{on_account}");
@@ -811,4 +825,246 @@ fn both_logos_are_one_mark_and_the_narrow_header_uses_one_glyph() {
             assert!(t.starts_with(glyph), "{t}");
         }
     }
+}
+
+fn with_accounts(extra: super::AccountRow) -> Launcher {
+    let mut m = fixture(true);
+    std::rc::Rc::make_mut(&mut m.facts).accounts.push(extra);
+    m.screen = Screen::Account;
+    m
+}
+
+#[test]
+fn every_account_row_has_one_shape_and_a_keyless_one_says_no_key() {
+    // WHY: rows with and without a known owner lined up two ways, and a
+    // keyless account showed the raw "<none>".
+    let m = with_accounts(super::AccountRow {
+        name: "spare".into(),
+        key_masked: "<none>".into(),
+        has_key: false,
+        identity: None,
+        name_it: false,
+    });
+    let t = text(&m, 80, 24);
+    assert!(!t.contains("<none>"), "{t}");
+    assert_eq!(row_with(&t, "spare").trim(), "○ spare · no key", "{t}");
+    assert!(
+        row_with(&t, "default").contains("default · sk-ar-v1-"),
+        "{t}"
+    );
+    assert!(row_with(&t, "work").contains("work · sk-ar-v1-"), "{t}");
+}
+
+#[test]
+fn the_toggle_has_one_name_everywhere_and_the_screen_and_its_row_share_one() {
+    // WHY: the toggle was "+ 8 not installed", "show all", "show" and "hide
+    // missing"; the "config" row opened "Settings".
+    let m = fixture(true);
+    let t = text(&m, 100, 30);
+    assert!(
+        row_with(&t, "not installed").contains("show not installed"),
+        "{t}"
+    );
+    assert!(
+        !t.contains("show all") && !t.contains("hide missing"),
+        "{t}"
+    );
+    let t = text(&expanded(true), 100, 30);
+    assert!(
+        row_with(&t, "not installed").contains("hide not installed"),
+        "{t}"
+    );
+    let mut m = fixture(true);
+    m.cursor = m
+        .facts
+        .home_rows()
+        .iter()
+        .position(|r| *r == super::HomeRow::Shortcut(super::Shortcut::Config))
+        .unwrap();
+    let t = text(&m, 100, 30);
+    assert!(
+        row_with(&t, "~/.anyrouter").starts_with("❯ settings"),
+        "{t}"
+    );
+    m.screen = Screen::Settings;
+    assert!(text(&m, 100, 30).contains("Settings"));
+}
+
+#[test]
+fn the_row_under_the_cursor_says_what_exacto_tools_yolo_and_1m_mean() {
+    // WHY: four switches with no words on screen for what they do.
+    for (field, word) in [
+        (super::Field::Yolo, "permission prompts"),
+        (super::Field::Exacto, "tool calls exactly"),
+        (super::Field::Tools, "tool support"),
+        (super::Field::Context1m, "1M-token"),
+    ] {
+        let mut m = agent_screen("claude");
+        m.cursor = m.fields().iter().position(|f| *f == field).unwrap();
+        let t = text(&m, 100, 30);
+        let footer: Vec<&str> = t.lines().rev().take(4).collect();
+        assert!(footer.iter().any(|l| l.contains(word)), "{field:?}:\n{t}");
+    }
+    // The row of an agent that shows the tags says what they mean on Home.
+    let m = fixture(true);
+    let grok = crate::agents::agent("grok").unwrap();
+    let mut on_grok = m.clone();
+    on_grok.cursor = m
+        .facts
+        .home_rows()
+        .iter()
+        .position(|r| *r == super::HomeRow::Agent(grok))
+        .unwrap();
+    assert!(text(&on_grok, 100, 30).contains("exacto: providers"));
+    assert!(
+        !text(&m, 100, 30).contains("exacto: providers"),
+        "not on a row without it"
+    );
+}
+
+#[test]
+fn a_routing_switch_says_set_here_when_it_is_on() {
+    let mut m = agent_screen("claude");
+    let Screen::Agent(agent) = m.screen else {
+        unreachable!()
+    };
+    let facts = std::rc::Rc::make_mut(&mut m.facts);
+    facts
+        .rows
+        .iter_mut()
+        .find(|r| r.agent.id == agent.id)
+        .unwrap()
+        .tools = true;
+    let t = text(&m, 100, 30);
+    assert!(
+        row_with(&t, "tools").contains("on") && row_with(&t, "tools").contains("set here"),
+        "{t}"
+    );
+    assert!(row_with(&t, "exacto").contains("default"), "{t}");
+}
+
+#[test]
+fn the_claude_tiers_are_a_heading_with_indented_rows() {
+    let t = text(&agent_screen("claude"), 80, 30);
+    assert!(
+        row_with(&t, "Claude tiers").contains("── Claude tiers"),
+        "{t}"
+    );
+    assert!(row_with(&t, "haiku").starts_with("    haiku"), "{t}");
+}
+
+#[test]
+fn the_footer_sits_on_the_bottom_row_whatever_the_list_length() {
+    // WHY: the footer floated up under a short list.
+    for (cols, rows) in [(80, 24), (100, 40), (60, 30)] {
+        for m in [fixture(true), agent_screen("claude"), {
+            let mut m = fixture(true);
+            m.screen = Screen::Settings;
+            m
+        }] {
+            let frame = view(&m, &caps(false, false, cols, rows), cols, rows);
+            assert_eq!(frame.lines.len(), rows, "{cols}x{rows}");
+            let last: String = frame
+                .lines
+                .last()
+                .unwrap()
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect();
+            let hint = last.trim();
+            assert!(
+                hint.contains("? keys") || hint.starts_with('$'),
+                "{cols}x{rows}: {last:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_notice_keeps_a_line_of_its_own_below_the_logo_and_the_list_does_not_move() {
+    // WHY: the notice sat against the logo's last row and the list jumped.
+    let mut m = fixture(true);
+    let quiet = text(&m, 80, 24);
+    let row_of = |t: &str| t.lines().position(|l| l.contains("claude  ")).unwrap();
+    m.notice = Some("Could not reach the gateway.".into());
+    let loud = text(&m, 80, 24);
+    assert_eq!(row_of(&quiet), row_of(&loud), "{loud}");
+    let at = loud
+        .lines()
+        .position(|l| l.contains("Could not reach"))
+        .unwrap();
+    assert!(
+        loud.lines().nth(at - 1).unwrap().trim().is_empty(),
+        "a gap above the notice:\n{loud}"
+    );
+    assert!(
+        loud.lines().nth(at - 2).unwrap().contains('▀'),
+        "the logo's last row:\n{loud}"
+    );
+}
+
+#[test]
+fn the_help_overlay_scrolls_to_every_key_in_a_short_window() {
+    // WHY: at 80x10 the overlay said "↓ 6 more" and any key closed it.
+    let mut m = fixture(true);
+    super::update(&mut m, Msg::Key(Key::Char('?')));
+    let first = text(&m, 80, 10);
+    assert!(first.contains("more"), "{first}");
+    let last_key = text(&m, 80, 200)
+        .lines()
+        .rfind(|l| l.starts_with("  "))
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(
+        !first.contains(&last_key),
+        "the last key starts below the fold:\n{first}"
+    );
+    for _ in 0..40 {
+        super::update(&mut m, Msg::Key(Key::Down));
+    }
+    let end = text(&m, 80, 10);
+    assert!(end.contains(&last_key), "{end}");
+    assert!(m.modal.is_some(), "scrolling does not close it");
+    super::update(&mut m, Msg::Key(Key::Esc));
+    assert!(m.modal.is_none());
+}
+
+#[test]
+fn a_long_input_loses_its_start_not_its_end() {
+    // WHY: 90 typed characters hid what the user had just typed.
+    let mut m = agent_screen("claude");
+    let Screen::Agent(agent) = m.screen else {
+        unreachable!()
+    };
+    let typed: String = (0..90).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+    m.modal = Some(super::Modal::Input {
+        field: super::InputField::Args(agent),
+        text: format!("{typed}END"),
+    });
+    let t = text(&m, 40, 14);
+    let row = row_with(&t, "args");
+    assert!(row.trim_end().ends_with("END_"), "{row:?}");
+    assert!(row.contains('…') && text_width(row) <= 40, "{row:?}");
+}
+
+#[test]
+fn the_default_agent_picker_lists_last_used_and_each_installed_agent() {
+    let mut m = fixture(true);
+    m.screen = Screen::Settings;
+    m.cursor = super::PREFS
+        .iter()
+        .position(|p| *p == super::Pref::Agent)
+        .unwrap();
+    super::update(&mut m, Msg::Key(Key::Enter));
+    let t = text(&m, 80, 24);
+    for want in ["last used", "claude", "opencode", "pi"] {
+        assert!(
+            t.lines()
+                .any(|l| l.trim_start_matches(['❯', ' ']) == want
+                    || l.contains(&format!("  {want}"))),
+            "{want}:\n{t}"
+        );
+    }
+    assert!(t.contains("↵ choose"), "{t}");
 }

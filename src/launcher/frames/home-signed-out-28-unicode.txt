@@ -5,8 +5,8 @@
   pi        @work deepseek/…
   fx        anyrouter/auto
   grok      anyrou… · exacto
-  + 6 not installed
-  ── settings
+  + show not installed (6)
+  ── shortcuts
   ↓ 3 more
 
 m model  ? keys  q quit

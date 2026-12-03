@@ -5,10 +5,10 @@
   pi        @work deepseek/deepseek-v4-…
   fx        anyrouter/auto
   grok      anyrouter/free · exacto
-  + 6 not installed
-  ── settings
+  + show not installed (6)
+  ── shortcuts
   account   not signed in
   model     anyrouter/a…  shared default
-  config    ~/.anyrouter/config.yaml
+  settings  ~/.anyrouter/config.yaml
 
 ↵ sign in and launch  ? keys  q quit

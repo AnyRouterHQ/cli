@@ -1,8 +1,9 @@
-     __'|||||_
-    _|||    '|     anyr 0.1.46
-   ||  '|___|'     duyet - me@example.com
- _|'    '|_||      $133.83 credits
-_|'      '|_'|_
+### ##  # # ###
+  # # # # # # #    anyr 0.1.46
+### # # ### ##     duyet - me@example.com
+# # # #   # # #    $133.83 credits
+### # # ### # #
+
 
 > claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
@@ -16,9 +17,14 @@ _|'      '|_'|_
   aider      Aider
   crush      Crush
   kilo       Kilo Code
-  -- settings
+  -- shortcuts
   account    duyet - me@example.com
   model      anyrouter/auto  shared default
-  config     ~/.anyrouter/config.yaml
+  settings   ~/.anyrouter/config.yaml
 
-enter launch   i hide missing   m model   c configure   a account   s settings   ? keys   q quit
+
+
+
+
+
+enter launch   m model   c configure   a account   s settings   ? keys   q quit

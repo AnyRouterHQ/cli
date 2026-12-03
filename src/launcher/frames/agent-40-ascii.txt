@@ -7,8 +7,8 @@
   exacto   off
   tools    off
   1M ctx   off
-  Claude tiers
-  haiku    anyrouter/free
+  -- Claude tiers
+    haiku  anyrouter/free
   v 3 more
 
 enter edit  esc back  ? keys

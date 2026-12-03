@@ -11,5 +11,14 @@
   Waiting for approval. Expires in 9:41.
   A browser was opened on this machine.
 
+
+
+
+
+
+
+
+
+
 p paste a key   esc cancel   ? keys
 $ anyr login --device

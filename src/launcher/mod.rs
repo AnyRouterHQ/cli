@@ -99,9 +99,23 @@ impl Screen {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
-    Help,
-    Confirm { question: String, yes: Effect },
-    Input { field: InputField, text: String },
+    /// The key list; `at` is the line the overlay is scrolled to.
+    Help {
+        at: usize,
+    },
+    /// A list to choose one value from; `at` is the line under the cursor.
+    Pick {
+        options: Vec<Option<String>>,
+        at: usize,
+    },
+    Confirm {
+        question: String,
+        yes: Effect,
+    },
+    Input {
+        field: InputField,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -162,13 +176,20 @@ pub struct AccountRow {
     pub name_it: bool,
 }
 
+/// What a key column says for an account that holds none.
+pub const NO_KEY: &str = "no key";
+
 impl AccountRow {
     /// The row as the pickers and lists print it: who, key name, masked key.
     pub fn label(&self) -> String {
         crate::identity::label(
             &self.name,
             self.identity.as_ref(),
-            &self.key_masked,
+            if self.has_key {
+                &self.key_masked
+            } else {
+                NO_KEY
+            },
             self.name_it,
         )
     }
@@ -866,21 +887,21 @@ fn edit_pref(m: &mut Launcher) -> Effect {
         None => Effect::None,
         Some(Pref::Model) => Effect::PickModel(None),
         Some(Pref::Agent) => {
-            let mut choices: Vec<Option<String>> = vec![None];
-            choices.extend(
+            // WHY: a cycle over rows that re-sort around the chosen agent
+            // never reached the third one, so the user picks from a list.
+            let mut options: Vec<Option<String>> = vec![None];
+            options.extend(
                 f.rows
                     .iter()
                     .filter(|r| r.path.is_some())
                     .map(|r| Some(r.agent.id.to_string())),
             );
-            let at = choices
+            let at = options
                 .iter()
                 .position(|c| *c == f.default_agent)
                 .unwrap_or(0);
-            Effect::Set(
-                Setting::DefaultAgent,
-                choices[(at + 1) % choices.len()].clone(),
-            )
+            m.modal = Some(Modal::Pick { options, at });
+            Effect::None
         }
         Some(Pref::AutoUpdate) => Effect::Set(
             Setting::UpdateAuto,
@@ -892,7 +913,15 @@ fn edit_pref(m: &mut Launcher) -> Effect {
             } else {
                 "beta"
             };
-            Effect::Set(Setting::UpdateChannel, Some(next.into()))
+            // WHY: one stray Enter must not move updates to beta.
+            let question = format!(
+                "Change the update channel from {} to {next}? y/n",
+                f.channel.as_deref().unwrap_or("stable")
+            );
+            m.ask(
+                question,
+                Effect::Set(Setting::UpdateChannel, Some(next.into())),
+            )
         }
         Some(Pref::Mcp) => {
             let next = match f.mcp_auto {
@@ -1035,7 +1064,7 @@ pub static KEYS: &[Binding] = &[
         S::Home,
         ENTER,
         "↵",
-        "show",
+        "show not installed",
         Show::Always,
         true,
         |m| on_missing(m) && !m.facts.show_uninstalled,
@@ -1045,7 +1074,7 @@ pub static KEYS: &[Binding] = &[
         S::Home,
         ENTER,
         "↵",
-        "hide",
+        "hide not installed",
         Show::Always,
         true,
         |m| on_missing(m) && m.facts.show_uninstalled,
@@ -1065,8 +1094,8 @@ pub static KEYS: &[Binding] = &[
         S::Home,
         &[Char('i')],
         "i",
-        "show all",
-        Show::Full,
+        "show not installed",
+        Show::Help,
         false,
         |m| has_missing_row(m) && !m.facts.show_uninstalled,
         toggle_missing,
@@ -1075,8 +1104,8 @@ pub static KEYS: &[Binding] = &[
         S::Home,
         &[Char('i')],
         "i",
-        "hide missing",
-        Show::Full,
+        "hide not installed",
+        Show::Help,
         false,
         |m| has_missing_row(m) && m.facts.show_uninstalled,
         toggle_missing,
@@ -1230,10 +1259,30 @@ pub static KEYS: &[Binding] = &[
         S::Settings,
         ENTER,
         "↵",
+        "choose",
+        Show::Always,
+        true,
+        |m| matches!(m.pref(), Some(Pref::Model | Pref::Agent)),
+        edit_pref,
+    ),
+    bind(
+        S::Settings,
+        ENTER,
+        "↵",
+        "change",
+        Show::Always,
+        true,
+        |m| matches!(m.pref(), Some(Pref::AutoUpdate | Pref::Channel | Pref::Mcp)),
+        edit_pref,
+    ),
+    bind(
+        S::Settings,
+        ENTER,
+        "↵",
         "edit",
         Show::Always,
         true,
-        |m| m.pref().is_some(),
+        |m| m.pref() == Some(Pref::ConfigFile),
         edit_pref,
     ),
     bind(
@@ -1362,7 +1411,7 @@ pub static KEYS: &[Binding] = &[
         false,
         always,
         |m| {
-            m.modal = Some(Modal::Help);
+            m.modal = Some(Modal::Help { at: 0 });
             Effect::None
         },
     ),
@@ -1498,10 +1547,57 @@ fn on_key(m: &mut Launcher, key: Key) -> Effect {
     }
 }
 
+/// How many keys the `?` overlay lists in this state.
+fn help_len(m: &Launcher) -> usize {
+    bindings(m)
+        .filter(|b| b.acts(m))
+        .map(|b| (b.glyph, b.label))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
 fn on_modal(m: &mut Launcher, modal: Modal, key: Key) -> Effect {
     match (modal, key) {
         (_, Ctrl('c' | 'd')) => Effect::Quit,
-        (Modal::Help, _) => Effect::None,
+        (Modal::Help { at }, key) => {
+            let last = help_len(m).saturating_sub(1);
+            match key {
+                Key::Up | Char('k') | Ctrl('p') => {
+                    m.modal = Some(Modal::Help {
+                        at: at.saturating_sub(1),
+                    });
+                }
+                Key::Down | Char('j') | Ctrl('n') => {
+                    m.modal = Some(Modal::Help {
+                        at: (at + 1).min(last),
+                    });
+                }
+                _ => {}
+            }
+            Effect::None
+        }
+        (Modal::Pick { options, at }, key) => match key {
+            Key::Up | Char('k') | Ctrl('p') => {
+                m.modal = Some(Modal::Pick {
+                    options,
+                    at: at.saturating_sub(1),
+                });
+                Effect::None
+            }
+            Key::Down | Char('j') | Ctrl('n') => {
+                let at = (at + 1).min(options.len().saturating_sub(1));
+                m.modal = Some(Modal::Pick { options, at });
+                Effect::None
+            }
+            Key::Enter => options.get(at).cloned().map_or(Effect::None, |value| {
+                Effect::Set(Setting::DefaultAgent, value)
+            }),
+            Key::Esc | Key::Left | Char('q') => Effect::None,
+            _ => {
+                m.modal = Some(Modal::Pick { options, at });
+                Effect::None
+            }
+        },
         // WHY: only an explicit y runs a command or removes a key; Enter, the
         // key a user is already pressing, must never answer yes.
         (Modal::Confirm { yes, .. }, Char('y' | 'Y')) => match yes {
@@ -2054,22 +2150,99 @@ mod tests {
             Effect::None,
             "not set, nothing to reset"
         );
-        at(&mut m, Pref::Agent);
-        assert_eq!(
-            press(&mut m, Key::Enter),
-            Effect::Set(Setting::DefaultAgent, Some("claude".into()))
-        );
         at(&mut m, Pref::ConfigFile);
         assert_eq!(press(&mut m, Key::Enter), Effect::EditConfig);
     }
 
     #[test]
-    fn help_lists_keys_and_any_key_closes_it() {
+    fn help_lists_keys_arrows_scroll_it_and_any_other_key_closes_it() {
         let mut m = fixture(true);
         press(&mut m, Char('?'));
-        assert_eq!(m.modal, Some(Modal::Help));
+        assert_eq!(m.modal, Some(Modal::Help { at: 0 }));
+        press(&mut m, Key::Down);
+        press(&mut m, Char('j'));
+        assert_eq!(
+            m.modal,
+            Some(Modal::Help { at: 2 }),
+            "arrows scroll, not close"
+        );
+        press(&mut m, Key::Up);
+        assert_eq!(m.modal, Some(Modal::Help { at: 1 }));
+        for _ in 0..100 {
+            press(&mut m, Key::Down);
+        }
+        let Some(Modal::Help { at }) = m.modal else {
+            panic!("the overlay closed while scrolling")
+        };
+        assert_eq!(at, help_len(&m) - 1, "stops at the last key");
         assert_eq!(press(&mut m, Char('q')), Effect::None);
         assert_eq!(m.modal, None);
+    }
+
+    #[test]
+    fn the_default_agent_row_opens_a_picker_that_reaches_every_installed_agent() {
+        // WHY: Enter used to cycle over rows that re-sort around the chosen
+        // agent, so the third agent and "last used" could not be reached.
+        let mut m = on(Screen::Settings);
+        m.cursor = PREFS.iter().position(|p| *p == Pref::Agent).unwrap();
+        assert_eq!(press(&mut m, Key::Enter), Effect::None);
+        let Some(Modal::Pick { options, .. }) = m.modal.clone() else {
+            panic!("expected a picker, got {:?}", m.modal)
+        };
+        let installed: Vec<&str> = m
+            .facts
+            .rows
+            .iter()
+            .filter(|r| r.path.is_some())
+            .map(|r| r.agent.id)
+            .collect();
+        assert!(installed.len() >= 3, "the fixture installs three agents");
+        assert_eq!(options.len(), installed.len() + 1);
+        assert_eq!(options[0], None, "last used comes first");
+        let mut reached = Vec::new();
+        for (i, option) in options.iter().enumerate() {
+            let mut p = m.clone();
+            for _ in 0..i {
+                press(&mut p, Key::Down);
+            }
+            let effect = press(&mut p, Key::Enter);
+            assert_eq!(effect, Effect::Set(Setting::DefaultAgent, option.clone()));
+            reached.push(option.clone());
+        }
+        for id in installed {
+            assert!(reached.contains(&Some(id.to_string())), "{id}");
+        }
+        assert_eq!(press(&mut m, Key::Esc), Effect::None);
+        assert_eq!(m.modal, None, "Esc leaves without a change");
+    }
+
+    #[test]
+    fn the_update_channel_asks_before_it_changes() {
+        // WHY: one stray Enter must not move updates to the beta channel.
+        let mut m = on(Screen::Settings);
+        m.cursor = PREFS.iter().position(|p| *p == Pref::Channel).unwrap();
+        assert_eq!(press(&mut m, Key::Enter), Effect::None);
+        let Some(Modal::Confirm { question, .. }) = m.modal.clone() else {
+            panic!("expected a question, got {:?}", m.modal)
+        };
+        assert!(
+            question.contains("stable") && question.contains("beta"),
+            "{question}"
+        );
+        assert_eq!(
+            press(&mut m.clone(), Key::Enter),
+            Effect::None,
+            "Enter is not yes"
+        );
+        assert_eq!(
+            press(&mut m, Char('y')),
+            Effect::Set(Setting::UpdateChannel, Some("beta".into()))
+        );
+        let bindings: Vec<&str> = {
+            let m = &m;
+            bindings(m).filter(|b| b.acts(m)).map(|b| b.label).collect()
+        };
+        assert!(bindings.contains(&"change"), "{bindings:?}");
     }
 
     fn all_states() -> Vec<Launcher> {
