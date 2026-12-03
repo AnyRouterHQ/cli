@@ -934,17 +934,8 @@ mod tests {
     use crate::parse::FlagValue;
     use std::collections::HashMap;
 
-    fn tmp_dir(tag: &str) -> PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static N: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "anyr-au-{tag}-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn tmp_dir(tag: &str) -> crate::test_dir::TestDir {
+        crate::test_dir::TestDir::new(&format!("anyr-au-{tag}"))
     }
 
     fn home_env(dir: &Path) -> BTreeMap<String, String> {

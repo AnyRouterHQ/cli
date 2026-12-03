@@ -747,7 +747,7 @@ mod tests {
         session
             .messages
             .push(json!({"role": "user", "content": "hi"}));
-        let dir = std::env::temp_dir().join(format!("anyr-save-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("anyr-save");
         std::fs::create_dir_all(&dir).unwrap();
         let mut out = Vec::new();
         let md = dir.join("chat.md");

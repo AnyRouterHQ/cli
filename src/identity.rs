@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn a_saved_identity_comes_back_for_its_key_only_and_the_key_is_never_written() {
-        let dir = std::env::temp_dir().join(format!("anyr-identity-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("anyr-identity");
         let _ = std::fs::remove_dir_all(&dir);
         let config = dir.join("config.yaml");
         remember(

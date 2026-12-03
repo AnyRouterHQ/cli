@@ -8,12 +8,33 @@ fn reply(content: &str) -> String {
     json!({"choices": [{"message": {"content": content}}]}).to_string()
 }
 
-fn file(name: &str, text: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("anyr-extract-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+/// A file path that stays valid while the guard lives.
+struct Fixture {
+    path: String,
+    _dir: common::TempDir,
+}
+
+impl AsRef<std::path::Path> for Fixture {
+    fn as_ref(&self) -> &std::path::Path {
+        self.path.as_ref()
+    }
+}
+
+impl std::ops::Deref for Fixture {
+    type Target = String;
+    fn deref(&self) -> &String {
+        &self.path
+    }
+}
+
+fn file(name: &str, text: &str) -> Fixture {
+    let dir = common::unique_temp_dir("anyr-extract");
     let f = dir.join(name);
     std::fs::write(&f, text).unwrap();
-    f.to_str().unwrap().to_string()
+    Fixture {
+        path: f.to_str().unwrap().to_string(),
+        _dir: dir,
+    }
 }
 
 #[test]
@@ -45,8 +66,8 @@ fn several_files_print_one_object_keyed_by_path_in_one_request_each() {
     let (code, out, err) = run(&base, &["extract", &a, &b], None);
     assert_eq!(code, 0, "{err}");
     let got: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(got[&a]["n"], 1);
-    assert_eq!(got[&b]["n"], 2);
+    assert_eq!(got[a.as_str()]["n"], 1);
+    assert_eq!(got[b.as_str()]["n"], 2);
     assert!(rx.recv().unwrap().body.contains("\"json_object\""));
 }
 
@@ -183,7 +204,8 @@ fn json_is_accepted_and_the_output_is_json_either_way() {
 #[test]
 fn the_model_is_the_flag_else_the_profiles_default_else_the_gateway_auto() {
     let path = file("m.txt", "x");
-    let cfg = common::unique_temp_dir("anyr-extract-cfg").join("config.yaml");
+    let cfg_dir = common::unique_temp_dir("anyr-extract-cfg");
+    let cfg = cfg_dir.join("config.yaml");
     std::fs::write(
         &cfg,
         "active_profile: default\nprofiles:\n  default:\n    default_model: acme/small\n",

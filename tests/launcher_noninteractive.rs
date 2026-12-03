@@ -63,7 +63,7 @@ fn anyr(home: &Path, args: &[&str], stdin: Option<&str>) -> (i32, String, String
 
 #[test]
 fn every_launcher_state_has_a_non_interactive_path() {
-    let home = std::env::temp_dir().join(format!("anyr-parity-{}", std::process::id()));
+    let home = common::unique_temp_dir("anyr-parity");
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(home.join("bin")).unwrap();
 

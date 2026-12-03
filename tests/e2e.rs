@@ -141,7 +141,7 @@ fn gateway() -> Mock {
     })
 }
 
-fn temp_home(tag: &str) -> PathBuf {
+fn temp_home(tag: &str) -> common::TempDir {
     common::unique_temp_dir(&format!("anyr-e2e-{tag}"))
 }
 
@@ -558,7 +558,7 @@ fn relay_start_detach_serves_a_cloud_request_then_stop_ends_it() {
     });
 
     let home = temp_home("relay");
-    let _guard = RelayGuard(home.clone());
+    let _guard = RelayGuard(home.to_path_buf());
     let (code, out, err) = run(anyr(&home).args([
         "relay",
         "start",

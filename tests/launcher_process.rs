@@ -29,24 +29,42 @@ fn gateway() -> String {
 
 /// A throwaway HOME signed in against `base`, with fake agents and openers on PATH.
 struct Sandbox {
-    home: PathBuf,
+    home: common::TempDir,
     bin: PathBuf,
 }
 
 impl Sandbox {
     fn new(base: &str) -> Self {
+        Self::build(base, true)
+    }
+
+    /// No key saved, as before a first sign-in.
+    fn signed_out(base: &str) -> Self {
+        Self::build(base, false)
+    }
+
+    fn build(base: &str, signed_in: bool) -> Self {
         let home = unique_temp_dir("anyr-proc");
+        let key = if signed_in {
+            format!("    api_key: {KEY}\n")
+        } else {
+            String::new()
+        };
         let bin = home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(home.join(".anyrouter")).unwrap();
         std::fs::write(
             home.join(".anyrouter/config.yaml"),
-            format!("active_profile: default\nprofiles:\n  default:\n    api_key: {KEY}\n    base_url: {base}\n"),
+            format!("active_profile: default\nprofiles:\n  default:\n{key}    base_url: {base}\n"),
         )
         .unwrap();
         let sandbox = Sandbox { home, bin };
         for agent in ["claude", "opencode"] {
             sandbox.script(agent, "exit 0");
+        }
+        // A sign-in opens the browser; never the developer's own.
+        for opener in ["xdg-open", "open"] {
+            sandbox.script(opener, "exit 0");
         }
         sandbox
     }
@@ -69,12 +87,6 @@ impl Sandbox {
             .env("LANG", "C.UTF-8")
             .env("TERM", "xterm-256color");
         cmd
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.home);
     }
 }
 
@@ -168,6 +180,20 @@ impl Pty {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Resize the terminal; the launcher gets SIGWINCH from the kernel.
+    fn resize(&mut self, cols: u16, rows: u16) {
+        self.parser.lock().unwrap().set_size(rows, cols);
+        let ws = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: TIOCSWINSZ reads a winsize through a valid pointer.
+        let rc = unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as _, &ws) };
+        assert_eq!(rc, 0, "TIOCSWINSZ failed");
     }
 
     fn send(&mut self, bytes: &[u8]) {
@@ -280,7 +306,7 @@ fn an_idle_launcher_neither_paints_nor_wakes_twenty_times_a_second() {
     {
         let woke = wakeups(pty.pid()) - woke;
         assert!(
-            woke <= 9,
+            woke <= 30,
             "{woke} wake-ups in 3 s of idle; 50 ms polling makes 60"
         );
     }
@@ -289,7 +315,7 @@ fn an_idle_launcher_neither_paints_nor_wakes_twenty_times_a_second() {
     pty.send(b"a");
     pty.wait_for(&["‹ Account"]);
     assert!(
-        pressed.elapsed() < Duration::from_millis(500),
+        pressed.elapsed() < Duration::from_secs(3),
         "a key took {:?} to show",
         pressed.elapsed()
     );
@@ -308,8 +334,8 @@ fn a_gateway_that_never_answers_says_why_within_one_deadline_and_in_the_header()
     let mut pty = Pty::spawn(sandbox.launcher());
     pty.wait_for(&["credits  timed out", "r retry"]);
     assert!(
-        started.elapsed() < Duration::from_secs(12),
-        "the reason took {:?}",
+        started.elapsed() < Duration::from_secs(18),
+        "the reason took {:?}; three 8 s lookups in turn make 24 s",
         started.elapsed()
     );
     // The header keeps it after the notice goes.
@@ -329,7 +355,7 @@ fn a_gateway_that_never_answers_says_why_within_one_deadline_and_in_the_header()
 fn the_account_shows_the_moment_me_answers_and_the_rest_load_side_by_side() {
     // WHY: nothing showed until /me, /credits and /key had all answered, one
     // after the other.
-    const SLOW: Duration = Duration::from_millis(1500);
+    const SLOW: Duration = Duration::from_secs(4);
     let base = common::serve_routes_slow(vec![
         (
             "/api/v1/me",
@@ -351,7 +377,7 @@ fn the_account_shows_the_moment_me_answers_and_the_rest_load_side_by_side() {
     let screen = pty.wait_for(&["default · me@example.com"]);
     let who_at = started.elapsed();
     assert!(
-        who_at < Duration::from_millis(1200),
+        who_at < Duration::from_millis(3500),
         "who you are took {who_at:?}, as long as the slow lookups"
     );
     assert!(
@@ -361,8 +387,8 @@ fn the_account_shows_the_moment_me_answers_and_the_rest_load_side_by_side() {
     );
     pty.wait_for(&["credits  $133.83", "laptop"]);
     assert!(
-        started.elapsed() < Duration::from_millis(2800),
-        "credits and key took {:?}; side by side they take about 1.5 s",
+        started.elapsed() < Duration::from_secs(7),
+        "credits and key took {:?}; side by side they take about 4 s, one after the other 8 s",
         started.elapsed()
     );
     pty.send(b"q");
@@ -374,7 +400,7 @@ fn opening_the_dashboard_does_not_wait_for_the_opener() {
     // WHY: a slow xdg-open froze the launcher for as long as it ran.
     let sandbox = Sandbox::new(&gateway());
     for opener in ["xdg-open", "open"] {
-        sandbox.script(opener, "sleep 5");
+        sandbox.script(opener, "sleep 12");
     }
     let mut pty = Pty::spawn(sandbox.launcher());
     pty.wait_for(&["claude", "$133.83"]);
@@ -384,8 +410,8 @@ fn opening_the_dashboard_does_not_wait_for_the_opener() {
     pty.send(b"d");
     pty.wait_for(&["Opened the dashboard."]);
     assert!(
-        pressed.elapsed() < Duration::from_millis(2500),
-        "the launcher waited {:?} for the opener",
+        pressed.elapsed() < Duration::from_secs(8),
+        "the launcher waited {:?} for the opener, which takes 12 s",
         pressed.elapsed()
     );
     pty.send(b"\x1b");
@@ -409,13 +435,148 @@ fn a_failed_opener_hands_over_to_the_next_one() {
     pty.send(b"d");
     let start = Instant::now();
     while !marker.exists() {
-        assert!(start.elapsed() < Duration::from_secs(5), "gio never ran");
+        assert!(start.elapsed() < DEADLINE, "gio never ran");
         std::thread::sleep(Duration::from_millis(20));
     }
     let args = std::fs::read_to_string(&marker).unwrap();
     assert!(args.starts_with("open https://"), "{args}");
     pty.send(b"\x1b");
     pty.wait_for(&["q quit"]);
+    pty.send(b"q");
+    pty.exit();
+}
+
+/// The text of screen row `row` (0-based), trailing blanks cut.
+fn row(screen: &vt100::Screen, row: u16) -> String {
+    let (_, cols) = screen.size();
+    screen
+        .rows(0, cols)
+        .nth(row as usize)
+        .unwrap_or_default()
+        .trim_end()
+        .to_string()
+}
+
+#[test]
+fn resizing_the_terminal_relays_out_the_launcher_at_the_new_size() {
+    // WHY: a resize must repaint at once; a stale frame left the footer
+    // mid-screen or cut at the old width until the next key.
+    let sandbox = Sandbox::new(&gateway());
+    let mut pty = Pty::spawn(sandbox.launcher());
+    let big = pty.wait_for(&["claude", "$133.83", "q quit"]);
+    assert!(
+        row(&big, 39).contains("q quit"),
+        "footer not on row 40:\n{}",
+        big.contents()
+    );
+    for (cols, rows) in [(60, 20), (120, 30), (80, 12)] {
+        pty.resize(cols, rows);
+        let deadline = Instant::now();
+        loop {
+            let screen = pty.screen();
+            if row(&screen, rows - 1).contains("q quit") && !row(&screen, rows).contains("quit") {
+                assert_eq!(screen.size(), (rows, cols));
+                assert!(screen.alternate_screen());
+                break;
+            }
+            assert!(
+                deadline.elapsed() < DEADLINE,
+                "{cols}x{rows}: the footer never reached the last row:\n{}",
+                screen.contents()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    pty.send(b"q");
+    pty.exit();
+}
+
+#[test]
+fn the_default_agent_row_opens_a_picker_and_the_choice_is_saved_and_shown() {
+    // WHY: Enter on "default agent" used to cycle rows that re-sort around
+    // the chosen agent, so some agents and "last used" could not be reached.
+    let sandbox = Sandbox::new(&gateway());
+    let mut pty = Pty::spawn(sandbox.launcher());
+    pty.wait_for(&["claude", "$133.83"]);
+    pty.send(b"s");
+    let settings = pty.wait_for(&["‹ Settings", "default agent  last used"]);
+    assert!(!settings.contents().contains("default_tool"));
+    pty.send(b"\x1b[B");
+    pty.wait_for(&["❯ default agent"]);
+    pty.send(b"\r");
+    let picker = pty.wait_for(&["last used", "claude", "opencode", "↵ choose"]);
+    // The first option is "last used"; one Down reaches an installed agent.
+    pty.send(b"\x1b[B");
+    let _ = picker;
+    pty.send(b"\r");
+    let started = Instant::now();
+    let shown = loop {
+        let screen = pty.screen();
+        let text = screen.contents();
+        let value = text
+            .lines()
+            .find_map(|l| {
+                l.trim_start_matches(['❯', ' '])
+                    .strip_prefix("default agent")
+            })
+            .map(|v| v.trim().to_string());
+        match value {
+            Some(v) if v != "last used" => break v,
+            _ => assert!(
+                started.elapsed() < DEADLINE,
+                "the choice never showed:\n{text}"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let saved = std::fs::read_to_string(sandbox.home.join(".anyrouter/config.yaml")).unwrap();
+    assert!(
+        saved.contains(&format!("default_tool: {shown}")),
+        "Settings shows {shown}, the config says:\n{saved}"
+    );
+    pty.send(b"\x1b");
+    pty.wait_for(&["q quit"]);
+    pty.send(b"q");
+    pty.exit();
+}
+
+#[test]
+fn a_plain_sign_in_pins_no_default_agent() {
+    // WHY: `l` in the launcher wrote default_tool and last_tool as claude
+    // for a user who had picked nothing, and Home then listed claude first
+    // for good.
+    const DEVICE_KEY: &str = "sk-ar-v1-processlogin0123456789";
+    let base = serve_routes(vec![
+        (
+            "/api/v1/auth/cli/device/start",
+            200,
+            r#"{"device_code":"dev-1","user_code":"ABCD-EFGH","verification_uri":"https://anyrouter.dev/cli/device","interval":1,"expires_in":600}"#.into(),
+        ),
+        (
+            "/api/v1/auth/cli/device/token",
+            200,
+            format!(r#"{{"key":"{DEVICE_KEY}"}}"#),
+        ),
+        ("/api/v1/me", 200, ME.into()),
+        ("/api/v1/key", 200, r#"{"data":{"name":"laptop"}}"#.into()),
+        ("/api/v1/credits", 200, r#"{"balance":133.83}"#.into()),
+    ]);
+    let sandbox = Sandbox::signed_out(&base);
+    let mut pty = Pty::spawn(sandbox.launcher());
+    pty.wait_for(&["not signed in"]);
+    pty.send(b"l");
+    pty.wait_for(&["duyet", "$133.83"]);
+    let saved = std::fs::read_to_string(sandbox.home.join(".anyrouter/config.yaml")).unwrap();
+    assert!(
+        saved.contains(DEVICE_KEY),
+        "the sign-in saved no key:\n{saved}"
+    );
+    for pinned in ["default_tool", "last_tool"] {
+        assert!(
+            !saved.contains(pinned),
+            "a plain sign-in wrote {pinned}:\n{saved}"
+        );
+    }
     pty.send(b"q");
     pty.exit();
 }

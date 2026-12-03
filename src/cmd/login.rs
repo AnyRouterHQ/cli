@@ -278,8 +278,8 @@ mod save_login_tests {
         base
     }
 
-    fn home(tag: &str, config: &str) -> (std::path::PathBuf, BTreeMap<String, String>) {
-        let dir = std::env::temp_dir().join(format!("anyr-login-{tag}-{}", std::process::id()));
+    fn home(tag: &str, config: &str) -> (crate::test_dir::TestDir, BTreeMap<String, String>) {
+        let dir = crate::test_dir::TestDir::new(&format!("anyr-login-{tag}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("config.yaml"), config).unwrap();

@@ -24,7 +24,7 @@ use tungstenite::{Message, WebSocket};
 const KEY: &str = "sk-ar-v1-e2etestkey0123456789abcdef";
 const SCALE: &str = "0.1";
 
-fn temp_home(tag: &str) -> PathBuf {
+fn temp_home(tag: &str) -> common::TempDir {
     common::unique_temp_dir(&format!("anyr-relay-res-{tag}"))
 }
 
@@ -33,6 +33,8 @@ fn temp_home(tag: &str) -> PathBuf {
 struct Relay {
     child: Child,
     log: PathBuf,
+    /// Dropped after `Relay::drop` has killed the child, so it never writes into a deleted dir.
+    _home: common::TempDir,
 }
 
 impl Relay {
@@ -65,7 +67,11 @@ impl Relay {
             .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
             .expect("spawn relay");
-        Relay { child, log }
+        Relay {
+            child,
+            log,
+            _home: home,
+        }
     }
 
     fn pid(&self) -> u32 {

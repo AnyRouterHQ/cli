@@ -435,9 +435,8 @@ mod tests {
     const BASE: &str = "https://gw.test/api";
     const KEY: &str = "sk-ar-v1-cachetest";
 
-    fn dir(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("anyr-launch-cache-{tag}-{}", std::process::id()));
+    fn dir(tag: &str) -> crate::test_dir::TestDir {
+        let d = crate::test_dir::TestDir::new(&format!("anyr-launch-cache-{tag}"));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -691,7 +690,7 @@ mod tests {
         };
         let writers: Vec<_> = (0..8)
             .map(|t| {
-                let d = d.clone();
+                let d = d.to_path_buf();
                 std::thread::spawn(move || {
                     // Different keys and sizes, so an in-place write would tear.
                     let cache = CatalogCache::new(&d, BASE, Some(&format!("{KEY}{t}")));

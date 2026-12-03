@@ -48,7 +48,7 @@ fn run_opencode(
     tag: &str,
 ) -> (i32, String, std::sync::mpsc::Receiver<common::Seen>) {
     let (base, rx) = serve(vec![(200, "{}".into())]);
-    let dir = std::env::temp_dir().join(format!("anyr-opencode-{tag}-{}", std::process::id()));
+    let dir = common::unique_temp_dir(&format!("anyr-opencode-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("fake-opencode.sh");
     std::fs::write(&script, FAKE).unwrap();
@@ -100,7 +100,7 @@ fn opencode_1_run_reaches_the_anyrouter_provider() {
 
 #[allow(dead_code)] // called by the integration test harness; clippy doesn't model it
 fn dry_run_args(version: &str, tag: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("anyr-opencode-dry-{tag}-{}", std::process::id()));
+    let dir = common::unique_temp_dir(&format!("anyr-opencode-dry-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("fake-opencode.sh");
     std::fs::write(&script, FAKE).unwrap();
@@ -152,7 +152,7 @@ fn dry_run_shows_standalone_for_opencode_2_only() {
 }
 
 fn dry_run_auto(tag: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("anyr-opencode-auto-{tag}-{}", std::process::id()));
+    let dir = common::unique_temp_dir(&format!("anyr-opencode-auto-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("fake-opencode.sh");
     std::fs::write(&script, FAKE).unwrap();

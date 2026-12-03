@@ -2,7 +2,7 @@
 //! fields `config set launcher.<agent>.*` and `keys set --agent` write.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
@@ -21,8 +21,8 @@ fn gateway() -> String {
 const KEY: &str = "sk-ar-v1-agentscmd0123456789abcdef";
 const AGENT_KEY: &str = "sk-ar-v1-agentown0123456789abcdefgh";
 
-fn home(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("anyr-agents-{tag}-{}", std::process::id()));
+fn home(tag: &str) -> common::TempDir {
+    let dir = common::unique_temp_dir(&format!("anyr-agents-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("bin")).unwrap();
     dir

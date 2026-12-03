@@ -33,8 +33,8 @@ fn anyr_env(home: &Path, args: &[&str], extra: &[(&str, &str)]) -> (i32, String,
     )
 }
 
-fn temp_home(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("anyr-mcp-{name}-{}", std::process::id()));
+fn temp_home(name: &str) -> common::TempDir {
+    let dir = common::unique_temp_dir(&format!("anyr-mcp-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

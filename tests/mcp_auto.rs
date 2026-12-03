@@ -9,7 +9,7 @@ mod common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -166,7 +166,7 @@ fn route(req: &Req, body: &[u8], enabled: bool, artifacts: Option<bool>) -> (u16
     }
 }
 
-fn temp_home(tag: &str) -> PathBuf {
+fn temp_home(tag: &str) -> common::TempDir {
     common::unique_temp_dir(&format!("anyr-mcpauto-{tag}"))
 }
 

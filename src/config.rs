@@ -1545,14 +1545,7 @@ tools:
 
     #[test]
     fn write_config_sets_owner_only_permissions_on_unix() {
-        let dir = std::env::temp_dir().join(format!(
-            "anyr-cfg-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = crate::test_dir::TestDir::new("anyr-cfg-test");
         let path = dir.join("config.yaml");
         let cfg = parse_config(
             "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-test\n",
@@ -1586,7 +1579,7 @@ tools:
     #[test]
     fn write_config_ignores_loose_stale_tmp() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("anyr-cfg-stale-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("anyr-cfg-stale");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.yaml");
         let tmp = dir.join("config.yaml.tmp");
@@ -1602,14 +1595,7 @@ tools:
 
     #[test]
     fn write_config_leaves_no_tmp_file_behind() {
-        let dir = std::env::temp_dir().join(format!(
-            "anyr-cfg-tmp-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = crate::test_dir::TestDir::new("anyr-cfg-tmp");
         let path = dir.join("config.yaml");
         let cfg = parse_config("active_profile: default\nprofiles:\n  default:\n    api_key: x\n");
         write_config(&cfg, &path).unwrap();
@@ -1719,8 +1705,8 @@ profiles:
 mod config_check_tests {
     use super::*;
 
-    fn dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("anyr-check-{name}-{}", std::process::id()));
+    fn dir(name: &str) -> crate::test_dir::TestDir {
+        let dir = crate::test_dir::TestDir::new(&format!("anyr-check-{name}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir

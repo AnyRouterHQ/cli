@@ -1,12 +1,13 @@
 //! `anyr delegate`: argv per target, redacted dry-run, one-hop guard, and a
 //! fake agent on disk that proves env and exit code cross the process edge.
 
-use std::path::PathBuf;
+mod common;
+
 use std::process::{Command, Output};
 
 const KEY: &str = "sk-ar-v1-fixture-key-0001";
 
-fn anyr(home: &PathBuf) -> Command {
+fn anyr(home: &std::path::Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_anyr"));
     c.env("ANYR_NO_UPDATE", "1")
         .env("NO_COLOR", "1")
@@ -18,8 +19,8 @@ fn anyr(home: &PathBuf) -> Command {
 
 const GW: [&str; 4] = ["--base-url", "http://127.0.0.1:9/api", "--key", KEY];
 
-fn home(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("anyr-delegate-{tag}-{}", std::process::id()));
+fn home(tag: &str) -> common::TempDir {
+    let d = common::unique_temp_dir(&format!("anyr-delegate-{tag}"));
     std::fs::create_dir_all(&d).unwrap();
     d
 }

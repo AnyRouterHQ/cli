@@ -117,7 +117,7 @@ pub fn run_with_env(
 /// threads of one process, and a clock-based name collides: macOS reads the
 /// clock in microseconds, so two tests could share one ANYROUTER_HOME. The
 /// counter keeps every call in this process apart.
-pub fn unique_temp_dir(prefix: &str) -> PathBuf {
+pub fn unique_temp_dir(prefix: &str) -> TempDir {
     static N: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "{prefix}-{}-{}",
@@ -126,7 +126,37 @@ pub fn unique_temp_dir(prefix: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
+}
+
+/// A temp directory that deletes itself when dropped, so a test run leaves
+/// nothing behind in the system temp dir. Use it like a `&Path`.
+#[derive(Debug)]
+pub struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TempDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TempDir {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Serve each request by its path, for as many connections as arrive. A path

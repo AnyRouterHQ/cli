@@ -1,6 +1,8 @@
 //! `anyr api` and `anyr completion` end to end, against a one-shot local
 //! HTTP server so nothing touches anyrouter.dev.
 
+mod common;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
@@ -367,7 +369,7 @@ fn model_help_and_completion_resolve_to_models() {
 #[test]
 fn model_use_under_alias_persists_default() {
     // WHY: `model` must be a full alias, not just a listing shortcut.
-    let home = std::env::temp_dir().join(format!("anyr-model-use-{}", std::process::id()));
+    let home = common::unique_temp_dir("anyr-model-use");
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(

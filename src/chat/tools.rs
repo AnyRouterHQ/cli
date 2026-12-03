@@ -311,8 +311,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("anyr-tools-{name}-{}", std::process::id()));
+    fn scratch(name: &str) -> crate::test_dir::TestDir {
+        let d = crate::test_dir::TestDir::new(&format!("anyr-tools-{name}"));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

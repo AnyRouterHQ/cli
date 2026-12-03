@@ -105,7 +105,7 @@ fn route(path: &str, base: &str, checksum: Option<&str>) -> (u16, Vec<u8>) {
 /// An install dir holding a copy of `anyr`, a home with a config and no key
 /// (so the launcher asks nothing of any gateway), and a marker path.
 struct Install {
-    root: PathBuf,
+    root: common::TempDir,
     exe: PathBuf,
     marker: PathBuf,
 }
@@ -183,12 +183,6 @@ impl Install {
         // The script writes it in one redirect; give the shell a moment to close it.
         std::thread::sleep(Duration::from_millis(100));
         std::fs::read_to_string(&self.marker).unwrap()
-    }
-}
-
-impl Drop for Install {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

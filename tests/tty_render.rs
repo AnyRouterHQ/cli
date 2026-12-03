@@ -81,7 +81,7 @@ fn shells() -> Vec<(&'static str, PathBuf)> {
 /// A throwaway HOME with fake agents on PATH, so the launcher lists the same
 /// agents on every machine and no rc file of the developer leaks in.
 struct Sandbox {
-    home: PathBuf,
+    home: common::TempDir,
     bin: PathBuf,
 }
 
@@ -148,12 +148,6 @@ impl Sandbox {
         let mut cmd = self.command(shell, &script(""), &[("CI", "1")]);
         cmd.env_remove("ANYROUTER_API_KEY");
         cmd
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.home);
     }
 }
 

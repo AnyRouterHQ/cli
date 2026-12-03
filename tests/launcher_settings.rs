@@ -1,18 +1,19 @@
 //! `anyr config get|set|unset launcher.*` and what a launch does with it.
 
-use std::path::PathBuf;
+mod common;
+
 use std::process::{Command, Output, Stdio};
 
 const KEY: &str = "sk-ar-v1-settingstest0123";
 
-fn home(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("anyr-settings-{tag}-{}", std::process::id()));
+fn home(tag: &str) -> common::TempDir {
+    let dir = common::unique_temp_dir(&format!("anyr-settings-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn anyr(home: &PathBuf, args: &[&str]) -> Output {
+fn anyr(home: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_anyr"))
         .env("ANYROUTER_HOME", home)
         .env("ANYR_NO_UPDATE", "1")
@@ -269,13 +270,13 @@ profiles:
     base_url: http://127.0.0.1:9/api
 ";
 
-fn two_accounts(tag: &str) -> PathBuf {
+fn two_accounts(tag: &str) -> common::TempDir {
     let h = home(tag);
     std::fs::write(h.join("config.yaml"), TWO_ACCOUNTS).unwrap();
     h
 }
 
-fn dry_run(h: &PathBuf, agent: &str) -> serde_json::Value {
+fn dry_run(h: &std::path::Path, agent: &str) -> serde_json::Value {
     let out = anyr(h, &[agent, "--dry-run", "--json"]);
     assert_eq!(
         out.status.code(),
@@ -455,7 +456,7 @@ fn pinning_auto_launches_like_the_shared_auto_default() {
     assert_eq!(dry_run(&h, "claude"), before);
 }
 
-fn config_get_model(h: &PathBuf, agent: &str) -> (Option<i32>, String) {
+fn config_get_model(h: &std::path::Path, agent: &str) -> (Option<i32>, String) {
     let got = anyr(h, &["config", "get", &format!("launcher.{agent}.model")]);
     (got.status.code(), stdout(&got).trim().to_string())
 }

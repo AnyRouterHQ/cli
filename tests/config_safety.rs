@@ -3,13 +3,13 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const KEY: &str = "sk-ar-v1-safetytest0123456789";
 const DEAD: &str = "http://127.0.0.1:1/api";
 
-fn home(tag: &str, config: &str) -> PathBuf {
+fn home(tag: &str, config: &str) -> common::TempDir {
     let dir = common::unique_temp_dir(&format!("anyr-safety-{tag}"));
     std::fs::write(dir.join("config.yaml"), config).unwrap();
     dir

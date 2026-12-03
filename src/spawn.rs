@@ -2426,7 +2426,7 @@ mod tests {
 
     #[test]
     fn prepare_pi_wrapper_writes_models_json() {
-        let dir = std::env::temp_dir().join(format!("anyr-pi-wrap-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("anyr-pi-wrap");
         let cfg = dir.join("config.yaml");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2487,7 +2487,7 @@ mod tests {
     // stale models.json from an older anyr must be replaced on the next launch.
     #[test]
     fn prepare_pi_wrapper_reads_the_key_from_auth_env_on_every_pi_version() {
-        let dir = std::env::temp_dir().join(format!("anyr-pi-key-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("anyr-pi-key");
         let cfg = dir.join("config.yaml");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("pi")).unwrap();
@@ -2583,7 +2583,7 @@ mod tests {
 
     #[test]
     fn listed_models_come_from_providers_anyrouter_only() {
-        let dir = std::env::temp_dir().join(format!("anyr-fx-listed-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("anyr-fx-listed");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         assert!(fx_listed_models(&path).is_empty(), "no file");

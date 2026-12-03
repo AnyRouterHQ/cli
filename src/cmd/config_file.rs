@@ -206,8 +206,8 @@ mod tests {
             script.display().to_string()
         }
 
-        fn scratch(name: &str) -> std::path::PathBuf {
-            let dir = std::env::temp_dir().join(format!("anyr-edit-{name}-{}", std::process::id()));
+        fn scratch(name: &str) -> crate::test_dir::TestDir {
+            let dir = crate::test_dir::TestDir::new(&format!("anyr-edit-{name}"));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             dir

@@ -15,7 +15,7 @@ fn anyr() -> Command {
 
 /// Fresh empty ANYROUTER_HOME so launch tests assert on built-in defaults
 /// instead of whatever happens to live in the developer's real config.
-fn temp_home() -> std::path::PathBuf {
+fn temp_home() -> common::TempDir {
     common::unique_temp_dir("anyr-cli-test")
 }
 
@@ -83,7 +83,7 @@ fn decision_server() -> (String, thread::JoinHandle<(String, String)>) {
 /// Write a stand-in "claude" executable that exits 0 whatever args it receives
 /// (claude-style flags break bare `cmd` on Windows). Returns the path to pass
 /// as ANYROUTER_CLAUDE_PATH; the file lives in its own temp dir.
-fn exit_zero_stub() -> std::path::PathBuf {
+fn exit_zero_stub() -> Stub {
     let dir = common::unique_temp_dir("anyr-stub");
     #[cfg(windows)]
     let path = dir.join("stub.cmd");
@@ -100,7 +100,20 @@ fn exit_zero_stub() -> std::path::PathBuf {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .expect("chmod stub");
     }
-    path
+    Stub { path, _dir: dir }
+}
+
+/// The stub's path, kept alive with the temp dir that holds it.
+struct Stub {
+    path: std::path::PathBuf,
+    _dir: common::TempDir,
+}
+
+impl std::ops::Deref for Stub {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.path
+    }
 }
 
 #[test]
@@ -162,6 +175,7 @@ fn decision_posts_native_envelope_with_configured_auth() {
     let (base_url, server) = decision_server();
     let key = "sk-ar-v1-local-decision-key-1234";
     let (code, stdout, stderr) = {
+        let scratch_home = temp_home();
         let out = anyr()
             .args([
                 "decision",
@@ -176,7 +190,7 @@ fn decision_posts_native_envelope_with_configured_auth() {
                 "--base-url",
                 base_url.as_str(),
             ])
-            .env("ANYROUTER_HOME", temp_home())
+            .env("ANYROUTER_HOME", &scratch_home)
             .env_remove("ANYROUTER_API_KEY")
             .output()
             .expect("decision request");
@@ -214,9 +228,10 @@ fn decision_posts_native_envelope_with_configured_auth() {
 fn decision_accepts_a_complete_json_object_on_stdin() {
     let (base_url, server) = decision_server();
     let key = "sk-ar-v1-local-decision-key-5678";
+    let scratch_home = temp_home();
     let mut child = anyr()
         .args(["decision", "--key", key, "--base-url", base_url.as_str()])
-        .env("ANYROUTER_HOME", temp_home())
+        .env("ANYROUTER_HOME", &scratch_home)
         .env_remove("ANYROUTER_API_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -480,9 +495,10 @@ fn spawn_targets_dry_run_inject_gateway_and_redact_key() {
         ),
     ];
     for (args, marker) in cases {
+        let scratch_home = temp_home();
         let out = anyr()
             .args(*args)
-            .env("ANYROUTER_HOME", temp_home())
+            .env("ANYROUTER_HOME", &scratch_home)
             .env_remove("ANYROUTER_API_KEY")
             .output()
             .expect("dry-run");
@@ -504,11 +520,12 @@ fn spawn_targets_dry_run_inject_gateway_and_redact_key() {
 #[test]
 fn pi_dry_run_uses_anyrouter_provider() {
     let key = "sk-ar-v1-fixture-key-0001";
-    let dir = std::env::temp_dir().join(format!("anyr-pi-cli-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-pi-cli");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = dir.join("config.yaml");
     let (code, stdout, stderr) = {
+        let scratch_home = temp_home();
         let out = anyr()
             .args([
                 "pi",
@@ -521,7 +538,7 @@ fn pi_dry_run_uses_anyrouter_provider() {
                 "--config",
                 cfg.to_str().unwrap(),
             ])
-            .env("ANYROUTER_HOME", temp_home())
+            .env("ANYROUTER_HOME", &scratch_home)
             .env_remove("ANYROUTER_API_KEY")
             .output()
             .expect("pi dry-run");
@@ -568,9 +585,10 @@ fn pi_dry_run_uses_anyrouter_provider() {
 fn claude_dry_run_omitted_model_uses_anyrouter_auto() {
     let key = "sk-ar-v1-fixture-key-0001";
     let (code, stdout, stderr) = {
+        let scratch_home = temp_home();
         let out = anyr()
             .args(["claude", "--dry-run", "--yes", "--key", key])
-            .env("ANYROUTER_HOME", temp_home())
+            .env("ANYROUTER_HOME", &scratch_home)
             .env_remove("ANYROUTER_API_KEY")
             .output()
             .expect("dry-run");
@@ -595,6 +613,7 @@ fn claude_dry_run_omitted_model_uses_anyrouter_auto() {
 #[test]
 fn claude_dry_run_model_auto_1m_sets_min_context_in_extra_body() {
     let key = "sk-ar-v1-fixture-key-0001";
+    let scratch_home = temp_home();
     let out = anyr()
         .args([
             "claude",
@@ -605,7 +624,7 @@ fn claude_dry_run_model_auto_1m_sets_min_context_in_extra_body() {
             "--model",
             "anyrouter/auto[1m]",
         ])
-        .env("ANYROUTER_HOME", temp_home())
+        .env("ANYROUTER_HOME", &scratch_home)
         .env_remove("ANYROUTER_API_KEY")
         .output()
         .expect("dry-run");
@@ -631,6 +650,7 @@ fn claude_dry_run_model_auto_1m_sets_min_context_in_extra_body() {
 #[test]
 fn claude_dry_run_model_auto_500k_sets_min_context_in_extra_body() {
     let key = "sk-ar-v1-fixture-key-0001";
+    let scratch_home = temp_home();
     let out = anyr()
         .args([
             "claude",
@@ -641,7 +661,7 @@ fn claude_dry_run_model_auto_500k_sets_min_context_in_extra_body() {
             "--model",
             "anyrouter/auto[500k]",
         ])
-        .env("ANYROUTER_HOME", temp_home())
+        .env("ANYROUTER_HOME", &scratch_home)
         .env_remove("ANYROUTER_API_KEY")
         .output()
         .expect("dry-run");
@@ -682,6 +702,7 @@ fn claude_help_documents_anyrouter_auto_not_invented_skus() {
 fn claude_dry_run_with_key_prints_base_and_redacts_secret() {
     let key = "sk-ar-v1-fixture-key-0001";
     let (code, stdout, stderr) = {
+        let scratch_home = temp_home();
         let out = anyr()
             .args([
                 "claude",
@@ -692,7 +713,7 @@ fn claude_dry_run_with_key_prints_base_and_redacts_secret() {
                 "--model",
                 "auto",
             ])
-            .env("ANYROUTER_HOME", temp_home())
+            .env("ANYROUTER_HOME", &scratch_home)
             .env_remove("ANYROUTER_API_KEY")
             .output()
             .expect("dry-run");
@@ -727,6 +748,7 @@ fn claude_dry_run_with_key_prints_base_and_redacts_secret() {
 fn claude_dry_run_pinned_model_collapses_aliases() {
     let key = "sk-ar-v1-fixture-key-0001";
     let (code, stdout, stderr) = {
+        let scratch_home = temp_home();
         let out = anyr()
             .args([
                 "claude",
@@ -737,7 +759,7 @@ fn claude_dry_run_pinned_model_collapses_aliases() {
                 "--model",
                 "stealth/ox-alpha",
             ])
-            .env("ANYROUTER_HOME", temp_home())
+            .env("ANYROUTER_HOME", &scratch_home)
             .env_remove("ANYROUTER_API_KEY")
             .output()
             .expect("dry-run");
@@ -772,6 +794,7 @@ fn claude_dry_run_pinned_model_collapses_aliases() {
 fn claude_dry_run_haiku_flag_beats_pinned_model() {
     let key = "sk-ar-v1-fixture-key-0001";
     let (code, stdout, stderr) = {
+        let scratch_home = temp_home();
         let out = anyr()
             .args([
                 "claude",
@@ -784,7 +807,7 @@ fn claude_dry_run_haiku_flag_beats_pinned_model() {
                 "--haiku",
                 "z-ai/glm-4.7-flash",
             ])
-            .env("ANYROUTER_HOME", temp_home())
+            .env("ANYROUTER_HOME", &scratch_home)
             .env_remove("ANYROUTER_API_KEY")
             .output()
             .expect("dry-run");
@@ -809,9 +832,10 @@ fn claude_dry_run_haiku_flag_beats_pinned_model() {
 fn claude_yolo_flag_expands_to_dangerously_skip_permissions() {
     let key = "sk-ar-v1-fixture-key-0001";
     let (code, stdout, stderr) = {
+        let scratch_home = temp_home();
         let out = anyr()
             .args(["claude", "--dry-run", "--yes", "--key", key, "--yolo"])
-            .env("ANYROUTER_HOME", temp_home())
+            .env("ANYROUTER_HOME", &scratch_home)
             .env_remove("ANYROUTER_API_KEY")
             .output()
             .expect("dry-run");
@@ -832,6 +856,7 @@ fn claude_yolo_flag_expands_to_dangerously_skip_permissions() {
 fn claude_yolo_with_ox_alpha_1m_still_works() {
     let key = "sk-ar-v1-fixture-key-0001";
     let (code, stdout, stderr) = {
+        let scratch_home = temp_home();
         let out = anyr()
             .args([
                 "claude",
@@ -843,7 +868,7 @@ fn claude_yolo_with_ox_alpha_1m_still_works() {
                 "stealth/ox-alpha[1m]",
                 "--yolo",
             ])
-            .env("ANYROUTER_HOME", temp_home())
+            .env("ANYROUTER_HOME", &scratch_home)
             .env_remove("ANYROUTER_API_KEY")
             .output()
             .expect("dry-run");
@@ -872,6 +897,7 @@ fn claude_yolo_with_ox_alpha_1m_still_works() {
 fn claude_dry_run_fable_flag_beats_pinned_model() {
     let key = "sk-ar-v1-fixture-key-0001";
     let (code, stdout, stderr) = {
+        let scratch_home = temp_home();
         let out = anyr()
             .args([
                 "claude",
@@ -884,7 +910,7 @@ fn claude_dry_run_fable_flag_beats_pinned_model() {
                 "--fable",
                 "anthropic/claude-fable-5",
             ])
-            .env("ANYROUTER_HOME", temp_home())
+            .env("ANYROUTER_HOME", &scratch_home)
             .env_remove("ANYROUTER_API_KEY")
             .output()
             .expect("dry-run");
@@ -913,6 +939,7 @@ fn claude_dry_run_fable_flag_beats_pinned_model() {
 fn claude_dry_run_haiku_flag_overrides_alias() {
     let key = "sk-ar-v1-fixture-key-0001";
     let (code, stdout, stderr) = {
+        let scratch_home = temp_home();
         let out = anyr()
             .args([
                 "claude",
@@ -927,7 +954,7 @@ fn claude_dry_run_haiku_flag_overrides_alias() {
                 "--haiku",
                 "z-ai/glm-4.7-flash",
             ])
-            .env("ANYROUTER_HOME", temp_home())
+            .env("ANYROUTER_HOME", &scratch_home)
             .env_remove("ANYROUTER_API_KEY")
             .output()
             .expect("dry-run");
@@ -1155,12 +1182,9 @@ fn update_stable_and_beta_conflict() {
 #[test]
 fn upgrade_check_flag_is_known() {
     // Isolate from a real ~/.anyrouter whose channel would skew the check.
-    let home = std::env::temp_dir().join(format!("anyr-cli-upgrade-home-{}", std::process::id()));
+    let home = common::unique_temp_dir("anyr-cli-upgrade-home");
     std::fs::create_dir_all(&home).unwrap();
-    let fixture = std::env::temp_dir().join(format!(
-        "anyr-cli-upgrade-check-{}.json",
-        std::process::id()
-    ));
+    let fixture = home.join("upgrade-check.json");
     std::fs::write(
         &fixture,
         r#"[{"tag_name":"v0.1.0","prerelease":false,"draft":false,"assets":[{"name":"anyr-linux-x86_64","browser_download_url":"https://github.com/AnyRouterHQ/cli/releases/download/v0.1.0/anyr-linux-x86_64"}]}]"#,
@@ -1367,7 +1391,7 @@ fn config_help_describes_tui() {
 
 #[test]
 fn config_no_args_non_tty_prints_status_not_picker() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-config-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-config");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -1432,7 +1456,7 @@ fn keys_and_account_help_exit_zero() {
 
 #[test]
 fn account_use_switches_active_profile() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-account-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-account");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -1478,7 +1502,7 @@ profiles:
 
 #[test]
 fn models_use_persists_default_without_network_when_unknown() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-models-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-models");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -1513,7 +1537,7 @@ profiles:
 
 #[test]
 fn models_dump_tui_pins_anyrouter_auto_without_usage_dump() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-models-dump-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-models-dump");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -1561,7 +1585,7 @@ profiles:
 
 #[test]
 fn models_use_anyrouter_auto_persists_without_network() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-models-auto-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-models-auto");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -1602,7 +1626,7 @@ profiles:
 
 #[test]
 fn logout_clears_key_and_does_not_print_it() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-logout-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-logout");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -1749,7 +1773,7 @@ fn upgrade_does_not_print_full_sk_ar_key() {
 
 #[test]
 fn update_check_keeps_config_channel_without_switch_flags() {
-    let home = std::env::temp_dir().join(format!("anyr-keep-ch-{}", std::process::id()));
+    let home = common::unique_temp_dir("anyr-keep-ch");
     let _ = std::fs::create_dir_all(&home);
     std::fs::write(
         home.join("config.yaml"),
@@ -1775,7 +1799,7 @@ fn update_check_keeps_config_channel_without_switch_flags() {
 
 #[test]
 fn upgrade_check_reads_channel_from_config() {
-    let home = std::env::temp_dir().join(format!("anyr-ch-{}", std::process::id()));
+    let home = common::unique_temp_dir("anyr-ch");
     let _ = std::fs::create_dir_all(&home);
     std::fs::write(
         home.join("config.yaml"),
@@ -1801,7 +1825,7 @@ fn upgrade_check_reads_channel_from_config() {
 
 #[test]
 fn upgrade_auto_with_fixture_would_update() {
-    let home = std::env::temp_dir().join(format!("anyr-auto-{}", std::process::id()));
+    let home = common::unique_temp_dir("anyr-auto");
     let _ = std::fs::create_dir_all(&home);
     let out = anyr()
         .args(["upgrade", "--auto"])
@@ -1829,7 +1853,7 @@ fn upgrade_auto_with_fixture_would_update() {
 
 #[test]
 fn upgrade_auto_is_quiet_when_up_to_date() {
-    let home = std::env::temp_dir().join(format!("anyr-auto-current-{}", std::process::id()));
+    let home = common::unique_temp_dir("anyr-auto-current");
     let _ = std::fs::create_dir_all(&home);
     let (_, ver, _) = run(&["--version"]);
     let ver = ver.trim();
@@ -1955,7 +1979,7 @@ fn update_spinner_animates_on_tty() {
 
 #[test]
 fn menu_dump_tui_prints_plain_frame() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-menu-dump-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-menu-dump");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2055,7 +2079,7 @@ agents:
 
 #[test]
 fn menu_dump_tui_empty_agents_offers_to_install_claude() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-menu-empty-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-menu-empty");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2595,7 +2619,7 @@ agents:
 
 #[test]
 fn menu_dump_shows_per_agent_bindings_inline() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-agent-dump-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-agent-dump");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2668,7 +2692,7 @@ fn claude_model_1m_flag_still_launches() {
 
 #[test]
 fn menu_dump_shows_routing_terms_on_the_agent_row() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-routing-dump-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-routing-dump");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2733,7 +2757,7 @@ agents:
 
 #[test]
 fn claude_dry_run_sends_routing_extra_body_for_auto_and_free() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-routing-launch-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-routing-launch");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2797,7 +2821,7 @@ agents:
 
 #[test]
 fn claude_dry_run_peels_auto_1m_into_extra_body_not_laguna() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-auto-1m-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-auto-1m");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -2838,7 +2862,7 @@ profiles:
 
 #[test]
 fn claude_dry_run_peels_virtual_preset_1m_into_extra_body() {
-    let dir = std::env::temp_dir().join(format!("anyr-cli-virtual-1m-{}", std::process::id()));
+    let dir = common::unique_temp_dir("anyr-cli-virtual-1m");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
     std::fs::write(
@@ -3077,6 +3101,7 @@ fn cursor_is_honest_stub_not_silent_success() {
 fn launch_forwards_unknown_flag_to_the_agent() {
     // WHY: contract change. A flag anyr does not own on a launcher used to be
     // a usage error (exit 2); it now goes to the agent, which reports it.
+    let scratch_home = temp_home();
     let out = anyr()
         .args([
             "claude",
@@ -3086,7 +3111,7 @@ fn launch_forwards_unknown_flag_to_the_agent() {
             "sk-ar-v1-fixture-key-0001",
             "--bogus",
         ])
-        .env("ANYROUTER_HOME", temp_home())
+        .env("ANYROUTER_HOME", &scratch_home)
         .env_remove("ANYROUTER_API_KEY")
         .output()
         .expect("dry-run");
@@ -3184,10 +3209,10 @@ profiles:
 
 /// Releases where stable is older than the running build and the beta
 /// channel holds the running build plus an older beta. Version-independent.
-fn ahead_of_stable_fixture(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+fn ahead_of_stable_fixture(tag: &str) -> (common::TempDir, std::path::PathBuf) {
     let (_, ver, _) = run(&["--version"]);
     let ver = ver.split_whitespace().next().unwrap_or("").to_string();
-    let home = std::env::temp_dir().join(format!("anyr-ahead-{tag}-{}", std::process::id()));
+    let home = common::unique_temp_dir(&format!("anyr-ahead-{tag}"));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).expect("home");
     let asset = r#""assets":[{"name":"anyr-linux-x86_64","browser_download_url":"https://github.com/AnyRouterHQ/cli/releases/download/vX/anyr-linux-x86_64"},{"name":"anyr-linux-arm64","browser_download_url":"https://github.com/AnyRouterHQ/cli/releases/download/vX/anyr-linux-arm64"},{"name":"anyr-darwin-arm64","browser_download_url":"https://github.com/AnyRouterHQ/cli/releases/download/vX/anyr-darwin-arm64"},{"name":"anyr-darwin-x86_64","browser_download_url":"https://github.com/AnyRouterHQ/cli/releases/download/vX/anyr-darwin-x86_64"},{"name":"anyr-windows-x86_64.exe","browser_download_url":"https://github.com/AnyRouterHQ/cli/releases/download/vX/anyr-windows-x86_64.exe"}]"#;
@@ -3428,7 +3453,7 @@ fn dash_key_with_empty_stdin_fails_on_non_login_commands() {
         &["usage", "--key", "-"][..],
         &["auth", "status", "--key", "-"][..],
     ] {
-        let home = std::env::temp_dir().join(format!("anyr-key-{}", std::process::id()));
+        let home = common::unique_temp_dir("anyr-key");
         let out = anyr()
             .args(args)
             .env("ANYROUTER_HOME", &home)
@@ -3494,6 +3519,7 @@ fn usage_403_points_at_auth_login() {
         }
     });
     let base = format!("http://127.0.0.1:{port}");
+    let scratch_home = temp_home();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_anyr"))
         .args([
             "usage",
@@ -3502,7 +3528,7 @@ fn usage_403_points_at_auth_login() {
             "--base-url",
             &base,
         ])
-        .env("ANYROUTER_HOME", temp_home())
+        .env("ANYROUTER_HOME", &scratch_home)
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -3881,7 +3907,7 @@ fn config_open_json_reports_the_path_and_whether_it_opened() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn device_login(replies: Vec<(u16, String)>) -> (i32, String, String, std::path::PathBuf) {
+fn device_login(replies: Vec<(u16, String)>) -> (i32, String, String, common::TempDir) {
     let (base, _seen) = common::serve(replies);
     let dir = temp_home();
     let out = anyr()
@@ -3897,7 +3923,7 @@ fn device_login(replies: Vec<(u16, String)>) -> (i32, String, String, std::path:
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
-        dir.join("config.yaml"),
+        dir,
     )
 }
 
@@ -3906,13 +3932,14 @@ const DEVICE_START: &str = r#"{"device_code":"dev-1","user_code":"ABCD-EFGH","ve
 #[test]
 fn device_login_off_a_terminal_saves_the_key_privately_and_prints_it_masked() {
     let key = "sk-ar-v1-devicecmd0123456789";
-    let (code, stdout, stderr, config) = device_login(vec![
+    let (code, stdout, stderr, home) = device_login(vec![
         (200, DEVICE_START.into()),
         (400, r#"{"error":"authorization_pending"}"#.into()),
         (200, format!(r#"{{"key":"{key}"}}"#)),
         (200, r#"{"balance":1}"#.into()),
     ]);
     assert_eq!(code, 0, "{stdout}{stderr}");
+    let config = home.join("config.yaml");
     // WHY: off a terminal the URL and the code are the whole login.
     assert!(
         stderr.contains("https://anyrouter.dev/cli/device?code=ABCD-EFGH"),
@@ -3935,10 +3962,11 @@ fn device_login_off_a_terminal_saves_the_key_privately_and_prints_it_masked() {
 #[test]
 fn a_denied_or_expired_device_login_fails_and_saves_nothing() {
     for error in ["access_denied", "expired_token"] {
-        let (code, stdout, stderr, config) = device_login(vec![
+        let (code, stdout, stderr, home) = device_login(vec![
             (200, DEVICE_START.into()),
             (400, format!(r#"{{"error":"{error}"}}"#)),
         ]);
+        let config = home.join("config.yaml");
         assert_ne!(code, 0, "{error}: {stdout}{stderr}");
         assert!(!config.exists(), "{error}: a failed login wrote the config");
     }
