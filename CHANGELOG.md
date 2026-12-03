@@ -10,6 +10,32 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.46](https://github.com/AnyRouterHQ/cli/compare/v0.1.45...v0.1.46) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **launcher:** one simple launcher; drop codex ([#439](https://github.com/AnyRouterHQ/cli/issues/439))
+
+### Features
+
+* **chat:** run the Apple system model in process and list it in the picker ([#442](https://github.com/AnyRouterHQ/cli/issues/442)) ([20236ac](https://github.com/AnyRouterHQ/cli/commit/20236ac47501bd8b76b9a2a0a4a1b5766c04a50c))
+* **chat:** slash commands, line editing, tool agent, and anyr extract ([#438](https://github.com/AnyRouterHQ/cli/issues/438)) ([493d393](https://github.com/AnyRouterHQ/cli/commit/493d393bc9f3e474bf2beb07e0217708e715af89))
+* **launcher:** one simple launcher; drop codex ([#439](https://github.com/AnyRouterHQ/cli/issues/439)) ([c0361af](https://github.com/AnyRouterHQ/cli/commit/c0361af7e36e5a6cfb7ed00ced22c262e3a5d680))
+
+
+### Bug Fixes
+
+* **chat:** stop macOS EINVAL flake in chat login test; name a reset stream ([#440](https://github.com/AnyRouterHQ/cli/issues/440)) ([0bb5dd8](https://github.com/AnyRouterHQ/cli/commit/0bb5dd8477ebf338b32aebd9375681cd1b858db8))
+* **ci:** bound relay doctor and pick live-checked agent models ([#436](https://github.com/AnyRouterHQ/cli/issues/436)) ([38bc702](https://github.com/AnyRouterHQ/cli/commit/38bc702163ac888362d03ae452052f52458b132e))
+* **config:** never treat an unparsable config.yaml as empty; keep logins on the right account ([#445](https://github.com/AnyRouterHQ/cli/issues/445)) ([712441f](https://github.com/AnyRouterHQ/cli/commit/712441fffb04f949b96bf3e9d70030f8b3d1b1d1))
+* **goose:** map portable flags after run, where goose accepts them ([#449](https://github.com/AnyRouterHQ/cli/issues/449)) ([9f5c2b4](https://github.com/AnyRouterHQ/cli/commit/9f5c2b495560a74ce33b773f514d9e5b1d2d9057))
+* **launcher:** keys, screens, messages and terminal polish from the [#439](https://github.com/AnyRouterHQ/cli/issues/439) review ([#444](https://github.com/AnyRouterHQ/cli/issues/444)) ([75a8273](https://github.com/AnyRouterHQ/cli/commit/75a827331df14689cf98bd698b0939a2edc8c0ee))
+* **launcher:** open the model picker at once offline and cap launch lookups ([#443](https://github.com/AnyRouterHQ/cli/issues/443)) ([139ee83](https://github.com/AnyRouterHQ/cli/commit/139ee835ce3ad0c6355c45207b75f0d8b84e67ad))
+* **launcher:** readable AR logo, folded agent list and Home shortcut rows ([#446](https://github.com/AnyRouterHQ/cli/issues/446)) ([f5a92e9](https://github.com/AnyRouterHQ/cli/commit/f5a92e93ff9c5a5d1dc803b61d14215b125b589e))
+* **launcher:** retry transient 503s, keep the last good account, show why ([#447](https://github.com/AnyRouterHQ/cli/issues/447)) ([485f203](https://github.com/AnyRouterHQ/cli/commit/485f203e8652453a7ee04e9fbbd76df8aee221c7))
+* **models:** every model pick stores auto like config set ([#441](https://github.com/AnyRouterHQ/cli/issues/441)) ([f8c0b05](https://github.com/AnyRouterHQ/cli/commit/f8c0b05a60f48dcb60cfd90016feb6a85cffa813))
+
 ## [0.1.45](https://github.com/AnyRouterHQ/cli/compare/v0.1.44...v0.1.45) (2026-11-22)
 
 
