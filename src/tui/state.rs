@@ -2,7 +2,7 @@
 
 use super::keys::{self, Action};
 use super::table::PickTable;
-use crate::term::rank_ids;
+use crate::term::{rank_ids, GlyphSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -124,6 +124,11 @@ impl PickerState {
     /// The keys line for a screen `width` columns wide.
     pub fn hint(&self, width: usize) -> &'static str {
         keys::hint(width)
+    }
+
+    /// `hint`, in the glyphs this terminal can show.
+    pub fn hint_in(&self, width: usize, set: GlyphSet) -> &'static str {
+        keys::hint_in(width, set)
     }
 }
 

@@ -606,6 +606,12 @@ pub enum Effect {
 }
 
 impl Effect {
+    /// Effects that draw a picker on the screen the launcher holds: leaving
+    /// the alternate screen for them would flash the shell.
+    pub fn keeps_screen(&self) -> bool {
+        matches!(self, Effect::PickModel(_) | Effect::PickAccount(_))
+    }
+
     /// Effects that print, prompt or hand the terminal to another program.
     pub fn needs_terminal(&self) -> bool {
         matches!(
@@ -1903,7 +1909,7 @@ pub fn feed(
             Effect::None => {}
             Effect::Quit => return Ok(Some(0)),
             effect => {
-                if effect.needs_terminal() {
+                if effect.needs_terminal() && !effect.keeps_screen() {
                     leave();
                 }
                 match host.run(effect)? {
@@ -1997,6 +2003,11 @@ mod tests {
             assert_eq!(press(&mut m, Char('U')), want, "{update:?} on {screen:?}");
         }
         assert!(Effect::Restart(Screen::Home).needs_terminal());
+        // WHY: leaving the alternate screen for a picker flashed the shell.
+        assert!(Effect::PickModel(None).keeps_screen());
+        assert!(Effect::PickAccount(agent("claude")).keeps_screen());
+        assert!(!Effect::Launch(agent("claude")).keeps_screen());
+        assert!(!Effect::Restart(Screen::Home).keeps_screen());
         // WHY: a key typed into a question belongs to the question.
         let mut m = fixture(true);
         update_to(&mut m, ready);

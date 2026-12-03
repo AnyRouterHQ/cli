@@ -207,6 +207,11 @@ pub fn run(
         let Some(term) = live.as_mut() else {
             continue;
         };
+        // A picker drew on this screen: start from a blank one.
+        if crate::tui::live::take_painted_over() {
+            term.terminal.clear().map_err(|e| e.to_string())?;
+            redraw = Redraw::default();
+        }
         let size = term.terminal.size().map_err(|e| e.to_string())?;
         let (cols, rows) = (usize::from(size.width), usize::from(size.height));
         if redraw.needed((cols, rows)) {

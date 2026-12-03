@@ -122,7 +122,9 @@ pub(crate) fn run_launcher(
             &mut host,
             caps,
             cols,
-            &mut std::io::stdin().lock(),
+            // WHY: a held stdin lock made every prompt the driver's effects
+            // open (the key paste, a numbered picker) wait on it for good.
+            &mut std::io::BufReader::new(std::io::stdin()),
             &mut std::io::stdout(),
         )?,
     };
