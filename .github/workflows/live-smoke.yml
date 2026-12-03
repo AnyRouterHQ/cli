@@ -1,0 +1,115 @@
+name: live-smoke
+
+# Real coding agents doing real coding work through anyr against production,
+# on free models only ($0), every 6 hours and on demand. ci.yml runs the same
+# suite on pushes to main; this one runs when nobody pushes, so a break in the
+# gateway, an upstream or an agent release shows up within hours.
+#
+# On a scheduled failure it opens (or updates) one `cli-regression` issue
+# with the failing agents and the end of their output; the next green run
+# comments and closes it.
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      report_issues:
+        description: Open, update or close the cli-regression issue, as a scheduled run does
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One at a time: the suite shares a key and the free pools' rate limits.
+concurrency:
+  group: live-smoke
+  cancel-in-progress: false
+
+jobs:
+  # Agents and the tool-calling chat, on Linux. Skipped agents (not installable
+  # today) are listed with their reason in the job summary, never dropped.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: ./.github/actions/live-agents
+
+      - name: cargo test --test e2e_live
+        env:
+          ANYROUTER_E2E_API_KEY: ${{ secrets.ANYROUTER_E2E_API_KEY }}
+          ANYR_E2E_REQUIRED: "1"
+          ANYR_E2E_REPORT: ${{ runner.temp }}/live/report.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/live"
+          cargo test --locked --test e2e_live -- --test-threads=1 --nocapture 2>&1 | tee "$RUNNER_TEMP/live/live.log"
+          exit "${PIPESTATUS[0]}"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: live-linux
+          path: ${{ runner.temp }}/live
+          if-no-files-found: ignore
+
+  # The account and launcher checks on macOS: a lookup that only breaks there
+  # (TLS roots, DNS, proxies) never shows on the Linux runner.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: live-macos
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: cargo test --test e2e_live (account and launcher)
+        env:
+          ANYROUTER_E2E_API_KEY: ${{ secrets.ANYROUTER_E2E_API_KEY }}
+          ANYR_E2E_REQUIRED: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/live"
+          cargo test --locked --test e2e_live -- --test-threads=1 --nocapture live_account live_launcher 2>&1 | tee "$RUNNER_TEMP/live/live.log"
+          exit "${PIPESTATUS[0]}"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: live-macos
+          path: ${{ runner.temp }}/live
+          if-no-files-found: ignore
+
+  issue:
+    needs: [linux, macos]
+    if: ${{ always() && (github.event_name == 'schedule' || inputs.report_issues) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: live
+        continue-on-error: true
+
+      - name: open, update or close the cli-regression issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: linux=${{ needs.linux.result }} macos=${{ needs.macos.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/live_smoke_issue.py --artifacts live

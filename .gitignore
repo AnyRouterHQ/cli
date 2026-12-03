@@ -9,3 +9,4 @@ binaries/anyr-*
 web/pkg/
 __pycache__/
 *.pyc
+.aider*
