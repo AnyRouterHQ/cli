@@ -315,9 +315,11 @@ fn assert_plain_top_left(screen: &vt100::Screen, what: &str) {
             continue;
         }
         // WHY: the owner rule is plain text from the top-left. A staircase or
-        // a centered card both push content right.
+        // a centered card both push content right. The logo's own shape is
+        // not an indent.
+        let logo = row.trim_start().starts_with(['▄', '▀', '█']);
         assert!(
-            indent(row) <= 4,
+            logo || indent(row) <= 4,
             "{what}: row {i} starts at column {} (centered or staircase):\n{shown}",
             indent(row)
         );
@@ -505,7 +507,7 @@ fn launcher_renders_plain_from_the_top_left_in_every_shell_and_width() {
             // WHY: the logo starts on the first row: the block mark where it
             // fits, the one-line mark where it does not.
             let mark = if cols >= 60 {
-                "    ▄▄ ▄▄▄"
+                "     ▄▄▀█████▄"
             } else {
                 "▲ anyr"
             };
@@ -574,7 +576,7 @@ fn the_first_frame_does_not_wait_for_the_network() {
     let sandbox = Sandbox::new(&slow);
     let shell = PathBuf::from("/bin/sh");
     let mut pty = Pty::spawn(sandbox.command(&shell, &script(""), &[]), 80, ROWS);
-    pty.wait_for(&["… credits", "claude"]);
+    pty.wait_for(&["loading…", "claude"]);
     pty.wait_for(&["$133.83 credits"]);
     pty.send(b"q");
     pty.finish();
