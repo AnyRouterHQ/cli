@@ -10,6 +10,20 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.48](https://github.com/AnyRouterHQ/cli/compare/v0.1.47...v0.1.48) (2026-12-04)
+
+
+### Bug Fixes
+
+* **config:** keep unread keys through every write; name an unusable proxy ([#460](https://github.com/AnyRouterHQ/cli/issues/460)) ([0ca04c6](https://github.com/AnyRouterHQ/cli/commit/0ca04c6c0d17ce12e3c92473459bfb9bcb845432))
+* **launcher:** Ctrl+Alt chord, login --profile active, sign-in hint, ignored signals ([#465](https://github.com/AnyRouterHQ/cli/issues/465)) ([b53dcfe](https://github.com/AnyRouterHQ/cli/commit/b53dcfe28dadcf378c3f2e001f9bfc0735c707ac))
+* **launcher:** name an ignored proxy on timeouts, one-line notices, one phrase per action ([#466](https://github.com/AnyRouterHQ/cli/issues/466)) ([fa0c4e1](https://github.com/AnyRouterHQ/cli/commit/fa0c4e153306945ea07f694c7f44fa2a7887e7ec))
+* **launcher:** one footer grammar, one account shape, honest copy, pickers sized to the window ([#459](https://github.com/AnyRouterHQ/cli/issues/459)) ([90870b7](https://github.com/AnyRouterHQ/cli/commit/90870b7cdcdf0cb04febb2898ca1483024beb606))
+* **launcher:** restore the terminal on abort, wake on reports, keep the active account ([#461](https://github.com/AnyRouterHQ/cli/issues/461)) ([fe99843](https://github.com/AnyRouterHQ/cli/commit/fe9984303e51a7a3757295857db0e780fe78d69e))
+* **launcher:** wake the loop by pipe so a key is never lost to a report ([a93a7ac](https://github.com/AnyRouterHQ/cli/commit/a93a7ac846d5fdea140841c0a276379d2323ea14))
+* **opencode:** open the 2.x TUI without a root --model flag ([19bb751](https://github.com/AnyRouterHQ/cli/commit/19bb7510b08547c895da93f2978f00b100c792e3))
+* **tui:** pickers follow the terminal's capabilities and keep the screen ([#467](https://github.com/AnyRouterHQ/cli/issues/467)) ([ba16242](https://github.com/AnyRouterHQ/cli/commit/ba162429bc2513fb01119438e670bd0a1947c9c2))
+
 ## [0.1.47](https://github.com/AnyRouterHQ/cli/compare/v0.1.46...v0.1.47) (2026-12-03)
 
 
