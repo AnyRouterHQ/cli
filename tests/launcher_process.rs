@@ -174,6 +174,11 @@ impl Pty {
         self.raw.lock().unwrap().len()
     }
 
+    /// Every byte the program wrote from `from` on.
+    fn raw_since(&self, from: usize) -> Vec<u8> {
+        self.raw.lock().unwrap()[from..].to_vec()
+    }
+
     fn wait_for(&mut self, needles: &[&str]) -> vt100::Screen {
         let start = Instant::now();
         loop {
@@ -643,6 +648,23 @@ fn a_panic_with_the_screen_up_prints_its_message_where_the_shell_shows_it() {
     );
     let cooked = pty.termios();
     assert_ne!(cooked.c_lflag & libc::ECHO, 0, "echo is still off");
+    // WHY: the hook and the unwind both left the alternate screen, and the
+    // second leave moved the cursor back over the crash message.
+    assert_eq!(
+        count(&pty.raw_since(0), LEAVE_SCREEN),
+        1,
+        "the alternate screen was left more than once"
+    );
+}
+
+const LEAVE_SCREEN: &[u8] = b"\x1b[?1049l";
+const ENTER_SCREEN: &[u8] = b"\x1b[?1049h";
+
+fn count(haystack: &[u8], needle: &[u8]) -> usize {
+    haystack
+        .windows(needle.len())
+        .filter(|w| *w == needle)
+        .count()
 }
 
 #[test]
@@ -723,4 +745,95 @@ fn the_screen_name_the_launcher_started_on_is_not_handed_to_the_agent() {
     pty.send(b"\r");
     pty.exit();
     assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "[]");
+}
+
+#[test]
+fn opening_the_model_picker_keeps_the_screen_and_leaves_the_mouse_alone() {
+    // WHY: the picker left the alternate screen and entered it again, so the
+    // shell flashed, and it turned on mouse tracking, which stopped the
+    // terminal from selecting text.
+    let sandbox = Sandbox::new(&gateway());
+    let mut pty = Pty::spawn(sandbox.launcher());
+    pty.wait_for(&["claude", "$133.83"]);
+    let before = pty.raw_len();
+    pty.send(b"m");
+    let picker = pty.wait_for(&["type to search"]);
+    assert!(picker.alternate_screen());
+    let drawn = pty.raw_since(before);
+    assert_eq!(count(&drawn, LEAVE_SCREEN), 0, "the picker left the screen");
+    assert_eq!(
+        count(&drawn, ENTER_SCREEN),
+        0,
+        "the picker entered the screen again"
+    );
+    for mode in ["1000", "1002", "1003", "1006"] {
+        let on = format!("\x1b[?{mode}h");
+        assert_eq!(
+            count(&drawn, on.as_bytes()),
+            0,
+            "mouse mode {mode} turned on"
+        );
+    }
+    pty.send(b"\x1b");
+    let back = pty.wait_for(&["q quit"]);
+    assert!(back.alternate_screen());
+    assert!(
+        !back.contents().contains("type to search"),
+        "the picker is still on the screen:\n{}",
+        back.contents()
+    );
+    assert!(back.contents().contains("claude"), "{}", back.contents());
+    pty.send(b"q");
+    pty.exit();
+}
+
+#[test]
+fn the_model_picker_draws_ascii_when_asked_to() {
+    // WHY: ANYR_ASCII and LANG=C gave the picker ❯ ⌕ ─ █ anyway.
+    for (key, value) in [("ANYR_ASCII", "1"), ("LANG", "C")] {
+        let sandbox = Sandbox::new(&gateway());
+        let mut cmd = sandbox.launcher();
+        cmd.env(key, value);
+        let mut pty = Pty::spawn(cmd);
+        pty.wait_for(&["claude", "$133.83"]);
+        let before = pty.raw_len();
+        pty.send(b"m");
+        pty.wait_for(&["type to search"]);
+        pty.send(b"\x1b");
+        pty.wait_for(&["q quit"]);
+        let drawn = pty.raw_since(before);
+        assert!(
+            drawn.is_ascii(),
+            "{key}={value}: non-ASCII bytes in the picker: {}",
+            String::from_utf8_lossy(&drawn)
+        );
+        pty.send(b"q");
+        pty.exit();
+    }
+}
+
+#[test]
+fn on_a_dumb_terminal_the_model_picker_is_a_numbered_list_with_no_cursor_moves() {
+    // WHY: TERM=dumb opened a full-screen picker with cursor movement.
+    let sandbox = Sandbox::new(&gateway());
+    let mut cmd = sandbox.launcher();
+    cmd.env("TERM", "dumb");
+    let mut pty = Pty::spawn(cmd);
+    pty.wait_for(&["claude"]);
+    let before = pty.raw_len();
+    pty.send(b"m1\r");
+    pty.wait_for(&["1. anyrouter/auto", "Pick 1-"]);
+    pty.send(b"q\r");
+    pty.wait_for(&["claude"]);
+    std::thread::sleep(Duration::from_millis(200));
+    let drawn = pty.raw_since(before);
+    assert_eq!(
+        count(&drawn, b"\x1b["),
+        0,
+        "escape sequences on a dumb terminal"
+    );
+    assert_eq!(count(&drawn, ENTER_SCREEN), 0);
+    assert!(drawn.is_ascii(), "{}", String::from_utf8_lossy(&drawn));
+    pty.send(b"q\r");
+    pty.exit();
 }

@@ -62,10 +62,27 @@ const HINTS: [&str; 3] = [
     "↵ select   esc cancel",
 ];
 
+/// The same lines for a terminal that shows only ASCII.
+const HINTS_ASCII: [&str; 3] = [
+    "type to search   up/down move   enter select   esc cancel",
+    "up/down move   enter select   esc cancel",
+    "enter select   esc cancel",
+];
+
 /// The longest keys line that fits `width`; the way out is the last to go.
 pub fn hint(width: usize) -> &'static str {
-    HINTS
-        .into_iter()
+    hint_in(width, crate::term::GlyphSet::Unicode)
+}
+
+/// `hint`, in the glyphs this terminal can show.
+pub fn hint_in(width: usize, set: crate::term::GlyphSet) -> &'static str {
+    let lines = match set {
+        crate::term::GlyphSet::Unicode => &HINTS,
+        crate::term::GlyphSet::Ascii => &HINTS_ASCII,
+    };
+    lines
+        .iter()
+        .copied()
         .find(|h| crate::term::text_width(h) <= width)
         .unwrap_or("esc cancel")
 }

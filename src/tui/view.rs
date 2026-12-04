@@ -5,6 +5,7 @@
 //! backdrop, no logo, no centering. All plain_* dumps stay ANSI-free for CI
 //! and show the same lines the live screen draws.
 
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
@@ -13,7 +14,7 @@ use ratatui::Frame;
 use super::state::PickerState;
 use super::table::{self, PickTable};
 use super::theme;
-use crate::term::{text_width, truncate, Styled, Tone};
+use crate::term::{text_width, truncate, GlyphSet, Styled, Tone};
 
 /// The thin line under the status rows is never wider than this.
 const RULE_MAX: usize = 60;
@@ -25,13 +26,56 @@ fn rule_text(width: usize) -> String {
     "─".repeat(width.min(RULE_MAX))
 }
 
-fn rule(width: u16) -> Paragraph<'static> {
-    Paragraph::new(Span::styled(rule_text(width as usize), theme::muted()))
+fn rule(width: u16, set: GlyphSet) -> Paragraph<'static> {
+    let line = set.glyphs().rule.repeat((width as usize).min(RULE_MAX));
+    Paragraph::new(Span::styled(line, theme::muted()))
 }
 
 /// A table spans its window, so its line does too.
-fn table_rule(width: u16) -> Paragraph<'static> {
-    Paragraph::new(Span::styled("─".repeat(width as usize), theme::muted()))
+fn table_rule(width: u16, set: GlyphSet) -> Paragraph<'static> {
+    Paragraph::new(Span::styled(
+        set.glyphs().rule.repeat(width as usize),
+        theme::muted(),
+    ))
+}
+
+/// The search box's lead and its cursor block.
+fn search_marks(set: GlyphSet) -> (&'static str, &'static str) {
+    match set {
+        GlyphSet::Unicode => ("⌕ ", "█"),
+        GlyphSet::Ascii => ("/ ", "_"),
+    }
+}
+
+/// The list's cursor column: the glyph and a space, or two spaces.
+fn cursor_col(selected: bool, set: GlyphSet) -> String {
+    if selected {
+        format!("{} ", set.glyphs().cursor)
+    } else {
+        "  ".into()
+    }
+}
+
+/// Turn what is left of Unicode in a drawn frame into ASCII, one column for
+/// one column, so a terminal that cannot show it gets no stray bytes: the
+/// `…` a cut adds, the `·` and `—` in a cell, a model name in another script.
+pub fn asciify(buf: &mut Buffer) {
+    for cell in &mut buf.content {
+        if cell.symbol().is_ascii() {
+            continue;
+        }
+        let ascii: String = cell
+            .symbol()
+            .chars()
+            .filter(|c| text_width(&c.to_string()) > 0)
+            .map(|c| match c {
+                '…' => '.',
+                '·' | '—' | '–' | '─' => '-',
+                _ => '?',
+            })
+            .collect();
+        cell.set_symbol(&ascii);
+    }
 }
 
 fn hint(text: &str, width: u16) -> Paragraph<'static> {
@@ -92,8 +136,13 @@ fn picker_chunks(area: Rect, state: &PickerState) -> Vec<Rect> {
 }
 
 pub fn render_picker(frame: &mut Frame, state: &PickerState) {
+    render_picker_in(frame, state, GlyphSet::Unicode);
+}
+
+/// `render_picker` with the glyphs this terminal can show.
+pub fn render_picker_in(frame: &mut Frame, state: &PickerState, set: GlyphSet) {
     if let Some(t) = &state.table {
-        return render_table_picker(frame, state, t);
+        return render_table_picker(frame, state, t, set);
     }
     let area = frame.area();
     let chunks = picker_chunks(area, state);
@@ -108,13 +157,14 @@ pub fn render_picker(frame: &mut Frame, state: &PickerState) {
     }
     frame.render_widget(Paragraph::new(head), chunks[PK_HEAD]);
 
+    let (lead, block) = search_marks(set);
     let search = Paragraph::new(Line::from(vec![
-        Span::styled("⌕ ", theme::accent()),
+        Span::styled(lead, theme::accent()),
         Span::styled(state.query.clone(), theme::white()),
-        Span::styled("█", theme::accent()),
+        Span::styled(block, theme::accent()),
     ]));
     frame.render_widget(search, chunks[PK_SEARCH]);
-    frame.render_widget(rule(area.width), chunks[PK_RULE]);
+    frame.render_widget(rule(area.width, set), chunks[PK_RULE]);
 
     let filtered = state.filtered();
     let mut items: Vec<ListItem> = Vec::new();
@@ -123,10 +173,14 @@ pub fn render_picker(frame: &mut Frame, state: &PickerState) {
     }
     items.extend(filtered.iter().enumerate().map(|(i, (_, label))| {
         let selected = i == state.cursor;
-        let icon = item_icon(label);
+        let icon = match set {
+            GlyphSet::Unicode => item_icon(label),
+            GlyphSet::Ascii if item_icon(label).is_empty() => "",
+            GlyphSet::Ascii => "> ",
+        };
         let room = width.saturating_sub(2 + text_width(icon));
         ListItem::new(Line::from(vec![
-            Span::styled(if selected { "❯ " } else { "  " }, theme::accent()),
+            Span::styled(cursor_col(selected, set), theme::accent()),
             Span::styled(icon, item_icon_style(label)),
             Span::styled(
                 truncate(label, room),
@@ -141,7 +195,7 @@ pub fn render_picker(frame: &mut Frame, state: &PickerState) {
     let mut list_state = ListState::default()
         .with_selected((!filtered.is_empty()).then(|| state.cursor.min(filtered.len() - 1)));
     frame.render_stateful_widget(List::new(items), chunks[PK_LIST], &mut list_state);
-    frame.render_widget(hint(state.hint(width), area.width), chunks[PK_HINT]);
+    frame.render_widget(hint(state.hint_in(width, set), area.width), chunks[PK_HINT]);
 }
 
 // Table picker: title, header, search, line, column titles, list, gap, then
@@ -189,7 +243,7 @@ fn styled_line(styled: &Styled) -> Line<'static> {
     )
 }
 
-fn render_table_picker(frame: &mut Frame, state: &PickerState, t: &PickTable) {
+fn render_table_picker(frame: &mut Frame, state: &PickerState, t: &PickTable, set: GlyphSet) {
     let area = frame.area();
     let width = area.width as usize;
     let (chunks, detail) = table_chunks(area, state, t);
@@ -203,16 +257,17 @@ fn render_table_picker(frame: &mut Frame, state: &PickerState, t: &PickTable) {
     }
     frame.render_widget(Paragraph::new(head), chunks[0]);
 
-    let mut search = vec![Span::styled("⌕ ", theme::accent())];
+    let (lead, block) = search_marks(set);
+    let mut search = vec![Span::styled(lead, theme::accent())];
     if state.query.is_empty() {
-        search.push(Span::styled("█", theme::accent()));
+        search.push(Span::styled(block, theme::accent()));
         search.push(Span::styled(" type to search", theme::muted()));
     } else {
         search.push(Span::styled(state.query.clone(), theme::white()));
-        search.push(Span::styled("█", theme::accent()));
+        search.push(Span::styled(block, theme::accent()));
     }
     frame.render_widget(Paragraph::new(Line::from(search)), chunks[TB_SEARCH]);
-    frame.render_widget(table_rule(area.width), chunks[TB_RULE]);
+    frame.render_widget(table_rule(area.width, set), chunks[TB_RULE]);
 
     let widths = table::layout(t, width);
     frame.render_widget(
@@ -232,10 +287,7 @@ fn render_table_picker(frame: &mut Frame, state: &PickerState, t: &PickTable) {
     let (start, vis, more) = table_window(state, list.height as usize);
     for (i, (item, _)) in filtered.iter().enumerate().skip(start).take(vis) {
         let selected = i == state.cursor;
-        let mut spans = vec![Span::styled(
-            if selected { "❯ " } else { "  " },
-            theme::accent(),
-        )];
+        let mut spans = vec![Span::styled(cursor_col(selected, set), theme::accent())];
         for (n, (text, tone)) in table::row(t, *item, &widths).into_iter().enumerate() {
             let style = match (n, selected) {
                 (0, true) => theme::selected(),
@@ -248,7 +300,10 @@ fn render_table_picker(frame: &mut Frame, state: &PickerState, t: &PickTable) {
         lines.push(Line::from(spans));
     }
     if more {
-        lines.push(Line::from(Span::styled("  ↓ more below", theme::muted())));
+        lines.push(Line::from(Span::styled(
+            format!("  {} more below", set.glyphs().down),
+            theme::muted(),
+        )));
     }
     frame.render_widget(Paragraph::new(lines), list);
 
@@ -267,34 +322,9 @@ fn render_table_picker(frame: &mut Frame, state: &PickerState, t: &PickTable) {
         );
     }
     frame.render_widget(
-        hint(state.hint(width), area.width),
+        hint(state.hint_in(width, set), area.width),
         chunks[chunks.len() - 1],
     );
-}
-
-fn in_rect(r: Rect, col: u16, row: u16) -> bool {
-    col >= r.x
-        && row >= r.y
-        && col < r.x.saturating_add(r.width)
-        && row < r.y.saturating_add(r.height)
-}
-
-pub fn hit_picker(area: Rect, state: &PickerState, col: u16, row: u16) -> Option<usize> {
-    if let Some(t) = &state.table {
-        let list = table_chunks(area, state, t).0[TB_LIST];
-        if !in_rect(list, col, row) {
-            return None;
-        }
-        let (start, vis, _) = table_window(state, list.height as usize);
-        let i = (row - list.y) as usize;
-        return (i < vis).then_some(start + i);
-    }
-    let list = picker_chunks(area, state)[PK_LIST];
-    if !in_rect(list, col, row) {
-        return None;
-    }
-    let i = (row - list.y) as usize;
-    (i < state.filtered().len()).then_some(i)
 }
 
 fn dump_width(cols: usize) -> usize {
@@ -356,6 +386,50 @@ fn plain_table_picker_lines(state: &PickerState, t: &PickTable, cols: usize) -> 
     lines.push(table::plain(&table::fit(&t.legend, width)));
     lines.push(truncate(state.hint(width), width));
     lines
+}
+
+/// Rows a numbered list shows at once; the rest is reached by typing.
+pub const NUMBERED_ROWS: usize = 20;
+
+/// The picker as numbered lines, for a terminal that takes no cursor moves:
+/// the title, the header, one numbered row per match (the cursor row marked),
+/// and what to type. ASCII under `GlyphSet::Ascii`.
+pub fn numbered_lines(state: &PickerState, set: GlyphSet, cols: usize) -> Vec<String> {
+    let width = dump_width(cols);
+    let g = set.glyphs();
+    let mut lines = vec![truncate(&state.title, width)];
+    for h in &state.header {
+        lines.push(truncate(h, width));
+    }
+    if !state.query.is_empty() {
+        lines.push(format!("search: {}", state.query));
+    }
+    let filtered = state.filtered();
+    let widths = state.table.as_ref().map(|t| table::layout(t, width));
+    if let (Some(t), Some(w)) = (&state.table, &widths) {
+        lines.push(truncate(&format!("      {}", table::header(t, w)), width));
+    }
+    if filtered.is_empty() {
+        lines.push("  no matches".into());
+    }
+    for (n, (item, label)) in filtered.iter().enumerate().take(NUMBERED_ROWS) {
+        let marker = if n == state.cursor { g.cursor } else { " " };
+        let text = match (&state.table, &widths) {
+            (Some(t), Some(w)) => table::plain(&table::row(t, *item, w))
+                .trim_end()
+                .to_string(),
+            _ => (*label).to_string(),
+        };
+        lines.push(truncate(&format!("{marker}{:>3}. {text}", n + 1), width));
+    }
+    if filtered.len() > NUMBERED_ROWS {
+        lines.push(format!(
+            "  {} more{} type text to narrow the list",
+            filtered.len() - NUMBERED_ROWS,
+            g.dots
+        ));
+    }
+    lines.into_iter().map(|l| set.fold(&l)).collect()
 }
 
 pub fn plain_picker_frame(state: &PickerState, cols: usize) -> String {
@@ -536,6 +610,67 @@ mod tests {
             assert!(last.ends_with("esc cancel"), "{width}: {last:?}");
             assert!(!last.contains('…'), "{width}: {last:?}");
         }
+    }
+
+    #[test]
+    fn an_ascii_picker_draws_only_ascii() {
+        // WHY: ANYR_ASCII and LANG=C drew ❯ ⌕ ─ █ ↓ in both pickers, so a
+        // terminal that cannot show them got bytes it prints as garbage.
+        let long: Vec<String> = (0..40).map(|i| format!("vendor/model-{i} · 1M")).collect();
+        let mut tabled = PickerState::new("Model", long, Some(2));
+        tabled.table = Some(PickTable {
+            columns: vec![table::Column {
+                title: "model",
+                align: table::Align::Left,
+                drop_rank: 0,
+            }],
+            cells: (0..40).map(|_| vec![None]).collect(),
+            details: vec![vec![]; 40],
+            legend: Styled::new(),
+        });
+        let plain = PickerState::new("Account", vec!["default · me@example.com".into()], Some(0));
+        for state in [plain, tabled] {
+            for (cols, rows) in [(100, 30), (40, 10)] {
+                let mut term =
+                    ratatui::Terminal::new(ratatui::backend::TestBackend::new(cols, rows)).unwrap();
+                term.draw(|f| {
+                    render_picker_in(f, &state, GlyphSet::Ascii);
+                    asciify(f.buffer_mut());
+                })
+                .unwrap();
+                let shown: String = term
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .map(|c| c.symbol())
+                    .collect();
+                assert!(shown.is_ascii(), "non-ASCII in the frame: {shown}");
+                assert!(shown.contains("> ") && shown.contains("-----"), "{shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_numbered_picker_lists_numbers_and_no_cursor_moves() {
+        // WHY: TERM=dumb opened a full-screen picker; a line terminal gets
+        // numbered lines it can answer by typing.
+        let state = PickerState::new(
+            "Account for claude",
+            vec![
+                "default · me@example.com".into(),
+                "work · w@example.com".into(),
+            ],
+            Some(1),
+        )
+        .with_header(vec!["applies only to this agent".into()]);
+        let ascii = numbered_lines(&state, GlyphSet::Ascii, 80).join("\n");
+        assert!(ascii.is_ascii(), "{ascii}");
+        assert!(ascii.contains("  1. default - me@example.com"), "{ascii}");
+        assert!(ascii.contains(">  2. work - w@example.com"), "{ascii}");
+        assert!(!ascii.contains('\u{1b}'), "{ascii}");
+        let unicode = numbered_lines(&state, GlyphSet::Unicode, 80).join("\n");
+        assert!(unicode.contains("❯  2. work · w@example.com"), "{unicode}");
     }
 
     #[test]
