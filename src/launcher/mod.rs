@@ -269,6 +269,9 @@ pub struct Facts {
     /// Why the config file cannot be used, when it cannot. Nothing is written
     /// until it parses again.
     pub config_error: Option<String>,
+    /// The environment variable that turns auto-update off whatever the
+    /// config says.
+    pub update_off_by: Option<&'static str>,
 }
 
 /// What `Facts::gather` needs besides the config file.
@@ -280,6 +283,7 @@ pub struct Seen {
     /// `--tool`, the pinned agent, or the last one launched.
     pub preferred: Option<String>,
     pub config_error: Option<String>,
+    pub update_off_by: Option<&'static str>,
     /// What the identity cache holds, read once.
     pub identities: crate::identity::Store,
     /// The agents whose launch finds a key.
@@ -350,6 +354,7 @@ impl Facts {
             mcp_auto: cfg.mcp_auto,
             show_uninstalled: cfg.show_uninstalled.unwrap_or(false),
             config_error: seen.config_error,
+            update_off_by: seen.update_off_by,
         }
     }
 
@@ -1164,11 +1169,21 @@ pub static KEYS: &[Binding] = &[
         S::Home,
         ENTER,
         "↵",
-        "fix the config",
-        Show::Always,
+        "edit config",
+        Show::Help,
         true,
         |m| !m.config_ok() && installed(m).is_some(),
         |m| m.go(Screen::Settings),
+    ),
+    bind(
+        S::Home,
+        &[Char('e')],
+        "e",
+        "edit",
+        Show::Always,
+        false,
+        |m| !m.config_ok(),
+        |_| Effect::EditConfig,
     ),
     bind(
         S::Home,
@@ -1614,7 +1629,10 @@ pub fn bindings(m: &Launcher) -> impl Iterator<Item = &'static Binding> {
 pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
     match msg {
         Msg::Key(key) => {
-            m.notice = None;
+            // WHY: `?` shows the whole text of a notice the page cut to a line.
+            if key != Key::Char('?') {
+                m.notice = None;
+            }
             on_key(m, key)
         }
         Msg::Reloaded(facts) => {
@@ -2429,7 +2447,7 @@ mod tests {
         assert_eq!(update(&mut m, Msg::Reloaded(broken)), Effect::None);
         assert_eq!(m.screen, Screen::Settings);
         let frame = plain(&m);
-        assert!(frame.contains("config unreadable, press e"), "{frame}");
+        assert!(frame.contains("config unreadable · e edit"), "{frame}");
         press(&mut m, Key::Esc);
         assert_eq!(m.screen, Screen::Home);
         assert_eq!(press(&mut m, Char('l')), Effect::None, "no sign-in");
@@ -2876,6 +2894,7 @@ mod tests {
             bin: "anyr".into(),
             preferred: Some("grok".into()),
             config_error: None,
+            update_off_by: None,
             identities: Default::default(),
             ready: Vec::new(),
         };

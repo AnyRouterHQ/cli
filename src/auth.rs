@@ -300,9 +300,14 @@ pub fn start_device_flow(base_url: &str, tool: Option<&str>) -> Result<DeviceSta
     let body = device_start_body(tool, &label);
     let (status, resp) = http_post(&url, None, Some(&body))?;
     if !(200..300).contains(&status) {
-        return Err(format!("Failed to start device login (HTTP {status})."));
+        return Err(device_start_failure(status));
     }
     parse_device_start(&resp)
+}
+
+/// What a device-start answer other than 2xx reads as.
+pub fn device_start_failure(status: u16) -> String {
+    format!("Sign-in failed (HTTP {status}).")
 }
 
 /// The device-start request: the launching tool and the name for the new key.

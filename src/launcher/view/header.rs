@@ -195,7 +195,7 @@ pub(super) fn header(
 fn signed_out(m: &Launcher) -> [Styled; 2] {
     let f = &m.facts;
     let how = match (&f.config_error, f.accounts.iter().any(|a| a.has_key)) {
-        (Some(_), _) => format!("fix it: {} config edit", f.bin),
+        (Some(e), _) => e.clone(),
         (None, true) => "press l to sign in, or a to switch account".to_string(),
         (None, false) => "press l to sign in".to_string(),
     };

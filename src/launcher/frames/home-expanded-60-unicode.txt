@@ -5,6 +5,7 @@
 ▄█▀      ▀█▄▀█▄
 
 
+
 ❯ claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
@@ -14,7 +15,6 @@
   pool       Poolside
   qwen       Qwen Code
   goose      Goose
-  aider      Aider
-  ↓ 6 more
+  ↓ 7 more
 
 ↵ launch   m model   c configure   ? keys   q quit

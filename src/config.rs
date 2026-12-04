@@ -1173,10 +1173,51 @@ pub(crate) fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     file.write_all(body)
 }
 
+/// Whether a config's text has a comment line, which a save does not keep.
+fn has_comments(src: &str) -> bool {
+    src.lines().any(|l| l.trim_start().starts_with('#'))
+}
+
+static COMMENTS_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static COMMENTS_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static COMMENTS_PENDING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Keep the comment warning for `take_comment_notice` instead of printing it:
+/// a full-screen launcher cannot print mid-session.
+pub fn hold_comment_notice() {
+    COMMENTS_HELD.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The held comment warning, once.
+pub fn take_comment_notice() -> Option<String> {
+    COMMENTS_PENDING.lock().ok()?.take()
+}
+
+/// Say once per run that a save drops the comments in `path`.
+fn warn_comments_dropped(path: &Path) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if COMMENTS_TOLD.swap(true, SeqCst) {
+        return;
+    }
+    let name = path
+        .file_name()
+        .map_or("config.yaml".into(), |n| n.to_string_lossy());
+    let note = format!("Comments in {name} are not kept on save.");
+    if COMMENTS_HELD.load(SeqCst) {
+        if let Ok(mut slot) = COMMENTS_PENDING.lock() {
+            *slot = Some(note);
+        }
+    } else {
+        eprintln!("{note}");
+    }
+}
+
 pub fn write_config(config: &Config, path: &Path) -> Result<(), String> {
     // Every writer starts from a config it loaded. When that load could not
     // read the file, what it holds is not the file, so never replace it.
-    read_source(path)?;
+    if read_source(path)?.is_some_and(|src| has_comments(&src)) {
+        warn_comments_dropped(path);
+    }
     if let Some(dir) = path.parent() {
         ensure_private_dir(dir).map_err(|e| format!("could not secure config dir: {e}"))?;
     }
@@ -1624,6 +1665,13 @@ tools:
             "active_profile: default\nupdate_channel: BETA\nprofiles:\n  default:\n    api_key: x\n",
         );
         assert_eq!(alias.channel(), "beta");
+    }
+
+    #[test]
+    fn only_a_comment_line_counts_as_a_comment() {
+        assert!(has_comments("a: 1\n  # note\n"));
+        assert!(!has_comments("a: \"#not a comment\"\n"));
+        assert!(!has_comments("a: 1\n"));
     }
 
     #[test]

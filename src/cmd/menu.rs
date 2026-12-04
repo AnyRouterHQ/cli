@@ -61,7 +61,7 @@ pub(crate) fn run_launcher(
         path: config_path(parsed, env),
         cache: Arc::new(Mutex::new(CreditsCache::fresh())),
         seen: 0,
-        equivalent: None,
+        equivalent: Vec::new(),
         inbox: Arc::new(Mutex::new(Vec::new())),
         login: None,
         login_id: 0,
@@ -104,6 +104,7 @@ pub(crate) fn run_launcher(
             .is_some()
             .then(|| crate::autoupdate::spawn_periodic_check(env.clone()))
     };
+    crate::config::hold_comment_notice();
     let mut m = Launcher::new(facts, screen);
     let (cols, rows) = window_size(env);
     let caps = Caps::detect(env, true, cols, rows);
@@ -126,8 +127,11 @@ pub(crate) fn run_launcher(
             &mut std::io::stdout(),
         )?,
     };
-    if let Some(line) = &host.equivalent {
+    for line in &host.equivalent {
         eprintln!("{}", term::dim(line));
+    }
+    if let Some(note) = crate::config::take_comment_notice() {
+        eprintln!("{}", term::dim(&note));
     }
     // A build staged during the session, or while an agent ran, installs on
     // the next start; say so once.
@@ -147,8 +151,8 @@ struct LauncherHost<'a> {
     cache: Arc<Mutex<CreditsCache>>,
     /// The cache generation the launcher has seen.
     seen: u64,
-    /// The command for the last change, printed on the way out.
-    equivalent: Option<String>,
+    /// The command for each change made, printed on the way out.
+    equivalent: Vec<String>,
     /// What the login workers report, each with the number of the login that
     /// sent it, picked up by `poll`.
     inbox: Arc<Mutex<Vec<(u64, Msg)>>>,
@@ -317,6 +321,7 @@ impl LauncherHost<'_> {
             key,
             base_url,
             config_error: broken,
+            update_off_by: crate::autoupdate::env_disabled_by(self.env),
             identities: crate::identity::Store::read(&self.path),
             ready,
             config_path: tilde(&self.path, self.env),
@@ -386,15 +391,27 @@ impl LauncherHost<'_> {
         let _ = forget;
     }
 
+    /// Remember a change made this session, for the recap on the way out.
+    /// The same command twice in a row is one change.
+    fn record(&mut self, line: String) {
+        if self.equivalent.last() != Some(&line) {
+            self.equivalent.push(line);
+        }
+    }
+
     fn set(&mut self, setting: &Setting, value: Option<&str>) -> Result<Vec<Msg>, String> {
         let mut cfg = self.config()?;
+        let before = settings::get(&cfg, setting);
         settings::set(&mut cfg, &setting.key(), setting, value)?;
         write_config(&cfg, &self.path)?;
-        let bin = self.bin();
-        self.equivalent = Some(match value {
-            Some(v) => format!("{bin} config set {} {}", setting.key(), quoted(v)),
-            None => format!("{bin} config unset {}", setting.key()),
-        });
+        // WHY: a save that changed nothing is not a change to repeat.
+        if settings::get(&cfg, setting) != before {
+            let bin = self.bin();
+            self.record(match value {
+                Some(v) => format!("{bin} config set {} {}", setting.key(), quoted(v)),
+                None => format!("{bin} config unset {}", setting.key()),
+            });
+        }
         Ok(Vec::new())
     }
 
@@ -414,8 +431,11 @@ impl LauncherHost<'_> {
         match setting {
             Some(s) => self.set(&s, Some(&id)),
             None => {
+                let same = current.as_deref() == Some(id.as_str());
                 save_model_slot(Some(cfg), &self.path, "default", &id)?;
-                self.equivalent = Some(format!("{} models use {id}", self.bin()));
+                if !same {
+                    self.record(format!("{} models use {id}", self.bin()));
+                }
                 Ok(Vec::new())
             }
         }
@@ -458,7 +478,7 @@ impl LauncherHost<'_> {
         let command = tool_command_for(&self.path, agent.id);
         let resolved = ensure_tool_installed(agent.id, &command, Install::Yes)?;
         persist_tool_command(&self.path, agent.id, &resolved)?;
-        self.equivalent = Some(format!("{} agents install {}", self.bin(), agent.id));
+        self.record(format!("{} agents install {}", self.bin(), agent.id));
         Ok(vec![Msg::Notice(format!(
             "Installed {} at {resolved}",
             agent.id
@@ -466,9 +486,12 @@ impl LauncherHost<'_> {
     }
 
     fn switch_account(&mut self, name: &str) -> Result<Vec<Msg>, String> {
+        let before = self.config()?.active_profile;
         let cfg = set_active_profile(self.config()?, name)?;
         write_config(&cfg, &self.path)?;
-        self.equivalent = Some(format!("{} account use {name}", self.bin()));
+        if cfg.active_profile != before {
+            self.record(format!("{} account use {name}", self.bin()));
+        }
         self.kick();
         Ok(vec![
             Msg::Identity(Remote::Loading),
@@ -511,7 +534,7 @@ impl LauncherHost<'_> {
             // The lookups were for the account that left.
             self.kick();
         }
-        self.equivalent = Some(equivalent);
+        self.record(equivalent);
         let mut msgs = vec![Msg::Notice(notice)];
         if was_active {
             msgs.extend([
@@ -539,7 +562,7 @@ impl LauncherHost<'_> {
         }
         let unbound = crate::cmd::account::remove_account(&mut cfg, name)?;
         write_config(&cfg, &self.path)?;
-        self.equivalent = Some(format!("{bin} account remove {name}"));
+        self.record(format!("{bin} account remove {name}"));
         let mut notice = format!("Removed \"{name}\".");
         if !unbound.is_empty() {
             notice = format!(
@@ -563,7 +586,9 @@ impl LauncherHost<'_> {
         {
             use crate::cmd::config_file::{edit_file, Os};
             let (changed, _) = edit_file(&self.path, self.env, Os::current())?;
-            self.equivalent = Some(format!("{} config edit", self.bin()));
+            if changed {
+                self.record(format!("{} config edit", self.bin()));
+            }
             let shown = tilde(&self.path, self.env);
             // WHY: quitting the editor without a change saved nothing.
             Ok(vec![Msg::Notice(if changed {
@@ -677,7 +702,7 @@ impl Host for LauncherHost<'_> {
                 #[cfg(feature = "native")]
                 crate::autoupdate::on_startup(agent.id, self.parsed, self.env);
                 let code = run_launch(agent.id, self.parsed, self.env)?;
-                self.equivalent = Some(format!("{} {}", self.bin(), agent.id));
+                self.record(format!("{} {}", self.bin(), agent.id));
                 return Ok(Flow::Exit(code));
             }
             Effect::Install(agent) => self.install(agent),
@@ -758,7 +783,7 @@ impl Host for LauncherHost<'_> {
             }
             msgs.push(msg);
             if let Some(account) = signed_in {
-                self.equivalent = Some(format!("{} login", self.bin()));
+                self.record(format!("{} login", self.bin()));
                 // An agent's own account can sign in while another stays
                 // active; the header's account did not change, so it is not
                 // looked up again.
@@ -1068,7 +1093,7 @@ mod tests {
             path: path.clone(),
             cache: Arc::new(Mutex::new(CreditsCache::fresh())),
             seen: 0,
-            equivalent: None,
+            equivalent: Vec::new(),
             inbox: Arc::new(Mutex::new(Vec::new())),
             login: None,
             login_id: 0,
@@ -1098,7 +1123,7 @@ mod tests {
             path,
             cache: Arc::new(Mutex::new(CreditsCache::fresh())),
             seen: 0,
-            equivalent: None,
+            equivalent: Vec::new(),
             inbox: Arc::new(Mutex::new(Vec::new())),
             login: None,
             login_id: 0,
@@ -1382,7 +1407,7 @@ mod tests {
         assert!(cfg.profiles["default"].api_key.is_none());
         assert!(host.gather().signed_in);
         assert_eq!(
-            host.equivalent.as_deref(),
+            host.equivalent.last().map(String::as_str),
             Some("anyr logout && anyr account use work")
         );
         // Another account's log out leaves the active one alone and says so.
@@ -1413,6 +1438,30 @@ mod tests {
         assert!(cfg.agent_binding("claude").is_none(), "claude is unbound");
         let err = host.remove_account("work").unwrap_err();
         assert!(err.contains("only account"), "{err}");
+    }
+
+    #[test]
+    fn the_exit_recap_lists_every_real_change_and_no_save_that_changed_nothing() {
+        // WHY: an empty field saved over an empty field printed an unset
+        // command, and only the last change was kept.
+        let (dir, env) = home(
+            "recap",
+            "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-main\n",
+        );
+        let parsed = ParsedArgs::default();
+        let mut host = host_at(&parsed, &env, dir.join("config.yaml"));
+        host.set(&Setting::UpdateChannel, None).unwrap();
+        assert!(host.equivalent.is_empty(), "{:?}", host.equivalent);
+        host.set(&Setting::UpdateChannel, Some("beta")).unwrap();
+        host.set(&Setting::UpdateChannel, Some("beta")).unwrap();
+        host.set(&Setting::UpdateAuto, Some("false")).unwrap();
+        assert_eq!(
+            host.equivalent,
+            [
+                "anyr config set update.channel beta",
+                "anyr config set update.auto false"
+            ]
+        );
     }
 
     #[test]

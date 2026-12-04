@@ -5,6 +5,7 @@
 ▄█▀      ▀█▄▀█▄
 
 
+
 ❯ claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
@@ -15,7 +16,6 @@
   account    default · me@example.com
   model      anyrouter/auto  shared default
   settings   ~/.anyrouter/config.yaml
-
 
 
 

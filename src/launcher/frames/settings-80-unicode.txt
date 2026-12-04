@@ -1,12 +1,12 @@
 ‹ Settings
 
+
 ❯ model          anyrouter/auto
   default agent  last used
   auto-update    on
   channel        stable
   MCP gateway    follow workspace
   config file    ~/.anyrouter/config.yaml
-
 
 
 
