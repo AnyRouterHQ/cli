@@ -82,6 +82,15 @@ pub(super) fn arm() {
     LIVE.store(true, Ordering::SeqCst);
     let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     for (slot, sig) in PREVIOUS.iter().zip(SIGNALS) {
+        // A signal the parent asked to ignore (`trap '' HUP`) stays ignored.
+        // SAFETY: a zeroed sigaction is a valid out-parameter; a null new
+        // action only reads the current one.
+        let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+        let read = unsafe { libc::sigaction(sig, std::ptr::null(), &mut current) };
+        if read == 0 && current.sa_sigaction == libc::SIG_IGN {
+            slot.store(libc::SIG_IGN, Ordering::SeqCst);
+            continue;
+        }
         // SAFETY: `on_signal` is async-signal-safe.
         let old = unsafe { libc::signal(sig, handler) };
         slot.store(old, Ordering::SeqCst);

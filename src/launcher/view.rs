@@ -1372,7 +1372,13 @@ fn login(m: &Launcher, layout: Layout, g: &Glyphs, cols: usize) -> Page {
         pinned: Vec::new(),
         body,
         cursor: None,
-        command: Some(format!("$ {} login --device", m.facts.bin)),
+        command: Some(match &m.login_for {
+            // Without the flag the command signs in the active account.
+            Some(name) if *name != m.facts.active => {
+                format!("$ {} login --device --profile {name}", m.facts.bin)
+            }
+            _ => format!("$ {} login --device", m.facts.bin),
+        }),
         hint: None,
     }
 }

@@ -2313,6 +2313,13 @@ mod tests {
             update(&mut m, Msg::Reloaded(ready)),
             Effect::Launch(agent("claude"))
         );
+        // WHY: the hint said `login --device`, which signs in the active
+        // account, not work.
+        assert!(
+            plain(&m).contains("$ anyr login --device --profile work"),
+            "{}",
+            plain(&m)
+        );
         // An agent on the account that still has its key launches at once.
         let mut m = work_logged_out();
         press(&mut m, Key::Down);

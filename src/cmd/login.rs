@@ -33,7 +33,7 @@ fn account_name(parsed: &ParsedArgs, existing: Option<&Config>, account: Option<
 
 /// Check the key with the gateway and store it as the account's key, the
 /// active account from now on, except when an agent bound to it asked for
-/// the sign-in and another account is signed in and active (see
+/// the sign-in (`launch_tool` is set) and another account is signed in and active (see
 /// `keeps_active`). `launch_tool` is the agent the user is signing
 /// in to launch, if any. Prints nothing, so the launcher can call it.
 pub(crate) fn save_login(
@@ -72,7 +72,7 @@ pub(crate) fn save_login_unless(
     if cancelled() {
         return Err("Cancelled.".into());
     }
-    let keeps_active = keeps_active(existing.as_ref(), &name);
+    let keeps_active = keeps_active(existing.as_ref(), &name, launch_tool);
     let key = key.to_string();
     let previous_key = stored.and_then(|p| p.api_key.clone());
     let timeout = get_string_flag(&parsed.flags, "timeout").and_then(|s| s.parse().ok());
@@ -120,8 +120,12 @@ pub(crate) fn save_login_unless(
 /// Whether signing in `name` leaves the active account alone. An agent bound
 /// to `name` signs it in so that agent can launch; moving every unbound agent
 /// to `name` as well would change accounts behind the user's back. Only when
-/// the active account has no key is there nothing to keep.
-fn keeps_active(existing: Option<&Config>, name: &str) -> bool {
+/// the active account has no key is there nothing to keep. A plain
+/// `anyr login --profile name` (no `launch_tool`) asks for `name` to be active.
+fn keeps_active(existing: Option<&Config>, name: &str, launch_tool: Option<&str>) -> bool {
+    if launch_tool.is_none() {
+        return false;
+    }
     let Some(cfg) = existing else { return false };
     let bound = cfg
         .agents
@@ -583,5 +587,29 @@ profiles:
             p.extra.get("future_field").and_then(|v| v.as_str()),
             Some("keep-me")
         );
+    }
+
+    fn bound_config() -> Config {
+        let mut cfg = parse_config(
+            "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-a\n  work:\n    api_key: sk-ar-v1-b\nagents:\n  claude:\n    profile: work\n",
+        );
+        cfg.active_profile = "default".into();
+        cfg
+    }
+
+    #[test]
+    fn a_launcher_sign_in_of_a_bound_account_keeps_the_active_one() {
+        // WHY: signing work in so claude can launch must not move every
+        // unbound agent to work.
+        let cfg = bound_config();
+        assert!(keeps_active(Some(&cfg), "work", Some("claude")));
+    }
+
+    #[test]
+    fn a_plain_login_of_a_bound_account_makes_it_active() {
+        // WHY: `anyr login --profile work` kept default active, and said
+        // nothing, so the next command ran as the other account.
+        let cfg = bound_config();
+        assert!(!keeps_active(Some(&cfg), "work", None));
     }
 }

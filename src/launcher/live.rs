@@ -254,10 +254,12 @@ fn translate(ev: crossterm::event::KeyEvent) -> Option<Key> {
         return None;
     }
     // WHY: Alt+q is a window-manager or terminal chord, not the q key. Windows
-    // reports AltGr as Ctrl+Alt, and that types a character ("@", "{").
-    let alt_gr = ev
-        .modifiers
-        .contains(KeyModifiers::ALT | KeyModifiers::CONTROL);
+    // reports AltGr as Ctrl+Alt, and that types a character ("@", "{"). Unix
+    // terminals send AltGr's character itself, so there Ctrl+Alt+q is a chord.
+    let alt_gr = cfg!(windows)
+        && ev
+            .modifiers
+            .contains(KeyModifiers::ALT | KeyModifiers::CONTROL);
     if ev.modifiers.contains(KeyModifiers::ALT) && !alt_gr {
         return None;
     }
@@ -434,6 +436,19 @@ mod tests {
         assert_eq!(translate(ctrl), Some(Key::Ctrl('c')));
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn ctrl_alt_letter_does_nothing_off_windows() {
+        // WHY: the AltGr rule made Ctrl+Alt+q quit on Linux and macOS, where
+        // it is a terminal chord and AltGr arrives as the character itself.
+        use crossterm::event::KeyEvent;
+        let chord = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        for c in ['q', 'c'] {
+            assert_eq!(translate(KeyEvent::new(KeyCode::Char(c), chord)), None);
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn alt_gr_types_its_character_on_windows() {
         // WHY: Windows reports AltGr as Ctrl+Alt, so "@" and "{" on a German or
