@@ -34,6 +34,11 @@ case "$FAKE_OC_VERSION" in
     if [ $model_pos -ge 0 ] && [ $run_pos -ge 0 ] && [ $model_pos -le $run_pos ]; then
       echo "ERROR: --model must come after run, found model=$model_pos run=$run_pos" >&2
       exit 4
+    fi
+    # The TUI (no `run`) has no `--model` flag; 2.4 exits with this error.
+    if [ $model_pos -ge 0 ] && [ $run_pos -lt 0 ]; then
+      echo "Unrecognized flag: --model in command opencode" >&2
+      exit 5
     fi ;;
   *)
     if [ "$standalone" = 1 ]; then echo "Unrecognized flag: --standalone" >&2; exit 2; fi ;;
@@ -46,6 +51,14 @@ curl -s -o /dev/null -X POST "$base/chat/completions" \
 fn run_opencode(
     version: &str,
     tag: &str,
+) -> (i32, String, std::sync::mpsc::Receiver<common::Seen>) {
+    run_opencode_args(version, tag, &["--", "run", "say hi"])
+}
+
+fn run_opencode_args(
+    version: &str,
+    tag: &str,
+    tail: &[&str],
 ) -> (i32, String, std::sync::mpsc::Receiver<common::Seen>) {
     let (base, rx) = serve(vec![(200, "{}".into())]);
     let dir = common::unique_temp_dir(&format!("anyr-opencode-{tag}"));
@@ -61,15 +74,8 @@ fn run_opencode(
         .env("ANYROUTER_OPENCODE_PATH", &script)
         .env("FAKE_OC_VERSION", version)
         .args(["opencode", "--base-url", &base, "--key", KEY])
-        .args([
-            "--model",
-            "deepseek/deepseek-v4-flash",
-            "--yes",
-            "--no-mcp",
-            "--",
-            "run",
-            "say hi",
-        ])
+        .args(["--model", "deepseek/deepseek-v4-flash", "--yes", "--no-mcp"])
+        .args(tail)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(Stdio::null())
@@ -86,6 +92,16 @@ fn assert_hits_anyrouter(version: &str, tag: &str) {
     assert_eq!(seen.method, "POST");
     assert!(seen.path.ends_with("/chat/completions"), "{}", seen.path);
     assert_eq!(seen.auth, format!("Bearer {KEY}"));
+}
+
+#[test]
+fn opencode_2_tui_launch_passes_no_root_model_flag() {
+    // WHY: 2.4's TUI exits on `--model`, so a plain `anyr opencode` never
+    // opened and no agent or skill could be listed. The model comes from the
+    // injected config instead.
+    let (code, err, rx) = run_opencode_args("opencode v2.4.4", "v2-tui", &[]);
+    assert_eq!(code, 0, "{err}");
+    rx.recv_timeout(Duration::from_secs(5)).expect(&err);
 }
 
 #[test]

@@ -1641,7 +1641,10 @@ pub fn opencode_standalone_args(args: &[String], major: Option<u32>) -> Vec<Stri
         // `--standalone` and `--model <id>` are flags of `run`, not root
         // flags, so they must follow the `run` subcommand. `--model` is
         // injected by `model_args_for` ahead of the user args, so pull it
-        // out and re-insert it next to `--standalone` after `run`.
+        // out and re-insert it next to `--standalone` after `run`. The
+        // interactive TUI has no `--model` flag (2.4 exits with
+        // "Unrecognized flag: --model"); it takes the model from the
+        // injected config's top-level `model`, so it is dropped there.
         let model = extract_model_arg(&mut out);
         let run_pos = out.iter().position(|a| a == "run");
         match run_pos {
@@ -1655,16 +1658,8 @@ pub fn opencode_standalone_args(args: &[String], major: Option<u32>) -> Vec<Stri
             None => {
                 if out.is_empty() {
                     out.push("--standalone".into());
-                    if let Some(catalog) = &model {
-                        out.push("--model".into());
-                        out.push(catalog.clone());
-                    }
                 } else if out.first().map(|s| s.starts_with('-')).unwrap_or(false) {
                     out.insert(0, "--standalone".into());
-                    if let Some(catalog) = &model {
-                        out.insert(1, "--model".into());
-                        out.insert(2, catalog.clone());
-                    }
                 }
             }
         }
@@ -1899,18 +1894,18 @@ mod tests {
                 "hi"
             ])
         );
-        // No `run` (interactive): `--standalone` leads, `--model` follows it.
+        // No `run` (interactive TUI): `--standalone` leads and `--model` is
+        // dropped, because the TUI rejects it; the injected config names the model.
         assert_eq!(
             opencode_standalone_args(
                 &a(&["--model", "anyrouter/claude-3-5-sonnet", "--verbose"]),
                 Some(2)
             ),
-            a(&[
-                "--standalone",
-                "--model",
-                "anyrouter/claude-3-5-sonnet",
-                "--verbose"
-            ])
+            a(&["--standalone", "--verbose"])
+        );
+        assert_eq!(
+            opencode_standalone_args(&a(&["--model", "anyrouter/claude-3-5-sonnet"]), Some(2)),
+            a(&["--standalone"])
         );
         // v1 rejects `--standalone` and leaves args untouched.
         assert_eq!(
@@ -2284,6 +2279,46 @@ mod tests {
         }
         let args = model_args_for("kilo", "auto", "auto");
         assert_eq!(args, vec!["-m", "anyrouter/anyrouter/auto"]);
+    }
+
+    #[test]
+    fn opencode_launch_leaves_the_users_agents_and_skills_alone() {
+        // WHY L9.3: agents and skills come from the user's config dirs and the
+        // project (`agents/`, `skills/`, `.agents/skills`). Checked against
+        // OpenCode 1.19 and 2.4: the inline config merges over them, so it may
+        // carry only the provider and model (MCP is added elsewhere), and the
+        // launch must not move the dirs OpenCode searches.
+        let tool = builtin("opencode").unwrap();
+        let env = build_tool_env(BuildToolEnvInput {
+            tool_name: "opencode",
+            tool: &tool,
+            profile: &profile(),
+            api_key: "sk-ar-v1-secret",
+            model: "deepseek/deepseek-v4-flash",
+            effort: None,
+            context_window: None,
+            min_context: None,
+            model_map: None,
+        });
+        let config: serde_json::Value =
+            serde_json::from_str(env.get("OPENCODE_CONFIG_CONTENT").unwrap()).unwrap();
+        let mut keys: Vec<_> = config.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["$schema", "model", "provider"]);
+        let providers = config["provider"].as_object().unwrap();
+        assert_eq!(providers.keys().collect::<Vec<_>>(), ["anyrouter"]);
+        for moved in [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_DIR",
+            "OPENCODE_DISABLE_CLAUDE_CODE",
+            "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",
+            "OPENCODE_DISABLE_EXTERNAL_SKILLS",
+        ] {
+            assert!(!env.contains_key(moved), "{moved} must stay the user's");
+        }
     }
 
     #[test]
