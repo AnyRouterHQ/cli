@@ -11,7 +11,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use rustls::crypto::{aws_lc_rs, CryptoProvider};
+use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, RootCertStore};
 
 /// The one client config: aws-lc-rs provider, webpki roots, no client auth.
@@ -36,6 +36,7 @@ pub(crate) fn client_config() -> Arc<ClientConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::crypto::CryptoProvider;
     use rustls::NamedGroup;
 
     fn group_names(provider: &CryptoProvider) -> Vec<NamedGroup> {
