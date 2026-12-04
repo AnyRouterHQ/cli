@@ -3,6 +3,8 @@
 //! stay selectable.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::style::{Color, Modifier, Style};
@@ -47,21 +49,146 @@ impl Redraw {
     }
 }
 
-/// The way a worker thread ends the loop's sleep. crossterm turns SIGWINCH
-/// into a resize event that ends `event::poll`, so a worker sends one to its
-/// own process. The extra resize repaints nothing new and the loop then asks
-/// `Host::poll` for the report. Where there is no such signal the wake is
-/// not armed, and the host's `wait` says to look often while a reply is due.
-/// The host gets it before it starts any worker.
+/// A pipe's two ends, `[read, write]`, both non-blocking and closed on exec.
+#[cfg(unix)]
+type Pipe = [libc::c_int; 2];
+
+#[cfg(unix)]
+fn make_pipe() -> Option<Pipe> {
+    let mut fds: Pipe = [-1; 2];
+    // SAFETY: `fds` has room for the two descriptors pipe writes.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    for fd in fds {
+        // SAFETY: `fd` is a descriptor this function just made.
+        let set = unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == 0
+                && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+        };
+        if !set {
+            // SAFETY: both descriptors are ours and used nowhere yet.
+            unsafe {
+                libc::close(fds[0]);
+                libc::close(fds[1]);
+            }
+            return None;
+        }
+    }
+    Some(fds)
+}
+
+/// The pipe a worker writes a byte to when it reports. None when the system
+/// would not make one.
+#[cfg(unix)]
+fn wake_pipe() -> Option<Pipe> {
+    static PIPE: std::sync::OnceLock<Option<Pipe>> = std::sync::OnceLock::new();
+    *PIPE.get_or_init(make_pipe)
+}
+
+/// The way a worker thread ends the loop's sleep: a byte down a pipe the loop
+/// waits on beside the keyboard. WHY not a signal: crossterm turns SIGWINCH
+/// into a resize event, but when a signal and a key reach its poll in one
+/// batch it returns the resize and drops the key's readiness, which is not
+/// reported again, so an Enter pressed as a lookup answered never landed.
+/// Where there is no pipe the wake is not armed, and the host's `wait` says to
+/// look often while a reply is due. The host gets it before it starts any
+/// worker.
 pub(crate) fn wake() -> Wake {
     #[cfg(unix)]
-    return Wake::new(|| {
-        // SAFETY: kill and getpid have no preconditions; a process with no
-        // SIGWINCH handler ignores the signal.
-        unsafe { libc::kill(libc::getpid(), libc::SIGWINCH) };
-    });
-    #[cfg(not(unix))]
+    if let Some([_, write]) = wake_pipe() {
+        return Wake::new(move || {
+            // SAFETY: `write` stays open for the life of the process. A full
+            // pipe (EAGAIN) already holds a wake, so the result is ignored.
+            unsafe { libc::write(write, [1u8].as_ptr().cast(), 1) };
+        });
+    }
     Wake::default()
+}
+
+/// What ended a wait: bytes on the keyboard, a ring of the wake, or both.
+#[cfg(unix)]
+#[derive(Debug, PartialEq)]
+struct Ready {
+    input: bool,
+    ring: bool,
+}
+
+/// Sleep until `input` has bytes, `wake` has been rung, or `timeout` ends.
+/// A ring is emptied here. A signal ends the wait with neither set. The two
+/// are told apart, so a ring never hides a key that came with it.
+#[cfg(unix)]
+fn wait_fds(input: libc::c_int, wake: libc::c_int, timeout: Duration) -> std::io::Result<Ready> {
+    let mut fds = [input, wake].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let ms = timeout.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
+    // SAFETY: `fds` is two valid pollfd entries.
+    let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) };
+    if n < 0 {
+        let err = std::io::Error::last_os_error();
+        return if err.kind() == std::io::ErrorKind::Interrupted {
+            Ok(Ready {
+                input: false,
+                ring: false,
+            })
+        } else {
+            Err(err)
+        };
+    }
+    let ring = fds[1].revents != 0;
+    if ring {
+        let mut sink = [0u8; 64];
+        // SAFETY: `sink` is valid for its length; the pipe is non-blocking,
+        // so this stops at EAGAIN once it is empty.
+        while unsafe { libc::read(wake, sink.as_mut_ptr().cast(), sink.len()) } > 0 {}
+    }
+    Ok(Ready {
+        input: fds[0].revents != 0,
+        ring,
+    })
+}
+
+/// Whether the terminal has an event for `event::read`, waiting up to
+/// `timeout`. A worker's ring ends the wait with false, and the loop then
+/// asks the host for the report.
+#[cfg(unix)]
+fn event_ready(timeout: Duration) -> Result<bool, String> {
+    let poll = |t| event::poll(t).map_err(|e| e.to_string());
+    let Some([wake, _]) = wake_pipe() else {
+        return poll(timeout);
+    };
+    // Events crossterm already parsed, such as the rest of a held key's
+    // repeats read in one go, leave stdin empty, so look before sleeping.
+    if poll(Duration::ZERO)? {
+        return Ok(true);
+    }
+    let ready = wait_fds(libc::STDIN_FILENO, wake, timeout).map_err(|e| e.to_string())?;
+    if ready.input {
+        if poll(Duration::ZERO)? {
+            return Ok(true);
+        }
+        if !ready.ring {
+            // Bytes crossterm will not report (its poll is edge-triggered, and
+            // a resize that came with a key can swallow the key's edge). Sleep
+            // in its poll, not this one, which would return at once forever;
+            // the next key reads the stuck bytes with it.
+            return poll(timeout);
+        }
+    }
+    if ready.ring {
+        return Ok(false);
+    }
+    // The wait timed out or a signal cut it short, a resize among them.
+    poll(Duration::ZERO)
+}
+
+#[cfg(not(unix))]
+fn event_ready(timeout: std::time::Duration) -> Result<bool, String> {
+    event::poll(timeout).map_err(|e| e.to_string())
 }
 
 pub fn run(
@@ -89,7 +216,7 @@ pub fn run(
                 .draw(|f| draw(f, &frame, caps.color))
                 .map_err(|e| e.to_string())?;
         }
-        let mut msgs: Vec<Msg> = if event::poll(host.wait()).map_err(|e| e.to_string())? {
+        let mut msgs: Vec<Msg> = if event_ready(host.wait())? {
             match event::read().map_err(|e| e.to_string())? {
                 Event::Key(ev) => {
                     let key = translate(ev);
@@ -221,6 +348,77 @@ mod tests {
         assert!(redraw.needed((80, 24)), "a message repaints");
         assert!(!redraw.needed((80, 24)));
         assert!(redraw.needed((100, 30)), "a resize repaints");
+    }
+
+    #[cfg(unix)]
+    fn put(fd: libc::c_int) {
+        // SAFETY: `fd` is the write end of a pipe the test owns.
+        assert_eq!(unsafe { libc::write(fd, [1u8].as_ptr().cast(), 1) }, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_ring_that_comes_with_a_key_does_not_hide_it() {
+        // WHY: the wake was a SIGWINCH, and crossterm answered a signal and a
+        // key that reached it together with the resize alone, so the Enter
+        // pressed as a lookup answered was lost for good.
+        let (keys, rings) = (make_pipe().unwrap(), make_pipe().unwrap());
+        put(keys[1]);
+        put(rings[1]);
+        let both = wait_fds(keys[0], rings[0], Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            both,
+            Ready {
+                input: true,
+                ring: true
+            }
+        );
+        // The ring is spent; the key waits to be read.
+        let again = wait_fds(keys[0], rings[0], Duration::from_millis(10)).unwrap();
+        assert_eq!(
+            again,
+            Ready {
+                input: true,
+                ring: false
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_ring_ends_the_wait_at_once_and_idle_waits_it_out() {
+        // WHY: a lookup's answer must show without a key, and an idle wait
+        // must not return early, which would be polling.
+        let (keys, rings) = (make_pipe().unwrap(), make_pipe().unwrap());
+        put(rings[1]);
+        let start = std::time::Instant::now();
+        let rung = wait_fds(keys[0], rings[0], Duration::from_secs(30)).unwrap();
+        assert_eq!(
+            rung,
+            Ready {
+                input: false,
+                ring: true
+            }
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        let start = std::time::Instant::now();
+        let idle = wait_fds(keys[0], rings[0], Duration::from_millis(120)).unwrap();
+        assert_eq!(
+            idle,
+            Ready {
+                input: false,
+                ring: false
+            }
+        );
+        assert!(
+            start.elapsed() >= Duration::from_millis(100),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
