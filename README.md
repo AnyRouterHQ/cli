@@ -641,7 +641,7 @@ chat-agent launchers refuse known Decisions models; use `anyr decision` for
 `typesafe/jev`, `fastino/gliner2.5-multi-v1`, and `anyrouter/decision`.
 
 Release size is tracked on every PR (`benches/bench.rs`, run with `cargo bench`): stripped
-`anyr-linux-x86_64` must stay ≤ 3,579,931 bytes,
+`anyr-linux-x86_64` must stay ≤ 4,530,000 bytes,
 and `--version`, `--help`, `account --json` and `claude --dry-run --json` must
 each start in ≤ 5 ms median. Locally:
 
