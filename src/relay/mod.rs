@@ -1701,7 +1701,8 @@ fn connect_ws(url: &str, token: &str) -> Result<Ws, ConnectError> {
     // answers would otherwise block this handshake forever.
     let _ = stream.set_read_timeout(Some(WS_CONNECT_TIMEOUT));
     let _ = stream.set_write_timeout(Some(WS_CONNECT_TIMEOUT));
-    match tungstenite::client_tls(request, stream) {
+    let connector = tungstenite::Connector::Rustls(crate::tls::client_config());
+    match tungstenite::client_tls_with_config(request, stream, None, Some(connector)) {
         Ok((ws, _resp)) => Ok(ws),
         Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(resp)))
             if matches!(resp.status().as_u16(), 401 | 403) =>

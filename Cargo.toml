@@ -27,7 +27,7 @@ bench = false
 
 [features]
 default = ["native"]
-native = ["dep:ureq", "dep:ratatui", "dep:crossterm", "dep:tungstenite", "dep:idna_adapter"]
+native = ["dep:ureq", "dep:ratatui", "dep:crossterm", "dep:tungstenite", "dep:idna_adapter", "dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
 serde_json = "1"
@@ -40,6 +40,10 @@ ureq = { version = "2.12", optional = true }
 ratatui = { version = "=0.29.0", default-features = false, features = ["crossterm"], optional = true }
 crossterm = { version = "=0.28.1", optional = true }
 tungstenite = { version = "0.24", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"], optional = true }
+# Hybrid post-quantum key exchange (X25519MLKEM768 first) needs the aws-lc-rs
+# provider; ureq and tungstenite are handed a config built on it (src/tls.rs).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
 # Stub IDNA back end for url (via ureq): drops the ICU4X tables, -121,256 bytes
 # stripped. Unicode hostnames must be written in punycode (xn--...).
 idna_adapter = { version = "=1.0.0", optional = true }

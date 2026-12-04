@@ -197,7 +197,9 @@ pub fn proxy_refusal_in(why: &str) -> Option<&str> {
 /// environment names for it.
 #[cfg(feature = "native")]
 pub(crate) fn builder_for(url: &str) -> ureq::AgentBuilder {
-    let builder = ureq::AgentBuilder::new().user_agent(&format!("anyr-cli/{VERSION}"));
+    let builder = ureq::AgentBuilder::new()
+        .tls_config(crate::tls::client_config())
+        .user_agent(&format!("anyr-cli/{VERSION}"));
     let proxy = env_pick(url)
         .used
         .and_then(|(_, p)| ureq::Proxy::new(p).ok());
