@@ -10,6 +10,13 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.49](https://github.com/AnyRouterHQ/cli/compare/v0.1.48...v0.1.49) (2026-12-04)
+
+
+### Features
+
+* **tls:** offer hybrid post-quantum key exchange (X25519MLKEM768) ([#472](https://github.com/AnyRouterHQ/cli/issues/472)) ([811f976](https://github.com/AnyRouterHQ/cli/commit/811f9766e7e67f74c0e3a5c002da8d1d2a0bb2ab))
+
 ## [0.1.48](https://github.com/AnyRouterHQ/cli/compare/v0.1.47...v0.1.48) (2026-12-04)
 
 
