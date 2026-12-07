@@ -459,7 +459,12 @@ pub fn build_tool_env(input: BuildToolEnvInput<'_>) -> BTreeMap<String, String> 
             alias(&input.profile.claude_fable, input.profile.claude_fable()),
         );
         env.insert("CLAUDE_CODE_SUBAGENT_MODEL".into(), haiku);
-        if claude_wants_auto_compact(input.model, input.min_context, input.context_window) {
+        // A known concrete window is declared below through MAX_CONTEXT_TOKENS,
+        // and AUTO_COMPACT_WINDOW would cap it, so it is only the `[1m]` floor of a
+        // preset (or an id with no known window) that sets it.
+        let declared =
+            !is_virtual_preset(input.model) && input.context_window.is_some_and(|n| n > 0);
+        if !declared && claude_wants_auto_compact(input.model, input.min_context) {
             env.insert("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "1000000".into());
         }
         // Claude Code sizes a session from its own model table, which only knows
@@ -563,15 +568,6 @@ pub fn session_model_label(model: &str) -> String {
     display_model_id(model)
 }
 
-pub fn claude_wants_1m(context_window: Option<i64>) -> bool {
-    match context_window {
-        Some(n) => n >= MIN_1M_CONTEXT,
-        // Unknown concrete window: still enable compact so a 1M session is not
-        // truncated at Claude's 200k default. Virtual presets use the floor.
-        None => true,
-    }
-}
-
 fn merged_floor(model: &str, min_context: Option<i64>) -> Option<i64> {
     match (peel_context_window_suffixes(model).1, min_context) {
         (Some(a), Some(b)) => Some(a.max(b)),
@@ -579,20 +575,10 @@ fn merged_floor(model: &str, min_context: Option<i64>) -> Option<i64> {
     }
 }
 
-/// Compact when the routing floor is ≥ 1M. Concrete ids without a floor still
-/// use catalog `context_length` (unknown counts as yes).
-pub fn claude_wants_auto_compact(
-    model: &str,
-    min_context: Option<i64>,
-    context_window: Option<i64>,
-) -> bool {
-    if merged_floor(model, min_context).is_some_and(|n| n >= MIN_1M_CONTEXT) {
-        return true;
-    }
-    if is_virtual_preset(model) || is_user_preset(model) {
-        return false;
-    }
-    claude_wants_1m(context_window)
+/// Compact at 1M only when the routing floor asks for it. An unknown window is
+/// never guessed: Claude Code keeps its own default.
+pub fn claude_wants_auto_compact(model: &str, min_context: Option<i64>) -> bool {
+    merged_floor(model, min_context).is_some_and(|n| n >= MIN_1M_CONTEXT)
 }
 
 pub fn claude_gateway_discovery_enabled(tool: &ToolConfig, model: &str) -> bool {
@@ -2117,10 +2103,9 @@ mod tests {
             env.get("ANTHROPIC_MODEL").map(String::as_str),
             Some("stealth/ox-alpha")
         );
-        assert_eq!(
-            env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-                .map(String::as_str),
-            Some("1000000")
+        assert!(
+            !env.contains_key("CLAUDE_CODE_AUTO_COMPACT_WINDOW"),
+            "an unknown window must not be guessed"
         );
         // Every unset alias slot follows the pinned model so nothing
         // (subagents, automatic fallback) silently falls back to another model.
@@ -2179,6 +2164,33 @@ mod tests {
                 .map(String::as_str),
             Some("128000")
         );
+    }
+
+    #[test]
+    fn claude_auto_compact_never_caps_a_known_window() {
+        // WHY: AUTO_COMPACT_WINDOW=1000000 beside MAX_CONTEXT_TOKENS=4194304
+        // made Claude Code show a 1m session for a 4.2m model.
+        let known = claude_env("subquadratic/subq-savant-1.4", Some(4_194_304));
+        assert_eq!(
+            known
+                .get("CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+                .map(String::as_str),
+            Some("4194304")
+        );
+        assert!(!known.contains_key("CLAUDE_CODE_AUTO_COMPACT_WINDOW"));
+        // Unknown window: neither var, Claude Code keeps its default.
+        let unknown = claude_env("subquadratic/subq-savant-1.4", None);
+        assert!(!unknown.contains_key("CLAUDE_CODE_MAX_CONTEXT_TOKENS"));
+        assert!(!unknown.contains_key("CLAUDE_CODE_AUTO_COMPACT_WINDOW"));
+        // A virtual preset with a [1m] floor keeps its floor compaction.
+        let preset = claude_env("anyrouter/auto[1m]", None);
+        assert_eq!(
+            preset
+                .get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+                .map(String::as_str),
+            Some("1000000")
+        );
+        assert!(!preset.contains_key("CLAUDE_CODE_MAX_CONTEXT_TOKENS"));
     }
 
     #[test]
@@ -2871,16 +2883,8 @@ mod tests {
             catalog_context_window("stealth/ox-alpha", &[auto_row, ox]),
             Some(1_000_000)
         );
-        assert!(claude_wants_auto_compact(
-            "anyrouter/auto",
-            Some(1_000_000),
-            Some(200_000)
-        ));
-        assert!(!claude_wants_auto_compact(
-            "anyrouter/auto[500k]",
-            None,
-            Some(200_000)
-        ));
+        assert!(claude_wants_auto_compact("anyrouter/auto", Some(1_000_000)));
+        assert!(!claude_wants_auto_compact("anyrouter/auto[500k]", None));
 
         let half = build_tool_env(BuildToolEnvInput {
             tool_name: "claude",

@@ -994,6 +994,49 @@ pub fn fetch_models_timeout(
     parse_models_body(&body)
 }
 
+/// One model's context window from `GET /v1/models/{id}` (a few KB, not the
+/// whole catalog). `Ok(None)` on 404 or when the model lists no window.
+#[cfg(feature = "native")]
+pub fn fetch_model_window(
+    base_url: &str,
+    api_key: Option<&str>,
+    id: &str,
+    timeout: std::time::Duration,
+) -> Result<Option<i64>, String> {
+    let path = format!("/v1/models/{}", encode_path(id));
+    let (status, body) = http_get_retrying_within(&join_api(base_url, &path), api_key, timeout)?;
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(status_failure("model", status));
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("Invalid model response: {e}"))?;
+    Ok(value
+        .get("context_length")
+        .or_else(|| value.pointer("/top_provider/context_length"))
+        .and_then(|v| v.as_i64())
+        .filter(|n| *n > 0))
+}
+
+/// Percent-encode each path segment, keeping the slashes.
+fn encode_path(id: &str) -> String {
+    id.split('/')
+        .map(|seg| {
+            seg.bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                        (b as char).to_string()
+                    }
+                    _ => format!("%{b:02X}"),
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// First catalog id from a `sort=usage` list (7-day request volume).
 pub fn most_used_model_id(models: &[CatalogModel]) -> Option<String> {
     models.iter().find_map(|m| {
@@ -1652,6 +1695,16 @@ pub fn keys_newest_first(mut keys: Vec<RemoteKey>) -> Vec<RemoteKey> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "native")]
+    #[test]
+    fn model_path_encodes_each_segment_and_keeps_the_slash() {
+        assert_eq!(
+            super::encode_path("subquadratic/subq-savant-1.4"),
+            "subquadratic/subq-savant-1.4"
+        );
+        assert_eq!(super::encode_path("a b/c:d"), "a%20b/c%3Ad");
+    }
+
     #[cfg(feature = "native")]
     #[test]
     fn a_name_lookup_that_hangs_gives_up_at_the_limit_with_a_reason() {

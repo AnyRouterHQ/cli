@@ -139,17 +139,30 @@ pub(crate) fn resolve_session_model(
         };
     }
     let launch = crate::launch_cache::catalog_for_launch(spot.dir, base, key, spot.dry_run);
+    let mut context_window = launch
+        .models
+        .as_deref()
+        .and_then(|models| catalog_context_window(&id, models));
+    // The list missed (cold cache, timeout, or no such row): ask for this one
+    // model, a few KB instead of the whole catalog.
+    #[cfg(feature = "native")]
+    if context_window.is_none() && !spot.dry_run {
+        context_window = crate::http::fetch_model_window(base, key, &id, MODEL_WINDOW_FETCH)
+            .ok()
+            .flatten();
+    }
     ResolvedModel {
         lookup_failed: launch.models.is_none() && !spot.dry_run,
-        context_window: launch
-            .models
-            .as_deref()
-            .and_then(|models| catalog_context_window(&id, models)),
+        context_window,
         id,
         catalog: launch.models,
         refresh: launch.refresh,
     }
 }
+
+/// How long a launch waits on one model's window after the list missed.
+#[cfg(feature = "native")]
+const MODEL_WINDOW_FETCH: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// An exit this soon after spawn is a launch failure, not a session ending.
 const LAUNCH_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
@@ -538,10 +551,17 @@ pub(crate) fn launch(
     if !quiet {
         // pi, crush and fx wait longer for the list and say so themselves.
         if resolved.lookup_failed && !matches!(tool_name, "pi" | "crush" | "fx") {
-            eprintln!(
-                "{} the model catalog did not answer in time; launching without it.",
-                term::dim("anyr:")
-            );
+            if resolved.context_window.is_none() {
+                eprintln!(
+                    "{} could not read {model}'s context window (the model catalog did not answer in time); {tool_name} will use its default.",
+                    term::dim("anyr:")
+                );
+            } else {
+                eprintln!(
+                    "{} the model catalog did not answer in time; launching without it.",
+                    term::dim("anyr:")
+                );
+            }
         }
         if let Some(notice) = crate::mcp_wiring::skipped_notice(&mcp_decision) {
             eprintln!("{notice}");
