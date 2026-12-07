@@ -10,6 +10,18 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.50](https://github.com/AnyRouterHQ/cli/compare/v0.1.49...v0.1.50) (2026-12-07)
+
+
+### Bug Fixes
+
+* **launch:** stop capping Claude's context window at 1M ([5596769](https://github.com/AnyRouterHQ/cli/commit/5596769c44b8d71d0a1b10fceea5c0af94a54c27))
+
+
+### Performance Improvements
+
+* **launch:** ask for the one model's window before the catalog ([20eba03](https://github.com/AnyRouterHQ/cli/commit/20eba03032f80571434d73f201ef006213618c37))
+
 ## [0.1.49](https://github.com/AnyRouterHQ/cli/compare/v0.1.48...v0.1.49) (2026-12-04)
 
 
