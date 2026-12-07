@@ -16,6 +16,7 @@ use crate::http::CatalogModel;
 
 const CATALOG_FILE: &str = "models-cache.json";
 const SCORES_FILE: &str = "model-scores.json";
+const WINDOWS_FILE: &str = "model-windows.json";
 /// Rows written before the picker read prices and dates from the cache lack
 /// them, so a row from another version is ignored.
 const CATALOG_VERSION: u64 = 2;
@@ -61,6 +62,13 @@ impl CatalogCache {
     pub(crate) fn new(dir: &Path, base: &str, key: Option<&str>) -> Self {
         Self {
             path: dir.join(CATALOG_FILE),
+            row: crate::mcp_wiring::cache_key(base, key.unwrap_or("")),
+        }
+    }
+
+    fn windows(dir: &Path, base: &str, key: Option<&str>) -> Self {
+        Self {
+            path: dir.join(WINDOWS_FILE),
             row: crate::mcp_wiring::cache_key(base, key.unwrap_or("")),
         }
     }
@@ -176,6 +184,62 @@ fn model_row(m: &CatalogModel) -> Value {
         }
     }
     row
+}
+
+/// Whether a usable catalog copy (fresh or stale) is on disk. Reads no network.
+pub(crate) fn catalog_is_cached(dir: Option<&Path>, base: &str, key: Option<&str>) -> bool {
+    dir.is_some_and(|d| {
+        CatalogCache::new(d, base, key)
+            .load_value(now_secs())
+            .is_some()
+    })
+}
+
+/// One model's context window saved by an earlier launch, so a launch that
+/// already knows it asks nobody. A day old at most, like the catalog's stale copy.
+pub(crate) fn cached_window(
+    dir: Option<&Path>,
+    base: &str,
+    key: Option<&str>,
+    id: &str,
+    now: u64,
+) -> Option<i64> {
+    let cache = CatalogCache::windows(dir?, base, key);
+    let (rows, _) = cache.load_value(now)?;
+    let entry = rows.get(id)?;
+    let at = entry.get("at")?.as_u64()?;
+    if at > now || now - at >= STALE_SECS {
+        return None;
+    }
+    entry.get("window")?.as_i64().filter(|n| *n > 0)
+}
+
+/// Add one model's window to the saved ones. The other models stay.
+#[cfg(feature = "native")]
+pub(crate) fn save_window(
+    dir: Option<&Path>,
+    base: &str,
+    key: Option<&str>,
+    id: &str,
+    window: i64,
+    now: u64,
+) {
+    let Some(dir) = dir else { return };
+    let cache = CatalogCache::windows(dir, base, key);
+    let mut rows = cache
+        .load_value(now)
+        .map(|(rows, _)| rows)
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if let Some(map) = rows.as_object_mut() {
+        map.retain(|_, v| {
+            v.get("at")
+                .and_then(Value::as_u64)
+                .is_some_and(|at| now.saturating_sub(at) < STALE_SECS)
+        });
+        map.insert(id.to_string(), json!({ "at": now, "window": window }));
+    }
+    cache.save_value(rows, now);
 }
 
 /// The catalog for a launch, plus a background refresh to keep alive while
@@ -513,6 +577,40 @@ mod tests {
             cache.load(1_000 + STALE_SECS).is_none(),
             "a day-old copy is dropped"
         );
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn saving_one_window_keeps_the_others_and_expires_by_day() {
+        let d = dir("windows");
+        let now = 10_000_000;
+        save_window(Some(&d), BASE, Some(KEY), "a/one", 262_144, now);
+        save_window(Some(&d), BASE, Some(KEY), "b/two", 1_000_000, now + 1);
+        assert_eq!(
+            cached_window(Some(&d), BASE, Some(KEY), "a/one", now + 2),
+            Some(262_144),
+            "the second save did not clobber the first"
+        );
+        assert_eq!(
+            cached_window(Some(&d), BASE, Some(KEY), "b/two", now + 2),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            cached_window(Some(&d), BASE, Some(KEY), "c/none", now + 2),
+            None
+        );
+        assert_eq!(
+            cached_window(Some(&d), BASE, Some("sk-ar-v1-other"), "a/one", now + 2),
+            None,
+            "windows are per account"
+        );
+        assert_eq!(
+            cached_window(Some(&d), BASE, Some(KEY), "a/one", now + STALE_SECS),
+            None,
+            "a day-old window is asked for again"
+        );
+        let text = std::fs::read_to_string(d.join(WINDOWS_FILE)).unwrap();
+        assert!(!text.contains(KEY));
     }
 
     #[test]

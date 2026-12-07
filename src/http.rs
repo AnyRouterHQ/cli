@@ -994,19 +994,30 @@ pub fn fetch_models_timeout(
     parse_models_body(&body)
 }
 
+/// What `GET /v1/models/{id}` said about one model's context window.
+#[cfg(feature = "native")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelWindow {
+    Known(i64),
+    /// The model exists and lists no window.
+    Unlisted,
+    /// 404: an alias or an id the gateway does not know by this name.
+    NotFound,
+}
+
 /// One model's context window from `GET /v1/models/{id}` (a few KB, not the
-/// whole catalog). `Ok(None)` on 404 or when the model lists no window.
+/// whole catalog).
 #[cfg(feature = "native")]
 pub fn fetch_model_window(
     base_url: &str,
     api_key: Option<&str>,
     id: &str,
     timeout: std::time::Duration,
-) -> Result<Option<i64>, String> {
+) -> Result<ModelWindow, String> {
     let path = format!("/v1/models/{}", encode_path(id));
     let (status, body) = http_get_retrying_within(&join_api(base_url, &path), api_key, timeout)?;
     if status == 404 {
-        return Ok(None);
+        return Ok(ModelWindow::NotFound);
     }
     if !(200..300).contains(&status) {
         return Err(status_failure("model", status));
@@ -1017,7 +1028,8 @@ pub fn fetch_model_window(
         .get("context_length")
         .or_else(|| value.pointer("/top_provider/context_length"))
         .and_then(|v| v.as_i64())
-        .filter(|n| *n > 0))
+        .filter(|n| *n > 0)
+        .map_or(ModelWindow::Unlisted, ModelWindow::Known))
 }
 
 /// Percent-encode each path segment, keeping the slashes.

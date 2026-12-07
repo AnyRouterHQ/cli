@@ -103,7 +103,8 @@ fn a_launch_says_when_it_went_ahead_without_the_model_catalog() {
     assert_eq!(got.code, Some(0), "{}{}", got.stdout, got.stderr);
     assert!(got.stdout.contains("AGENT-STARTED"), "{}", got.stdout);
     assert!(
-        got.stderr.contains("model catalog did not answer in time"),
+        got.stderr
+            .contains("model lookup for openai/gpt-5 did not answer in time"),
         "{}",
         got.stderr
     );

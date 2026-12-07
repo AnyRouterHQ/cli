@@ -31,7 +31,7 @@ pub(crate) struct ResolvedModel {
     /// The catalog read to resolve `id`, kept so pi does not read it again.
     catalog: Option<Vec<crate::http::CatalogModel>>,
     refresh: crate::launch_cache::Refresh,
-    /// The catalog was asked for and did not answer in time.
+    /// The model's window was asked for and nobody answered in time.
     lookup_failed: bool,
 }
 
@@ -120,6 +120,7 @@ pub(crate) fn resolve_session_model(
     key: Option<&str>,
     env: &BTreeMap<String, String>,
     spot: &CacheSpot<'_>,
+    needs_list: bool,
 ) -> ResolvedModel {
     let requested = catalog_model_id(requested);
     let id = if is_auto_model(&requested) {
@@ -138,29 +139,96 @@ pub(crate) fn resolve_session_model(
             lookup_failed: false,
         };
     }
-    let launch = crate::launch_cache::catalog_for_launch(spot.dir, base, key, spot.dry_run);
-    let mut context_window = launch
-        .models
-        .as_deref()
-        .and_then(|models| catalog_context_window(&id, models));
-    // The list missed (cold cache, timeout, or no such row): ask for this one
-    // model, a few KB instead of the whole catalog.
-    #[cfg(feature = "native")]
-    if context_window.is_none() && !spot.dry_run {
-        context_window = crate::http::fetch_model_window(base, key, &id, MODEL_WINDOW_FETCH)
-            .ok()
-            .flatten();
+    let now = crate::launch_cache::now_secs();
+    // A window saved by an earlier launch needs no network at all.
+    if let Some(window) = crate::launch_cache::cached_window(spot.dir, base, key, &id, now) {
+        return ResolvedModel {
+            id,
+            context_window: Some(window),
+            catalog: None,
+            refresh: None,
+            lookup_failed: false,
+        };
     }
+    // A catalog copy on disk (fresh or stale) is read as before, and an agent
+    // that writes the whole list into its own config needs the catalog anyway.
+    if spot.dry_run || needs_list || crate::launch_cache::catalog_is_cached(spot.dir, base, key) {
+        #[allow(unused_mut)]
+        let mut resolved = resolve_from_catalog(id, base, key, spot);
+        // The copy has no such row (an alias, or a model newer than the copy):
+        // ask for this one model.
+        #[cfg(feature = "native")]
+        if resolved.context_window.is_none() && !spot.dry_run {
+            if let Ok(crate::http::ModelWindow::Known(window)) =
+                crate::http::fetch_model_window(base, key, &resolved.id, MODEL_WINDOW_FETCH)
+            {
+                crate::launch_cache::save_window(spot.dir, base, key, &resolved.id, window, now);
+                resolved.context_window = Some(window);
+            }
+        }
+        return resolved;
+    }
+    // Cold: ask for this one model first, a few KB instead of the 3 MB list.
+    #[cfg(feature = "native")]
+    {
+        use crate::http::ModelWindow;
+        match crate::http::fetch_model_window(base, key, &id, MODEL_WINDOW_FETCH) {
+            Ok(ModelWindow::Known(window)) => {
+                crate::launch_cache::save_window(spot.dir, base, key, &id, window, now);
+                return ResolvedModel {
+                    id,
+                    context_window: Some(window),
+                    catalog: None,
+                    refresh: None,
+                    lookup_failed: false,
+                };
+            }
+            Ok(ModelWindow::Unlisted) => {
+                return ResolvedModel {
+                    id,
+                    context_window: None,
+                    catalog: None,
+                    refresh: None,
+                    lookup_failed: false,
+                };
+            }
+            // An alias or an unknown id: only the list can resolve it.
+            Ok(ModelWindow::NotFound) => {}
+            // No answer: no window, and never a guessed one.
+            Err(_) => {
+                return ResolvedModel {
+                    id,
+                    context_window: None,
+                    catalog: None,
+                    refresh: None,
+                    lookup_failed: true,
+                };
+            }
+        }
+    }
+    resolve_from_catalog(id, base, key, spot)
+}
+
+fn resolve_from_catalog(
+    id: String,
+    base: &str,
+    key: Option<&str>,
+    spot: &CacheSpot<'_>,
+) -> ResolvedModel {
+    let launch = crate::launch_cache::catalog_for_launch(spot.dir, base, key, spot.dry_run);
     ResolvedModel {
         lookup_failed: launch.models.is_none() && !spot.dry_run,
-        context_window,
+        context_window: launch
+            .models
+            .as_deref()
+            .and_then(|models| catalog_context_window(&id, models)),
         id,
         catalog: launch.models,
         refresh: launch.refresh,
     }
 }
 
-/// How long a launch waits on one model's window after the list missed.
+/// How long a cold launch waits on one model's window.
 #[cfg(feature = "native")]
 const MODEL_WINDOW_FETCH: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -531,7 +599,16 @@ pub(crate) fn launch(
         },
         || {
             both(
-                || resolve_session_model(&requested, &base, Some(&key), env, &spot),
+                || {
+                    resolve_session_model(
+                        &requested,
+                        &base,
+                        Some(&key),
+                        env,
+                        &spot,
+                        matches!(tool_name, "pi" | "crush" | "fx"),
+                    )
+                },
                 || {
                     crate::mcp_wiring::decide(&crate::mcp_wiring::DecideInput {
                         tool: tool_name,
@@ -551,17 +628,10 @@ pub(crate) fn launch(
     if !quiet {
         // pi, crush and fx wait longer for the list and say so themselves.
         if resolved.lookup_failed && !matches!(tool_name, "pi" | "crush" | "fx") {
-            if resolved.context_window.is_none() {
-                eprintln!(
-                    "{} could not read {model}'s context window (the model catalog did not answer in time); {tool_name} will use its default.",
-                    term::dim("anyr:")
-                );
-            } else {
-                eprintln!(
-                    "{} the model catalog did not answer in time; launching without it.",
-                    term::dim("anyr:")
-                );
-            }
+            eprintln!(
+                "{} the model lookup for {model} did not answer in time, so its context window is unknown; {tool_name} will use its default.",
+                term::dim("anyr:")
+            );
         }
         if let Some(notice) = crate::mcp_wiring::skipped_notice(&mcp_decision) {
             eprintln!("{notice}");
