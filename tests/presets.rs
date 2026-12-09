@@ -193,7 +193,7 @@ fn missing_management_key_says_how_to_get_one_and_sends_nothing() {
         "a missing management key is an auth failure: {err}"
     );
     assert!(
-        err.contains("management key") && err.contains("settings/management-keys"),
+        err.contains("management key") && err.contains("dashboard/management-keys"),
         "{err}"
     );
     assert!(err.contains("ANYROUTER_MANAGEMENT_KEY"), "{err}");
