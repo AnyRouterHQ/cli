@@ -386,9 +386,10 @@ pub(crate) fn management_ctx(ctx: &Ctx, what: &str, scopes: &str) -> Result<Ctx,
         return Err(crate::exit::tag(
             crate::exit::AUTH,
             format!(
-            "{} {what} need a management key (ak_…); your API key cannot manage {what}.\n{} create one at https://anyrouter.dev/settings/management-keys with {scopes}, then:\n      export ANYROUTER_MANAGEMENT_KEY=ak_…",
+            "{} {what} need a management key (ak_…); your API key cannot manage {what}.\n{} create one at {} with {scopes}, then:\n      export ANYROUTER_MANAGEMENT_KEY=ak_…",
             term::err("error:"),
-            term::dim("hint:")
+            term::dim("hint:"),
+            crate::onboard::MANAGEMENT_KEYS_URL
         ),
         ));
     };
