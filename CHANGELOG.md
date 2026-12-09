@@ -10,6 +10,14 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.51](https://github.com/AnyRouterHQ/cli/compare/v0.1.50...v0.1.51) (2026-12-09)
+
+
+### Bug Fixes
+
+* **hint:** point the management-key hint at a page that exists ([#496](https://github.com/AnyRouterHQ/cli/issues/496)) ([a663e6a](https://github.com/AnyRouterHQ/cli/commit/a663e6ac8896029226783c72179d7d911f15ea5d))
+* **tls:** correct the no-ML-KEM fallback doc and forbid a provider-less builder ([#497](https://github.com/AnyRouterHQ/cli/issues/497)) ([0fcdb80](https://github.com/AnyRouterHQ/cli/commit/0fcdb8002299a35895da08895a95a450bdb4e1f4)), closes [#475](https://github.com/AnyRouterHQ/cli/issues/475)
+
 ## [0.1.50](https://github.com/AnyRouterHQ/cli/compare/v0.1.49...v0.1.50) (2026-12-07)
 
 
