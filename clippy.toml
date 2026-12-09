@@ -1,0 +1,3 @@
+disallowed-methods = [
+  { path = "rustls::ClientConfig::builder", reason = "use crate::tls::client_config(); the process has no default rustls provider, so a bare builder panics at runtime" },
+]
