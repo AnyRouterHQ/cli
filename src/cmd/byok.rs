@@ -101,9 +101,10 @@ fn mgmt_ctx(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<Ctx, 
         return Err(crate::exit::tag(
             crate::exit::AUTH,
             format!(
-            "{} byok needs a management key (ak_…); your API key cannot manage provider keys.\n{} create one at https://anyrouter.dev/settings/management-keys with read:byok and write:byok, then:\n      export ANYROUTER_MANAGEMENT_KEY=ak_…",
+            "{} byok needs a management key (ak_…); your API key cannot manage provider keys.\n{} create one at {} with read:byok and write:byok, then:\n      export ANYROUTER_MANAGEMENT_KEY=ak_…",
             term::err("error:"),
-            term::dim("hint:")
+            term::dim("hint:"),
+            crate::onboard::MANAGEMENT_KEYS_URL
         ),
         ));
     };

@@ -15,6 +15,7 @@ pub const ANTHROPIC_BASE_URL: &str = "https://anyrouter.dev/api";
 pub const QUICKSTART_MD: &str = "https://docs.anyrouter.dev/getting-started/quickstart.md";
 pub const LLMS_TXT: &str = "https://anyrouter.dev/llms.txt";
 pub const LLMS_FULL_TXT: &str = "https://anyrouter.dev/llms-full.txt";
+pub const MANAGEMENT_KEYS_URL: &str = "https://anyrouter.dev/dashboard/management-keys";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PromptVariant {

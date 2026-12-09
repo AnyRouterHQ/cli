@@ -1349,8 +1349,9 @@ pub fn key_management_auth_error(what: &str) -> String {
     crate::exit::tag(
         crate::exit::AUTH,
         format!(
-            "HTTP 401: {what} needs a management key (ak_…, scope write:llm-keys), not your login key.\n{} create one at https://anyrouter.dev/settings/management-keys, then:\n      export ANYROUTER_MANAGEMENT_KEY=ak_…\n{} manage keys at https://anyrouter.dev/dashboard/keys",
+            "HTTP 401: {what} needs a management key (ak_…, scope write:llm-keys), not your login key.\n{} create one at {}, then:\n      export ANYROUTER_MANAGEMENT_KEY=ak_…\n{} manage keys at https://anyrouter.dev/dashboard/keys",
             crate::term::dim("hint:"),
+            crate::onboard::MANAGEMENT_KEYS_URL,
             crate::term::dim("or:")
         ),
     )
