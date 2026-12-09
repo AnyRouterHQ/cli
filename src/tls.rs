@@ -2,8 +2,8 @@
 //!
 //! Both run on the rustls aws-lc-rs provider with the `prefer-post-quantum`
 //! feature, so the ClientHello offers the hybrid X25519MLKEM768 group first. A
-//! server without it answers with a HelloRetryRequest for X25519 and the
-//! handshake still completes.
+//! server without it picks the X25519 key share the client already sent, with
+//! no HelloRetryRequest, and the handshake still completes.
 //!
 //! ureq builds its own ring config unless it is handed one, and tungstenite's
 //! fallback needs a process default provider, so callers pass this config
