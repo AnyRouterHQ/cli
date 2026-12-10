@@ -442,6 +442,7 @@ pub(crate) fn run(
                 Ok(0)
             }
             None => {
+                #[cfg(feature = "native")]
                 crate::counters::answered();
                 Err(crate::exit::tag(
                     crate::exit::ERROR,
