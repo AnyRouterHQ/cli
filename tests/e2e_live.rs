@@ -91,8 +91,12 @@ fn anyr_retrying(home: &Path, key: &str, args: &[&str]) -> (i32, String, String)
     last
 }
 
+/// The `data` of a `--json` success envelope `{"ok":true,"data":…}`; a
+/// failure envelope or any other document panics with the text.
 fn json(text: &str) -> Value {
-    serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON ({e}):\n{text}"))
+    let v: Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON ({e}):\n{text}"));
+    assert_eq!(v["ok"], true, "not a success envelope:\n{text}");
+    v["data"].clone()
 }
 
 /// Free models worth asking, from the live catalog and never a fixed id: a
@@ -110,8 +114,9 @@ fn free_candidates(home: &Path, key: &str, tools_only: bool) -> Vec<String> {
     };
     let mut models: Vec<(bool, String)> = serde_json::from_str::<Value>(&listed)
         .ok()
+        .filter(|v| v["ok"] == true)
         .map(|v| {
-            v["data"]
+            v["data"]["data"]
                 .as_array()
                 .into_iter()
                 .flatten()

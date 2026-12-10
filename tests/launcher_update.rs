@@ -197,14 +197,13 @@ fn a_build_staged_while_the_launcher_is_open_is_offered_and_u_restarts_into_it()
     // The first frame never waits for the network; the build shows once the
     // detached check has staged it.
     let screen = pty.wait_for(&["shortcuts", READY, "U restart to apply"]);
+    // WHY: the footer drops the key when the other keys fill the width (a
+    // signed-out screen at 100 columns); the notice line always names it.
     assert!(
         screen
             .lines()
-            .last()
-            .unwrap_or("")
-            .contains("U restart to apply")
-            || screen.matches("U restart to apply").count() >= 2,
-        "the footer names the key:\n{screen}"
+            .any(|l| l.contains(READY) && l.contains("U restart to apply")),
+        "the notice names the key:\n{screen}"
     );
     assert_eq!(
         std::fs::read(&install.exe).unwrap(),
