@@ -173,7 +173,7 @@ const UNREADABLE: &str = "could not read the MCP setting";
 pub(crate) fn skipped_notice(decision: &Decision) -> Option<String> {
     match decision {
         Decision::Off(why) if why.starts_with(UNREADABLE) => {
-            Some(format!("anyr: {why}; launching without MCP."))
+            Some(format!("warning: {why}; launching without MCP."))
         }
         _ => None,
     }

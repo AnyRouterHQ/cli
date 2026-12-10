@@ -316,7 +316,16 @@ pub fn skip_reason(
 ) -> Option<&'static str> {
     if matches!(
         command,
-        "upgrade" | "update" | "help" | "--help" | "-h" | "--version" | "-v" | "completion"
+        "upgrade"
+            | "update"
+            | "help"
+            | "--help"
+            | "-h"
+            | "--version"
+            | "-v"
+            | "-V"
+            | "version"
+            | "completion"
     ) || parsed.flag_true("help")
     {
         return Some("command");

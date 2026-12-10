@@ -203,7 +203,7 @@ fn resolve_channel(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Resul
         return Ok(ch);
     }
     if let Some(flag) = get_string_flag(&parsed.flags, "channel") {
-        return Channel::parse(&flag);
+        return Channel::parse(&flag).map_err(|e| crate::exit::tag(crate::exit::USAGE, e));
     }
     configured_channel_checked(env)
 }

@@ -737,6 +737,22 @@ pub(crate) fn run_models(
             }
         }
     }
+    // Off a terminal there is no picker: a missing id is a usage error before
+    // any request goes out.
+    if sub == Some("use")
+        && !has_alias_flags
+        && !term::is_interactive()
+        && parsed.passthrough.get(1).is_none_or(|s| s.is_empty())
+    {
+        return Err(hint(&match agent {
+            Some(_) => "Usage: {bin} models use <id> --agent <claude|codex|grok|opencode|pi|pool>"
+                .to_string(),
+            None => {
+                "Usage: {bin} models use <id>   or   {bin} models use --haiku|--sonnet|--opus <id>"
+                    .to_string()
+            }
+        }));
+    }
     let models = fetch_models(&base, key.as_deref())?;
     if sub == Some("use") || has_alias_flags {
         if agent.is_some() {

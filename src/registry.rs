@@ -96,7 +96,7 @@ pub fn subcommands(canonical: &str) -> &'static [&'static str] {
         "logs" => &["sessions"],
         "credits" => &["balance", "history"],
         "stats" => crate::cmd::stats::SUBCOMMANDS,
-        "config" => &["get", "path", "edit", "open", "use"],
+        "config" => &["get", "set", "unset", "path", "edit", "open", "use"],
         "relay" => &[
             "start", "stop", "status", "logs", "models", "devices", "pool", "pair", "rename",
             "unpair", "doctor",
@@ -508,7 +508,7 @@ pub fn spec(path: &str) -> Spec {
 }
 
 /// Exit codes a path can return, from what it does.
-fn exits(s: &Spec) -> Vec<i32> {
+fn exits(command: &str, s: &Spec) -> Vec<i32> {
     use crate::exit::*;
     let mut codes = vec![OK, ERROR, USAGE];
     if s.network {
@@ -520,7 +520,12 @@ fn exits(s: &Spec) -> Vec<i32> {
     if s.confirms {
         codes.push(CONFIRM_REQUIRED);
     }
+    if crate::agents::IDS.contains(&command) {
+        codes.extend([BYOK_REQUIRED, AGENT_NOT_INSTALLED]);
+    }
+    let mut codes: Vec<i32> = codes.into_iter().map(number).collect();
     crate::sort::sort(&mut codes);
+    codes.dedup();
     codes
 }
 
@@ -613,7 +618,7 @@ fn schema_entry(command: &'static str, sub: Option<&'static str>, out: &Value) -
         "mutating": s.mutating,
         "idempotent": !s.mutating || IDEMPOTENT.contains(&path.as_str()),
         "json": has_json_output(command),
-        "exits": exits(&s),
+        "exits": exits(command, &s),
     });
     if let Some(schema) = out["commands"].get(&path) {
         e["output"] = with_defs(schema, &out["$defs"]);
@@ -854,7 +859,21 @@ mod tests {
                 assert_eq!(kind == "enum", f["enum"].is_array(), "{path} --{name}");
             }
             assert!(e["exits"].as_array().unwrap().contains(&json!(0)), "{path}");
+            for code in e["exits"].as_array().unwrap() {
+                let code = code.as_i64().unwrap() as i32;
+                assert!(
+                    crate::exit::CODES.iter().any(|(c, _, _)| *c == code),
+                    "{path} lists exit {code}, which is never returned"
+                );
+            }
         }
+        let claude = all["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "claude")
+            .unwrap();
+        assert!(claude["exits"].as_array().unwrap().contains(&json!(7)));
         assert_eq!(all["schema"], SCHEMA_V2);
     }
 

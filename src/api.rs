@@ -379,19 +379,25 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
     }
 }
 
-/// A context that authenticates with the management key (`ak_…`), or the error
-/// that says how to get one. `what` names the resource, `scopes` the key scopes.
-pub(crate) fn management_ctx(ctx: &Ctx, what: &str, scopes: &str) -> Result<Ctx, String> {
-    let Some(mk) = ctx.management_key.as_deref() else {
-        return Err(crate::exit::tag(
-            crate::exit::AUTH,
-            format!(
-            "{} {what} need a management key (ak_…); your API key cannot manage {what}.\n{} create one at {} with {scopes}, then:\n      export ANYROUTER_MANAGEMENT_KEY=ak_…",
+/// The error for a command that needs a management key and has none: one
+/// sentence for the problem, one `hint:` line with the whole next step.
+pub(crate) fn management_key_missing(subject: &str, scopes: &str) -> String {
+    crate::exit::tag(
+        crate::exit::AUTH,
+        format!(
+            "{} {subject} a management key (ak_…); ANYROUTER_MANAGEMENT_KEY is not set.\n{} create one at {} with {scopes}, then run: export ANYROUTER_MANAGEMENT_KEY=ak_…",
             term::err("error:"),
             term::dim("hint:"),
             crate::onboard::MANAGEMENT_KEYS_URL
         ),
-        ));
+    )
+}
+
+/// A context that authenticates with the management key (`ak_…`), or the error
+/// that says how to get one. `what` names the resource, `scopes` the key scopes.
+pub(crate) fn management_ctx(ctx: &Ctx, what: &str, scopes: &str) -> Result<Ctx, String> {
+    let Some(mk) = ctx.management_key.as_deref() else {
+        return Err(management_key_missing(&format!("{what} need"), scopes));
     };
     Ok(Ctx {
         key: Some(mk.to_string()),
