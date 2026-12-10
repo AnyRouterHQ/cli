@@ -66,6 +66,16 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
             ("open", "Open the config file with the system opener"),
             ("use", "Switch the active account"),
         ],
+        "sandbox" => &[
+            (
+                "up",
+                "Create a sandbox, sync the repo, start the model and agent",
+            ),
+            ("attach", "Reattach the agent to a running sandbox"),
+            ("pull", "Bring the sandbox changes back as a patch"),
+            ("down", "Pull the patch, then destroy the sandbox"),
+            ("ls", "List running sandboxes"),
+        ],
         "telemetry" => &[
             ("status", "On or off, why, and the next payload"),
             ("on", "Turn anonymous usage pings on"),

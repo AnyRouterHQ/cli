@@ -60,6 +60,7 @@ pub fn group(canonical: &str) -> &'static str {
         "agents" => "launch",
         c if crate::agents::IDS.contains(&c) => "launch",
         "relay" => "relay",
+        "sandbox" => "launch",
         "artifact" | "publish" | "apps" => "publish",
         "usage" | "credits" | "stats" | "keys" | "byok" | "presets" | "logs" | "generation"
         | "transactions" | "mcp" | "api" => "account",
@@ -120,6 +121,8 @@ pub fn subcommands(canonical: &str) -> &'static [&'static str] {
         "onboard" => &["impl", "plan", "fix", "deploy", "cp"],
         "completion" => crate::completion::SHELLS,
         "telemetry" => &["status", "on", "off", "reset"],
+        #[cfg(feature = "native")]
+        "sandbox" => crate::sandbox::cli::SUBCOMMANDS,
         _ => &[],
     }
 }
@@ -409,6 +412,15 @@ pub const SPECS: &[Spec] = &[
     local("completion", &["<shell>"]),
     local("commands", &[]),
     local("schema", &["[command…]"]),
+    Spec {
+        network: true,
+        ..local("sandbox", &[])
+    },
+    guarded("sandbox up", Auth::None, &[]),
+    write("sandbox attach", Auth::None, &["<id>"]),
+    write("sandbox pull", Auth::None, &["<id>"]),
+    write("sandbox down", Auth::None, &["<id>"]),
+    read("sandbox ls", Auth::None, &[]),
     local("telemetry", &[]),
     local("telemetry status", &[]),
     edit("telemetry on", &[]),
@@ -748,6 +760,7 @@ mod tests {
             "schema",
             "telemetry",
             "report",
+            "sandbox",
         ];
         for c in implemented {
             assert_eq!(cmd_kind(c), Some(CmdKind::Implemented), "{c}");

@@ -1,0 +1,35 @@
+{bin} sandbox — a coding agent and an open-weight model in your own cloud sandbox
+
+Your repo, the agent and the model server all run inside one sandbox. Code and
+prompts do not go through AnyRouter, Anthropic or OpenAI. Privacy mode is the
+default: the network is blocked once the weights are cached, the agent's
+telemetry, update and feedback traffic is off, and a self-test must show the
+agent reaches only the local model, or the launch fails and the sandbox is
+destroyed.
+
+Usage:
+  {bin} sandbox up --gpu L4 --model Qwen/Qwen2.5-Coder-7B-Instruct
+  {bin} sandbox attach <id>          Reattach the agent
+  {bin} sandbox pull <id>            Save the changes as a patch (tree untouched)
+  {bin} sandbox down <id>            Pull the patch, then destroy the sandbox
+  {bin} sandbox ls                   Running sandboxes
+
+Options for up:
+  --gpu <name>        T4, L4, A10, L40S, A100-80GB, H100 (required)
+  --model <hf-id>     Hugging Face model, served by vLLM (required)
+  --agent <id>        claude (default) or opencode
+  --provider <id>     modal (default; the only adapter so far)
+  --region <name>     Pin the sandbox region
+  --max-hours <n>     Hard stop, default 4, at most 24
+  --idle-stop <dur>   Stop after no activity, default 20m
+  --open-egress       Keep internet access (turns privacy mode off)
+  --include-env       Also upload .env* files (never uploaded by default)
+  --dry-run           Print the plan and the cost; create nothing
+  --yes               Accept a worst-case GPU cost above $5
+
+Options for pull:
+  --apply             git apply the patch to the working tree
+  --out <file>        Patch path (default .git/anyr/<id>.patch)
+
+Needs MODAL_TOKEN_ID and MODAL_TOKEN_SECRET in the environment (never stored),
+node and npm for the Modal JS SDK, and HF_TOKEN for gated models.
