@@ -607,7 +607,8 @@ pub(crate) fn request_with(
     }
     match method {
         "GET" => http_get(&url, key),
-        "POST" | "PUT" => http_post(&url, key, body),
+        "POST" => http_post(&url, key, body),
+        "PUT" => http_send("PUT", &url, key, &[], body),
         "PATCH" => http_patch(&url, key, body),
         "DELETE" => http_delete(&url, key),
         other => Err(format!("unsupported method {other}")),

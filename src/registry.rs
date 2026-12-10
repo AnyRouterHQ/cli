@@ -101,7 +101,7 @@ pub fn subcommands(canonical: &str) -> &'static [&'static str] {
             "start", "stop", "status", "logs", "models", "devices", "pool", "pair", "rename",
             "unpair", "doctor",
         ],
-        "artifact" => &["publish", "ls", "rm", "visibility"],
+        "artifact" => &["publish", "ls", "rm", "visibility", "data", "connection"],
         "apps" => &["schema", "ls", "rm", "visibility"],
         "pool" => crate::cmd::pool::SUBCOMMANDS,
         "api" => &[
@@ -353,6 +353,12 @@ pub const SPECS: &[Spec] = &[
     guarded("artifact publish", Sk, &["<file|dir>"]),
     guarded("artifact rm", Sk, &["<id>"]),
     guarded("artifact visibility", Sk, &["<id>", "<visibility>"]),
+    guarded("artifact data", Sk, &["<id>"]),
+    write(
+        "artifact connection",
+        Ak,
+        &["tools", "<connection>", "<tool>"],
+    ),
     local("account", &[]),
     edit("account use", &["<name>"]),
     write("account add", Auth::None, &["[name]"]),
@@ -448,6 +454,7 @@ fn flag_enum(command: &str, flag: &str) -> Option<&'static [&'static str]> {
         ("upgrade", "channel") => Some(&["stable", "beta"]),
         ("publish", "visibility") => Some(crate::publish::VISIBILITIES),
         ("artifact", "visibility") => Some(&crate::artifact::VISIBILITIES),
+        ("artifact", "data-mode") => Some(&crate::artifact::DATA_MODES),
         ("stats", "range") => Some(&["3m", "12m", "all"]),
         _ => None,
     }
@@ -547,6 +554,8 @@ const IDEMPOTENT: &[&str] = &[
     "keys update",
     "mcp add",
     "artifact visibility",
+    "artifact data",
+    "artifact connection",
     "apps visibility",
     "account use",
     "auth logout",
