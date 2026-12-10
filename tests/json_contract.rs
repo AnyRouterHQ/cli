@@ -1,6 +1,6 @@
 //! Agent contract: every command and subcommand, run with `--json` and no TTY,
-//! either prints JSON on stdout or fails with exactly one JSON error object on
-//! stderr whose `exit` is the process exit code. The command list comes from
+//! prints one envelope on stdout: `{"ok":true,"data":…}`, or on failure
+//! `{"ok":false,"error":{…}}` whose `exit` is the process exit code. The command list comes from
 //! `anyr commands --json`, so a new command is covered without editing this
 //! file.
 
@@ -14,6 +14,11 @@ use serde_json::Value;
 mod common;
 
 const KEY: &str = "sk-ar-v1-testkey0123456789";
+
+/// Commands whose `--json` output is a document of its own, not an answer:
+/// the raw reply of `api`, the schema and the command tree, and `eval`'s
+/// line stream.
+const RAW: &[&str] = &["api", "schema", "commands", "help", "eval"];
 
 /// Runs that would start a long-lived process, open a browser or replace the
 /// binary. Each still gets its error path checked by a usage case below.
@@ -152,10 +157,18 @@ fn check(
         }
         let v = serde_json::from_str::<Value>(&out)
             .map_err(|e| format!("{what}: stdout is not JSON ({e}):\n{out}"))?;
+        if RAW.contains(&args[0]) {
+            return Ok(false);
+        }
+        if v["ok"] != true || v.get("data").is_none() {
+            return Err(format!(
+                "{what}: stdout is not an {{ok:true,data}} envelope:\n{out}"
+            ));
+        }
         let Some(schema) = output else {
             return Ok(false);
         };
-        let errors = anyr_cli::schema::validate(schema, &v);
+        let errors = anyr_cli::schema::validate(schema, &v["data"]);
         if !errors.is_empty() {
             return Err(format!(
                 "{what}: stdout does not match `anyr schema` output:\n{}\n{out}",
@@ -164,26 +177,22 @@ fn check(
         }
         return Ok(true);
     }
-    // A failure: either a JSON result on stdout (e.g. `relay doctor` with a
-    // failed check), or one JSON error on stderr carrying this exit code.
-    if !out.trim().is_empty() {
-        return serde_json::from_str::<Value>(&out)
-            .map(|_| false)
-            .map_err(|e| format!("{what}: failed with non-JSON stdout ({e}):\n{out}"));
+    // A failure: the error envelope on stdout (people text goes to stderr),
+    // or a result that reports its own failure (`relay doctor` with a failed
+    // check).
+    let v: Value = serde_json::from_str(&out)
+        .map_err(|e| format!("{what}: failed with non-JSON stdout ({e}):\n{out}\n{err}"))?;
+    if v["ok"] == true {
+        return Ok(false);
     }
-    let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
-    let [line] = lines.as_slice() else {
-        return Err(format!(
-            "{what}: want one JSON error line on stderr, got:\n{err}"
-        ));
-    };
-    let v: Value = serde_json::from_str(line)
-        .map_err(|e| format!("{what}: stderr is not JSON ({e}):\n{err}"))?;
+    if v["ok"] != false {
+        return Err(format!("{what}: stdout is not an envelope:\n{out}"));
+    }
     if v["error"]["exit"].as_i64() != Some(code as i64) {
-        return Err(format!("{what}: error.exit does not match:\n{err}"));
+        return Err(format!("{what}: error.exit does not match:\n{out}"));
     }
     if v["error"]["message"].as_str().is_none_or(str::is_empty) {
-        return Err(format!("{what}: error.message is empty:\n{err}"));
+        return Err(format!("{what}: error.message is empty:\n{out}"));
     }
     Ok(false)
 }
@@ -316,7 +325,8 @@ fn skipped_commands_still_return_json_usage_errors() {
         let (code, out, err) = anyr(&args, &base, &home);
         assert_eq!(code, 2, "anyr {name}: {out}{err}");
         let v: Value =
-            serde_json::from_str(err.trim()).unwrap_or_else(|e| panic!("{name}: {e}: {err}"));
+            serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{name}: {e}: {out}"));
+        assert_eq!(v["ok"], false, "{name}");
         assert_eq!(v["error"]["code"], "bad_usage", "{name}");
     }
 }
@@ -331,7 +341,7 @@ fn anyr_output_env_turns_on_json_without_the_flag() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
-    let v: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let v = common::failure(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(v["error"]["code"], "bad_usage");
     assert!(v["error"]["hint"].as_str().unwrap().contains("--help"));
 }
@@ -352,7 +362,7 @@ fn missing_key_is_exit_3_auth_on_every_account_command() {
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(3), "{args:?}: {err}");
-        let v: Value = serde_json::from_str(err.trim()).unwrap();
+        let v = common::failure(&String::from_utf8_lossy(&out.stdout));
         assert_eq!(v["error"]["code"], "not_signed_in");
     }
 }
@@ -388,17 +398,17 @@ fn payment_and_network_failures_have_their_own_codes() {
     // WHY: an agent must tell "add credits" (4, do not retry) from "no
     // answer" (8, retry) and from a plain failure (1).
     let (base, _rx) = common::serve(vec![(402, r#"{"error":{"message":"no credits"}}"#.into())]);
-    let (code, _, err) = common::run(&base, &["usage", "--json"], None);
+    let (code, out, err) = common::run(&base, &["usage", "--json"], None);
     assert_eq!(code, 4, "{err}");
-    let v: Value = serde_json::from_str(err.trim()).unwrap();
+    let v = common::failure(&out);
     assert_eq!(v["error"]["code"], "credits_exhausted");
     assert_eq!(v["error"]["retryable"], false);
     assert_eq!(v["error"]["request_id"], "req_test_402", "{err}");
 
     let (base, _rx) = common::serve(vec![(429, "{}".into())]);
-    let (code, _, err) = common::run(&base, &["usage", "--json"], None);
+    let (code, out, err) = common::run(&base, &["usage", "--json"], None);
     assert_eq!(code, 6, "{err}");
-    let v: Value = serde_json::from_str(err.trim()).unwrap();
+    let v = common::failure(&out);
     assert_eq!(v["error"]["retryable"], true);
 
     // A port nobody listens on: connection refused.
@@ -409,9 +419,9 @@ fn payment_and_network_failures_have_their_own_codes() {
         .port();
     let base = format!("http://127.0.0.1:{port}/api");
     for args in [&["usage", "--json"][..], &["artifact", "ls", "--json"]] {
-        let (code, _, err) = common::run(&base, args, None);
+        let (code, out, err) = common::run(&base, args, None);
         assert_eq!(code, 8, "{args:?}: {err}");
-        let v: Value = serde_json::from_str(err.trim()).unwrap();
+        let v = common::failure(&out);
         assert_eq!(v["error"]["code"], "gateway_unreachable");
         assert_eq!(v["error"]["retryable"], true);
         assert!(v["error"].get("request_id").is_none(), "{err}");

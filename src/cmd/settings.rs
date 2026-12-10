@@ -433,7 +433,7 @@ pub(crate) fn run(
         let cfg = load_config(&path)?.unwrap_or_default();
         let value = get(&cfg, &setting);
         if json_out {
-            println!("{}", json!({ "key": key, "value": value }));
+            crate::cmd::view::print_json(&json!({ "key": key, "value": value }));
             return Ok(0);
         }
         return match value {
@@ -462,7 +462,7 @@ pub(crate) fn run(
     crate::config::write_config(&cfg, &path)?;
     let stored = get(&cfg, &setting);
     if json_out {
-        println!("{}", json!({ "key": key, "value": stored }));
+        crate::cmd::view::print_json(&json!({ "key": key, "value": stored }));
     } else {
         match &stored {
             Some(v) => println!("{key} = {v}"),

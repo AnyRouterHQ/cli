@@ -40,7 +40,7 @@ fn default_model_comes_from_the_catalog_and_stdin_is_read() {
     let body: serde_json::Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
     assert_eq!(body["model"], "e/ok");
     assert_eq!(body["input"], serde_json::json!(["hi", "there"]));
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["data"][0]["embedding"].as_array().unwrap().len(), 3);
 }
 

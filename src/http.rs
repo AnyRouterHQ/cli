@@ -1230,7 +1230,8 @@ pub fn format_models_list(
         return (
             format!(
                 "{}\n",
-                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
+                serde_json::to_string_pretty(&crate::exit::ok_envelope(&payload))
+                    .unwrap_or_else(|_| "{}".into())
             ),
             String::new(),
         );
@@ -1535,7 +1536,8 @@ pub fn format_usage_report(credits: &serde_json::Value, json: bool) -> String {
     if json {
         return format!(
             "{}\n",
-            serde_json::to_string_pretty(credits).unwrap_or_else(|_| "{}".into())
+            serde_json::to_string_pretty(&crate::exit::ok_envelope(credits))
+                .unwrap_or_else(|_| "{}".into())
         );
     }
     let mut lines = Vec::new();

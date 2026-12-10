@@ -60,7 +60,7 @@ fn a_failed_run_leaves_a_redacted_last_error_that_report_shows() {
 
     let out = anyr(&home, &["report", "--last", "--json"], &[]);
     assert!(out.status.success(), "{out:?}");
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(v["last_error"]["command"], "models");
     assert_eq!(v["fingerprint"], rec["fingerprint"]);
     assert_eq!(anyr_cli::report::leaks(&v.to_string()), None);
@@ -186,7 +186,7 @@ fn file_opens_a_labelled_issue_then_comments_on_the_same_fingerprint() {
     };
     let out = run("", &format!("models broke {SECRET}"));
     assert!(out.status.success(), "{out:?}");
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(v["filed"], "issue");
     let fp = v["fingerprint"].as_str().unwrap().to_string();
     let logged = std::fs::read_to_string(&log).unwrap();
@@ -213,7 +213,7 @@ fn file_opens_a_labelled_issue_then_comments_on_the_same_fingerprint() {
 
     std::fs::remove_file(&log).unwrap();
     let out = run("42", "again");
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(v["filed"], "comment");
     let logged = std::fs::read_to_string(&log).unwrap();
     assert!(
@@ -235,7 +235,7 @@ fn without_gh_file_prints_a_prefilled_issue_url() {
         &[("PATH", empty.to_str().unwrap())],
     );
     assert!(out.status.success(), "{out:?}");
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(v["filed"], "url");
     let url = v["url"].as_str().unwrap();
     assert!(

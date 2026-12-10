@@ -45,7 +45,7 @@ pub(crate) fn run_decision(
     let response = create_decision(&base_url, &api_key, &body)?;
 
     let rendered = if parsed.flag_true("json") {
-        serde_json::to_string(&response)
+        serde_json::to_string(&crate::exit::ok_envelope(&response))
     } else {
         serde_json::to_string_pretty(&response)
     }

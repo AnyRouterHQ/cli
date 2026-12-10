@@ -20,7 +20,7 @@ and presets, publishes pages, and serves your local models. This line is
 
 - **Launchers**: `anyr claude`, `anyr codex` and ten more start a coding agent through the gateway. The key reaches the agent through its environment, never argv or a file ([Launchers](#launchers)).
 - **Chat and models**: `anyr chat` asks a model from the terminal, a pipe or a REPL. `anyr models` browses the catalog and sets your default.
-- **Scripts first**: `--json` works wherever a command has a JSON form, errors become one JSON object on stderr, and exit codes are fixed. Without a TTY there are no prompts, spinners or update notices ([For agents and scripts](#for-agents-and-scripts)).
+- **Scripts first**: `--json` works wherever a command has a JSON form, answers are `{"ok":true,"data":…}` and errors `{"ok":false,"error":…}` on stdout, and exit codes are fixed. Without a TTY there are no prompts, spinners or update notices ([For agents and scripts](#for-agents-and-scripts)).
 - **Keys, presets and logs**: scoped keys for CI with a spend cap, saved routing presets, request logs and the credit ledger.
 - **Publish**: `anyr artifact publish` turns a file or folder into a shareable URL.
 - **Relay and pool**: `anyr relay` serves your local models through AnyRouter, and `anyr pool` shows the shared pool.
@@ -185,7 +185,7 @@ for one command.
 ### For agents and scripts
 
 `--json` (or `ANYR_OUTPUT=json`) works on every command: JSON on stdout where
-the command has a JSON form, and every error as one JSON object on stderr.
+the command has a JSON form, and every error as `{"ok":false,"error":…}` on stdout (text on stderr). `api`, `schema`, `commands`, `help` and `eval` print their own documents.
 Without a TTY there are no prompts, spinners or update notices.
 
 ```bash

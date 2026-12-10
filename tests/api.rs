@@ -339,7 +339,7 @@ fn model_list_json_matches_models_json() {
     let (base, _rx) = serve_once(200, MODELS_BODY);
     let (code, out, err) = run(&["model", "list", "--json", "--base-url", &base]);
     assert_eq!(code, 0, "{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["models"][0]["id"], "anthropic/claude-sonnet-4.6");
 }
 
@@ -483,7 +483,7 @@ fn config_get_json_reports_env_key_source() {
         .output()
         .unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
-    let v: serde_json::Value = serde_json::from_str(&out).expect(&out);
+    let v: serde_json::Value = common::data(&out);
     // WHY: scripts must see the key that will actually be used, masked.
     assert_eq!(v["api_key_source"], "env");
     assert!(v["api_key"].as_str().unwrap().starts_with("sk-ar-v1-abcd"));
@@ -494,7 +494,7 @@ fn config_get_json_reports_env_key_source() {
         .env_remove("ANYROUTER_API_KEY")
         .output()
         .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let v: serde_json::Value = common::data(&String::from_utf8_lossy(&o.stdout));
     assert_eq!(v["api_key_source"], "none");
     assert!(v["api_key"].is_null());
 }

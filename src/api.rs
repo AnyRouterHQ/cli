@@ -533,10 +533,7 @@ fn aliases(
                 .zip(values)
                 .map(|(s, v)| (s.to_string(), Value::String(v.to_string()))),
         );
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default()
-        );
+        crate::cmd::view::print_json(&Value::Object(obj));
     } else {
         for (slot, v) in SLOTS.iter().zip(values) {
             println!("{slot:<8}{v}");
@@ -848,7 +845,7 @@ pub(crate) fn absent_ok(parsed: &ParsedArgs, err: &str, what: &str, id: &str) ->
         return false;
     }
     if parsed.flag_true("json") {
-        println!("{}", serde_json::json!({ "deleted": false, what: id }));
+        crate::cmd::view::print_json(&serde_json::json!({ "deleted": false, what: id }));
     } else {
         eprintln!("No {what} {id}; nothing to delete.");
     }
@@ -913,10 +910,7 @@ fn cell(v: Option<&Value>) -> String {
 /// Table on a TTY, TSV when piped, raw JSON with `--json`.
 pub(crate) fn list(ctx: &Ctx, value: Value, columns: &[&str]) -> Result<i32, String> {
     if ctx.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&value).unwrap_or_default()
-        );
+        crate::cmd::view::print_json(&value);
         return Ok(0);
     }
     let items = rows(&value);
@@ -975,7 +969,7 @@ pub(crate) fn show(ctx: &Ctx, value: Value, _hide: &[&str]) -> Result<i32, Strin
         .cloned()
         .unwrap_or(value);
     if ctx.json || !std::io::stdout().is_terminal() {
-        println!("{}", serde_json::to_string_pretty(&obj).unwrap_or_default());
+        crate::cmd::view::print_json(&obj);
         return Ok(0);
     }
     match &obj {

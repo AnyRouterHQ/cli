@@ -930,7 +930,7 @@ fn print_status(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i
         body["current"] = VERSION.into();
         body["auto_update"] = auto.into();
         body["channel"] = channel.as_str().into();
-        println!("{body}");
+        crate::exit::print_data(&body);
         return Ok(0);
     }
     let when = match state.last_check {
@@ -1025,7 +1025,7 @@ fn print_up_to_date(parsed: &ParsedArgs, channel: Channel) -> i32 {
             "status": "up_to_date",
             "asset": release_asset_url(&current, current_os(), current_arch()),
         });
-        println!("{body}");
+        crate::exit::print_data(&body);
         return 0;
     }
     if wants_check(parsed) {
@@ -1125,7 +1125,7 @@ pub fn run(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, S
             "status": "no_release",
             "asset": release_asset_url(&current, os, arch),
         });
-        println!("{body}");
+        crate::exit::print_data(&body);
         return Ok(0);
     }
     let latest = candidates
@@ -1152,7 +1152,7 @@ pub fn run(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, S
             "status": status,
             "asset": url,
         });
-        println!("{body}");
+        crate::exit::print_data(&body);
         return Ok(0);
     }
     if check {

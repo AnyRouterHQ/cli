@@ -33,7 +33,7 @@ fn json_is_the_raw_body() {
     let (base, _rx) = serve(vec![(200, BODY.into())]);
     let (code, out, _) = run(&base, &["transactions", "--json"], None);
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["data"][0]["type"], "purchase");
 }
 

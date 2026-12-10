@@ -169,7 +169,7 @@ fn json_flag_prints_the_server_response() {
         ],
     );
     assert_eq!(code, 0, "{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["id"], "abc123");
 }
 
@@ -946,7 +946,7 @@ fn ls_all_follows_next_cursor_and_merges_pages() {
         ],
     );
     assert_eq!(code, 0, "{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     let ids: Vec<&str> = v["data"]
         .as_array()
         .unwrap()
@@ -1136,7 +1136,7 @@ fn rm_if_exists_of_a_missing_artifact_is_success() {
     ];
     let (code, out, err) = anyr(&dir, &args);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["deleted"], false);
     let (base, _seen) = serve(vec![(404, r#"{"error":{"message":"not found"}}"#.into())]);
     let args = [

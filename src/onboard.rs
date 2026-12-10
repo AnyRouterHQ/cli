@@ -193,7 +193,7 @@ fn emit(variant: &PromptVariant, json: bool, copy: bool) -> Result<i32, String> 
             "tagline": variant.tagline,
             "prompt": prompt,
         });
-        println!("{payload}");
+        crate::exit::print_data(&payload);
         return Ok(0);
     }
     if copy {

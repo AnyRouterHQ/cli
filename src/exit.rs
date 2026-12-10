@@ -206,8 +206,8 @@ fn name(code: i32) -> &'static str {
         .unwrap_or("error")
 }
 
-/// Print an error once, on stderr: `error: <message>` in text mode, or
-/// `{"error":{"code","exit","message","hint"}}` in JSON mode.
+/// Print an error once: `error: <message>` on stderr, and in JSON mode the
+/// envelope `{"ok":false,"error":{"code","exit","message","hint",…}}` on stdout.
 pub fn print(code: i32, message: &str) {
     let (_, message) = classify(message);
     #[cfg(feature = "native")]
@@ -218,14 +218,13 @@ pub fn print(code: i32, message: &str) {
         return;
     }
     if json_errors() {
-        eprintln!("{}", json_line(code, message));
+        println!("{}", json_line(code, message));
+    }
+    let message = crate::key::mask_secrets(message);
+    if has_prefix(&message) || (code == USAGE && !is_single_sentence(&message)) {
+        eprintln!("{message}");
     } else {
-        let message = crate::key::mask_secrets(message);
-        if has_prefix(&message) || (code == USAGE && !is_single_sentence(&message)) {
-            eprintln!("{message}");
-        } else {
-            eprintln!("{} {message}", crate::term::err("error:"));
-        }
+        eprintln!("{} {message}", crate::term::err("error:"));
     }
 }
 
@@ -260,7 +259,7 @@ fn has_prefix(message: &str) -> bool {
     message.find("error:").is_some_and(|i| i < 12)
 }
 
-/// One-line JSON error object (ANSI and the `error:` prefix removed; `hint:`
+/// One-line JSON error envelope (ANSI and the `error:` prefix removed; `hint:`
 /// lines move to `hint`).
 pub fn json_line(code: i32, message: &str) -> String {
     let plain = strip_ansi(&crate::key::mask_secrets(message));
@@ -294,7 +293,20 @@ pub fn json_line(code: i32, message: &str) -> String {
     {
         err["request_id"] = serde_json::Value::String(id);
     }
-    serde_json::json!({ "error": err }).to_string()
+    serde_json::json!({ "ok": false, "error": err }).to_string()
+}
+
+/// The success envelope every `--json` answer is wrapped in.
+pub fn ok_envelope(data: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "ok": true, "data": data })
+}
+
+/// Print a `--json` answer: the success envelope, pretty, on stdout.
+pub fn print_data(data: &serde_json::Value) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&ok_envelope(data)).unwrap_or_default()
+    );
 }
 
 pub fn strip_ansi(s: &str) -> String {

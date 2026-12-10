@@ -46,7 +46,7 @@ fn signed_in_json_adds_credits_plan_and_key_fields() {
     let base = signed_in_server();
     let (code, out, err) = run(&base, &["auth", "status", "--json"], None);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["signed_in"], true);
     assert_eq!(v["user"]["email"], "me@example.com");
     assert_eq!(v["user"]["username"], "duyet");

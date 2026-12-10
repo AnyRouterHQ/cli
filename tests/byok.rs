@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+mod common;
+
 const SECRET: &str = "sk-proj-SECRETprovider0123456789";
 const MGMT: &str = "ak_test_management";
 
@@ -269,7 +271,7 @@ fn list_json_uses_lowercase_kind_and_server_kind_wins() {
     let (base, rx) = serve(vec![(200, keys.into())]);
     let (code, out, err) = run(anyr(&base), &["byok", "--json"], None);
     assert_eq!(code, 0, "{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v[0]["kind"], "donated");
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(
@@ -406,7 +408,7 @@ fn rm_if_exists_of_a_missing_key_is_success() {
             None,
         );
         assert_eq!(code, 0, "{reply:?}: {out}{err}");
-        let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        let v: serde_json::Value = common::data(&out);
         assert_eq!(v["deleted"], false, "{reply:?}");
     }
 }

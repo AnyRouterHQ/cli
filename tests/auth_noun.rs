@@ -53,7 +53,7 @@ fn status_local_lists_every_account_offline_without_the_key() {
     let home = two_accounts("local");
     let (code, out, err) = anyr(&home, &["auth", "status", "--local", "--json"], &[]);
     assert_eq!(code, 0, "{err}");
-    let v: Value = serde_json::from_str(&out).unwrap();
+    let v: Value = common::data(&out);
     assert_eq!(v["active"], "default");
     let rows = v["profiles"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
@@ -74,7 +74,7 @@ fn status_local_lists_every_account_offline_without_the_key() {
         &["auth", "status", "--local", "--json"],
         &[("ANYROUTER_API_KEY", "sk-ar-v1-fromenv0123456789abcdef")],
     );
-    let v: Value = serde_json::from_str(&out).unwrap();
+    let v: Value = common::data(&out);
     assert_eq!(v["profiles"][0]["key_source"], "env");
 }
 
@@ -83,10 +83,7 @@ fn status_local_exits_0_with_no_config_and_fails_on_an_unreadable_one() {
     let home = common::unique_temp_dir("anyr-auth-noun-empty");
     let (code, out, _) = anyr(&home, &["auth", "status", "--local", "--json"], &[]);
     assert_eq!(code, 0);
-    assert_eq!(
-        serde_json::from_str::<Value>(&out).unwrap()["profiles"],
-        serde_json::json!([])
-    );
+    assert_eq!(common::data(&out)["profiles"], serde_json::json!([]));
     std::fs::create_dir_all(home.join("config.yaml")).unwrap();
     let (code, _, _) = anyr(&home, &["auth", "status", "--local", "--json"], &[]);
     assert_ne!(code, 0);
@@ -98,7 +95,7 @@ fn plain_auth_status_json_keeps_its_fields_and_adds_profiles() {
     let home = two_accounts("whoami");
     let (code, out, err) = anyr(&home, &["auth", "status", "--json"], &[]);
     assert_eq!(code, 0, "{err}");
-    let v: Value = serde_json::from_str(&out).unwrap();
+    let v: Value = common::data(&out);
     for field in [
         "signed_in",
         "account",
@@ -132,12 +129,5 @@ fn auth_account_verbs_run_the_account_code() {
         "removing a missing account is not found, as in account"
     );
     let (_, out, _) = anyr(&home, &["auth", "list", "--json"], &[]);
-    assert_eq!(
-        serde_json::from_str::<Value>(&out)
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(common::data(&out).as_array().unwrap().len(), 1);
 }

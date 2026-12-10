@@ -33,7 +33,7 @@ fn json_prints_the_raw_body() {
     let (base, _rx) = serve(vec![(200, LIST.into())]);
     let (code, out, _) = run(&base, &["relay", "devices", "--json"], None);
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["data"][0]["id"], "dev_1");
     assert_eq!(v["data"][0]["last_seen_at"], 1);
 }

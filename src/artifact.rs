@@ -319,7 +319,7 @@ fn print_published(
     requested_visibility: Option<&str>,
 ) -> Res<()> {
     if ctx.json {
-        println!("{}", serde_json::to_string_pretty(done).unwrap_or_default());
+        crate::cmd::view::print_json(done);
         return Ok(());
     }
     let url = done
@@ -476,7 +476,7 @@ fn remove(ctx: &Ctx, parsed: &ParsedArgs, id: &str) -> Res<()> {
         return Err(f);
     }
     if ctx.json {
-        println!("{}", json!({ "id": id, "deleted": true }));
+        crate::cmd::view::print_json(&json!({ "id": id, "deleted": true }));
     } else {
         eprintln!("{} deleted {id}", term::ok("✓"));
     }
@@ -522,7 +522,7 @@ fn set_visibility(ctx: &Ctx, parsed: &ParsedArgs, id: &str, v: Option<&str>) -> 
         Some(&Value::Object(body)),
     )?;
     if ctx.json {
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::cmd::view::print_json(&out);
     } else {
         if let Some(v) = v {
             eprintln!("{} {id} is now {v}", term::ok("✓"));

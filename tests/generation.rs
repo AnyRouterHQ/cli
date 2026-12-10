@@ -34,7 +34,7 @@ fn json_prints_the_raw_body() {
     let (base, _rx) = serve(vec![(200, BODY.into())]);
     let (code, out, _) = run(&base, &["generation", "gen_1", "--json"], None);
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["total_cost"], 0.0012);
 }
 

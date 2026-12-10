@@ -847,7 +847,9 @@ pub(crate) fn launch(
                 dry_run: true,
                 auth_failed: false,
             });
-            println!("{}", plan.to_json());
+            crate::cmd::view::print_json(
+                &serde_json::from_str::<serde_json::Value>(&plan.to_json()).unwrap_or_default(),
+            );
             return Ok(settle(&plan).code());
         }
         println!("{}", render_dry_run(&command, &args, &env_map));

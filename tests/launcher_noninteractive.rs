@@ -94,14 +94,14 @@ fn every_launcher_state_has_a_non_interactive_path() {
     // S5: the plan, with the saved model and the account's masked key.
     let (code, out, err) = anyr(&home, &["claude", "--dry-run", "--json"], None);
     assert_eq!(code, 0, "dry run: {out}{err}");
-    let plan: Value = serde_json::from_str(&out).unwrap();
+    let plan: Value = common::data(&out);
     assert_eq!(plan["model"], MODEL, "{out}");
     assert_eq!(plan["key_masked"], "sk-ar-v1-parit…ghij", "{out}");
     assert!(!out.contains(KEY), "{out}");
 
     let (code, out, _) = anyr(&home, &["agents", "list", "--json"], None);
     assert_eq!(code, 0);
-    let rows: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let rows: Vec<Value> = common::data(&out).as_array().unwrap().clone();
     let claude = rows.iter().find(|r| r["id"] == "claude").unwrap();
     assert_eq!(
         (&claude["model"], &claude["profile"], &claude["key_source"]),
@@ -112,7 +112,7 @@ fn every_launcher_state_has_a_non_interactive_path() {
     // S2: a missing agent is exit 3 with the exact rerun, never an install.
     let (code, out, err) = anyr(&home, &["claude", "--json"], None);
     assert_eq!(code, 7, "{out}{err}");
-    let e: Value = serde_json::from_str(err.trim()).unwrap();
+    let e: Value = common::failure(&out);
     let rerun = e["error"]["message"].as_str().unwrap_or_default();
     assert!(
         rerun.contains("anyr claude --install")

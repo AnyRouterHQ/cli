@@ -344,8 +344,7 @@ fn a_launcher_counts_its_agent_and_the_agents_own_exit_code() {
 }
 
 fn json(out: &std::process::Output) -> serde_json::Value {
-    serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)))
+    common::data(&String::from_utf8_lossy(&out.stdout))
 }
 
 #[test]

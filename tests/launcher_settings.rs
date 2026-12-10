@@ -44,7 +44,7 @@ fn set_get_unset_round_trip_with_scriptable_exit_codes() {
     );
     assert_eq!(set.status.code(), Some(0));
     let got = anyr(&h, &["config", "get", "launcher.codex.model", "--json"]);
-    let v: serde_json::Value = serde_json::from_str(&stdout(&got)).unwrap();
+    let v: serde_json::Value = common::data(&stdout(&got));
     assert_eq!(v["value"], "openai/gpt-5.5");
     assert_eq!(
         anyr(&h, &["config", "unset", "launcher.codex.model"])
@@ -116,7 +116,7 @@ fn per_agent_args_and_model_shape_the_launch() {
         "portable switches, then saved args, then the user's own:\n{out}"
     );
     let view = anyr(&h, &["config", "--json"]);
-    let v: serde_json::Value = serde_json::from_str(&stdout(&view)).unwrap();
+    let v: serde_json::Value = common::data(&stdout(&view));
     let claude = &v["launcher"]["agents"]["claude"];
     assert_eq!(claude["model_source"], "agent");
     assert_eq!(
@@ -226,7 +226,7 @@ fn codex_keys_from_another_cli_are_read_and_written_back_unchanged() {
         );
         let agents = anyr(&h, &["agents", "list", "--json"]);
         assert!(agents.status.success(), "{tag}");
-        let rows: serde_json::Value = serde_json::from_str(&stdout(&agents)).unwrap();
+        let rows: serde_json::Value = common::data(&stdout(&agents));
         assert!(
             rows.as_array()
                 .unwrap()
@@ -282,7 +282,7 @@ fn dry_run(h: &std::path::Path, agent: &str) -> serde_json::Value {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_str(&stdout(&out)).unwrap()
+    common::data(&stdout(&out))
 }
 
 fn extra_body(plan: &serde_json::Value) -> serde_json::Value {

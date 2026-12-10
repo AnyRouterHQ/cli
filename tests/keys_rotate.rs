@@ -138,7 +138,7 @@ fn rotate_json_returns_the_secret_and_where_it_was_saved() {
     let h = home(&base, true);
     let (code, out, err) = anyr(&h, &["keys", "rotate", "id-laptop", "--yes", "--json"]);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["key"], NEW_KEY);
     assert_eq!(v["hash"], hash(NEW_KEY));
     assert_eq!(v["saved"], true);
@@ -156,7 +156,7 @@ fn rotating_a_key_that_is_not_stored_leaves_config_alone() {
     let before = config(&h);
     let (code, out, err) = anyr(&h, &["keys", "rotate", "dddd", "--yes", "--json"]);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["saved"], false);
     assert_eq!(v["stored"], serde_json::json!([]));
     assert_eq!(config(&h), before);

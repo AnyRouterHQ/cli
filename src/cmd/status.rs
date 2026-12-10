@@ -406,10 +406,7 @@ pub(crate) fn run_whoami(
         if let Some(cfg) = load_config_if_present(&path) {
             v["profiles"] = crate::cmd::auth::profiles_json(&cfg, env);
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into())
-        );
+        crate::cmd::view::print_json(&v);
         return Ok(0);
     }
     print!("{}", view.render());

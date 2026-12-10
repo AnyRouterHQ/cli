@@ -69,7 +69,7 @@ fn create_json_prints_one_object_and_does_not_prompt() {
     let (base, _rx) = serve(vec![created()]);
     let (code, out, err) = run(&base, &["keys", "create", "ci", "--json"], None);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["name"], "ci");
     assert_eq!(v["hash"], "h2");
     assert_eq!(v["key"], SECRET);
@@ -227,9 +227,9 @@ fn ls_and_rm_are_hidden_aliases_of_list_and_revoke() {
     assert_eq!(rx.recv().unwrap().path, "/api/v1/keys");
     // Without a TTY or --yes, `rm` refuses like `revoke` (exit 6, nothing
     // sent), and the hint is the same command with --yes.
-    let (code, _, err) = run(&base, &["keys", "rm", "abc123", "--json"], None);
+    let (code, out, err) = run(&base, &["keys", "rm", "abc123", "--json"], None);
     assert_eq!(code, 2, "{err}");
-    let v: serde_json::Value = serde_json::from_str(err.trim()).unwrap();
+    let v: serde_json::Value = common::failure(&out);
     assert_eq!(v["error"]["code"], "confirm_required");
     assert_eq!(v["error"]["retryable"], false);
     let hint = v["error"]["hint"].as_str().unwrap();
@@ -259,7 +259,7 @@ fn create_if_missing_returns_the_existing_key_without_minting() {
         None,
     );
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["created"], false);
     assert_eq!(v["hash"], "abc123def456");
     assert!(
@@ -290,7 +290,7 @@ fn create_if_missing_creates_when_no_active_key_has_the_name() {
         None,
     );
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["created"], true);
     assert_eq!(v["key"], SECRET);
     assert_eq!(rx.recv().unwrap().method, "GET");
@@ -308,7 +308,7 @@ fn revoke_if_exists_on_a_missing_key_is_success_and_sends_no_delete() {
         None,
     );
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["deleted"], false);
     assert_eq!(rx.recv().unwrap().method, "GET");
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
@@ -366,7 +366,7 @@ fn create_if_missing_refuses_agent_and_revoke_if_exists_keeps_server_errors() {
         &[("ANYROUTER_MANAGEMENT_KEY", MGMT)],
     );
     assert_eq!(code, 0, "{out}{err}");
-    assert!(out.contains("\"deleted\":false"), "{out}");
+    assert_eq!(common::data(&out)["deleted"], false, "{out}");
 }
 
 #[test]

@@ -12,13 +12,17 @@ Discover
   anyr <command> --help         The full text for one command
 
 Output
-  --json                        JSON on stdout for every command that has a
-                                JSON form. On any command, an error becomes one
-                                JSON object on stderr:
-                                {"error":{"code":"auth","exit":4,"message":"…",
-                                "hint":"…","retryable":false,"request_id":"…"}}
+  --json                        One envelope on stdout for every command that
+                                has a JSON form: {"ok":true,"data":…}. On any
+                                command, an error becomes
+                                {"ok":false,"error":{"code":"not_signed_in",
+                                "exit":3,"message":"…","hint":"…",
+                                "retryable":false,"request_id":"…"}}
+                                on stdout too; people text goes to stderr.
                                 retryable is true for exits 6 and 8; request_id
-                                is there when the server's reply carried one
+                                is there when the server's reply carried one.
+                                Not wrapped: api (the server's body), schema,
+                                commands, help and eval (their own documents)
   ANYR_OUTPUT=json              The same as passing --json to every command
   --quiet, ANYR_QUIET=1         No update notices and no background update
   --no-input, ANYR_NO_INPUT=1   Never prompt, never open the launcher or a

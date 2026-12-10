@@ -2319,7 +2319,7 @@ fn relay_status_json_is_machine_readable_without_probing() {
     let started = std::time::Instant::now();
     let (code, stdout, _) = relay_in(&home, &["status", "--json"]);
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&stdout).expect("status --json is JSON");
+    let v: serde_json::Value = common::data(&stdout);
     assert_eq!(v["running"], false);
     assert_eq!(v["pool"]["enabled"], true);
     assert_eq!(v["pool"]["source"], "default");
@@ -2336,7 +2336,7 @@ fn relay_pool_off_is_saved_and_survives_for_the_next_start() {
     assert_eq!(code, 0, "{stdout}");
     assert!(stdout.contains("Saved"), "{stdout}");
     let (_, stdout, _) = relay_in(&home, &["pool", "--json"]);
-    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let v: serde_json::Value = common::data(&stdout);
     assert_eq!(v["enabled"], false);
     assert_eq!(v["source"], "saved");
     let _ = std::fs::remove_dir_all(&home);
@@ -3678,7 +3678,7 @@ fn auth_status_json_has_user_and_masked_key() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(v["account"], "default");
     assert_eq!(v["user"]["name"], "Duyet Le");
     assert_eq!(v["user"]["email"], "me@duyet.net");
@@ -3711,7 +3711,7 @@ fn whoami_keeps_the_exit_tag_out_of_identity_error_on_401() {
         assert!(!stdout.contains('\u{1}'), "{stdout:?}");
         assert!(!stderr.contains('\u{1}'), "{stderr:?}");
         if json {
-            let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+            let v: serde_json::Value = common::data(&stdout);
             let msg = v["identity_error"].as_str().unwrap();
             assert!(!msg.is_empty() && !msg.contains('\u{1}'), "{v}");
         }
@@ -3745,7 +3745,7 @@ fn auth_status_json_reports_identity_error_when_the_server_never_answers() {
         started.elapsed()
     );
     assert_eq!(out.status.code(), Some(0));
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert!(
         v["identity_error"].as_str().is_some_and(|e| !e.is_empty()),
         "{v}"
@@ -3869,7 +3869,7 @@ fn config_open_json_reports_the_path_and_whether_it_opened() {
         .stdin(Stdio::null())
         .output()
         .expect("config open --json");
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let json: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(json["path"], dir.join("config.yaml").to_str().unwrap());
     assert_eq!(json["opened"], false);
     let _ = std::fs::remove_dir_all(&dir);

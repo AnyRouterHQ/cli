@@ -82,7 +82,7 @@ fn list_json_is_the_raw_body() {
     )]);
     let (code, out, _) = managed(&base, &["presets", "list", "--json"], &home("listjson"));
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["data"][0]["slug"], "coding");
 }
 
@@ -364,7 +364,7 @@ fn rm_if_exists_of_a_missing_preset_is_success_and_without_it_exit_1() {
         &home("rmgone"),
     );
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["deleted"], false);
     let (base, _rx) = serve(vec![(404, r#"{"error":{"message":"no preset"}}"#.into())]);
     let (code, _, err) = managed(&base, &["presets", "rm", "gone", "--yes"], &home("rmgone3"));

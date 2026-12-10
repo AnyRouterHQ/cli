@@ -140,7 +140,7 @@ fn each_agent_launches_with_its_own_key_or_account() {
         ],
         None,
     );
-    let v: serde_json::Value = serde_json::from_str(&status).unwrap();
+    let v: serde_json::Value = common::data(&status);
     let rows = v["agents"].as_array().unwrap();
     let row = |agent: &str| {
         rows.iter()
@@ -316,7 +316,7 @@ fn create_json_for_an_agent_saves_and_prints_one_object() {
         ],
         None,
     );
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["key"], MINTED_KEY);
     assert_eq!(v["hash"], "h1");
     assert_eq!(v["agent"], "claude");

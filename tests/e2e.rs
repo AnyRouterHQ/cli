@@ -281,7 +281,7 @@ fn login_from_stdin_saves_the_key_privately_and_every_command_uses_it() {
     // whoami --json: the saved key, redacted, and the saved base URL.
     let (code, out, err) = run(anyr(&home).args(["whoami", "--json"]));
     assert_eq!(code, 0, "{err}");
-    let who = json(&out);
+    let who = common::data(&out);
     assert_eq!(who["base_url"], gw.base.as_str());
     let shown = who["key_masked"].as_str().unwrap();
     assert!(shown.starts_with("sk-ar-v1-") && shown != KEY, "{shown}");
@@ -293,7 +293,7 @@ fn login_from_stdin_saves_the_key_privately_and_every_command_uses_it() {
     // usage --json reads credits with the saved key.
     let (code, out, err) = run(anyr(&home).args(["usage", "--json"]));
     assert_eq!(code, 0, "{err}");
-    assert!(json(&out).is_object(), "{out}");
+    assert!(common::data(&out).is_object(), "{out}");
 
     // logout removes the key from disk.
     let (code, _, err) = run(anyr(&home).args(["logout"]));
@@ -337,7 +337,7 @@ fn models_json_is_the_catalog_shape_scripts_rely_on() {
         &gw.base,
     ]));
     assert_eq!(code, 0, "{err}");
-    let v = json(&out);
+    let v = common::data(&out);
     let ids: Vec<&str> = v["models"]
         .as_array()
         .unwrap_or_else(|| panic!("no models array:\n{out}"))
@@ -356,7 +356,7 @@ fn models_json_is_the_catalog_shape_scripts_rely_on() {
         &gw.base,
     ]));
     assert_eq!(code, 0, "{err}");
-    let free: Vec<String> = json(&out)["data"]
+    let free: Vec<String> = common::data(&out)["data"]
         .as_array()
         .unwrap()
         .iter()
@@ -462,7 +462,7 @@ fn artifact_rm_json_prints_a_result_object() {
         &gw.base,
     ]));
     assert_eq!(code, 0, "{err}");
-    let v = json(&out);
+    let v = common::data(&out);
     assert_eq!(v["id"], "AbCdEf0123456789");
     assert_eq!(v["deleted"], true);
     assert_eq!(
@@ -604,7 +604,7 @@ fn relay_start_detach_serves_a_cloud_request_then_stop_ends_it() {
 
     let (code, out, err) = run(anyr(&home).args(["relay", "status", "--json"]));
     assert_eq!(code, 0, "{err}");
-    let status = json(&out);
+    let status = common::data(&out);
     assert_eq!(status["running"], true, "{out}");
     assert!(status["pid"].as_u64().is_some(), "{out}");
 
@@ -612,7 +612,7 @@ fn relay_start_detach_serves_a_cloud_request_then_stop_ends_it() {
     assert_eq!(code, 0, "{out}{err}");
     let (_, out, _) = run(anyr(&home).args(["relay", "status", "--json"]));
     assert_eq!(
-        json(&out)["running"],
+        common::data(&out)["running"],
         false,
         "relay still running after stop:\n{out}"
     );

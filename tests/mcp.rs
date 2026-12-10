@@ -264,7 +264,7 @@ fn connections_lists_rows_and_json_is_raw() {
         &home,
         &["mcp", "connections", "--json", "--base-url", &base],
     );
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["data"][0]["slug"], "github");
 }
 

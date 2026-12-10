@@ -6,6 +6,8 @@ use std::net::TcpListener;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
+mod common;
+
 const SCHEMA: &str = r#"{"app":"demo","version":"1","json_schema":{"type":"object","required":["title"],"additionalProperties":false,"properties":{"title":{"type":"string","minLength":2},"steps":{"type":"array","items":{"type":"integer"}}}}}"#;
 
 fn cli(base: &str, args: &[&str]) -> Command {
@@ -555,7 +557,7 @@ fn apps_rm_if_exists_treats_404_as_done_and_deletes_once_otherwise() {
     );
     let (code, out, err) = run(cmd);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["deleted"], false);
     assert!(rx.recv().unwrap().starts_with("DELETE "));
     let (base, rx) = serve(vec![(200, "{}")]);

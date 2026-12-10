@@ -127,7 +127,7 @@ fn open_file(path: &Path, json: bool) -> i32 {
     let shown = path.display().to_string();
     let opened = path.exists() && crate::auth::open_url(&shown);
     if json {
-        println!("{}", serde_json::json!({ "path": shown, "opened": opened }));
+        crate::cmd::view::print_json(&serde_json::json!({ "path": shown, "opened": opened }));
     } else if opened {
         println!("Opened {shown}");
     } else {

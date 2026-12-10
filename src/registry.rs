@@ -30,7 +30,7 @@ pub const EVERYDAY: &[&str] = &[
 pub const GLOBAL_FLAGS: &[(&str, &str)] = &[
     (
         "json",
-        "JSON on stdout where the command has a JSON form; errors as one JSON object on stderr",
+        "{ok,data} on stdout where the command has a JSON form; errors as {ok:false,error} on stdout, text on stderr",
     ),
     ("quiet", "No update notices or background update check"),
     ("help", "Help for this command"),

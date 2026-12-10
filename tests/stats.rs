@@ -55,7 +55,7 @@ fn json_is_the_servers_body_unchanged() {
     let (base, _rx) = serve(vec![(200, SUMMARY.into())]);
     let (code, out, err) = anyr(&base, &["stats", "summary", "--json"], true);
     assert_eq!(code, 0, "{err}");
-    let got: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let got: serde_json::Value = common::data(&out);
     let want: serde_json::Value = serde_json::from_str(SUMMARY).unwrap();
     assert_eq!(got, want);
 }

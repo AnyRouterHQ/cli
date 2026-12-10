@@ -43,8 +43,7 @@ fn inherited_apple_default_launches_with_auto_and_a_notice() {
     let out = anyr(&home, &["claude", "--json", "--dry-run"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
-    let v: serde_json::Value =
-        serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).expect("json");
+    let v = common::data(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(v["model"], "anyrouter/auto");
     assert_eq!(v["notice"], SENTENCE);
     assert_eq!(stderr.matches(SENTENCE).count(), 1, "{stderr}");

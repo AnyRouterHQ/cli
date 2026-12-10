@@ -427,7 +427,7 @@ fn publish_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<
         Err(code) => return Ok(code),
     };
     if parsed.flag_true("json") {
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::cmd::view::print_json(&out);
         return Ok(0);
     }
     let url = out
@@ -516,7 +516,7 @@ fn apps_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32
                 Ok(r) => r,
                 Err(code) => return Ok(code),
             };
-            println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            crate::cmd::view::print_json(&v);
             Ok(0)
         }
         "ls" => {
@@ -581,7 +581,7 @@ fn apps_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32
             )? {
                 Ok((_, v)) => {
                     if parsed.flag_true("json") {
-                        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                        crate::cmd::view::print_json(&v);
                     } else {
                         let got = v.get("visibility").and_then(Value::as_str).unwrap_or(want);
                         let status = v.get("status").and_then(Value::as_str);

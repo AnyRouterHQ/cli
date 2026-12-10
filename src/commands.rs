@@ -192,7 +192,7 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
                 && crate::registry::bare_is_help(canonical_command(command))))
     {
         if let Some(entry) = crate::registry::command_entry(command) {
-            println!("{entry}");
+            crate::exit::print_data(&entry);
             return 0;
         }
     }
