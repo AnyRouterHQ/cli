@@ -1751,7 +1751,8 @@ pub fn render_dry_run(command: &str, args: &[String], env: &BTreeMap<String, Str
         "env:".into(),
     ];
     for (k, v) in env {
-        lines.push(format!("{k}={}", redact_value(k, v)));
+        // One variable per line: a multi-line value prints its newlines as \n.
+        lines.push(format!("{k}={}", redact_value(k, v).replace('\n', "\\n")));
     }
     lines.join("\n")
 }

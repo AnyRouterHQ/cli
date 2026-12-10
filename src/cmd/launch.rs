@@ -436,7 +436,11 @@ impl LaunchPlan {
             "context_window": self.context_window,
             "unset": self.unset,
             "dry_run": self.dry_run,
-            "mcp": mask_secrets(&self.mcp_summary),
+            "mcp": mask_secrets(
+                self.mcp_summary
+                    .strip_prefix("mcp: ")
+                    .unwrap_or(&self.mcp_summary),
+            ),
             "agent_mode": self.agent_mode,
         });
         if let Some(notice) = &self.notice {
@@ -570,6 +574,15 @@ pub(crate) fn launch(
     profile.base_url = Some(base.clone());
     let aliases_changed = apply_claude_alias_flags(&mut profile, parsed);
     let tool = resolve_tool(existing.as_ref(), tool_name)?;
+    // A missing agent ends the run before any gateway request when nothing can
+    // prompt for or run the installer.
+    if !parsed.flag_true("dry-run") && !parsed.flag_true("install") && term::agent_mode(parsed, env)
+    {
+        let command = get_string_flag(&parsed.flags, "command-path")
+            .or_else(|| env_command_path(tool_name, env))
+            .unwrap_or_else(|| tool.command.clone());
+        ensure_tool_installed(tool_name, &command, Install::Never)?;
+    }
     let mut routing = existing
         .as_ref()
         .and_then(|c| c.agent_binding(tool_name))

@@ -257,6 +257,8 @@ mod native {
     /// The launcher and the moment its agent was spawned.
     static SPAWNED: OnceLock<(&'static str, Instant)> = OnceLock::new();
     static AGENT_RETURNED: AtomicBool = AtomicBool::new(false);
+    /// The run exits non-zero as a normal answer (`config get` on an unset key).
+    static ANSWERED: AtomicBool = AtomicBool::new(false);
     /// The last error printed (exit code, message), from `exit::print`.
     static LAST_ERROR: Mutex<Option<(i32, String)>> = Mutex::new(None);
 
@@ -288,6 +290,14 @@ mod native {
     /// The agent exited; the run's code is now the agent's own.
     pub fn agent_returned() {
         AGENT_RETURNED.store(true, Ordering::Relaxed);
+    }
+
+    pub fn answered() {
+        ANSWERED.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_answer() -> bool {
+        ANSWERED.load(Ordering::Relaxed)
     }
 
     pub fn agent_exit() -> bool {

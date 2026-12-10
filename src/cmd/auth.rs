@@ -120,8 +120,13 @@ pub(crate) fn run_auth_token(
     let name = get_string_flag(&parsed.flags, "profile")
         .or_else(|| env.get("ANYROUTER_PROFILE").cloned())
         .unwrap_or_else(|| cfg.active_profile.clone());
-    let profile = profile_or_default(&cfg, &name, &parsed.flags, env)
-        .map_err(|_| format!("Account \"{name}\" was not found."))?;
+    let profile = profile_or_default(&cfg, &name, &parsed.flags, env).map_err(|e| {
+        if cfg.profiles.is_empty() {
+            e
+        } else {
+            format!("Account \"{name}\" was not found.")
+        }
+    })?;
     let key = resolve_api_key(&parsed.flags, env, Some(&profile)).ok_or_else(no_key_error)?;
     if parsed.flag_true("json") {
         let value = if parsed.flag_true("masked") {

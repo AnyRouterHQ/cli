@@ -73,7 +73,7 @@ fn json_dry_run_prints_the_settled_plan_and_redacts_secrets() {
     assert_eq!(v["dry_run"], true);
     assert_eq!(v["agent_mode"], true);
     assert!(v["unset"].is_array(), "{v}");
-    assert!(v["mcp"].as_str().unwrap().contains("mcp:"), "{v}");
+    assert!(!v["mcp"].as_str().unwrap().starts_with("mcp:"), "{v}");
     // The key is present only masked; the full secret is nowhere.
     let masked = v["key_masked"].as_str().unwrap();
     assert_ne!(masked, KEY);

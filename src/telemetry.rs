@@ -592,7 +592,7 @@ pub fn on_exit(code: i32, env: &BTreeMap<String, String>) {
             crate::counters::record(dir, crate::autoupdate::now_secs() / SECS_PER_DAY, &run);
             // A failed run (not an agent's own exit, not `report` itself)
             // leaves a redacted note for `anyr report --last`.
-            if run.error.is_some() && run.command != "report" {
+            if run.error.is_some() && run.command != "report" && !crate::counters::is_answer() {
                 let message = crate::counters::last_error()
                     .map(|(_, m)| m)
                     .unwrap_or_default();

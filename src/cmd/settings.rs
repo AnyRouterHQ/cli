@@ -441,10 +441,14 @@ pub(crate) fn run(
                 println!("{v}");
                 Ok(0)
             }
-            None => Err(crate::exit::tag(
-                crate::exit::ERROR,
-                not_set_sentence(&key, &setting),
-            )),
+            None => {
+                #[cfg(feature = "native")]
+                crate::counters::answered();
+                Err(crate::exit::tag(
+                    crate::exit::ERROR,
+                    not_set_sentence(&key, &setting),
+                ))
+            }
         };
     }
     let value = match verb {

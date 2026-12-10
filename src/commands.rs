@@ -31,6 +31,27 @@ use crate::cmd::status::run_whoami;
 use crate::cmd::transactions::run_transactions;
 use crate::cmd::usage::run_usage;
 
+/// `anyr --json whoami` reads like `anyr whoami --json`: the global output
+/// flags may lead. With no command after them the run is `help`.
+fn hoist_global_flags(raw: Vec<String>) -> Vec<String> {
+    let lead = raw
+        .iter()
+        .take_while(|a| matches!(a.as_str(), "--json" | "--quiet"))
+        .count();
+    if lead == 0 {
+        return raw;
+    }
+    let mut out = raw[lead..].to_vec();
+    if out.is_empty() {
+        out.push("help".into());
+    }
+    let at = out.iter().position(|a| a == "--").unwrap_or(out.len());
+    for (i, flag) in raw[..lead].iter().enumerate() {
+        out.insert(at + i, flag.clone());
+    }
+    out
+}
+
 pub fn run(argv: Vec<String>, env: HashMap<String, String>) -> i32 {
     let env: BTreeMap<String, String> = crate::sort::map(env);
     let code = run_inner(argv, &env);
@@ -59,6 +80,7 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
         .filter(|(i, a)| *i >= stop || *a != "--no-input")
         .map(|(_, a)| a.clone())
         .collect();
+    let raw = hoist_global_flags(raw);
     // Completion callback runs before parsing: partial words like `--model`
     // with no value must not error, and nothing may hit the network.
     if raw.first().map(String::as_str) == Some("__complete") {
@@ -119,7 +141,7 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
     }
 
     let command = parsed.command.as_str();
-    if command == "--version" || command == "-v" {
+    if matches!(command, "--version" | "-v" | "-V" | "version") {
         if json_mode {
             println!(
                 "{}",
@@ -176,12 +198,17 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
     }
     if !known_command(command) {
         let bin = crate::help::invoked_bin();
-        let hint = match suggest_command(command) {
+        let (what, near) = if command.starts_with('-') {
+            ("flag", None)
+        } else {
+            ("command", suggest_command(command))
+        };
+        let hint = match near {
             Some(near) => format!("did you mean `{bin} {near}`?"),
             None => format!("run `{bin} --help`"),
         };
         return usage_fail(&format!(
-            "{} unknown command \"{command}\"\n{} {hint}",
+            "{} unknown {what} \"{command}\"\n{} {hint}",
             term::err("error:"),
             term::dim("hint:")
         ));
