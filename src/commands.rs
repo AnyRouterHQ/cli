@@ -47,6 +47,18 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
     } else {
         argv
     };
+    // `--no-input` is global: it is read here, before any command sees its
+    // flags, and everything after a bare `--` belongs to the agent.
+    let stop = raw.iter().position(|a| a == "--").unwrap_or(raw.len());
+    let no_input = raw[..stop].iter().any(|a| a == "--no-input")
+        || env.get("ANYR_NO_INPUT").is_some_and(|v| v.trim() == "1");
+    crate::term::set_no_input(no_input);
+    let raw: Vec<String> = raw
+        .iter()
+        .enumerate()
+        .filter(|(i, a)| *i >= stop || *a != "--no-input")
+        .map(|(_, a)| a.clone())
+        .collect();
     // Completion callback runs before parsing: partial words like `--model`
     // with no value must not error, and nothing may hit the network.
     if raw.first().map(String::as_str) == Some("__complete") {

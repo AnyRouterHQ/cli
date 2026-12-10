@@ -261,3 +261,85 @@ fn an_unreadable_config_is_an_error_not_overwritten() {
     assert_ne!(code, 0);
     assert!(h.join("config.yaml").is_dir());
 }
+
+#[test]
+fn positional_set_saves_model_effort_and_slots_without_a_login() {
+    // Design A: `agent set <id> <key> <value>`, on a fresh machine, writes
+    // the file and never asks for a key.
+    let h = home("positional");
+    for args in [
+        ["agent", "set", "claude", "model", "z-ai/glm-4.7"],
+        ["agent", "set", "claude", "effort", "XHigh"],
+        [
+            "agent",
+            "set",
+            "claude",
+            "slots.haiku",
+            "z-ai/glm-4.7-flash",
+        ],
+    ] {
+        let (code, _, err) = anyr(&h, &args, None);
+        assert_eq!(code, 0, "{args:?}: {err}");
+    }
+    let (code, out, err) = anyr(&h, &["agent", "show", "claude", "--json"], None);
+    assert_eq!(code, 0, "{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["model"], "z-ai/glm-4.7");
+    assert_eq!(
+        v["effort"], "xhigh",
+        "stored lower case, as --effort reads it"
+    );
+    let (_, out, _) = anyr(&h, &["config", "get", "launcher.claude.haiku"], None);
+    assert_eq!(out.trim(), "z-ai/glm-4.7-flash");
+    assert!(!config(&h).contains("sk-ar-v1"), "{}", config(&h));
+    // An empty value clears the setting and leaves nothing behind.
+    for key in ["model", "effort"] {
+        let (code, _, err) = anyr(&h, &["agent", "set", "claude", key, ""], None);
+        assert_eq!(code, 0, "{err}");
+    }
+    let (_, out, _) = anyr(&h, &["agent", "show", "claude", "--json"], None);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert!(v["model"].is_null() && v["effort"].is_null(), "{v}");
+}
+
+#[test]
+fn positional_set_refuses_what_the_agent_cannot_take() {
+    // WHY: a typo must exit 2 and write nothing, not save a key nobody reads.
+    let h = home("positional-bad");
+    for args in [
+        &["agent", "set", "claude", "effort", "turbo"][..],
+        &["agent", "set", "claude", "colour", "red"][..],
+        &["agent", "set", "opencode", "slots.haiku", "a/b"][..],
+        &["agent", "set", "claude", "model"][..],
+    ] {
+        let (code, _, err) = anyr(&h, args, None);
+        assert_eq!(code, 2, "{args:?}: {err}");
+    }
+    assert_eq!(config(&h), "");
+}
+
+#[test]
+fn a_saved_effort_launches_and_the_flag_still_wins() {
+    let h = home("effort-launch");
+    let (code, _, err) = anyr(&h, &["agent", "set", "claude", "effort", "low"], None);
+    assert_eq!(code, 0, "{err}");
+    let plan = |extra: &[&str]| {
+        let mut args = vec![
+            "claude",
+            "--json",
+            "--dry-run",
+            "--yes",
+            "--no-mcp",
+            "--key",
+            KEY,
+            "--command-path",
+            "/nonexistent/agent-bin",
+        ];
+        args.extend(extra);
+        let (code, out, err) = anyr(&h, &args, None);
+        assert_eq!(code, 0, "{err}");
+        serde_json::from_str::<Value>(out.trim()).unwrap()
+    };
+    assert_eq!(plan(&[])["effort"], "low");
+    assert_eq!(plan(&["--effort", "high"])["effort"], "high");
+}

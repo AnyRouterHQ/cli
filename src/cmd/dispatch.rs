@@ -148,6 +148,7 @@ pub(crate) fn canonical_command(command: &str) -> &str {
         "implement" => "impl",
         "decisions" | "systemone" => "decision",
         "model" => "models",
+        "agent" => "agents",
         "gen" => "generation",
         other => canonical_tool(other),
     }
@@ -181,6 +182,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("decision", "Structured decisions (Decisions API)"),
     ("models", "List catalog and set the default"),
     ("model", "Alias of models"),
+    ("agent", "Alias of agents"),
     ("usage", "Credits remaining"),
     ("credits", "Credit balance and history"),
     ("stats", "Usage analytics; --json is the API's own JSON"),
@@ -595,6 +597,7 @@ pub(crate) fn help_topic(parsed: &ParsedArgs) -> String {
             .cloned()
             .unwrap_or_else(|| "auth".into()),
         "model" => "models".into(),
+        "agent" => "agents".into(),
         "gen" => "generation".into(),
         other => other.to_string(),
     }

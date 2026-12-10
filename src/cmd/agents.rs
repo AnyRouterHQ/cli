@@ -16,7 +16,7 @@ use crate::key::{load_config_if_present, resolve_launch_key, KeySource};
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::term;
 
-const USAGE: &str = "Usage: {bin} agents list | get <agent> | set <agent> [--model M] [--profile P] [--key-stdin] [--args \"...\"] | unset <agent> [--model] [--profile] [--key] [--args] [--all] | install <agent> [--yes]";
+const USAGE: &str = "Usage: {bin} agents list | get|show <agent> | set <agent> <model|effort|slots.TIER> <value> | set <agent> [--model M] [--profile P] [--key-stdin] [--args \"...\"] | unset <agent> [--model] [--profile] [--key] [--args] [--all] | install <agent> [--yes]";
 
 pub(crate) fn run(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, String> {
     let path = config_path(parsed, env);
@@ -34,6 +34,7 @@ pub(crate) fn run(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result
         }
         return Ok(0);
     }
+    let verb = if verb == "show" { "get" } else { verb };
     if !matches!(verb, "get" | "set" | "unset" | "install") {
         return Err(hint(&format!(
             "unknown agents subcommand \"{verb}\"\n{USAGE}"
@@ -65,6 +66,31 @@ fn agent_id(parsed: &ParsedArgs) -> Result<&'static str, String> {
     })
 }
 
+/// The setting a positional `set <agent> <key>` names. Slots are Claude's
+/// model tiers (`slots.haiku`); any other agent has none.
+fn positional_setting(id: &str, key: &str) -> Result<Setting, String> {
+    match key {
+        "model" => Ok(Setting::Model(id.into())),
+        "effort" => Ok(Setting::Effort(id.into())),
+        _ => match (id, key.strip_prefix("slots.")) {
+            ("claude", Some(tier)) => settings::parse_key(&format!("launcher.claude.{tier}"))
+                .map_err(|_| unknown_key(id, key)),
+            _ => Err(unknown_key(id, key)),
+        },
+    }
+}
+
+fn unknown_key(id: &str, key: &str) -> String {
+    let slots = if id == "claude" {
+        ", slots.haiku, slots.sonnet, slots.opus, slots.fable"
+    } else {
+        ""
+    };
+    hint(&format!(
+        "\"{key}\" is not a setting of {id}. Use one of: model, effort{slots}"
+    ))
+}
+
 /// One agent's row for `list` / `get` (and the `set` / `unset` result).
 /// Never carries a key, masked or not: `key_source` names where it comes from.
 fn row(path: &Path, cfg: Option<&Config>, id: &str, env: &BTreeMap<String, String>) -> Value {
@@ -91,6 +117,7 @@ fn row(path: &Path, cfg: Option<&Config>, id: &str, env: &BTreeMap<String, Strin
         "version": version,
         "profile": binding.and_then(|b| b.profile.clone()),
         "model": binding.and_then(|b| b.default_model.clone()),
+        "effort": binding.and_then(|b| b.effort.clone()),
         "key_source": key_source,
         "args": binding.map(|b| b.args.clone()).unwrap_or_default(),
         "last": cfg.and_then(|c| c.last_tool.as_deref()).map(crate::spawn::canonical_tool) == Some(id),
@@ -129,7 +156,7 @@ fn print_line(r: &Value) {
             "missing"
         }
     );
-    for k in ["model", "profile", "key_source", "path"] {
+    for k in ["model", "effort", "profile", "key_source", "path"] {
         if let Some(v) = r[k].as_str() {
             line += &format!("  {k} {v}");
         }
@@ -168,12 +195,30 @@ fn set(
             "agents set takes the key on stdin, never in argv: {bin} agents set <agent> --key-stdin",
         ));
     }
-    let model = get_string_flag(&parsed.flags, "model");
+    let mut model = get_string_flag(&parsed.flags, "model");
     let profile = get_string_flag(&parsed.flags, "profile");
     let args = get_string_flag(&parsed.flags, "args");
     let key_stdin = parsed.flag_true("key-stdin");
-    if model.is_none() && profile.is_none() && args.is_none() && !key_stdin {
+    // `set <agent> <key> <value>`: model, effort or slots.<tier>, the
+    // positional form of the same settings. An empty value clears it.
+    let positional = match (parsed.passthrough.get(2), parsed.passthrough.get(3)) {
+        (Some(key), value) => {
+            let setting = positional_setting(id, key)?;
+            let value = value.ok_or_else(|| {
+                hint(&format!(
+                    "Missing value. Usage: {{bin}} agents set {id} {key} <value>"
+                ))
+            })?;
+            Some((setting, value.clone()))
+        }
+        _ => None,
+    };
+    if model.is_none() && profile.is_none() && args.is_none() && !key_stdin && positional.is_none()
+    {
         return Err(hint(USAGE));
+    }
+    if let Some((Setting::Model(_), value)) = &positional {
+        model = Some(value.clone());
     }
     // An unreadable file is an error, never an empty config written over it.
     let before = if path.exists() {
@@ -200,6 +245,10 @@ fn set(
             &Setting::Model(id.into()),
             Some(m),
         )?;
+    }
+    if let Some((setting @ (Setting::Effort(_) | Setting::ClaudeTier(_)), value)) = &positional {
+        let value = Some(value.as_str()).filter(|v| !v.is_empty());
+        settings::set(&mut cfg, &setting.key(), setting, value)?;
     }
     if let Some(a) = &args {
         settings::set(

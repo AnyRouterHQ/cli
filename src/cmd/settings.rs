@@ -32,6 +32,8 @@ pub(crate) enum Setting {
     DefaultAgent,
     /// `launcher.<agent>.model` → `agents.<id>.default_model`
     Model(String),
+    /// `launcher.<agent>.effort` → `agents.<id>.effort`
+    Effort(String),
     /// `launcher.<agent>.args` → `agents.<id>.args`
     Args(String),
     /// `launcher.<agent>.yolo` → `tools.<id>.yolo`
@@ -56,7 +58,8 @@ pub(crate) enum Setting {
     UpdateChannel,
 }
 
-const KEYS_HELP: &str = "launcher.agent, launcher.<agent>.model, launcher.<agent>.args, \
+const KEYS_HELP: &str =
+    "launcher.agent, launcher.<agent>.model, launcher.<agent>.effort, launcher.<agent>.args, \
 launcher.<agent>.yolo, launcher.<agent>.account, launcher.<agent>.exacto, \
 launcher.<agent>.tools, launcher.<agent>.context_1m, launcher.claude.{haiku,sonnet,opus,fable}, \
 launcher.mcp_auto, launcher.show_uninstalled, update.auto, update.channel";
@@ -68,6 +71,7 @@ impl Setting {
         match self {
             Setting::DefaultAgent => "launcher.agent".into(),
             Setting::Model(id) => field(id, "model"),
+            Setting::Effort(id) => field(id, "effort"),
             Setting::Args(id) => field(id, "args"),
             Setting::Yolo(id) => field(id, "yolo"),
             Setting::Account(id) => field(id, "account"),
@@ -115,6 +119,7 @@ pub(crate) fn parse_key(key: &str) -> Result<Setting, String> {
             })?;
             match *field {
                 "model" => Setting::Model(id),
+                "effort" => Setting::Effort(id),
                 "args" => Setting::Args(id),
                 "yolo" => Setting::Yolo(id),
                 "account" => Setting::Account(id),
@@ -163,6 +168,7 @@ pub(crate) fn get(cfg: &Config, setting: &Setting) -> Option<String> {
             cfg.agent_binding(id)
                 .and_then(|b| b.default_model.as_deref()),
         ),
+        Setting::Effort(id) => nonempty(cfg.agent_binding(id).and_then(|b| b.effort.as_deref())),
         Setting::Args(id) => cfg
             .agent_binding(id)
             .map(|b| b.args.join(" "))
@@ -233,6 +239,11 @@ pub(crate) fn set(
                 .filter(|m| !crate::spawn::catalog_model_id(m).is_empty())
                 .map(crate::spawn::display_model_id);
             cfg.agent_binding_mut(id).default_model = model;
+        }
+        Setting::Effort(id) => {
+            let effort = crate::spawn::normalize_effort(value.filter(|v| !v.is_empty()))
+                .map_err(|e| hint(&e.replace("--effort", key)))?;
+            cfg.agent_binding_mut(id).effort = effort;
         }
         Setting::Args(id) => {
             cfg.agent_binding_mut(id).args =

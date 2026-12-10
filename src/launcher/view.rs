@@ -902,15 +902,22 @@ fn detail(r: &AgentRow, room: Option<usize>, ellipsis: &str) -> Styled {
         taken += text_width(&who);
         out.push(piece(who, Tone::Muted));
     }
-    let tags: Vec<String> = [
-        (r.exacto, "exacto"),
-        (r.tools, "tools"),
-        (r.context_1m, "1M"),
-    ]
-    .into_iter()
-    .filter(|(on, _)| *on)
-    .map(|(_, tag)| format!(" · {tag}"))
-    .collect();
+    // Design A's EFFORT column, as a tag: shown only once one is saved.
+    let tags: Vec<String> = r
+        .effort
+        .iter()
+        .map(|e| format!(" · effort {e}"))
+        .chain(
+            [
+                (r.exacto, "exacto"),
+                (r.tools, "tools"),
+                (r.context_1m, "1M"),
+            ]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, tag)| format!(" · {tag}")),
+        )
+        .collect();
     taken += tags.iter().map(|t| text_width(t)).sum::<usize>();
     let model = match room {
         Some(room) => clip(r.model.text(), room.saturating_sub(taken).max(4), ellipsis),

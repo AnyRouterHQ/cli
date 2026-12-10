@@ -1532,3 +1532,25 @@ fn a_typed_list_cuts_the_path_and_keeps_the_file_name() {
         assert!(text_width(row) <= cols, "{cols}: {row}");
     }
 }
+
+#[test]
+fn a_saved_effort_shows_on_its_agent_row_and_an_unset_one_adds_nothing() {
+    // WHY: design A's card has an EFFORT column; the row must say what the
+    // next launch will use, and stay as short as before when nothing is saved.
+    let mut cfg = fixture_config();
+    settings::set(
+        &mut cfg,
+        "launcher.claude.effort",
+        &Setting::Effort("claude".into()),
+        Some("xhigh"),
+    )
+    .unwrap();
+    let m = Launcher::new(fixture_facts(&cfg, true), Screen::Home);
+    let t = text(&m, 120, 30);
+    assert!(
+        row_with(&t, "Claude Code").contains("· effort xhigh"),
+        "{t}"
+    );
+    assert!(!row_with(&t, "OpenCode").contains("effort"), "{t}");
+    assert!(!text(&fixture(true), 120, 30).contains("effort"));
+}

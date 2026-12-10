@@ -21,6 +21,8 @@ Output
                                 is there when the server's reply carried one
   ANYR_OUTPUT=json              The same as passing --json to every command
   --quiet, ANYR_QUIET=1         No update notices and no background update
+  --no-input, ANYR_NO_INPUT=1   Never prompt, never open the launcher or a
+                                browser, even on a terminal
   NO_COLOR=1                    No ANSI colour (also off whenever stdout is not
                                 a terminal)
   Without a TTY, anyr shows no prompts, spinners or update notices. Commands

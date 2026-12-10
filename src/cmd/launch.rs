@@ -643,7 +643,15 @@ pub(crate) fn launch(
     if is_systemone_model(&model) {
         return Err(chat_model_error(&model, tool_name));
     }
-    let effort = normalize_effort(get_string_flag(&parsed.flags, "effort").as_deref())?;
+    let saved_effort = existing
+        .as_ref()
+        .and_then(|c| c.agent_binding(tool_name))
+        .and_then(|b| b.effort.clone());
+    let effort = normalize_effort(
+        get_string_flag(&parsed.flags, "effort")
+            .or(saved_effort)
+            .as_deref(),
+    )?;
     let model_mode = if is_auto_model(&model) {
         "auto"
     } else {

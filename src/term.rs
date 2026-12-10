@@ -824,8 +824,18 @@ pub fn divider(width: usize) -> String {
     dim(&"─".repeat(width))
 }
 
+/// Set by `--no-input` or `ANYR_NO_INPUT=1`: this run never prompts, never
+/// opens the launcher and never opens a browser, whatever the terminal is.
+static NO_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_no_input(on: bool) {
+    NO_INPUT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn is_interactive() -> bool {
-    io::stdin().is_terminal() && io::stdout().is_terminal()
+    !NO_INPUT.load(std::sync::atomic::Ordering::Relaxed)
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
 }
 
 /// True when an agent or script drives this run: `--json`, `ANYR_OUTPUT=json`,
