@@ -121,6 +121,9 @@ pub struct AgentBinding {
     pub profile: Option<String>,
     pub api_key: Option<String>,
     pub default_model: Option<String>,
+    /// Reasoning effort the agent launches with when `--effort` is not given
+    /// (`agents.<id>.effort`).
+    pub effort: Option<String>,
     /// Flags passed to the agent on every launch, before the user's own
     /// (`agents.<id>.args`, space separated).
     pub args: Vec<String>,
@@ -159,6 +162,7 @@ impl AgentBinding {
                 .map(str::trim)
                 .unwrap_or("")
                 .is_empty()
+            && self.effort.as_deref().map(str::trim).unwrap_or("").is_empty()
             && self.args.is_empty()
             && self.routing.is_empty()
     }
@@ -746,6 +750,7 @@ fn agent_binding_from_map(map: &BTreeMap<String, YamlValue>) -> AgentBinding {
             "default_model" => {
                 b.default_model = Some(v.as_string_lossy()).filter(|s| !s.is_empty())
             }
+            "effort" => b.effort = Some(v.as_string_lossy()).filter(|s| !s.trim().is_empty()),
             "provider" => {
                 if let Some(pm) = v.as_map() {
                     b.provider_extra = unread(pm, &["sort"]);
@@ -1023,6 +1028,9 @@ pub fn serialize_config(config: &Config) -> String {
             }
             if let Some(m) = &binding.default_model {
                 lines.push(format!("    default_model: {}", yaml_scalar(m)));
+            }
+            if let Some(e) = &binding.effort {
+                lines.push(format!("    effort: {}", yaml_scalar(e)));
             }
             if !binding.args.is_empty() {
                 // Always quoted: a leading `-` must not read as a YAML list item.

@@ -85,7 +85,7 @@ pub fn subcommands(canonical: &str) -> &'static [&'static str] {
             "login", "logout", "status", "switch", "token", "list", "add", "rename", "remove",
         ],
         "account" => &["list", "use", "add", "rename", "remove"],
-        "agents" => &["list", "get", "set", "unset", "install"],
+        "agents" => &["list", "get", "show", "set", "unset", "install"],
         "models" => &["list", "show", "use"],
         "keys" => &[
             "list", "create", "set", "unset", "show", "update", "audit", "rotate", "revoke",

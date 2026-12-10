@@ -2,7 +2,8 @@
 
 Usage:
   {bin} agents list [--json]
-  {bin} agents get <agent> [--json]
+  {bin} agents get <agent> [--json]    (also: show; `agent` for `agents`)
+  {bin} agents set <agent> <model|effort|slots.TIER> <value>
   {bin} agents set <agent> [--model M] [--profile P] [--key-stdin] [--args "..."]
   {bin} agents unset <agent> [--model] [--profile] [--key] [--args] [--all]
   {bin} agents install <agent> [--yes]
@@ -17,6 +18,9 @@ Options:
                    routing switches included
   --yes            With install: run the installer without asking
 
+The positional `set` takes model, effort (low to max) or, for claude, slots.haiku,
+slots.sonnet, slots.opus, slots.fable. An empty value clears it. A saved effort
+is what `{bin} <agent>` launches with when --effort is not given.
 Same settings as `{bin} config set launcher.<agent>.*` and `{bin} keys set --agent`.
 `set` with the values already saved changes nothing. No network.
 `--json` never shows a key; `key_source` is agent, profile, env or none.
