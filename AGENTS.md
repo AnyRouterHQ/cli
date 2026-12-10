@@ -9,7 +9,7 @@ Native Rust CLI (`anyr`) for the AnyRouter gateway. One crate, lib plus bin. Sta
 | Test | `cargo test --locked --all-targets` |
 | Clippy | `cargo clippy --locked --all-targets` |
 | Format | `cargo fmt --check` |
-| Size | `cargo bench --bench bench -- measure --bin target/release/anyr --asset anyr-linux-x86_64 --kind native --out /tmp/anyr-bench.json` (stripped linux x86_64 ≤ `LINUX_X86_64_BUDGET_BYTES` in `benches/bench.rs`, now 4,530,000 bytes; each timed command ≤ 5 ms median) |
+| Size | `cargo bench --bench bench -- measure --bin target/release/anyr --asset anyr-linux-x86_64 --kind native --out /tmp/anyr-bench.json` (stripped linux x86_64 ≤ `LINUX_X86_64_BUDGET_BYTES` in `benches/bench.rs`, now 4,600,000 bytes; each timed command ≤ 5 ms median) |
 | Live (prod, free models only) | `ANYROUTER_E2E_API_KEY=sk-ar-v1-… cargo test --test e2e_live -- --test-threads=1 --nocapture`. Real agents come from `ANYR_E2E_AGENTS` (`label=tool=path;…`). Runs in `ci.yml` `live-e2e` and every 6 h in `live-smoke.yml`, which opens a `cli-regression` issue on failure. |
 
 Version lock is also enforced in `tests/release_lock.rs`.
