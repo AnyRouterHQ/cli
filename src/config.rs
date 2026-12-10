@@ -162,7 +162,12 @@ impl AgentBinding {
                 .map(str::trim)
                 .unwrap_or("")
                 .is_empty()
-            && self.effort.as_deref().map(str::trim).unwrap_or("").is_empty()
+            && self
+                .effort
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
             && self.args.is_empty()
             && self.routing.is_empty()
     }

@@ -239,6 +239,8 @@ pub struct AgentRow {
     pub exacto: bool,
     pub tools: bool,
     pub context_1m: bool,
+    /// The saved reasoning effort (`agents.<id>.effort`); None when unset.
+    pub effort: Option<String>,
     /// Claude only: the model each tier maps to.
     pub tiers: Vec<(Tier, Value)>,
 }
@@ -460,7 +462,8 @@ fn agent_row(
         ),
         exacto: on(Setting::Exacto(id.clone())),
         tools: on(Setting::Tools(id.clone())),
-        context_1m: on(Setting::Context1m(id)),
+        context_1m: on(Setting::Context1m(id.clone())),
+        effort: settings::get(cfg, &Setting::Effort(id)),
         tiers,
     }
 }

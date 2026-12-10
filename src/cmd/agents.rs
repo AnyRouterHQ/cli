@@ -205,17 +205,15 @@ fn set(
         (Some(key), value) => {
             let setting = positional_setting(id, key)?;
             let value = value.ok_or_else(|| {
-                hint(&format!("Missing value. Usage: {{bin}} agents set {id} {key} <value>"))
+                hint(&format!(
+                    "Missing value. Usage: {{bin}} agents set {id} {key} <value>"
+                ))
             })?;
             Some((setting, value.clone()))
         }
         _ => None,
     };
-    if model.is_none()
-        && profile.is_none()
-        && args.is_none()
-        && !key_stdin
-        && positional.is_none()
+    if model.is_none() && profile.is_none() && args.is_none() && !key_stdin && positional.is_none()
     {
         return Err(hint(USAGE));
     }

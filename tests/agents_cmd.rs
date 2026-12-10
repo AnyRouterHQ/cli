@@ -270,7 +270,13 @@ fn positional_set_saves_model_effort_and_slots_without_a_login() {
     for args in [
         ["agent", "set", "claude", "model", "z-ai/glm-4.7"],
         ["agent", "set", "claude", "effort", "XHigh"],
-        ["agent", "set", "claude", "slots.haiku", "z-ai/glm-4.7-flash"],
+        [
+            "agent",
+            "set",
+            "claude",
+            "slots.haiku",
+            "z-ai/glm-4.7-flash",
+        ],
     ] {
         let (code, _, err) = anyr(&h, &args, None);
         assert_eq!(code, 0, "{args:?}: {err}");
@@ -279,7 +285,10 @@ fn positional_set_saves_model_effort_and_slots_without_a_login() {
     assert_eq!(code, 0, "{err}");
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["model"], "z-ai/glm-4.7");
-    assert_eq!(v["effort"], "xhigh", "stored lower case, as --effort reads it");
+    assert_eq!(
+        v["effort"], "xhigh",
+        "stored lower case, as --effort reads it"
+    );
     let (_, out, _) = anyr(&h, &["config", "get", "launcher.claude.haiku"], None);
     assert_eq!(out.trim(), "z-ai/glm-4.7-flash");
     assert!(!config(&h).contains("sk-ar-v1"), "{}", config(&h));
@@ -316,8 +325,15 @@ fn a_saved_effort_launches_and_the_flag_still_wins() {
     assert_eq!(code, 0, "{err}");
     let plan = |extra: &[&str]| {
         let mut args = vec![
-            "claude", "--json", "--dry-run", "--yes", "--no-mcp", "--key", KEY,
-            "--command-path", "/nonexistent/agent-bin",
+            "claude",
+            "--json",
+            "--dry-run",
+            "--yes",
+            "--no-mcp",
+            "--key",
+            KEY,
+            "--command-path",
+            "/nonexistent/agent-bin",
         ];
         args.extend(extra);
         let (code, out, err) = anyr(&h, &args, None);
