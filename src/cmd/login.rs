@@ -184,7 +184,24 @@ fn found_agents_line(path: &std::path::Path, env: &BTreeMap<String, String>) -> 
             crate::install::agent_available(id, &command, env)
         })
         .collect();
-    match found.len() {
+    // Design A's summary also names what a bare `anyr` would run: the agent
+    // the card selects first, and the shared default model.
+    let model = crate::key::load_config_if_present(path)
+        .and_then(|c| {
+            crate::config::get_active_profile(&c, None, env)
+                .ok()
+                .map(|p| p.default_model().to_string())
+        })
+        .unwrap_or_else(|| crate::config::DEFAULT_MODEL.to_string());
+    let default = match (found.first(), model) {
+        (Some(agent), model) => format!(
+            "\n{}  {agent} {} {model}",
+            term::dim("Default"),
+            term::dim("on")
+        ),
+        _ => String::new(),
+    };
+    let found_line = match found.len() {
         0 => format!(
             "{}  none installed yet  {} claude",
             term::dim("Found"),
@@ -192,7 +209,8 @@ fn found_agents_line(path: &std::path::Path, env: &BTreeMap<String, String>) -> 
         ),
         1 => format!("{}  1 agent  {}", term::dim("Found"), found[0]),
         n => format!("{}  {n} agents  {}", term::dim("Found"), found.join(", ")),
-    }
+    };
+    format!("{found_line}{default}")
 }
 
 /// After a device login replaced this profile's device key, offer to revoke
@@ -362,8 +380,16 @@ mod save_login_tests {
             line.contains("2 agents") && line.contains("claude, codex"),
             "{line}"
         );
+        assert!(
+            line.contains("Default") && line.contains("claude on "),
+            "{line}"
+        );
         env.insert("ANYR_AGENTS".into(), "none".into());
-        assert!(found_agents_line(&path, &env).contains("none installed"));
+        let none = found_agents_line(&path, &env);
+        assert!(
+            none.contains("none installed") && !none.contains("Default"),
+            "{none}"
+        );
     }
 
     #[test]

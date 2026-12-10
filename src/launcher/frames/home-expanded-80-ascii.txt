@@ -4,12 +4,10 @@
 # # # #   # # #    $133.83 credits
 ### # # ### # #
 
-
-
 > claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
-  fx         fx            anyrouter/auto
+  fx                       anyrouter/auto
   grok       Grok Build    anyrouter/free - exacto
   - hide not installed
   codex      Codex
@@ -19,6 +17,8 @@
   aider      Aider
   crush      Crush
   kilo       Kilo Code
-  v 5 more
+  -- shortcuts
+  account    switch - keys - sign out
+  v 3 more
 
 enter launch   m model   c configure   a account   s settings   ? keys   q quit

@@ -86,9 +86,17 @@ Proposed phase 2, if the owner wants A's numbers: renumber `CODES` in `src/exit.
 - [ ] `anyr model use <id> --session <id>` (needs the gateway session alias).
 - [ ] `agent show` with a FROM column per setting; `--project` and an `anyrouter.yaml` schema.
 - [x] Card: today spend (`today_cost` from the `/v1/credits` call the launcher already makes, now always asked; the first frame still does not wait) and the editors line. Not built: the masked key on the card.
-- [x] First-run summary after login: agents found (first sign-in only). Left: default model and default agent in the same summary.
+- [x] First-run summary after login: agents found, then `Default  <agent> on <model>` (first sign-in only).
 - [ ] Decide the config spelling shared with the TypeScript CLI (`model` or `default_model`, `slots`).
 - [ ] Account screen: monthly and top-up split, lifetime, `t` top up, `k` new key.
+
+## Home card pass 3 (owner screenshot, 0.1.53)
+
+- [x] Gap under the logo: the idle page reserved three blank rows for a notice; it keeps one. A notice takes its own row and the blank below it, so the list moves by that when one shows.
+- [x] Account said twice: the `account` shortcut row says `switch · keys · sign out` while the header names the account (from 40 columns).
+- [x] `fx  fx`: a name equal to its id is not printed twice.
+- [x] Editors note is a row of the shortcuts block (`editors  cursor · cline · windsurf   anyr cursor`), not a sentence under it.
+- Not done, with the reason: session alias (server), `--project` file and FROM column (schema), config spelling (owner call), account split and `t`/`k` (needs the credits split from the server), masked key on the card.
 
 ## Captures
 
