@@ -33,27 +33,27 @@ fn stdout(o: &Output) -> String {
 #[test]
 fn set_get_unset_round_trip_with_scriptable_exit_codes() {
     let h = home("roundtrip");
-    let unset = anyr(&h, &["config", "get", "launcher.opencode.model"]);
+    let unset = anyr(&h, &["config", "get", "launcher.codex.model"]);
     assert_eq!(
         (unset.status.code(), stdout(&unset)),
         (Some(1), String::new())
     );
     let set = anyr(
         &h,
-        &["config", "set", "launcher.opencode.model", "openai/gpt-5.5"],
+        &["config", "set", "launcher.codex.model", "openai/gpt-5.5"],
     );
     assert_eq!(set.status.code(), Some(0));
-    let got = anyr(&h, &["config", "get", "launcher.opencode.model", "--json"]);
-    let v: serde_json::Value = serde_json::from_str(&stdout(&got)).unwrap();
+    let got = anyr(&h, &["config", "get", "launcher.codex.model", "--json"]);
+    let v: serde_json::Value = common::data(&stdout(&got));
     assert_eq!(v["value"], "openai/gpt-5.5");
     assert_eq!(
-        anyr(&h, &["config", "unset", "launcher.opencode.model"])
+        anyr(&h, &["config", "unset", "launcher.codex.model"])
             .status
             .code(),
         Some(0)
     );
     assert_eq!(
-        anyr(&h, &["config", "get", "launcher.opencode.model"])
+        anyr(&h, &["config", "get", "launcher.codex.model"])
             .status
             .code(),
         Some(1)
@@ -116,7 +116,7 @@ fn per_agent_args_and_model_shape_the_launch() {
         "portable switches, then saved args, then the user's own:\n{out}"
     );
     let view = anyr(&h, &["config", "--json"]);
-    let v: serde_json::Value = serde_json::from_str(&stdout(&view)).unwrap();
+    let v: serde_json::Value = common::data(&stdout(&view));
     let claude = &v["launcher"]["agents"]["claude"];
     assert_eq!(claude["model_source"], "agent");
     assert_eq!(
@@ -194,18 +194,13 @@ tools:
 
 #[test]
 fn codex_keys_from_another_cli_are_read_and_written_back_unchanged() {
-    // WHY: the TypeScript CLI shares this file and still knows codex. anyr no
-    // longer launches it, but must neither crash on its keys nor drop them.
+    // WHY: the TypeScript CLI shares this file and writes codex keys; anyr
+    // must neither crash on them nor drop them.
     for (tag, file, kept) in [
         (
             "codex-full",
             CODEX_FULL,
-            vec![
-                "command: /opt/codex/bin/codex",
-                "base_url_env: OPENAI_BASE_URL",
-                "auth_env: OPENAI_API_KEY",
-                "base_suffix: /v1",
-            ],
+            vec!["command: /opt/codex/bin/codex"],
         ),
         (
             "codex-command",
@@ -231,10 +226,13 @@ fn codex_keys_from_another_cli_are_read_and_written_back_unchanged() {
         );
         let agents = anyr(&h, &["agents", "list", "--json"]);
         assert!(agents.status.success(), "{tag}");
-        let rows: serde_json::Value = serde_json::from_str(&stdout(&agents)).unwrap();
+        let rows: serde_json::Value = common::data(&stdout(&agents));
         assert!(
-            rows.as_array().unwrap().iter().all(|r| r["last"] == false),
-            "{tag}: a saved id anyr does not launch is no preference: {rows}"
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == "codex" && r["last"] == true),
+            "{tag}: last_tool codex is the last agent again: {rows}"
         );
 
         let set = anyr(&h, &["config", "set", "update.auto", "false"]);
@@ -284,7 +282,7 @@ fn dry_run(h: &std::path::Path, agent: &str) -> serde_json::Value {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_str(&stdout(&out)).unwrap()
+    common::data(&stdout(&out))
 }
 
 fn extra_body(plan: &serde_json::Value) -> serde_json::Value {

@@ -7,7 +7,7 @@ This directory is the maintained source for verifying user-facing `anyr` CLI beh
 - Run `.agents/skills/verify-anyr/control-anyr launch` then `doctor`.
 - Isolated home is `control-anyr path ANYROUTER_HOME`. Never use `~/.anyrouter`.
 - Seed config is `control-anyr path CONFIG_FILE` with profiles `default` and `work` and fixture keys (not live credentials).
-- `ANYR_NO_UPDATE=1`, `ANYR_NO_CATALOG=1`, `ANYR_AGENTS=claude,opencode`.
+- `ANYR_NO_UPDATE=1`, `ANYR_NO_CATALOG=1`, `ANYR_AGENTS=claude,codex`.
 - Put the helper on your command path for the run, or invoke it by repo-relative path.
 - Never drive an `anyr` process or tmux session this run did not start.
 - Never launch `claude` / `opencode` / `pi` / `fx` / `grok` / `pool` / `qwen` / `goose` / `aider` / `crush` / `kilo` without `--dry-run`.

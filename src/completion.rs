@@ -95,7 +95,7 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "mcp" => &[
             ("url", "Print the MCP endpoint URL"),
-            ("add", "Wire it into claude, opencode, cursor or grok"),
+            ("add", "Wire it into claude, codex, opencode or cursor"),
             ("connections", "List upstream MCP connections"),
         ],
         "presets" => &[
@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn launchers_complete_portable_flags() {
-        let out = complete(&words(&["opencode", "--add"]), &BTreeMap::new());
+        let out = complete(&words(&["codex", "--add"]), &BTreeMap::new());
         assert_eq!(values(&out), ["--add-dir"], "{out:?}");
         let out = complete(&words(&["usage", "--add"]), &BTreeMap::new());
         assert!(values(&out).is_empty(), "{out:?}");

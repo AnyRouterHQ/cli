@@ -5,7 +5,7 @@
   pi        @work deepseek/deepseek-v4-…
   fx        anyrouter/auto
   grok      anyrouter/free · exacto
-  + show not installed (6)
+  + show not installed (7)
   ── shortcuts
   account   default · me@example.com
   model     anyrouter/auto

@@ -12,13 +12,13 @@
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free · exacto
   − hide not installed
+  codex      Codex
   pool       Poolside
   qwen       Qwen Code
   goose      Goose
   aider      Aider
   crush      Crush
   kilo       Kilo Code
-  ── shortcuts
-  ↓ 3 more
+  ↓ 5 more
 
 ↵ launch   m model   c configure   a account   s settings   ? keys   q quit

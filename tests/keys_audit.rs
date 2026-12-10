@@ -192,7 +192,7 @@ fn keys_audit_lists_suggestions_but_never_the_key_in_use() {
 
     let (code, out, _) = run(&home, &base, &["keys", "audit", "--json"]);
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v.as_array().unwrap().len(), 1);
     assert_eq!(v[0]["reason"], "never_used");
     assert_eq!(v[0]["last4"], "aaaa");

@@ -176,14 +176,6 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
     }
     if !known_command(command) {
         let bin = crate::help::invoked_bin();
-        if command == "codex" {
-            return usage_fail(&format!(
-                "{} {bin} no longer launches codex\n{} use one of: {}",
-                term::err("error:"),
-                term::dim("hint:"),
-                crate::agents::IDS.join(", ")
-            ));
-        }
         let hint = match suggest_command(command) {
             Some(near) => format!("did you mean `{bin} {near}`?"),
             None => format!("run `{bin} --help`"),
@@ -200,7 +192,7 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
                 && crate::registry::bare_is_help(canonical_command(command))))
     {
         if let Some(entry) = crate::registry::command_entry(command) {
-            println!("{entry}");
+            crate::exit::print_data(&entry);
             return 0;
         }
     }
@@ -281,12 +273,12 @@ fn env_says_json(env: &BTreeMap<String, String>) -> bool {
 
 /// Print a failed command's error once and return its exit code. Tagged
 /// errors carry their code (`crate::exit::tag`); a restricted-key message
-/// exits 4; anything else exits 1.
+/// exits 3; anything else exits 1.
 fn fail(err: &str) -> i32 {
     let (code, message) = crate::exit::classify(err);
     let code = crate::exit::refine(code, &message);
     crate::exit::print(code, &message);
-    code
+    crate::exit::number(code)
 }
 
 /// The one exit path for usage errors (bad flag, bad subcommand, bad topic).

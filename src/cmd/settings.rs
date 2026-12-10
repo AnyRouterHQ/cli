@@ -433,7 +433,7 @@ pub(crate) fn run(
         let cfg = load_config(&path)?.unwrap_or_default();
         let value = get(&cfg, &setting);
         if json_out {
-            println!("{}", json!({ "key": key, "value": value }));
+            crate::cmd::view::print_json(&json!({ "key": key, "value": value }));
             return Ok(0);
         }
         return match value {
@@ -462,7 +462,7 @@ pub(crate) fn run(
     crate::config::write_config(&cfg, &path)?;
     let stored = get(&cfg, &setting);
     if json_out {
-        println!("{}", json!({ "key": key, "value": stored }));
+        crate::cmd::view::print_json(&json!({ "key": key, "value": stored }));
     } else {
         match &stored {
             Some(v) => println!("{key} = {v}"),
@@ -521,8 +521,8 @@ mod tests {
             Ok(Setting::Args("pi".into()))
         );
         assert_eq!(
-            parse_key("launcher.opencode.yolo"),
-            Ok(Setting::Yolo("opencode".into()))
+            parse_key("launcher.codex.yolo"),
+            Ok(Setting::Yolo("codex".into()))
         );
         assert_eq!(
             parse_key("launcher.claude.opus"),
@@ -563,7 +563,7 @@ mod tests {
         let put = |c: &mut Config, k: &str, v: Option<&str>| {
             set(c, k, &parse_key(k).unwrap(), v).unwrap()
         };
-        put(&mut c, "launcher.agent", Some("opencode"));
+        put(&mut c, "launcher.agent", Some("codex"));
         put(
             &mut c,
             "launcher.claude.model",
@@ -574,12 +574,12 @@ mod tests {
             "launcher.claude.args",
             Some("--verbose  --add-dir /tmp"),
         );
-        put(&mut c, "launcher.opencode.yolo", Some("on"));
+        put(&mut c, "launcher.codex.yolo", Some("on"));
         put(&mut c, "launcher.claude.haiku", Some("anyrouter/free"));
         put(&mut c, "launcher.mcp_auto", Some("off"));
         put(&mut c, "update.channel", Some("beta"));
         let p = &c.profiles["default"];
-        assert_eq!(p.default_tool.as_deref(), Some("opencode"));
+        assert_eq!(p.default_tool.as_deref(), Some("codex"));
         assert_eq!(p.claude_haiku.as_deref(), Some("anyrouter/free"));
         let claude = &c.agents["claude"];
         assert_eq!(
@@ -587,7 +587,7 @@ mod tests {
             Some("minimax/minimax-m3.1-flash")
         );
         assert_eq!(claude.args, vec!["--verbose", "--add-dir", "/tmp"]);
-        assert!(c.tools["opencode"].extra_flag("yolo"));
+        assert!(c.tools["codex"].extra_flag("yolo"));
         assert_eq!(
             (c.mcp_auto, c.channel.as_deref()),
             (Some(false), Some("beta"))
@@ -597,7 +597,7 @@ mod tests {
         let back = crate::config::parse_config(&yaml);
         assert_eq!(back.agents["claude"].args, claude.args, "{yaml}");
         assert_eq!(
-            get(&back, &Setting::Yolo("opencode".into())).as_deref(),
+            get(&back, &Setting::Yolo("codex".into())).as_deref(),
             Some("true")
         );
     }

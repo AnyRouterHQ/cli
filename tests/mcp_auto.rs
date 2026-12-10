@@ -235,7 +235,7 @@ fn launch(gw: &Gateway, home: &Path, agent: &str, extra: &[&str]) -> String {
 
 #[test]
 fn every_auto_agent_lists_the_gateway_tools_with_the_launch_key() {
-    for agent in ["claude", "opencode", "grok", "kilo", "crush"] {
+    for agent in ["claude", "codex", "opencode", "grok", "kilo", "crush"] {
         let gw = Gateway::start(true);
         let home = temp_home(agent);
         login(&home, &gw.base);
@@ -252,7 +252,7 @@ fn every_auto_agent_lists_the_gateway_tools_with_the_launch_key() {
 
 #[test]
 fn a_workspace_with_auto_connect_off_gets_nothing() {
-    for agent in ["claude", "opencode", "grok", "kilo", "crush"] {
+    for agent in ["claude", "codex", "opencode", "grok", "kilo", "crush"] {
         let gw = Gateway::start(false);
         let home = temp_home(&format!("{agent}-off"));
         login(&home, &gw.base);
@@ -272,11 +272,11 @@ fn no_mcp_and_mcp_auto_off_skip_the_lookup_entirely() {
     let (code, out, _) = run(anyr(&home).args(["mcp", "auto", "off"]));
     assert_eq!(code, 0);
     assert!(out.contains("off"), "{out}");
-    assert_eq!(launch(&gw, &home, "opencode", &[]).trim(), "NO_MCP");
+    assert_eq!(launch(&gw, &home, "codex", &[]).trim(), "NO_MCP");
     assert!(gw.hits("GET", "/api/v1/mcp/config").is_empty());
 
     run(anyr(&home).args(["mcp", "auto", "on"]));
-    assert!(launch(&gw, &home, "opencode", &[]).contains("TOOLS"));
+    assert!(launch(&gw, &home, "codex", &[]).contains("TOOLS"));
 }
 
 #[test]
@@ -379,19 +379,11 @@ fn a_slow_failing_or_absent_gateway_is_asked_once_not_on_every_launch() {
         let gw = Gateway::start_mode(mode);
         let home = temp_home(&format!("neg-{tag}"));
         login(&home, &gw.base);
-        assert_eq!(
-            launch(&gw, &home, "opencode", &[]).trim(),
-            "NO_MCP",
-            "{tag}"
-        );
+        assert_eq!(launch(&gw, &home, "codex", &[]).trim(), "NO_MCP", "{tag}");
         let first = gw.hits("GET", "/api/v1/mcp/config").len();
         assert_eq!(first, 1, "{tag}");
         let started = std::time::Instant::now();
-        assert_eq!(
-            launch(&gw, &home, "opencode", &[]).trim(),
-            "NO_MCP",
-            "{tag}"
-        );
+        assert_eq!(launch(&gw, &home, "codex", &[]).trim(), "NO_MCP", "{tag}");
         assert_eq!(
             gw.hits("GET", "/api/v1/mcp/config").len(),
             1,
@@ -406,7 +398,7 @@ fn a_slow_failing_or_absent_gateway_is_asked_once_not_on_every_launch() {
 
 #[test]
 fn every_auto_agent_gets_the_artifact_tools_with_zero_setup() {
-    for agent in ["claude", "opencode", "grok", "kilo", "crush"] {
+    for agent in ["claude", "codex", "opencode", "grok", "kilo", "crush"] {
         let gw = Gateway::start_mode(Mode::ArtifactsOnly);
         let home = temp_home(&format!("{agent}-artifacts"));
         login(&home, &gw.base);
@@ -419,6 +411,10 @@ fn every_auto_agent_gets_the_artifact_tools_with_zero_setup() {
             (
                 home.join(".claude").join("settings.json"),
                 "{\"theme\":\"dark\"}\n",
+            ),
+            (
+                home.join(".codex").join("config.toml"),
+                "model = \"gpt-5\"\n",
             ),
             (
                 home.join(".config").join("opencode").join("opencode.json"),
@@ -459,7 +455,7 @@ fn every_auto_agent_gets_the_artifact_tools_with_zero_setup() {
 
 #[test]
 fn a_gateway_without_artifacts_over_mcp_gets_nothing_new() {
-    for agent in ["claude", "opencode"] {
+    for agent in ["claude", "codex"] {
         let gw = Gateway::start_mode(Mode::LegacyOff);
         let home = temp_home(&format!("{agent}-legacy"));
         login(&home, &gw.base);

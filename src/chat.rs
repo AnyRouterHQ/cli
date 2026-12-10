@@ -1178,7 +1178,7 @@ pub(crate) fn run_chat(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
         }
         let reply = session.ask(prompt)?;
         if json_out {
-            println!("{}", reply);
+            crate::exit::print_data(&reply);
         } else {
             println!("{}", reply["content"].as_str().unwrap_or_default());
         }

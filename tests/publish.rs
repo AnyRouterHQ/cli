@@ -6,6 +6,8 @@ use std::net::TcpListener;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
+mod common;
+
 const SCHEMA: &str = r#"{"app":"demo","version":"1","json_schema":{"type":"object","required":["title"],"additionalProperties":false,"properties":{"title":{"type":"string","minLength":2},"steps":{"type":"array","items":{"type":"integer"}}}}}"#;
 
 fn cli(base: &str, args: &[&str]) -> Command {
@@ -222,11 +224,11 @@ fn dry_run_prints_each_server_issue_with_its_path_and_fix() {
 }
 
 #[test]
-fn unknown_app_exits_3() {
+fn unknown_app_exits_1() {
     let (base, _rx) = serve(vec![(404, r#"{"error":{"message":"unknown app"}}"#)]);
     let cmd = cli(&base, &["publish", "nope", "-"]);
     let (code, _, err) = run_with_stdin(cmd, "{}");
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
     assert!(err.contains("unknown app"), "{err}");
 }
 
@@ -235,7 +237,7 @@ fn public_needs_yes_when_not_interactive_and_sends_visibility_with_it() {
     let (base, _rx) = serve(vec![(200, SCHEMA)]);
     let cmd = cli(&base, &["publish", "demo", "-", "--visibility", "public"]);
     let (code, _, err) = run_with_stdin(cmd, r#"{"title":"Lock"}"#);
-    assert_eq!(code, 6, "{err}");
+    assert_eq!(code, 2, "{err}");
     assert!(err.contains("--yes"), "{err}");
 
     let (base, rx) = serve(vec![
@@ -364,7 +366,7 @@ fn apps_rm_without_yes_refuses_when_not_interactive() {
     let (base, rx) = serve(vec![]);
     let cmd = cli(&base, &["apps", "rm", "demo", "k1"]);
     let (code, _, err) = run(cmd);
-    assert_eq!(code, 6);
+    assert_eq!(code, 2);
     assert!(err.contains("--yes"), "{err}");
     assert!(rx.try_recv().is_err());
 }
@@ -555,7 +557,7 @@ fn apps_rm_if_exists_treats_404_as_done_and_deletes_once_otherwise() {
     );
     let (code, out, err) = run(cmd);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["deleted"], false);
     assert!(rx.recv().unwrap().starts_with("DELETE "));
     let (base, rx) = serve(vec![(200, "{}")]);
@@ -567,7 +569,7 @@ fn apps_rm_if_exists_treats_404_as_done_and_deletes_once_otherwise() {
 }
 
 #[test]
-fn apps_rm_if_exists_keeps_server_errors_and_404_without_it_is_exit_3() {
+fn apps_rm_if_exists_keeps_server_errors_and_404_without_it_is_exit_1() {
     let (base, _rx) = serve(vec![(500, r#"{"error":{"message":"boom"}}"#)]);
     let (code, _, err) = run(cli(
         &base,
@@ -576,5 +578,5 @@ fn apps_rm_if_exists_keeps_server_errors_and_404_without_it_is_exit_3() {
     assert_eq!(code, 1, "{err}");
     let (base, _rx) = serve(vec![(404, r#"{"error":{"message":"gone"}}"#)]);
     let (code, _, err) = run(cli(&base, &["apps", "rm", "demo", "k1", "--yes"]));
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
 }

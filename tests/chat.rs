@@ -29,7 +29,7 @@ fn json_sends_one_non_stream_request_and_prints_one_object() {
     let body: Value = serde_json::from_str(&seen.body).unwrap();
     assert_eq!(body["stream"], false);
     assert_eq!(body["messages"][0]["content"], "Reply with ok");
-    let v: Value = serde_json::from_str(&out).expect("stdout is one JSON object");
+    let v: Value = common::data(&out);
     // WHY: `id` is what `anyr generation <id>` takes, so a script can chain them.
     assert_eq!(v["id"], "req_abc");
     assert_eq!(v["content"], "ok");
@@ -77,15 +77,14 @@ fn piped_stdin_alone_is_the_prompt() {
 #[test]
 fn failures_map_to_exit_codes_and_json_errors() {
     for (status, code, name) in [
-        (401, 4, "auth"),
-        (404, 3, "not_found"),
-        (429, 5, "rate_limited"),
+        (401, 3, "not_signed_in"),
+        (404, 1, "not_found"),
+        (429, 6, "rate_limited"),
     ] {
         let (base, _rx) = serve(vec![(status, r#"{"error":{"message":"nope"}}"#.into())]);
         let (got, out, err) = run(&base, &["chat", "hi", "--json"], None);
         assert_eq!(got, code, "HTTP {status}: {err}");
-        assert!(out.is_empty(), "{out}");
-        let v: Value = serde_json::from_str(err.trim()).unwrap();
+        let v: Value = common::failure(&out);
         assert_eq!(v["error"]["code"], name);
         assert_eq!(v["error"]["exit"], code);
         assert!(v["error"]["message"].as_str().unwrap().contains("nope"));

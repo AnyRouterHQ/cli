@@ -85,6 +85,7 @@ pub(crate) fn fixture(signed_in: bool) -> Launcher {
             plan: Some("Pro".into()),
         });
         m.credits = Remote::Ready("$133.83".into());
+        m.today = Some("$0.86".into());
     }
     m
 }

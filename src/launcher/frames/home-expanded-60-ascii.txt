@@ -12,9 +12,9 @@
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free - exacto
   - hide not installed
+  codex      Codex
   pool       Poolside
   qwen       Qwen Code
-  goose      Goose
-  v 7 more
+  v 9 more
 
 enter launch   m model   c configure   ? keys   q quit

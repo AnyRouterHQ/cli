@@ -684,11 +684,14 @@ pub fn error_message(status: u16, body: &str) -> String {
     format!("HTTP {status}: {msg}")
 }
 
-/// `error_message` tagged with the exit code its status maps to (401/403 → 4,
-/// 404 → 3, 429 → 5). Use it for an error a command returns; keep
+/// `error_message` tagged with the exit code its status maps to (401/403 → 3,
+/// 402 → 4, a 403 for a BYOK model → 5, 429 → 6). Use it for an error a command returns; keep
 /// `error_message` for text shown inside other output.
 pub fn status_error(status: u16, body: &str) -> String {
-    crate::exit::tag(crate::exit::for_status(status), error_message(status, body))
+    crate::exit::tag(
+        crate::exit::for_response(status, body),
+        error_message(status, body),
+    )
 }
 
 /// Status, lowercased response headers, body.
@@ -1227,7 +1230,8 @@ pub fn format_models_list(
         return (
             format!(
                 "{}\n",
-                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
+                serde_json::to_string_pretty(&crate::exit::ok_envelope(&payload))
+                    .unwrap_or_else(|_| "{}".into())
             ),
             String::new(),
         );
@@ -1532,7 +1536,8 @@ pub fn format_usage_report(credits: &serde_json::Value, json: bool) -> String {
     if json {
         return format!(
             "{}\n",
-            serde_json::to_string_pretty(credits).unwrap_or_else(|_| "{}".into())
+            serde_json::to_string_pretty(&crate::exit::ok_envelope(credits))
+                .unwrap_or_else(|_| "{}".into())
         );
     }
     let mut lines = Vec::new();

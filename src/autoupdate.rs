@@ -1114,7 +1114,7 @@ mod tests {
             tty: false,
             dev_build: false,
         };
-        for cmd in ["claude", "cc", "opencode", "pool", "poolside", "fx"] {
+        for cmd in ["claude", "cc", "codex", "pool", "poolside", "fx"] {
             assert_eq!(
                 skip_reason(cmd, &parsed(cmd, &[]), &base, no_tty),
                 None,

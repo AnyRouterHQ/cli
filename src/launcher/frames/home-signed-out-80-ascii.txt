@@ -11,12 +11,12 @@
   pi         Pi            @work deepseek/deepseek-v4-flash
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free - exacto
-  + show not installed (6)
+  + show not installed (7)
   -- shortcuts
   account    not signed in
   model      anyrouter/auto  shared default
   settings   ~/.anyrouter/config.yaml
-
+  Editors get a config to paste, not a launch: cursor - cline - windsurf   an...
 
 
 

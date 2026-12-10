@@ -11,6 +11,7 @@ const KEY: &str = "sk-ar-v1-fixture-key-0001";
 /// Agent, and its native skip-permission argv (empty: none).
 const AGENTS: &[(&str, &[&str])] = &[
     ("claude", &["--dangerously-skip-permissions"]),
+    ("codex", &["--dangerously-bypass-approvals-and-sandbox"]),
     ("grok", &["--always-approve"]),
     ("opencode", &["--auto"]),
     ("pi", &[]),
@@ -217,7 +218,7 @@ fn anyr_model_flag_is_still_consumed() {
 
 #[test]
 fn claude_only_flags_go_to_other_agents() {
-    let got = dry_run("opencode", &["--haiku", "x"]);
+    let got = dry_run("codex", &["--haiku", "x"]);
     assert_eq!(got.code, 0, "{}", got.stderr);
     assert!(
         got.args.ends_with(&strs(&["--haiku", "x"])),
@@ -253,6 +254,16 @@ fn yolo_follows_the_subcommand_the_flag_belongs_to() {
         "{:?}",
         opencode.args
     );
+    let codex = dry_run("codex", &["exec", "--yolo", "fix it"]);
+    assert!(
+        codex.args.ends_with(&strs(&[
+            "--dangerously-bypass-approvals-and-sandbox",
+            "exec",
+            "fix it"
+        ])),
+        "{:?}",
+        codex.args
+    );
 }
 
 #[test]
@@ -282,7 +293,7 @@ fn pool_yolo_passes_mode_always_allow_and_not_yolo() {
 
 #[test]
 fn json_is_anyrs_and_reaches_the_agent_only_after_separator() {
-    for agent in ["claude", "opencode"] {
+    for agent in ["claude", "codex"] {
         let owned = dry_run(agent, &["--json", "-p", "x"]);
         assert_eq!(owned.code, 0, "{}", owned.stderr);
         assert!(
@@ -368,7 +379,7 @@ fn skills_off_leads_a_claude_subcommand_and_a_literal_separator() {
 
 #[test]
 fn skills_off_is_dropped_with_a_note_where_the_agent_has_no_switch() {
-    let got = dry_run("opencode", &["--skills-off"]);
+    let got = dry_run("codex", &["--skills-off"]);
     assert_eq!(got.code, 0, "{}", got.stderr);
     assert!(
         !got.args.iter().any(|a| a == "--skills-off"),
@@ -377,7 +388,7 @@ fn skills_off_is_dropped_with_a_note_where_the_agent_has_no_switch() {
     );
     assert!(
         got.stderr
-            .contains("opencode has no skills switch; ignoring --skills-off"),
+            .contains("codex has no skills switch; ignoring --skills-off"),
         "{}",
         got.stderr
     );
@@ -406,11 +417,11 @@ fn skills_off_equals_true_maps_and_never_rewrites_a_value() {
 
 /// Portable flag × agent: what the agent receives after anyr's own args.
 /// None: the agent has no such flag, so anyr drops it and says so.
-/// Each cell is from that agent's `--help` (claude 2.1.310,
+/// Each cell is from that agent's `--help` (claude 2.1.310, codex 0.133.0,
 /// grok 1.0.52, opencode 2.0.24, pi 0.73.1) or Poolside's docs (v1.0.16).
 type Row = (
     &'static [&'static str],
-    [(&'static str, Option<&'static [&'static str]>); 5],
+    [(&'static str, Option<&'static [&'static str]>); 6],
 );
 
 const MATRIX: &[Row] = &[
@@ -418,6 +429,7 @@ const MATRIX: &[Row] = &[
         &["--effort", "high"],
         [
             ("claude", Some(&[])),
+            ("codex", Some(&["-c", "model_reasoning_effort=\"high\""])),
             ("grok", Some(&["--reasoning-effort", "high"])),
             ("opencode", None),
             ("pi", Some(&["--thinking", "high"])),
@@ -428,6 +440,7 @@ const MATRIX: &[Row] = &[
         &["--print", "hi"],
         [
             ("claude", Some(&["-p", "hi"])),
+            ("codex", Some(&["exec", "hi"])),
             ("grok", Some(&["--single", "hi"])),
             ("opencode", Some(&["run", "hi"])),
             ("pi", Some(&["-p", "hi"])),
@@ -438,6 +451,7 @@ const MATRIX: &[Row] = &[
         &["--continue"],
         [
             ("claude", Some(&["--continue"])),
+            ("codex", Some(&["resume", "--last"])),
             ("grok", Some(&["--continue"])),
             ("opencode", Some(&["--continue"])),
             ("pi", Some(&["--continue"])),
@@ -448,6 +462,7 @@ const MATRIX: &[Row] = &[
         &["--resume", "s1"],
         [
             ("claude", Some(&["--resume", "s1"])),
+            ("codex", Some(&["resume", "s1"])),
             ("grok", Some(&["--resume", "s1"])),
             ("opencode", Some(&["--session", "s1"])),
             ("pi", Some(&["--session", "s1"])),
@@ -458,6 +473,7 @@ const MATRIX: &[Row] = &[
         &["--resume"],
         [
             ("claude", Some(&["--resume"])),
+            ("codex", Some(&["resume"])),
             ("grok", Some(&["--resume"])),
             ("opencode", None),
             ("pi", Some(&["--resume"])),
@@ -468,6 +484,7 @@ const MATRIX: &[Row] = &[
         &["--system", "be terse"],
         [
             ("claude", Some(&["--system-prompt", "be terse"])),
+            ("codex", None),
             ("grok", Some(&["--system-prompt-override", "be terse"])),
             ("opencode", None),
             ("pi", Some(&["--system-prompt", "be terse"])),
@@ -478,6 +495,7 @@ const MATRIX: &[Row] = &[
         &["--append-system", "cite files"],
         [
             ("claude", Some(&["--append-system-prompt", "cite files"])),
+            ("codex", None),
             ("grok", Some(&["--rules", "cite files"])),
             ("opencode", None),
             ("pi", Some(&["--append-system-prompt", "cite files"])),
@@ -488,6 +506,7 @@ const MATRIX: &[Row] = &[
         &["--add-dir", "/a", "--add-dir=/b"],
         [
             ("claude", Some(&["--add-dir", "/a", "--add-dir", "/b"])),
+            ("codex", Some(&["--add-dir", "/a", "--add-dir", "/b"])),
             ("grok", None),
             ("opencode", None),
             ("pi", None),
@@ -498,6 +517,7 @@ const MATRIX: &[Row] = &[
         &["--cwd", "/w"],
         [
             ("claude", None),
+            ("codex", Some(&["--cd", "/w"])),
             ("grok", Some(&["--cwd", "/w"])),
             ("opencode", None),
             ("pi", None),
@@ -508,6 +528,7 @@ const MATRIX: &[Row] = &[
         &["--max-turns", "3"],
         [
             ("claude", Some(&["--max-turns", "3"])),
+            ("codex", None),
             ("grok", Some(&["--max-turns", "3"])),
             ("opencode", None),
             ("pi", None),
@@ -518,6 +539,7 @@ const MATRIX: &[Row] = &[
         &["--no-tools"],
         [
             ("claude", Some(&["--tools="])),
+            ("codex", None),
             ("grok", None),
             ("opencode", None),
             ("pi", Some(&["--no-tools"])),
@@ -528,6 +550,7 @@ const MATRIX: &[Row] = &[
         &["--no-skills"],
         [
             ("claude", Some(&["--disable-slash-commands"])),
+            ("codex", None),
             ("grok", None),
             ("opencode", None),
             ("pi", Some(&["--no-skills"])),
@@ -607,6 +630,7 @@ fn agents_own_spelling_wins_and_is_not_doubled() {
             &["--system-prompt", "mine", "--system", "portable"],
             &["--system-prompt", "mine"],
         ),
+        ("codex", &["-C", "/a", "--cwd", "/b"], &["-C", "/a"]),
         ("opencode", &["-c", "--continue"], &["-c"]),
         ("pi", &["-p", "--print", "hi"], &["-p", "hi"]),
         (
@@ -654,10 +678,26 @@ fn portable_flags_map_in_place_among_other_agent_flags() {
         "{:?}",
         got.args
     );
+    let codex = dry_run(
+        "codex",
+        &["--search", "--continue", "--add-dir", "/a", "fix it"],
+    );
+    assert!(
+        codex.args.ends_with(&strs(&[
+            "--add-dir",
+            "/a",
+            "resume",
+            "--last",
+            "--search",
+            "fix it"
+        ])),
+        "{:?}",
+        codex.args
+    );
 }
 
 #[test]
-fn opencode_flags_follow_run() {
+fn opencode_flags_follow_run_and_codex_nests_exec_resume() {
     let opencode = dry_run("opencode", &["--continue", "--print", "fix it"]);
     assert_eq!(opencode.code, 0, "{}", opencode.stderr);
     assert!(
@@ -667,15 +707,23 @@ fn opencode_flags_follow_run() {
         "{:?}",
         opencode.args
     );
+    let codex = dry_run("codex", &["--print", "--continue", "fix it"]);
+    assert!(
+        codex
+            .args
+            .ends_with(&strs(&["exec", "resume", "--last", "fix it"])),
+        "{:?}",
+        codex.args
+    );
 }
 
 #[test]
 fn portable_names_after_separator_stay_raw() {
-    let base = dry_run("opencode", &[]).args;
+    let base = dry_run("codex", &[]).args;
     let raw = ["--continue", "--system", "x", "--no-skills"];
     let mut extra = vec!["--"];
     extra.extend(raw);
-    let got = dry_run("opencode", &extra);
+    let got = dry_run("codex", &extra);
     assert_eq!(got.code, 0, "{}", got.stderr);
     let mut want = base;
     want.extend(strs(&raw));
@@ -697,17 +745,17 @@ fn portable_value_flag_without_a_value_is_an_error() {
 #[test]
 fn launch_help_lists_portable_flags_for_that_agent() {
     let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
-        .args(["opencode", "--help"])
+        .args(["codex", "--help"])
         .env("ANYR_NO_UPDATE", "1")
         .output()
         .unwrap();
     let help = String::from_utf8_lossy(&out.stdout);
     for line in [
-        "--print               Answer the prompt that follows it without the UI, then exit; passes run",
-        "--max-turns <n>       No effect: opencode has no turn-limit flag",
-        "--yolo                Skip permission prompts; passes --auto",
+        "--continue            Continue the most recent session; passes resume --last",
+        "--max-turns <n>       No effect: Codex has no turn-limit flag",
+        "--cwd <path>          Working directory for the session; passes --cd <path>",
     ] {
-        assert!(help.contains(line), "opencode help lacks `{line}`:\n{help}");
+        assert!(help.contains(line), "codex help lacks `{line}`:\n{help}");
     }
 }
 
@@ -719,7 +767,7 @@ fn launch_failure_names_the_flag_the_agent_does_not_list() {
     use std::os::unix::fs::PermissionsExt;
     let dir = common::unique_temp_dir("anyr-hint");
     std::fs::create_dir_all(&dir).unwrap();
-    let agent = dir.join("qwen");
+    let agent = dir.join("codex");
     std::fs::write(
         &agent,
         "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --help) echo '  --search  Web search'; exit 0;; --serch) echo \"Error: Unknown option: $a\" >&2; exit 2;; esac; done\nexit 0\n",
@@ -728,7 +776,7 @@ fn launch_failure_names_the_flag_the_agent_does_not_list() {
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |extra: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_anyr"))
-            .args(["qwen", "--yes", "--no-mcp", "--key", KEY, "--command-path"])
+            .args(["codex", "--yes", "--no-mcp", "--key", KEY, "--command-path"])
             .arg(&agent)
             .args(extra)
             .env("ANYROUTER_HOME", &dir)
@@ -742,7 +790,7 @@ fn launch_failure_names_the_flag_the_agent_does_not_list() {
     let stderr = String::from_utf8_lossy(&bad.stderr);
     assert_eq!(bad.status.code(), Some(2), "{stderr}");
     assert!(
-        stderr.contains("qwen does not list --serch in its --help. Did you mean --search?"),
+        stderr.contains("codex does not list --serch in its --help. Did you mean --search?"),
         "{stderr}"
     );
     let ok = run(&["--search"]);
@@ -785,7 +833,8 @@ fn failing_agent(agent: &str, extra: &[&str]) -> String {
 #[test]
 fn launch_failure_never_blames_a_portable_flag_anyr_rewrote() {
     for (agent, extra) in [
-        ("opencode", vec!["--continue"]),
+        ("codex", vec!["--continue"]),
+        ("codex", vec!["--print", "fix it"]),
         ("opencode", vec!["--print", "hi"]),
         ("crush", vec!["--yolo", "--print", "hi"]),
         // Dropped for this agent: never forwarded, so never the cause.
@@ -797,9 +846,9 @@ fn launch_failure_never_blames_a_portable_flag_anyr_rewrote() {
             "{agent} {extra:?}: {stderr}"
         );
     }
-    let stderr = failing_agent("opencode", &["--continue", "--", "--raw-flag"]);
+    let stderr = failing_agent("codex", &["--continue", "--", "--raw-flag"]);
     assert!(
-        stderr.contains("opencode does not list --raw-flag in its --help."),
+        stderr.contains("codex does not list --raw-flag in its --help."),
         "a flag after -- is the user's own: {stderr}"
     );
 }
@@ -821,5 +870,77 @@ fn crush_run_drops_yolo_with_a_note() {
         interactive.args.iter().any(|a| a == "-y"),
         "{:?}",
         interactive.args
+    );
+}
+
+#[test]
+fn codex_global_flags_stay_before_resume() {
+    let after = dry_run(
+        "codex",
+        &[
+            "--print",
+            "--continue",
+            "--add-dir",
+            "/a",
+            "--cwd",
+            "/b",
+            "fix it",
+        ],
+    );
+    let before = dry_run(
+        "codex",
+        &[
+            "--add-dir",
+            "/a",
+            "--cwd",
+            "/b",
+            "--print",
+            "--continue",
+            "fix it",
+        ],
+    );
+    let want = strs(&[
+        "exec",
+        "--add-dir",
+        "/a",
+        "--cd",
+        "/b",
+        "resume",
+        "--last",
+        "fix it",
+    ]);
+    for got in [after, before] {
+        assert_eq!(got.code, 0, "{}", got.stderr);
+        assert!(got.args.ends_with(&want), "{:?}", got.args);
+    }
+}
+
+#[test]
+fn codex_print_resume_without_an_id_means_last() {
+    let got = dry_run("codex", &["--print", "--resume", "--search"]);
+    assert!(
+        got.args
+            .ends_with(&strs(&["exec", "resume", "--last", "--search"])),
+        "{:?}",
+        got.args
+    );
+    let with_id = dry_run("codex", &["--print", "--resume", "abc", "go"]);
+    assert!(
+        with_id
+            .args
+            .ends_with(&strs(&["exec", "resume", "abc", "go"])),
+        "{:?}",
+        with_id.args
+    );
+    let picker = dry_run("codex", &["--resume"]);
+    assert!(
+        picker.args.ends_with(&strs(&["resume"])),
+        "{:?}",
+        picker.args
+    );
+    assert!(
+        !picker.args.iter().any(|a| a == "--last"),
+        "{:?}",
+        picker.args
     );
 }

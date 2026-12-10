@@ -230,7 +230,7 @@ fn a_proxy_that_turns_a_plain_request_down_is_named_not_the_gateway() {
     // right now (HTTP 502)", blaming the gateway for the proxy's refusal.
     let proxy = plain_proxy(502, "");
     let (code, _, err) = credits("http://gateway.invalid/api", &[("HTTP_PROXY", &proxy)]);
-    assert_eq!(code, 7, "{err}");
+    assert_eq!(code, 8, "{err}");
     assert!(!err.contains("busy"), "{err}");
     assert!(
         says(
@@ -245,7 +245,7 @@ fn a_proxy_that_turns_a_plain_request_down_is_named_not_the_gateway() {
 fn a_proxy_that_wants_credentials_is_named_for_a_plain_request() {
     let proxy = plain_proxy(407, "");
     let (code, _, err) = credits("http://gateway.invalid/api", &[("http_proxy", &proxy)]);
-    assert_eq!(code, 7, "{err}");
+    assert_eq!(code, 8, "{err}");
     assert!(
         says(
             &err,
@@ -259,7 +259,7 @@ fn a_proxy_that_wants_credentials_is_named_for_a_plain_request() {
 fn a_proxy_that_refuses_a_tunnel_is_named_and_the_user_is_told_how_to_fix_it() {
     let (proxy, _seen) = fake_proxy(407);
     let (code, _, err) = credits("https://gateway.invalid/api", &[("HTTPS_PROXY", &proxy)]);
-    assert_eq!(code, 7, "{err}");
+    assert_eq!(code, 8, "{err}");
     assert!(
         says(
             &err,
@@ -309,7 +309,7 @@ fn an_unsupported_proxy_is_named_when_the_request_that_went_direct_fails() {
         ),
     ] {
         let (code, _, err) = credits("https://gateway.invalid/api", &[(var, value)]);
-        assert_eq!(code, 7, "{var}: {err}");
+        assert_eq!(code, 8, "{var}: {err}");
         assert!(
             says(
                 &err,

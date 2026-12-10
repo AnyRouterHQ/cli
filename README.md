@@ -8,7 +8,7 @@ curl -fsSL https://anyrouter.dev/cli.sh | bash
 
 `anyr` is the command line for [AnyRouter](https://anyrouter.dev). It is one
 native binary, so there is no runtime to install. It signs you in, then starts
-Claude Code, OpenCode, Grok Build and other coding agents with your key
+Claude Code, Codex, Grok Build, OpenCode and other coding agents with your key
 and model already wired to the gateway. It also chats with models, manages keys
 and presets, publishes pages, and serves your local models. This line is
 **0.1.x**.
@@ -18,9 +18,9 @@ and presets, publishes pages, and serves your local models. This line is
 
 ## Features
 
-- **Launchers**: `anyr claude`, `anyr opencode` and nine more start a coding agent through the gateway. The key reaches the agent through its environment, never argv or a file ([Launchers](#launchers)).
+- **Launchers**: `anyr claude`, `anyr codex` and ten more start a coding agent through the gateway. The key reaches the agent through its environment, never argv or a file ([Launchers](#launchers)).
 - **Chat and models**: `anyr chat` asks a model from the terminal, a pipe or a REPL. `anyr models` browses the catalog and sets your default.
-- **Scripts first**: `--json` works wherever a command has a JSON form, errors become one JSON object on stderr, and exit codes are fixed. Without a TTY there are no prompts, spinners or update notices ([For agents and scripts](#for-agents-and-scripts)).
+- **Scripts first**: `--json` works wherever a command has a JSON form, answers are `{"ok":true,"data":…}` and errors `{"ok":false,"error":…}` on stdout, and exit codes are fixed. Without a TTY there are no prompts, spinners or update notices ([For agents and scripts](#for-agents-and-scripts)).
 - **Keys, presets and logs**: scoped keys for CI with a spend cap, saved routing presets, request logs and the credit ledger.
 - **Publish**: `anyr artifact publish` turns a file or folder into a shareable URL.
 - **Relay and pool**: `anyr relay` serves your local models through AnyRouter, and `anyr pool` shows the shared pool.
@@ -119,7 +119,7 @@ Then launch an agent through the gateway:
 ```bash
 anyr claude           # asks before it logs in or installs anything
 anyr claude --ok      # same, skipping the confirmation prompts
-anyr opencode --ok    # also: pi, fx, grok, pool, qwen, goose, aider, crush, kilo
+anyr codex --ok       # also: grok, opencode, pi, pool, qwen, goose, aider, crush, kilo, fx
 ```
 
 With no command on a terminal, `anyr` opens the launcher: pick an agent and press
@@ -185,7 +185,7 @@ for one command.
 ### For agents and scripts
 
 `--json` (or `ANYR_OUTPUT=json`) works on every command: JSON on stdout where
-the command has a JSON form, and every error as one JSON object on stderr.
+the command has a JSON form, and every error as `{"ok":false,"error":…}` on stdout (text on stderr). `api`, `schema`, `commands`, `help` and `eval` print their own documents.
 Without a TTY there are no prompts, spinners or update notices.
 
 ```bash
@@ -195,8 +195,9 @@ git diff | anyr chat "Review this" - --no-stream
 anyr help agents                         # the guide, from docs/agents.md
 ```
 
-Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 auth, 5 rate limited,
-6 needs --yes, 7 network, 8 payment required.
+Exit codes: 0 ok, 1 error (a missing id is code not_found), 2 usage or needs --yes,
+3 not signed in, 4 out of credits, 5 model needs your key, 6 rate limited,
+7 agent not installed, 8 gateway unreachable.
 
 ### Launch without a terminal
 
@@ -208,7 +209,7 @@ printf '%s\n' "$ANYROUTER_KEY" | anyr login --key-stdin   # the key never goes i
 anyr agents set claude --model z-ai/glm-4.7 --profile default
 anyr claude --dry-run --json      # the plan: model, masked key, argv, redacted env
 anyr agents list --json           # one row per agent
-anyr claude                       # agent missing: exit 3, names `anyr claude --install`
+anyr claude                       # agent missing: exit 7, names `anyr claude --install`
 anyr                              # no TTY: prints help, exit 0, never prompts
 ```
 
@@ -224,9 +225,9 @@ example `anyr claude`).
 | `agents get <agent> [--json]` | One row |
 | `agents set <agent> [--model M] [--profile P] [--key-stdin] [--args="..."]` | Binds them. The same values again change nothing, not even the file's bytes |
 | `agents unset <agent> [--model] [--profile] [--key] [--args] [--all]` | Clears them |
-| `agents install <agent> [--yes]` | Runs the agent's installer; off a terminal it needs `--yes` (exit 6) |
+| `agents install <agent> [--yes]` | Runs the agent's installer; off a terminal it needs `--yes` (exit 2) |
 
-An unknown agent or account exits 3, with the valid choices as the hint.
+An unknown agent or account exits 1 (code `not_found`), with the valid choices as the hint.
 
 `auth` is the whole account noun: `auth list|add|rename|remove` run the same
 code as `account`, and `auth status --local [--json]` lists every saved
@@ -257,7 +258,7 @@ cat body.json | anyr api POST /apps/explain/submissions --data - -H 'X-Trace: 1'
 
 Resources: `me credits keys logs presets aliases models providers dashboard hubs connections`.
 Run `anyr api --help` for verbs. Piped output is TSV; pass `--json` for JSON.
-Errors exit 2 (usage), 3 (404) or 4 (401/403).
+Errors exit 2 (usage), 1 (404, code `not_found`) or 3 (401/403).
 
 ### Publish to an app: `anyr publish`
 
@@ -329,7 +330,7 @@ anyr logs --json --status error | jq '.data | length'
 
 Columns: time (local), model, provider, status (error code inline), tokens in
 and out, cost, latency. `--json` prints the raw API body. A key without the
-needed scope exits 4 and names the scope.
+needed scope exits 3 and names the scope.
 
 ### Shared pool: `anyr pool`
 
@@ -364,6 +365,7 @@ anyr claude --preset coding                    # launch with model @preset/codin
 ```sh
 anyr mcp url                 # https://anyrouter.dev/api/v1/mcp
 anyr mcp add claude          # runs: claude mcp add --transport http anyrouter <url> --header ...
+anyr mcp add codex           # edits ~/.codex/config.toml
 anyr mcp add opencode        # edits ~/.config/opencode/opencode.json
 anyr mcp add cursor          # edits ~/.cursor/mcp.json
 anyr mcp add claude --print  # show the command, change nothing
@@ -399,12 +401,12 @@ pass `--yes`. `--json` skips streaming and prints `task`, `plan_model`,
 ### Hand a task to another agent: `anyr delegate`
 
 ```bash
-anyr delegate --to opencode "add unit tests for src/utils/slug.ts"
+anyr delegate --to codex "add unit tests for src/utils/slug.ts"
 anyr delegate --to claude "explain this stack trace" --model deepseek/deepseek-v3
 anyr delegate --to opencode "fix the lint errors in packages/ui" --yes
 ```
 
-Runs the agent's non-interactive mode (`claude -p`, `opencode run`)
+Runs the agent's non-interactive mode (`claude -p`, `codex exec`, `opencode run`)
 with your AnyRouter key, base URL and model, streams its output and exits with
 its exit code. You confirm first; scripts pass `--yes`. `--dry-run` prints the
 command with the key redacted. One hop only: a delegated agent cannot delegate.
@@ -636,7 +638,7 @@ echo '{"model":"typesafe/jev","state":"A payout is failing","questions":{"urgent
 ```
 
 The command uses the active AnyRouter profile (or `--key`, `--profile`, and
-`--base-url`) and prints structured answers. `anyr claude`, `opencode`, and other
+`--base-url`) and prints structured answers. `anyr claude`, `codex`, and other
 chat-agent launchers refuse known Decisions models; use `anyr decision` for
 `typesafe/jev`, `fastino/gliner2.5-multi-v1`, and `anyrouter/decision`.
 
@@ -760,16 +762,17 @@ a file. `--dry-run` prints the command and environment (key masked), and
 | Agent | Command | How anyr points it at AnyRouter | MCP auto-connect |
 |-------|---------|---------------------------------|------------------|
 | Claude Code | `anyr claude` | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, model slots | yes |
+| Codex | `anyr codex` | `-c model_providers.anyrouter.*`, key in `OPENAI_API_KEY` | yes |
+| Grok Build | `anyr grok` | private `GROK_HOME` plus an auth provider command | yes |
 | OpenCode | `anyr opencode` | inline `OPENCODE_CONFIG_CONTENT` | yes |
 | Pi | `anyr pi` | private `PI_CODING_AGENT_DIR` with `models.json` | no (Pi has no MCP) |
-| fx | `anyr fx` | `providers.anyrouter` in `~/.fx/settings.json`, selected with `FX_PROVIDER`, `FX_MODEL` | no (`~/.fx/mcp.json` only) |
-| Grok Build | `anyr grok` | private `GROK_HOME` plus an auth provider command | yes |
 | Poolside | `anyr pool` | `POOLSIDE_STANDALONE_*` | no |
 | Qwen Code | `anyr qwen` | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `-m <model>` | no (settings.json only) |
 | Goose | `anyr goose` | `GOOSE_PROVIDER=openai`, `OPENAI_HOST`, `OPENAI_BASE_PATH`, `GOOSE_MODEL` | no (config.yaml only) |
 | Aider | `anyr aider` | `AIDER_OPENAI_API_BASE`, `AIDER_OPENAI_API_KEY`, `AIDER_MODEL=openai/<model>` | no (Aider has no MCP) |
 | Crush | `anyr crush` | private `CRUSH_GLOBAL_CONFIG` with your `crush.json` and `crushrc` copied in | yes |
 | Kilo Code | `anyr kilo` | inline `KILO_CONFIG_CONTENT` | yes |
+| fx | `anyr fx` | `providers.anyrouter` in `~/.fx/settings.json`, selected with `FX_PROVIDER`, `FX_MODEL` | no (`~/.fx/mcp.json` only) |
 
 **MCP auto-connect.** On every agent marked "yes", anyr connects one MCP server
 named `anyrouter` with the key the launch uses (read from `$ANYROUTER_API_KEY`,
@@ -801,9 +804,9 @@ not need `--`. anyr takes its own flags (`--model`, `--key`, `--dry-run`,
 `--yolo`, `--help`, ...) and forwards every other flag to the agent in order:
 
 ```bash
-anyr opencode run --print-logs "fix it"  # --print-logs reaches opencode
+anyr codex exec --search "fix the tests" # --search reaches codex
 anyr claude --quiet -p "hi"              # --quiet reaches claude
-anyr opencode run "fix it" -- --format json # the agent's own flags go after `--`
+anyr codex exec "fix it" -- --json       # the agent's own --json goes after `--`
 anyr claude -- --model raw               # after `--`, everything is raw
 ```
 
@@ -814,29 +817,29 @@ after `--`. `--quiet` belongs to the agent; anyr's quiet mode on a launcher is
 Other commands (`anyr models --bogus`) still reject unknown flags with exit 2.
 
 Portable flags have one name on every launcher. anyr swaps each for the
-agent's own flag, in place, so `anyr opencode --print --continue "fix it"` runs
-`opencode run --continue "fix it"`. If you already pass the agent's own flag,
+agent's own flag, in place, so `anyr codex --print --continue "fix it"` runs
+`codex exec resume --last "fix it"`. If you already pass the agent's own flag,
 anyr does not add it again. `anyr <agent> --help` lists what each one becomes
 for that agent. This table is generated from `src/cmd/portable.rs`, and a test
 keeps it in sync:
 
 <!-- portable-flags:start -->
-| Flag | claude | opencode | pi | fx | grok | pool | qwen | goose | aider | crush | kilo |
-|------|---|---|---|---|---|---|---|---|---|---|---|
-| `--yolo` | `--dangerously-skip-permissions` | `--auto` | no | env `FX_PERMISSION_MODE=full-access` | `--always-approve` | `--mode always-allow` * | `--approval-mode yolo` | env `GOOSE_MODE=auto` | `--yes-always` | `-y` | `--auto` |
-| `--effort <level>` | env `MAX_THINKING_TOKENS` | no | `--thinking <level>` | no | `--reasoning-effort <level>` | no | no | no | `--reasoning-effort <level>` | no | no |
-| `--print` | `-p` | `run` | `-p` | `ask` | `--single` | no | `-p` | no | `--message` | `run` | `run` |
-| `--continue` | `--continue` | `--continue` | `--continue` | `--continue` | `--continue` | no | `--continue` | no | `--restore-chat-history` | `--continue` | `--continue` |
-| `--resume [<id>]` | `--resume <id>` | `--session <id>` | `--session <id>` | `--resume <id>` | `--resume <id>` | `--resume <id>` * | `--resume <id>` | `--resume --session-id <id>` | no | `--session <id>` | `--session <id>` |
-| `--system <text>` | `--system-prompt <text>` | no | `--system-prompt <text>` | `--system <text>` | `--system-prompt-override <text>` | no | `--system-prompt <text>` | `--system <text>` | no | no | no |
-| `--append-system <text>` | `--append-system-prompt <text>` | no | `--append-system-prompt <text>` | no | `--rules <text>` | no | `--append-system-prompt <text>` | `--system <text>` | no | no | no |
-| `--add-dir <path>` | `--add-dir <path>` | no | no | `--add-dir <path>` | no | no | `--add-dir=<path>` | no | no | no | no |
-| `--cwd <path>` | no | no | no | no | `--cwd <path>` | `--directory <path>` * | no | no | no | `--cwd <path>` | no |
-| `--max-turns <n>` | `--max-turns <n>` † | no | no | no | `--max-turns <n>` | no | `--max-session-turns <n>` | `--max-turns <n>` | no | no | no |
-| `--no-tools, --tools-off` | `--tools=` | no | `--no-tools` | no | no | no | no | no | no | no | no |
-| `--no-skills, --skills-off` | `--disable-slash-commands` | no | `--no-skills` | no | no | no | no | no | no | no | no |
+| Flag | claude | codex | opencode | pi | fx | grok | pool | qwen | goose | aider | crush | kilo |
+|------|---|---|---|---|---|---|---|---|---|---|---|---|
+| `--yolo` | `--dangerously-skip-permissions` | `--dangerously-bypass-approvals-and-sandbox` | `--auto` | no | env `FX_PERMISSION_MODE=full-access` | `--always-approve` | `--mode always-allow` * | `--approval-mode yolo` | env `GOOSE_MODE=auto` | `--yes-always` | `-y` | `--auto` |
+| `--effort <level>` | env `MAX_THINKING_TOKENS` | `-c model_reasoning_effort="<level>"` | no | `--thinking <level>` | no | `--reasoning-effort <level>` | no | no | no | `--reasoning-effort <level>` | no | no |
+| `--print` | `-p` | `exec` | `run` | `-p` | `ask` | `--single` | no | `-p` | no | `--message` | `run` | `run` |
+| `--continue` | `--continue` | `resume --last` | `--continue` | `--continue` | `--continue` | `--continue` | no | `--continue` | no | `--restore-chat-history` | `--continue` | `--continue` |
+| `--resume [<id>]` | `--resume <id>` | `resume <id>` | `--session <id>` | `--session <id>` | `--resume <id>` | `--resume <id>` | `--resume <id>` * | `--resume <id>` | `--resume --session-id <id>` | no | `--session <id>` | `--session <id>` |
+| `--system <text>` | `--system-prompt <text>` | no | no | `--system-prompt <text>` | `--system <text>` | `--system-prompt-override <text>` | no | `--system-prompt <text>` | `--system <text>` | no | no | no |
+| `--append-system <text>` | `--append-system-prompt <text>` | no | no | `--append-system-prompt <text>` | no | `--rules <text>` | no | `--append-system-prompt <text>` | `--system <text>` | no | no | no |
+| `--add-dir <path>` | `--add-dir <path>` | `--add-dir <path>` | no | no | `--add-dir <path>` | no | no | `--add-dir=<path>` | no | no | no | no |
+| `--cwd <path>` | no | `--cd <path>` | no | no | no | `--cwd <path>` | `--directory <path>` * | no | no | no | `--cwd <path>` | no |
+| `--max-turns <n>` | `--max-turns <n>` † | no | no | no | no | `--max-turns <n>` | no | `--max-session-turns <n>` | `--max-turns <n>` | no | no | no |
+| `--no-tools, --tools-off` | `--tools=` | no | no | `--no-tools` | no | no | no | no | no | no | no | no |
+| `--no-skills, --skills-off` | `--disable-slash-commands` | no | no | `--no-skills` | no | no | no | no | no | no | no | no |
 
-Checked against each agent's `--help`: claude 2.1.310, grok 1.0.97, opencode 2.0.24, pi 0.73.1, qwen 0.26.1, goose 1.56.0, aider 0.86.2, crush 0.98.2, kilo 7.8.17, fx 0.0.14. † hidden from `--help`; the agent's parser accepts it. * from docs.poolside.ai (v1.0.16), not run. "no": the agent has no such flag, so anyr drops it with a one-line note. Goose takes these flags only on `goose session` or `goose run`, and its `--system` adds to the default prompt. Crush `-y` works on the interactive command only. Qwen's `-p` is deprecated but listed. fx takes `--add-dir` only on the interactive command and `--system` only on `fx ask`.
+Checked against each agent's `--help`: claude 2.1.310, codex 0.133.0, grok 1.0.97, opencode 2.0.24, pi 0.73.1, qwen 0.26.1, goose 1.56.0, aider 0.86.2, crush 0.98.2, kilo 7.8.17, fx 0.0.14. † hidden from `--help`; the agent's parser accepts it. * from docs.poolside.ai (v1.0.16), not run. "no": the agent has no such flag, so anyr drops it with a one-line note. Goose takes these flags only on `goose session` or `goose run`, and its `--system` adds to the default prompt. Crush `-y` works on the interactive command only. Qwen's `-p` is deprecated but listed. fx takes `--add-dir` only on the interactive command and `--system` only on `fx ask`.
 <!-- portable-flags:end -->
 
 ## Launcher settings: `anyr config`
@@ -845,11 +848,11 @@ Checked against each agent's `--help`: claude 2.1.310, grok 1.0.97, opencode 2.0
 with. Read or change one setting by name:
 
 ```bash
-anyr config get launcher.opencode.model           # prints the value; exit 1 when unset
-anyr config set launcher.opencode.model openai/gpt-5.5
+anyr config get launcher.codex.model              # prints the value; exit 1 when unset
+anyr config set launcher.codex.model openai/gpt-5.5
 anyr config set launcher.claude.args -- --verbose  # values that start with `-` go after `--`
 anyr config unset launcher.claude.args
-anyr config get launcher.agent --json             # {"key":"launcher.agent","value":"opencode"}
+anyr config get launcher.agent --json             # {"key":"launcher.agent","value":"codex"}
 ```
 
 | Key | What it does |
@@ -916,13 +919,13 @@ when a command exits:
 - `commands`: how often each command ran, by its name in `anyr help --all`
   (aliases folded in); anything else, including a mistyped command, is
   `other`.
-- `exit`: how runs ended, by exit-code name (`ok`, `error`, `usage`,
-  `not_found`, `auth`, `rate_limited`, `confirm_required`, `network`,
-  `payment_required`), `agent` for a launched agent's own non-zero exit,
+- `exit`: how runs ended, by exit-code name (`ok`, `failed`, `bad_usage`,
+  `not_found`, `not_signed_in`, `rate_limited`, `confirm_required`,
+  `gateway_unreachable`, `credits_exhausted`), `agent` for a launched agent's own non-zero exit,
   else `other`.
 - `errors`: failed runs by the HTTP status their error names (`http_404`,
   ..., `http_other`), else by exit-code name.
-- `agents`: how often each agent (`claude`, `opencode`, ...) was launched.
+- `agents`: how often each agent (`claude`, `codex`, ...) was launched.
 - `slowest`: the slowest run as a bucket: `<100ms`, `<1s`, `<10s`, `<1m` or
   `>=1m`. For a launcher only `anyr`'s own time before the agent starts is
   measured, never the agent session.

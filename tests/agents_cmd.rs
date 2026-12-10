@@ -91,7 +91,7 @@ fn list_has_one_row_per_launcher_and_no_key() {
     login(&h);
     let (code, out, err) = anyr(&h, &["agents", "list", "--json"], None);
     assert_eq!(code, 0, "{err}");
-    let rows: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let rows: Vec<Value> = common::data(&out).as_array().unwrap().clone();
     let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
     assert_eq!(ids, anyr_cli::agents::IDS);
     let claude = &rows[0];
@@ -130,7 +130,7 @@ fn set_get_unset_round_trip_and_set_is_idempotent() {
     assert_eq!(config(&h), hand, "same values leave the file byte for byte");
 
     let (_, out, _) = anyr(&h, &["agents", "get", "claude", "--json"], None);
-    let v: Value = serde_json::from_str(&out).unwrap();
+    let v: Value = common::data(&out);
     assert_eq!(v["model"], "z-ai/glm-4.7");
     assert_eq!(v["profile"], "work");
     assert_eq!(v["args"], serde_json::json!(["--verbose"]));
@@ -145,7 +145,7 @@ fn set_get_unset_round_trip_and_set_is_idempotent() {
     );
     assert_eq!(code, 0, "{err}");
     let (_, out, _) = anyr(&h, &["agents", "get", "claude", "--json"], None);
-    let v: Value = serde_json::from_str(&out).unwrap();
+    let v: Value = common::data(&out);
     assert_eq!(
         (v["model"].is_null(), &v["profile"]),
         (true, &Value::from("work"))
@@ -161,7 +161,7 @@ fn key_stdin_is_stored_never_echoed_and_unset_by_key() {
     login(&h);
     let (code, out, err) = anyr(
         &h,
-        &["agents", "set", "opencode", "--key-stdin", "--json"],
+        &["agents", "set", "codex", "--key-stdin", "--json"],
         Some(&format!("{AGENT_KEY}\n")),
     );
     assert_eq!(code, 0, "{err}");
@@ -169,22 +169,19 @@ fn key_stdin_is_stored_never_echoed_and_unset_by_key() {
         !out.contains("sk-ar-v1") && !err.contains("sk-ar-v1"),
         "{out}{err}"
     );
-    assert_eq!(
-        serde_json::from_str::<Value>(&out).unwrap()["key_source"],
-        "agent"
-    );
+    assert_eq!(common::data(&out)["key_source"], "agent");
     assert!(config(&h).contains(AGENT_KEY));
-    let (code, _, _) = anyr(&h, &["agents", "unset", "opencode", "--key"], None);
+    let (code, _, _) = anyr(&h, &["agents", "unset", "codex", "--key"], None);
     assert_eq!(code, 0);
     assert!(!config(&h).contains(AGENT_KEY));
     // A key in argv is refused: it would land in `ps` and shell history.
-    let (code, _, _) = anyr(&h, &["agents", "set", "opencode", "--key", AGENT_KEY], None);
+    let (code, _, _) = anyr(&h, &["agents", "set", "codex", "--key", AGENT_KEY], None);
     assert_eq!(code, 2);
     // A malformed key is refused before anything is written.
     let before = config(&h);
     let (code, _, _) = anyr(
         &h,
-        &["agents", "set", "opencode", "--key-stdin"],
+        &["agents", "set", "codex", "--key-stdin"],
         Some("nope\n"),
     );
     assert_ne!(code, 0);
@@ -192,31 +189,31 @@ fn key_stdin_is_stored_never_echoed_and_unset_by_key() {
 }
 
 #[test]
-fn unknown_agent_and_unknown_profile_exit_3_with_a_hint() {
+fn unknown_agent_and_unknown_profile_exit_1_with_a_hint() {
     let h = home("notfound");
     login(&h);
-    let (code, _, err) = anyr(&h, &["agents", "get", "vim", "--json"], None);
-    assert_eq!(code, 3, "{err}");
-    let v: Value = serde_json::from_str(err.trim()).unwrap();
+    let (code, out, err) = anyr(&h, &["agents", "get", "vim", "--json"], None);
+    assert_eq!(code, 1, "{err}");
+    let v: Value = common::failure(&out);
     assert!(
         v["error"]["hint"]
             .as_str()
             .unwrap()
-            .contains("claude, opencode"),
+            .contains("claude, codex"),
         "{err}"
     );
     let before = config(&h);
     let (code, _, err) = anyr(&h, &["agents", "set", "claude", "--profile", "nope"], None);
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
     assert_eq!(config(&h), before);
 }
 
 #[test]
 fn install_off_a_tty_needs_yes() {
     let h = home("install");
-    let (code, _, err) = anyr(&h, &["agents", "install", "claude", "--json"], None);
-    assert_eq!(code, 6, "{err}");
-    let v: Value = serde_json::from_str(err.trim()).unwrap();
+    let (code, out, err) = anyr(&h, &["agents", "install", "claude", "--json"], None);
+    assert_eq!(code, 2, "{err}");
+    let v: Value = common::failure(&out);
     assert!(
         v["error"]["hint"].as_str().unwrap().contains("--yes"),
         "{err}"
@@ -283,7 +280,7 @@ fn positional_set_saves_model_effort_and_slots_without_a_login() {
     }
     let (code, out, err) = anyr(&h, &["agent", "show", "claude", "--json"], None);
     assert_eq!(code, 0, "{err}");
-    let v: Value = serde_json::from_str(&out).unwrap();
+    let v: Value = common::data(&out);
     assert_eq!(v["model"], "z-ai/glm-4.7");
     assert_eq!(
         v["effort"], "xhigh",
@@ -298,7 +295,7 @@ fn positional_set_saves_model_effort_and_slots_without_a_login() {
         assert_eq!(code, 0, "{err}");
     }
     let (_, out, _) = anyr(&h, &["agent", "show", "claude", "--json"], None);
-    let v: Value = serde_json::from_str(&out).unwrap();
+    let v: Value = common::data(&out);
     assert!(v["model"].is_null() && v["effort"].is_null(), "{v}");
 }
 
@@ -338,7 +335,7 @@ fn a_saved_effort_launches_and_the_flag_still_wins() {
         args.extend(extra);
         let (code, out, err) = anyr(&h, &args, None);
         assert_eq!(code, 0, "{err}");
-        serde_json::from_str::<Value>(out.trim()).unwrap()
+        common::data(&out)
     };
     assert_eq!(plan(&[])["effort"], "low");
     assert_eq!(plan(&["--effort", "high"])["effort"], "high");

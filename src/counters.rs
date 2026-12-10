@@ -410,13 +410,16 @@ mod tests {
     #[test]
     fn exit_and_error_slots_come_from_closed_sets() {
         assert_eq!(exit_slot(0, false), "ok");
-        assert_eq!(exit_slot(4, false), "auth");
-        assert_eq!(exit_slot(130, false), "other");
+        assert_eq!(exit_slot(3, false), "not_signed_in");
+        assert_eq!(exit_slot(130, false), "interrupted");
         assert_eq!(exit_slot(1, true), "agent");
         assert_eq!(exit_slot(0, true), "ok");
         assert_eq!(error_slot(1, "upstream said HTTP 503: busy"), "http_503");
         assert_eq!(error_slot(1, "HTTP 418 teapot"), "http_other");
-        assert_eq!(error_slot(7, "Could not reach anyrouter.dev"), "network");
+        assert_eq!(
+            error_slot(8, "Could not reach anyrouter.dev"),
+            "gateway_unreachable"
+        );
     }
 
     #[test]
@@ -455,7 +458,7 @@ mod tests {
         let mut days = Map::new();
         for (d, r) in [
             (10, run("models", "ok", 1)),
-            (11, run("models", "usage", 3)),
+            (11, run("models", "bad_usage", 3)),
             (12, run("keys", "ok", 0)),
         ] {
             let mut day = Day::default();

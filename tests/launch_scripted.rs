@@ -30,6 +30,8 @@ fn anyr(home: &std::path::Path) -> Command {
         .env("HOME", home)
         .env("PATH", home.join("empty-path"))
         .env("ANYR_NO_UPDATE", "1")
+        // These count catalog requests; the gateway check is tested on its own.
+        .env("ANYR_NO_PREFLIGHT", "1")
         .env("NO_COLOR", "1")
         .env("TERM", "dumb");
     cmd
@@ -138,11 +140,11 @@ fn json_mode_on_a_tty_fails_with_the_key_hint_instead_of_logging_in() {
     let home = home("json-login");
     let mut cmd = anyr(&home);
     cmd.env("ANYR_OUTPUT", "json")
-        .args(["opencode", "--base-url", DEAD]);
+        .args(["codex", "--base-url", DEAD]);
     let (mut child, pty) = spawn_on_pty(cmd);
     let code = wait(&mut child, Duration::from_secs(15));
     let out = pty.final_text();
-    assert_eq!(code, Some(4), "exit 4 (auth), not a login flow:\n{out}");
+    assert_eq!(code, Some(3), "exit 4 (auth), not a login flow:\n{out}");
     assert!(out.contains("ANYROUTER_API_KEY"), "names the fix:\n{out}");
     assert!(!out.contains("Paste your AnyRouter API key"), "{out}");
 }
@@ -171,7 +173,7 @@ fn a_person_is_asked_before_a_missing_agent_is_installed() {
         !out.contains("Installing"),
         "declined, so nothing runs:\n{out}"
     );
-    assert_eq!(code, Some(3), "exit 3 (not found):\n{out}");
+    assert_eq!(code, Some(7), "exit 3 (not found):\n{out}");
 }
 
 #[test]
@@ -192,7 +194,7 @@ fn a_scripted_launch_never_installs_and_names_the_install_command() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert_eq!(out.status.code(), Some(7), "{stderr}");
     assert!(!stderr.contains("Installing"), "{stderr}");
     let error: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
     assert_eq!(error.len(), 1, "one line:\n{stderr}");

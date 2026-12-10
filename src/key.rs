@@ -651,7 +651,7 @@ agents:
             ))
         );
         assert_eq!(
-            launch(&cfg, &[], &[], "opencode"),
+            launch(&cfg, &[], &[], "codex"),
             Some((
                 "sk-ar-v1-default-key-aaaa".into(),
                 KeySource::Account("default".into())
@@ -664,7 +664,7 @@ agents:
         let cfg = cfg_two_agents();
         let flag = "sk-ar-v1-from-the-flag-dddd";
         let env = "sk-ar-v1-from-the-env-eeee";
-        for tool in ["claude", "grok", "opencode"] {
+        for tool in ["claude", "grok", "codex"] {
             assert_eq!(
                 launch(&cfg, &[("key", flag)], &[("ANYROUTER_API_KEY", env)], tool),
                 Some((flag.into(), KeySource::Flag))
@@ -689,7 +689,7 @@ agents:
             ))
         );
         assert_eq!(
-            launch(&cfg, &[], &[("ANYROUTER_PROFILE", "work")], "opencode"),
+            launch(&cfg, &[], &[("ANYROUTER_PROFILE", "work")], "codex"),
             Some((
                 "sk-ar-v1-work-key-bbbb".into(),
                 KeySource::Account("work".into())

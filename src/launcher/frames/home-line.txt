@@ -5,7 +5,7 @@
   3  pi        @work deepseek/deepseek-v4-flash
   4  fx        anyrouter/auto
   5  grok      anyrouter/free - exacto
-  6  + show not installed (6)
+  6  + show not installed (7)
   -- shortcuts
   7  account   default - me@example.com
   8  model     anyrouter/auto  shared default

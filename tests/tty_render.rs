@@ -98,7 +98,7 @@ impl Sandbox {
             format!("active_profile: default\nprofiles:\n  default:\n    api_key: {KEY}\n    base_url: {base}\n"),
         )
         .unwrap();
-        for agent in ["claude", "opencode"] {
+        for agent in ["claude", "codex"] {
             let p = bin.join(agent);
             std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
             use std::os::unix::fs::PermissionsExt;
@@ -506,7 +506,7 @@ fn launcher_renders_plain_from_the_top_left_in_every_shell_and_width() {
                 "▲ anyr"
             };
             assert!(text[0].starts_with(mark), "{what}:\n{}", dump(&screen));
-            for want in ["claude", "opencode", "anyrouter/auto", "? keys"] {
+            for want in ["claude", "codex", "anyrouter/auto", "? keys"] {
                 assert!(
                     screen.contents().contains(want),
                     "{what}: {want} missing:\n{}",

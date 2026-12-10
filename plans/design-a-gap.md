@@ -24,9 +24,9 @@ codex appears on the card with no card change.
 | --- | --- | --- | --- |
 | 1 | Home card, `anyr` with no args | different | `src/launcher/view.rs:745` `home`, `src/cmd/menu.rs:run_launcher`. One screen, agent rows, keys `↵ m c a s ? q`, signed-out `l`. A prints once on the main screen and waits for one key; Rust draws a full-screen frame (`src/launcher/live.rs`, alternate screen) with a logo header, five widths and an ASCII set. Not rebuilt: that is the launcher P1 complaint ("four launchers") in reverse. |
 | 1a | Header: account, plan, masked key, "in keychain" | different | Header rows: `anyr`, `account`, `credits · plan` (`header.rs`). The masked key is on the account screen, not the card. |
-| 1b | Credits, Today, Default model line | different | Credits in the header, default model as the `model` shortcut row. **Today** (spend) is missing: it needs a usage call on the first frame, and the first frame must not wait for the network. |
+| 1b | Credits, Today, Default model line | done (phase 2: today on the credits line) | Credits in the header, default model as the `model` shortcut row. **Today** (spend) is missing: it needs a usage call on the first frame, and the first frame must not wait for the network. |
 | 1c | AGENT, MODEL, EFFORT, STATE columns | different | Rows show agent, name, model. Effort now shows as `· effort xhigh` once saved (this PR). STATE is a divider: installed agents first, the rest behind `+ show not installed (N)` (A lists them with "not installed"). |
-| 1d | Editors line (cursor, cline, windsurf: a config to paste) | missing | No editor agents in `src/agents.rs`. Phase 2. |
+| 1d | Editors line (cursor, cline, windsurf: a config to paste) | done (phase 2: a muted line under the shortcuts, wide layout) | No editor agents in `src/agents.rs`. Phase 2. |
 | 1e | Number keys 1-5 select | different | Arrow keys and `j k`; a typed line (`TERM=dumb`) numbers rows. |
 | 1f | Skip line: `anyr claude` launches now, `anyr status --json` | done | `anyr <agent>` launches; `status` is an alias of `whoami`, JSON on `--json`. Not printed on the card. |
 | 2 | Launch plus pick a model (`anyr claude -m`) | done | `-m`/`--model` and the picker (`src/cmd/model_picker.rs`, `anyr models --pick`), `m` on the card. `models use <id> --agent <a>` saves one agent's model (`src/cmd/models.rs`). |
@@ -40,11 +40,11 @@ codex appears on the card with no card change.
 | 4e | Config v2 `agents:` map shared with the TypeScript CLI | different | Rust reads and writes `agents.<id>.default_model`, `profile`, `args`, `effort` (new, same name). JS v2 writes `model` and `slots`. Rust keeps unread keys (`AgentBinding.extra`), but the two spellings of model do not meet. Owner call; AGENTS.md forbids renaming Rust fields. Slots live on the profile (`claude_haiku`), not under the agent. |
 | 5 | Account screen: plan, credits split, today, lifetime, keys, `t k u s o` | different | Account screen `src/launcher/view.rs:1098`, `anyr account`, `credits`, `usage`, `keys`, `logout`. No monthly-plus-top-up split or lifetime line. `t` (top up) and `k` hotkeys missing. |
 | 6 | First run: browser, device-code fallback, no wizard | done | `src/cmd/login.rs`, `src/auth.rs`: browser, then `--device`, `--key -`; signed-out card says `press l to sign in`. |
-| 6b | First run summary: "Found N agents", default model and agent | missing | Login ends with the saved-key line only. Phase 2. |
+| 6b | First run summary: "Found N agents", default model and agent | partly done (phase 2) | First sign-in prints `Found  N agents  a, b`. Default model and agent are not in it. |
 | 6c | Key in the OS keychain | different | Key is in `config.yaml` (mode 0600) by design; AGENTS.md pins the file. |
-| 7 | Errors: 402 / 403 / 429 cards before the agent starts | missing | Launch has no gateway probe; the agent meets the error. Needs a preflight call. Phase 2. |
-| 8 | `--json` error envelope | different | Errors on **stderr**: `{"error":{"code","exit","message","hint","retryable","request_id"}}` (`src/exit.rs` `json_line`). A puts `{ok:false,error}` on **stdout**, and `{ok:true,data}` on success. Rust prints bare data on success. Wrapping every success is a breaking change for every script; owner call. |
-| 9 | Exit codes | different | See the table below. Not renumbered here. |
+| 7 | Errors: 402 / 403 / 429 cards before the agent starts | done (phase 2) | Launch has no gateway probe; the agent meets the error. Needs a preflight call. Phase 2. |
+| 8 | `--json` error envelope | done (phase 2) | Errors on **stderr**: `{"error":{"code","exit","message","hint","retryable","request_id"}}` (`src/exit.rs` `json_line`). A puts `{ok:false,error}` on **stdout**, and `{ok:true,data}` on success. Rust prints bare data on success. Wrapping every success is a breaking change for every script; owner call. |
+| 9 | Exit codes | done (phase 2) | See the table below. Not renumbered here. |
 | 10 | `--no-input` | done (this PR) | `src/term.rs`, `src/commands.rs`, `ANYR_NO_INPUT=1`. |
 | 10b | No colour or spinner off a TTY; `--dry-run` redacted | done | `NO_COLOR`, TTY checks in `src/term.rs`; `--dry-run` and `--json --dry-run` (`tests/launch_json_dry_run.rs`). |
 | 11 | Noun-verb grammar, `anyr <noun> <verb>` | different | Plural nouns (`models`, `agents`, `keys`, `account`) with singular aliases for `model` and now `agent`. `anyr commands --json` lists them (`src/registry.rs`). |
@@ -79,14 +79,14 @@ Proposed phase 2, if the owner wants A's numbers: renumber `CODES` in `src/exit.
 
 ## Phase 2 checklist
 
-- [ ] Owner: renumber exit codes to A's table (section above), or keep Rust's and change A.
-- [ ] Owner: `{ok,data}` success envelope on stdout, or keep bare data.
-- [ ] Restore codex (the revert conflicts; port its launch args, MCP wiring and portable cells from 2f951f8 by hand).
-- [ ] Preflight on launch: 402, 403 (BYOK) and 429 cards before the agent starts, with `retry_after_s`, `url` and `alternatives` in the JSON error.
+- [x] Exit codes renumbered to A's table (owner pick: design A wins). not_found stays an error kind that exits 1 (code `not_found`), confirm_required exits 2 (code `confirm_required`); `src/exit.rs` `number()` maps the kind at the boundary. A 403 is `byok_required` (5) only when the gateway names a non-key error code, else not_signed_in (3).
+- [x] `{ok,data}` success envelope and `{ok:false,error}` on stdout (text on stderr). `exit::print_data` / `cmd::view::print_json` are the one print path. Not wrapped, by design: `api` (server body), `schema`, `commands`, `help`, `eval` (own documents). `tests/json_contract.rs` walks every command and fails a bare answer.
+- [x] Restore codex (2f951f8 reverted by hand: conflicts were test-only; display order claude, codex, opencode, pi, fx, grok, ...).
+- [x] Preflight on launch (`src/preflight.rs`): one chat probe, run beside the catalog and MCP lookups, for a concrete non-preset model on a real launch. 402 (4), 403 BYOK (5) and 429 (6) stop before the agent starts, with `hint`, `url`, `status` and `retry_after_s` in the JSON error. Anything inconclusive launches. `ANYR_NO_PREFLIGHT=1` or `ANYR_NO_CATALOG=1` skips it. Not built: the interactive 429 retry loop (r / m / q) and the `alternatives` list.
 - [ ] `anyr model use <id> --session <id>` (needs the gateway session alias).
 - [ ] `agent show` with a FROM column per setting; `--project` and an `anyrouter.yaml` schema.
-- [ ] Card: Today spend from a cached usage read, masked key on the card, editors line (cursor, cline, windsurf).
-- [ ] First-run summary after login (agents found, default model, default agent).
+- [x] Card: today spend (`today_cost` from the `/v1/credits` call the launcher already makes, now always asked; the first frame still does not wait) and the editors line. Not built: the masked key on the card.
+- [x] First-run summary after login: agents found (first sign-in only). Left: default model and default agent in the same summary.
 - [ ] Decide the config spelling shared with the TypeScript CLI (`model` or `default_model`, `slots`).
 - [ ] Account screen: monthly and top-up split, lifetime, `t` top up, `k` new key.
 

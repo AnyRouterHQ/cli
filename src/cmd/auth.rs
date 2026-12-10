@@ -129,14 +129,10 @@ pub(crate) fn run_auth_token(
         } else {
             key.clone()
         };
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "account": name,
-                "token": value,
-            }))
-            .unwrap_or_else(|_| "{}".into())
-        );
+        crate::cmd::view::print_json(&serde_json::json!({
+            "account": name,
+            "token": value,
+        }));
         return Ok(0);
     }
     if parsed.flag_true("masked") {

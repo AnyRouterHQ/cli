@@ -28,6 +28,7 @@ pub(crate) mod launcher;
 pub(crate) mod mcp_wiring;
 pub mod onboard;
 pub mod parse;
+pub mod preflight;
 pub mod publish;
 pub mod registry;
 #[cfg(feature = "native")]

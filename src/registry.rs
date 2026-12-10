@@ -30,7 +30,7 @@ pub const EVERYDAY: &[&str] = &[
 pub const GLOBAL_FLAGS: &[(&str, &str)] = &[
     (
         "json",
-        "JSON on stdout where the command has a JSON form; errors as one JSON object on stderr",
+        "{ok,data} on stdout where the command has a JSON form; errors as {ok:false,error} on stdout, text on stderr",
     ),
     ("quiet", "No update notices or background update check"),
     ("help", "Help for this command"),
@@ -241,7 +241,7 @@ pub struct Spec {
     pub auth: Auth,
     pub network: bool,
     pub mutating: bool,
-    /// Asks before acting; off a terminal it needs `--yes` (else exit 6).
+    /// Asks before acting; off a terminal it needs `--yes` (else exit 2).
     pub confirms: bool,
     pub args: &'static [&'static str],
 }
@@ -423,7 +423,7 @@ pub const SPECS: &[Spec] = &[
 ];
 
 /// Every launcher (`anyr claude`, …) without a row of its own. A headless
-/// run (`-p`) asks before spending, so it can exit 6.
+/// run (`-p`) asks before spending, so it can exit 2.
 const LAUNCH: Spec = Spec {
     confirms: true,
     ..read("", Sk, &["[agent args…]"])
@@ -639,7 +639,7 @@ fn schema_entries() -> Vec<Value> {
 }
 
 /// `anyr schema [command [subcommand]]`: the whole map, or one entry. An
-/// unknown path is a not-found error (exit 3).
+/// unknown path is a not-found error (exit 1, code not_found).
 pub fn schema(path: &[String]) -> Result<Value, String> {
     let Some(first) = path.first() else {
         let global: Vec<Value> = GLOBAL_FLAGS
@@ -717,6 +717,7 @@ mod tests {
             "account",
             "usage",
             "claude",
+            "codex",
             "grok",
             "opencode",
             "pool",
@@ -793,7 +794,7 @@ mod tests {
             .iter()
             .map(|c| c["code"].as_i64().unwrap())
             .collect();
-        assert_eq!(codes, vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(codes, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 130]);
         let find = |n: &str| {
             t["commands"]
                 .as_array()
@@ -924,7 +925,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_path_returns_one_entry_and_unknown_paths_exit_3() {
+    fn schema_path_returns_one_entry_and_unknown_paths_exit_1() {
         let e = schema(&["keys".into(), "create".into()]).unwrap();
         assert_eq!(e["name"], "keys create");
         assert_eq!(e["schema"], SCHEMA_V2);

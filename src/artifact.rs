@@ -138,7 +138,7 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
         Err(f) => {
             let code = crate::exit::refine(f.code, &f.message);
             crate::exit::print(code, &f.message);
-            Ok(code)
+            Ok(crate::exit::number(code))
         }
     }
 }
@@ -163,7 +163,7 @@ fn publish(ctx: &Ctx, parsed: &ParsedArgs, path: &str) -> Res<()> {
         Some(_) => None,
         None => Some(inline_file(src, meta.len())?),
     };
-    ctx.key().map_err(|e| Fail::new(4, e))?;
+    ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
     if visibility.as_deref() == Some("public") {
         confirm_public(parsed, "Publish this artifact as public?")?;
     }
@@ -258,7 +258,7 @@ fn upload_missing(ctx: &Ctx, upload: &str, started: &Value, entries: &[Entry]) -
                 .collect()
         })
         .unwrap_or_default();
-    let key = ctx.key().map_err(|e| Fail::new(4, e))?;
+    let key = ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
     let mut pending: Vec<&Entry> = Vec::new();
     for entry in entries {
         // Identical files share one blob; upload each hash once.
@@ -319,7 +319,7 @@ fn print_published(
     requested_visibility: Option<&str>,
 ) -> Res<()> {
     if ctx.json {
-        println!("{}", serde_json::to_string_pretty(done).unwrap_or_default());
+        crate::cmd::view::print_json(done);
         return Ok(());
     }
     let url = done
@@ -462,7 +462,7 @@ fn next_cursor(page: &Value) -> Option<String> {
 
 fn remove(ctx: &Ctx, parsed: &ParsedArgs, id: &str) -> Res<()> {
     let id = checked_id(id)?;
-    ctx.key().map_err(|e| Fail::new(4, e))?;
+    ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
     confirm(
         parsed,
         &format!("Delete artifact {id}? Its URL stops working."),
@@ -476,7 +476,7 @@ fn remove(ctx: &Ctx, parsed: &ParsedArgs, id: &str) -> Res<()> {
         return Err(f);
     }
     if ctx.json {
-        println!("{}", json!({ "id": id, "deleted": true }));
+        crate::cmd::view::print_json(&json!({ "id": id, "deleted": true }));
     } else {
         eprintln!("{} deleted {id}", term::ok("✓"));
     }
@@ -501,7 +501,7 @@ fn set_visibility(ctx: &Ctx, parsed: &ParsedArgs, id: &str, v: Option<&str>) -> 
             )));
         }
     };
-    ctx.key().map_err(|e| Fail::new(4, e))?;
+    ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
     if v == Some("public") {
         confirm_public(parsed, "Make this artifact public?")?;
     }
@@ -522,7 +522,7 @@ fn set_visibility(ctx: &Ctx, parsed: &ParsedArgs, id: &str, v: Option<&str>) -> 
         Some(&Value::Object(body)),
     )?;
     if ctx.json {
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::cmd::view::print_json(&out);
     } else {
         if let Some(v) = v {
             eprintln!("{} {id} is now {v}", term::ok("✓"));
@@ -565,7 +565,7 @@ fn current_version(ctx: &Ctx, id: &str) -> Res<u64> {
 /// One authenticated call. Non-2xx becomes a `Fail` with the mapped exit
 /// code; 409 reports the current version and exits 2.
 fn call(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> Res<(u16, Value)> {
-    let key = ctx.key().map_err(|e| Fail::new(4, e))?;
+    let key = ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
     let body = body.map(Value::to_string);
     let (status, text) =
         request(ctx, method, path, body.as_deref(), Some(key)).map_err(|e| Fail::new(1, e))?;
@@ -850,8 +850,11 @@ mod tests {
 
     #[test]
     fn statuses_map_to_exit_codes() {
-        assert_eq!(check(None, 401, "{}").err().unwrap().code, 4);
-        assert_eq!(check(None, 404, "{}").err().unwrap().code, 3);
+        assert_eq!(check(None, 401, "{}").err().unwrap().code, 3);
+        assert_eq!(
+            check(None, 404, "{}").err().unwrap().code,
+            crate::exit::NOT_FOUND
+        );
         assert_eq!(check(None, 500, "{}").err().unwrap().code, 1);
         assert!(check(None, 201, "{}").is_ok());
     }
@@ -867,7 +870,7 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert_eq!(f.code, 4);
+        assert_eq!(f.code, 3);
         assert!(
             f.message.contains("owner_data_requires_owner_session"),
             "{}",

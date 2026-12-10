@@ -1,7 +1,7 @@
      ▄▄▀█████▄
     ▄███    ▀█     anyr     0.1.46 · stable
    ██  ▀█▄▄▄█▀     account  default · me@example.com
- ▄█▀    ▀█▄██      credits  $133.83 · Pro
+ ▄█▀    ▀█▄██      credits  $133.83 · Pro · today $0.86
 ▄█▀      ▀█▄▀█▄
 
 
@@ -12,6 +12,7 @@
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free · exacto
   − hide not installed
+  codex      Codex
   pool       Poolside
   qwen       Qwen Code
   goose      Goose
@@ -22,8 +23,7 @@
   account    default · me@example.com
   model      anyrouter/auto  shared default
   settings   ~/.anyrouter/config.yaml
-
-
+  Editors get a config to paste, not a launch: cursor · cline · windsurf   anyr cursor
 
 
 

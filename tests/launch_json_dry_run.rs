@@ -53,11 +53,8 @@ fn json_dry_run(agent: &str, extra: &[&str], extra_env: &[(&str, &str)]) -> (i32
 }
 
 fn parse_plan(stdout: &str) -> serde_json::Value {
-    // One JSON object on stdout: the whole trimmed output must parse, and
-    // there must be exactly one non-empty line.
-    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(lines.len(), 1, "stdout is not one line:\n{stdout}");
-    serde_json::from_str(stdout.trim()).expect("stdout is not JSON")
+    // One JSON document on stdout: the success envelope, whose data is the plan.
+    common::data(stdout)
 }
 
 #[test]

@@ -306,15 +306,14 @@ pub(crate) enum Need {
 }
 
 impl Need {
-    /// The code `settle` reports for this need: 0 launched, 2 key setup,
-    /// 3 install, 4 auth, 5 unsupported.
+    /// The code `settle` reports for this need: 0 launched, 3 no key or a
+    /// rejected one, 7 agent not installed, 1 unsupported.
     pub(crate) fn code(self) -> i32 {
         match self {
             Need::Ready => crate::exit::OK,
-            Need::KeySetup => 2,
-            Need::Install => 3,
-            Need::Auth => crate::exit::AUTH,
-            Need::Unsupported => 5,
+            Need::KeySetup | Need::Auth => crate::exit::AUTH,
+            Need::Install => crate::exit::AGENT_NOT_INSTALLED,
+            Need::Unsupported => crate::exit::ERROR,
         }
     }
 }
@@ -592,37 +591,61 @@ pub(crate) fn launch(
     };
     // A cold launch asks for the catalog, the MCP setting and a `--preset`
     // check at the same time.
-    let (verified, (mut resolved, mcp_decision)) = both(
-        || match &preset_slug {
-            Some(slug) => crate::cmd::presets::verify_for_launch(parsed, env, &base, &key, slug),
-            None => Ok(()),
+    let probe_model = requested.clone();
+    let probe = !spot.dry_run
+        && preset_slug.is_none()
+        && catalog_lookup_enabled(env)
+        && env
+            .get("ANYR_NO_PREFLIGHT")
+            .is_none_or(|v| v.is_empty() || v == "0")
+        && !is_auto_model(&probe_model);
+    let (probed, (verified, (mut resolved, mcp_decision))) = both(
+        || -> Result<(), String> {
+            if !probe {
+                return Ok(());
+            }
+            #[cfg(feature = "native")]
+            return crate::preflight::probe(&base, &key, tool_name, &probe_model);
+            #[cfg(not(feature = "native"))]
+            Ok(())
         },
         || {
             both(
-                || {
-                    resolve_session_model(
-                        &requested,
-                        &base,
-                        Some(&key),
-                        env,
-                        &spot,
-                        matches!(tool_name, "pi" | "crush" | "fx"),
-                    )
+                || match &preset_slug {
+                    Some(slug) => {
+                        crate::cmd::presets::verify_for_launch(parsed, env, &base, &key, slug)
+                    }
+                    None => Ok(()),
                 },
                 || {
-                    crate::mcp_wiring::decide(&crate::mcp_wiring::DecideInput {
-                        tool: tool_name,
-                        no_mcp_flag: parsed.flag_true("no-mcp"),
-                        config: existing.as_ref(),
-                        base: &base,
-                        key: &key,
-                        cache_dir: path.parent(),
-                        dry_run: parsed.flag_true("dry-run"),
-                    })
+                    both(
+                        || {
+                            resolve_session_model(
+                                &requested,
+                                &base,
+                                Some(&key),
+                                env,
+                                &spot,
+                                matches!(tool_name, "pi" | "crush" | "fx"),
+                            )
+                        },
+                        || {
+                            crate::mcp_wiring::decide(&crate::mcp_wiring::DecideInput {
+                                tool: tool_name,
+                                no_mcp_flag: parsed.flag_true("no-mcp"),
+                                config: existing.as_ref(),
+                                base: &base,
+                                key: &key,
+                                cache_dir: path.parent(),
+                                dry_run: parsed.flag_true("dry-run"),
+                            })
+                        },
+                    )
                 },
             )
         },
     );
+    probed?;
     verified?;
     let model = std::mem::take(&mut resolved.id);
     if !quiet {
@@ -680,14 +703,19 @@ pub(crate) fn launch(
         prepare_grok_home(&mut env_map, &path, &key, user_home.as_deref(), &model)?;
     }
     let mut args = Vec::new();
-    args.extend(provider_args_for(tool_name));
+    args.extend(provider_args_for(tool_name, &profile));
     let user_picked_model = tool_name == "kilo"
         && parsed
             .passthrough
             .iter()
             .any(|a| a == "-m" || a == "--model" || a.starts_with("--model="));
     if !user_picked_model {
-        args.extend(model_args_for(tool_name, &model, model_mode));
+        args.extend(model_args_for(
+            tool_name,
+            &model,
+            model_mode,
+            context_window,
+        ));
     }
     // Wire the AnyRouter MCP gateway in when the workspace asks for it.
     let mcp = crate::mcp_wiring::apply(
@@ -843,7 +871,9 @@ pub(crate) fn launch(
                 dry_run: true,
                 auth_failed: false,
             });
-            println!("{}", plan.to_json());
+            crate::cmd::view::print_json(
+                &serde_json::from_str::<serde_json::Value>(&plan.to_json()).unwrap_or_default(),
+            );
             return Ok(settle(&plan).code());
         }
         println!("{}", render_dry_run(&command, &args, &env_map));
@@ -1106,13 +1136,16 @@ mod tests {
         let mut no_key = base;
         no_key.key = "";
         assert_eq!(settle(&plan(no_key)), Need::KeySetup);
-        assert_eq!(settle(&plan(no_key)).code(), 2);
+        assert_eq!(settle(&plan(no_key)).code(), crate::exit::AUTH);
 
         let no_command = PlanInput {
             command: "",
             ..base
         };
-        assert_eq!(settle(&plan(no_command)).code(), 3);
+        assert_eq!(
+            settle(&plan(no_command)).code(),
+            crate::exit::AGENT_NOT_INSTALLED
+        );
 
         let auth = PlanInput {
             auth_failed: true,
@@ -1123,13 +1156,13 @@ mod tests {
 
         let no_model = PlanInput { model: "", ..base };
         assert_eq!(settle(&plan(no_model)), Need::Unsupported);
-        assert_eq!(settle(&plan(no_model)).code(), 5);
+        assert_eq!(settle(&plan(no_model)).code(), crate::exit::ERROR);
 
         let no_base = PlanInput {
             base_url: "",
             ..base
         };
-        assert_eq!(settle(&plan(no_base)).code(), 5);
+        assert_eq!(settle(&plan(no_base)).code(), crate::exit::ERROR);
     }
 
     /// The dry-run output renders from the plan and redacts every secret.
