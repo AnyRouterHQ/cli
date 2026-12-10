@@ -124,7 +124,7 @@ for cmd in "whoami" "keys list" "usage" "logs" "credits" "stats"; do
   pass "$cmd --json (mock)"
 done
 
-for pair in "401:4" "402:8" "429:5"; do
+for pair in "401:3" "402:4" "429:6"; do
   status="${pair%%:*}" want="${pair##*:}"
   run "$null" api GET "/status/$status" --json; expect "HTTP $status" "$want"
   pass "HTTP $status -> exit $want (mock)"
