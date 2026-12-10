@@ -10,6 +10,31 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.53](https://github.com/AnyRouterHQ/cli/compare/v0.1.52...v0.1.53) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** --json answers are {ok,data}, failures {ok:false,error}
+* **cli:** exit codes follow design A
+
+### Features
+
+* **agents:** launch codex again ([2b7e1f4](https://github.com/AnyRouterHQ/cli/commit/2b7e1f46c13c2c8f09aa4c7e3880b5735566350d))
+* **cli:** --json answers are {ok,data}, failures {ok:false,error} ([cbe36e4](https://github.com/AnyRouterHQ/cli/commit/cbe36e43662ab86cd35d3635bf1301f820e5cc25))
+* **cli:** design A phase 2, exit codes, envelope, preflight cards ([b16ad6f](https://github.com/AnyRouterHQ/cli/commit/b16ad6f4936426c059089eb8568924f40d8f58fa))
+* **cli:** exit codes follow design A ([e5dd93f](https://github.com/AnyRouterHQ/cli/commit/e5dd93f28acdccbf9115a805dbb118133882fc55))
+* **launcher:** today's spend and the editors line on the home card ([b62116b](https://github.com/AnyRouterHQ/cli/commit/b62116b7416fb64b9ec92548497da13aac2537a4))
+* **launch:** stop with a plain next step on 402, 403 and 429 ([6a06037](https://github.com/AnyRouterHQ/cli/commit/6a060374d52352c26cb9312fc104edb534c1e21a))
+* **login:** the first sign-in says which agents are installed ([12a9823](https://github.com/AnyRouterHQ/cli/commit/12a98231406c24f0b68fed3041bfcd437495c993))
+
+
+### Bug Fixes
+
+* **cli:** smoke expects the design A exit codes for 401, 402 and 429 ([7872eaa](https://github.com/AnyRouterHQ/cli/commit/7872eaa68c3984f74ed02e2c3d5cb713c5b97d9f))
+* **cli:** wasm closure type and smoke script for the stdout error envelope ([1fe6295](https://github.com/AnyRouterHQ/cli/commit/1fe62958ff237d7759493306d5dcc29888fceaeb))
+* **config:** a saved agent id anyr does not launch is still no preference ([78b0728](https://github.com/AnyRouterHQ/cli/commit/78b0728991927dcbdd4b5fa295debe7e10448961))
+
 ## [0.1.52](https://github.com/AnyRouterHQ/cli/compare/v0.1.51...v0.1.52) (2026-12-10)
 
 
