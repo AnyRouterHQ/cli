@@ -155,6 +155,11 @@ pub(crate) fn persist_login(
         term::dim(&format!("key {}", mask_api_key(Some(key))))
     );
     println!("{}  {}", term::dim("Saved"), saved.path.display());
+    // First sign-in only: say what is already installed, so the next step is
+    // an agent the user has.
+    if saved.previous_key.is_none() {
+        println!("{}", found_agents_line(&saved.path, env));
+    }
     if matches!(source, "browser" | "device code") {
         offer_revoke_after_relogin(parsed, env, &saved.base, saved.previous_key.as_deref(), key);
     }
@@ -166,6 +171,28 @@ pub(crate) fn persist_login(
         );
     }
     Ok(0)
+}
+
+/// `Found 2 agents  claude, codex`, or the way to get one when none is installed.
+fn found_agents_line(path: &std::path::Path, env: &BTreeMap<String, String>) -> String {
+    let found: Vec<&str> = crate::agents::IDS
+        .iter()
+        .copied()
+        .filter(|id| {
+            let command = crate::spawn::env_command_path(id, env)
+                .unwrap_or_else(|| crate::cmd::dispatch::tool_command_for(path, id));
+            crate::install::agent_available(id, &command, env)
+        })
+        .collect();
+    match found.len() {
+        0 => format!(
+            "{}  none installed yet  {} claude",
+            term::dim("Found"),
+            crate::help::invoked_bin()
+        ),
+        1 => format!("{}  1 agent  {}", term::dim("Found"), found[0]),
+        n => format!("{}  {n} agents  {}", term::dim("Found"), found.join(", ")),
+    }
 }
 
 /// After a device login replaced this profile's device key, offer to revoke
@@ -322,6 +349,21 @@ mod save_login_tests {
         p.flags
             .insert("base-url".into(), FlagValue::Value(base.into()));
         p
+    }
+
+    #[test]
+    fn the_found_line_counts_installed_agents() {
+        // WHY: the first sign-in should end on an agent the user already has.
+        let (dir, mut env) = home("found", "");
+        let path = dir.join("config.yaml");
+        env.insert("ANYR_AGENTS".into(), "claude,codex".into());
+        let line = crate::key::mask_secrets(&found_agents_line(&path, &env));
+        assert!(
+            line.contains("2 agents") && line.contains("claude, codex"),
+            "{line}"
+        );
+        env.insert("ANYR_AGENTS".into(), "none".into());
+        assert!(found_agents_line(&path, &env).contains("none installed"));
     }
 
     #[test]

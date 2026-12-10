@@ -40,7 +40,7 @@ codex appears on the card with no card change.
 | 4e | Config v2 `agents:` map shared with the TypeScript CLI | different | Rust reads and writes `agents.<id>.default_model`, `profile`, `args`, `effort` (new, same name). JS v2 writes `model` and `slots`. Rust keeps unread keys (`AgentBinding.extra`), but the two spellings of model do not meet. Owner call; AGENTS.md forbids renaming Rust fields. Slots live on the profile (`claude_haiku`), not under the agent. |
 | 5 | Account screen: plan, credits split, today, lifetime, keys, `t k u s o` | different | Account screen `src/launcher/view.rs:1098`, `anyr account`, `credits`, `usage`, `keys`, `logout`. No monthly-plus-top-up split or lifetime line. `t` (top up) and `k` hotkeys missing. |
 | 6 | First run: browser, device-code fallback, no wizard | done | `src/cmd/login.rs`, `src/auth.rs`: browser, then `--device`, `--key -`; signed-out card says `press l to sign in`. |
-| 6b | First run summary: "Found N agents", default model and agent | missing | Login ends with the saved-key line only. Phase 2. |
+| 6b | First run summary: "Found N agents", default model and agent | partly done (phase 2) | First sign-in prints `Found  N agents  a, b`. Default model and agent are not in it. |
 | 6c | Key in the OS keychain | different | Key is in `config.yaml` (mode 0600) by design; AGENTS.md pins the file. |
 | 7 | Errors: 402 / 403 / 429 cards before the agent starts | done (phase 2) | Launch has no gateway probe; the agent meets the error. Needs a preflight call. Phase 2. |
 | 8 | `--json` error envelope | done (phase 2) | Errors on **stderr**: `{"error":{"code","exit","message","hint","retryable","request_id"}}` (`src/exit.rs` `json_line`). A puts `{ok:false,error}` on **stdout**, and `{ok:true,data}` on success. Rust prints bare data on success. Wrapping every success is a breaking change for every script; owner call. |
@@ -86,7 +86,7 @@ Proposed phase 2, if the owner wants A's numbers: renumber `CODES` in `src/exit.
 - [ ] `anyr model use <id> --session <id>` (needs the gateway session alias).
 - [ ] `agent show` with a FROM column per setting; `--project` and an `anyrouter.yaml` schema.
 - [x] Card: today spend (`today_cost` from the `/v1/credits` call the launcher already makes, now always asked; the first frame still does not wait) and the editors line. Not built: the masked key on the card.
-- [ ] First-run summary after login (agents found, default model, default agent).
+- [x] First-run summary after login: agents found (first sign-in only). Left: default model and default agent in the same summary.
 - [ ] Decide the config spelling shared with the TypeScript CLI (`model` or `default_model`, `slots`).
 - [ ] Account screen: monthly and top-up split, lifetime, `t` top up, `k` new key.
 
