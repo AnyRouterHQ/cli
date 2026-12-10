@@ -329,7 +329,7 @@ fn public_needs_yes_without_a_terminal_and_sends_nothing() {
     };
     let a = args(&[]);
     let (code, _, err) = anyr(&dir, &refs(&a));
-    assert_eq!(code, 6, "{err}");
+    assert_eq!(code, 2, "{err}");
     assert!(err.contains("--yes"), "{err}");
     assert!(seen.lock().unwrap().is_empty());
     let a = args(&["--yes"]);
@@ -339,7 +339,7 @@ fn public_needs_yes_without_a_terminal_and_sends_nothing() {
 }
 
 #[test]
-fn missing_key_exits_4_without_a_request() {
+fn missing_key_exits_3_without_a_request() {
     let dir = tmp("nokey");
     std::fs::write(dir.join("a.html"), "x").unwrap();
     let (base, seen) = serve(vec![(201, OK.into())]);
@@ -353,21 +353,21 @@ fn missing_key_exits_4_without_a_request() {
             &base,
         ],
     );
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(out.is_empty());
     assert!(err.contains("ANYROUTER_API_KEY"), "{err}");
     assert!(seen.lock().unwrap().is_empty());
 }
 
 #[test]
-fn server_401_exits_4_and_404_exits_3() {
+fn server_401_exits_3_and_404_exits_1() {
     let dir = tmp("status");
     let (base, _) = serve(vec![(401, r#"{"error":{"message":"bad key"}}"#.into())]);
     let (code, _, err) = anyr(
         &dir,
         &["artifact", "ls", "--base-url", &base, "--key", "sk-ar-bad"],
     );
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("bad key"), "{err}");
     let (base, _) = serve(vec![(404, r#"{"error":{"message":"not found"}}"#.into())]);
     let (code, _, err) = anyr(
@@ -383,7 +383,7 @@ fn server_401_exits_4_and_404_exits_3() {
             "sk-ar-test",
         ],
     );
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
 }
 
 #[test]
@@ -402,7 +402,7 @@ fn rm_confirms_unless_yes_and_sends_delete() {
             "sk-ar-test",
         ],
     );
-    assert_eq!(code, 6, "{err}");
+    assert_eq!(code, 2, "{err}");
     assert!(err.contains("--yes"), "{err}");
     assert!(seen.lock().unwrap().is_empty());
     let (code, _, err) = anyr(
@@ -798,7 +798,7 @@ fn owner_data_on_a_shared_page_warns_that_everyone_with_the_link_sees_usage() {
 }
 
 #[test]
-fn owner_data_inference_key_403_points_at_the_dashboard_and_exits_4() {
+fn owner_data_inference_key_403_points_at_the_dashboard_and_exits_3() {
     let dir = tmp("ownerdata-403");
     std::fs::write(dir.join("p.html"), "<h1>Hi</h1>").unwrap();
     let (base, _seen) = serve(vec![
@@ -821,7 +821,7 @@ fn owner_data_inference_key_403_points_at_the_dashboard_and_exits_4() {
             "sk-ar-test",
         ],
     );
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("owner_data_requires_owner_session"), "{err}");
     assert!(err.contains("artifact settings"), "{err}");
 }
@@ -1150,5 +1150,5 @@ fn rm_if_exists_of_a_missing_artifact_is_success() {
         "sk-ar-test",
     ];
     let (code, _, err) = anyr(&dir, &args);
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
 }

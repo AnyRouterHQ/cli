@@ -189,7 +189,7 @@ fn missing_management_key_says_how_to_get_one_and_sends_nothing() {
     let (base, rx) = serve(vec![(200, "{}".into())]);
     let (code, _, err) = run_with(&base, &["presets"], &[], &home("nokey"));
     assert_eq!(
-        code, 4,
+        code, 3,
         "a missing management key is an auth failure: {err}"
     );
     assert!(
@@ -259,7 +259,7 @@ fn launch_with_a_missing_preset_fails_before_the_agent_starts() {
         ],
         &dir,
     );
-    assert_eq!(code, 3, "a missing preset is not found: {err}");
+    assert_eq!(code, 1, "a missing preset is not found: {err}");
     assert!(
         err.contains("preset \"nope\" not found") && err.contains("presets create"),
         "{err}"
@@ -356,7 +356,7 @@ fn preset_with_model_is_rejected_before_anything_runs() {
 }
 
 #[test]
-fn rm_if_exists_of_a_missing_preset_is_success_and_without_it_exit_3() {
+fn rm_if_exists_of_a_missing_preset_is_success_and_without_it_exit_1() {
     let (base, _rx) = serve(vec![(404, r#"{"error":{"message":"no preset"}}"#.into())]);
     let (code, out, err) = managed(
         &base,
@@ -368,7 +368,7 @@ fn rm_if_exists_of_a_missing_preset_is_success_and_without_it_exit_3() {
     assert_eq!(v["deleted"], false);
     let (base, _rx) = serve(vec![(404, r#"{"error":{"message":"no preset"}}"#.into())]);
     let (code, _, err) = managed(&base, &["presets", "rm", "gone", "--yes"], &home("rmgone3"));
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
 }
 
 #[test]

@@ -684,11 +684,14 @@ pub fn error_message(status: u16, body: &str) -> String {
     format!("HTTP {status}: {msg}")
 }
 
-/// `error_message` tagged with the exit code its status maps to (401/403 → 4,
-/// 404 → 3, 429 → 5). Use it for an error a command returns; keep
+/// `error_message` tagged with the exit code its status maps to (401/403 → 3,
+/// 402 → 4, a 403 for a BYOK model → 5, 429 → 6). Use it for an error a command returns; keep
 /// `error_message` for text shown inside other output.
 pub fn status_error(status: u16, body: &str) -> String {
-    crate::exit::tag(crate::exit::for_status(status), error_message(status, body))
+    crate::exit::tag(
+        crate::exit::for_response(status, body),
+        error_message(status, body),
+    )
 }
 
 /// Status, lowercased response headers, body.

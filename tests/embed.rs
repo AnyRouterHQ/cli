@@ -84,8 +84,8 @@ fn no_input_is_exit_2_and_sends_nothing() {
 }
 
 #[test]
-fn restricted_key_exits_4() {
+fn restricted_key_exits_3() {
     let (base, _rx) = serve(vec![(403, r#"{"error":{"message":"no scope"}}"#.into())]);
     let (code, _, err) = run(&base, &["embed", "--model", "e/ok", "x"], None);
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
 }

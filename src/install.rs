@@ -263,7 +263,7 @@ pub fn ensure_tool_installed(
         }
         Install::Never => {
             return Err(crate::exit::tag(
-                crate::exit::NOT_FOUND,
+                crate::exit::AGENT_NOT_INSTALLED,
                 format!(
                     "{} (\"{command}\") is not on PATH; install it with `{}` or pass --install: {bin} {id} --install (or {bin} agents install {id} --yes)",
                     agent.name,
@@ -276,7 +276,7 @@ pub fn ensure_tool_installed(
     };
     if !want {
         return Err(crate::exit::tag(
-            crate::exit::NOT_FOUND,
+            crate::exit::AGENT_NOT_INSTALLED,
             missing_tool_hint(command, agent),
         ));
     }

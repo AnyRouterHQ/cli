@@ -10,50 +10,72 @@ use std::cell::Cell;
 pub const OK: i32 = 0;
 pub const ERROR: i32 = 1;
 pub const USAGE: i32 = 2;
-pub const NOT_FOUND: i32 = 3;
-pub const AUTH: i32 = 4;
-pub const RATE_LIMITED: i32 = 5;
-pub const CONFIRM_REQUIRED: i32 = 6;
-pub const NETWORK: i32 = 7;
-pub const PAYMENT_REQUIRED: i32 = 8;
+/// No key, a rejected key, or a key without the scope.
+pub const AUTH: i32 = 3;
+/// HTTP 402.
+pub const PAYMENT_REQUIRED: i32 = 4;
+/// HTTP 403 for a model that needs the caller's own provider key.
+pub const BYOK_REQUIRED: i32 = 5;
+pub const RATE_LIMITED: i32 = 6;
+pub const AGENT_NOT_INSTALLED: i32 = 7;
+pub const NETWORK: i32 = 8;
+/// Error kinds that share another kind's exit number. A tag carries the kind
+/// so a caller can branch on it (`--if-exists` on a missing id); `number`
+/// maps it to the published exit code at the boundary.
+pub const NOT_FOUND: i32 = 9;
+pub const CONFIRM_REQUIRED: i32 = 10;
 
-/// (code, name, meaning) — the table `anyr commands --json` and
-/// `anyr help agents` print.
+/// (code, name, meaning): the table `anyr commands --json` and
+/// `anyr help agents` print. The numbers match the TypeScript CLI.
 pub const CODES: &[(i32, &str, &str)] = &[
     (OK, "ok", "success"),
-    (ERROR, "error", "the request or command failed"),
     (
-        USAGE,
-        "usage",
-        "bad flag, argument or subcommand; nothing was sent",
+        ERROR,
+        "failed",
+        "the request or command failed; a missing model, key or id reads code not_found",
     ),
     (
-        NOT_FOUND,
-        "not_found",
-        "the model, key, id or resource does not exist",
+        USAGE,
+        "bad_usage",
+        "bad flag, argument or subcommand, or --no-input needed a value; nothing was sent",
     ),
     (
         AUTH,
-        "auth",
+        "not_signed_in",
         "no key, a rejected key, or a key without the scope",
-    ),
-    (RATE_LIMITED, "rate_limited", "HTTP 429; retry later"),
-    (
-        CONFIRM_REQUIRED,
-        "confirm_required",
-        "the command asks first; rerun with --yes (the hint is the exact command)",
-    ),
-    (
-        NETWORK,
-        "network",
-        "no answer: DNS, TLS, connect or timeout; retry reads freely, writes only if idempotent",
     ),
     (
         PAYMENT_REQUIRED,
-        "payment_required",
+        "credits_exhausted",
         "HTTP 402; add credits or change plan",
     ),
+    (
+        BYOK_REQUIRED,
+        "byok_required",
+        "HTTP 403; the model needs your own provider key",
+    ),
+    (RATE_LIMITED, "rate_limited", "HTTP 429; retry later"),
+    (
+        AGENT_NOT_INSTALLED,
+        "agent_not_installed",
+        "the agent binary is not installed",
+    ),
+    (
+        NETWORK,
+        "gateway_unreachable",
+        "no answer: DNS, TLS, connect or timeout; retry reads freely, writes only if idempotent",
+    ),
+    (130, "interrupted", "stopped by a signal (Ctrl-C)"),
 ];
+
+/// The exit number a kind publishes: not_found exits 1, confirm_required 2.
+pub fn number(kind: i32) -> i32 {
+    match kind {
+        NOT_FOUND => ERROR,
+        CONFIRM_REQUIRED => USAGE,
+        other => other,
+    }
+}
 
 /// Codes worth retrying unchanged after a pause.
 pub fn retryable(code: i32) -> bool {
@@ -102,9 +124,29 @@ pub fn for_status(status: u16) -> i32 {
     }
 }
 
+/// Like `for_status`, with the gateway's error code from the body: a 403 is a
+/// rejected key (no code, or a key code) or a model that needs the caller's own
+/// provider key (any other code), as in the TypeScript CLI's `isKeyRejection`.
+pub fn for_response(status: u16, body: &str) -> i32 {
+    if status != 403 {
+        return for_status(status);
+    }
+    const KEY_CODES: [&str; 4] = [
+        "invalid_api_key",
+        "missing_api_key",
+        "unauthorized",
+        "auth_failed",
+    ];
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+    match v.pointer("/error/code").and_then(serde_json::Value::as_str) {
+        Some(code) if !KEY_CODES.contains(&code) => BYOK_REQUIRED,
+        _ => AUTH,
+    }
+}
+
 /// The exit code for a failure printed as `message`: a plain error (1) that
-/// says the server never answered is a network failure (7); one naming a
-/// restricted key is an auth failure (4).
+/// says the server never answered is a network failure (8); one naming a
+/// restricted key is an auth failure (3).
 pub fn refine(code: i32, message: &str) -> i32 {
     if code != ERROR {
         return code;
@@ -152,6 +194,11 @@ pub fn classify(err: &str) -> (i32, String) {
 }
 
 fn name(code: i32) -> &'static str {
+    match code {
+        NOT_FOUND => return "not_found",
+        CONFIRM_REQUIRED => return "confirm_required",
+        _ => {}
+    }
     CODES
         .iter()
         .find(|(c, _, _)| *c == code)
@@ -233,7 +280,7 @@ pub fn json_line(code: i32, message: &str) -> String {
     }
     let mut err = serde_json::json!({
         "code": name(code),
-        "exit": code,
+        "exit": number(code),
         "message": msg,
         "retryable": retryable(code),
     });
@@ -313,6 +360,36 @@ mod tests {
     }
 
     #[test]
+    fn a_403_is_a_rejected_key_unless_the_gateway_names_another_cause() {
+        // WHY: a BYOK-only model answers 403 too; sending that user to sign in
+        // again would be wrong. Same rule as the TypeScript CLI.
+        let body = |code: &str| format!(r#"{{"error":{{"code":"{code}","message":"x"}}}}"#);
+        assert_eq!(for_response(403, "forbidden"), AUTH);
+        assert_eq!(for_response(403, &body("invalid_api_key")), AUTH);
+        assert_eq!(for_response(403, &body("byok_required")), BYOK_REQUIRED);
+        assert_eq!(for_response(401, &body("byok_required")), AUTH);
+        assert_eq!(for_response(402, ""), PAYMENT_REQUIRED);
+    }
+
+    #[test]
+    fn two_kinds_share_an_exit_number_but_keep_their_name() {
+        // WHY: --if-exists branches on not_found; scripts see exit 1.
+        assert_eq!(number(NOT_FOUND), ERROR);
+        assert_eq!(number(CONFIRM_REQUIRED), USAGE);
+        assert_eq!(number(RATE_LIMITED), 6);
+        let v: serde_json::Value = serde_json::from_str(&json_line(NOT_FOUND, "x")).unwrap();
+        assert_eq!(
+            (v["error"]["exit"].as_i64(), v["error"]["code"].as_str()),
+            (Some(1), Some("not_found"))
+        );
+        let v: serde_json::Value = serde_json::from_str(&json_line(CONFIRM_REQUIRED, "x")).unwrap();
+        assert_eq!(
+            (v["error"]["exit"].as_i64(), v["error"]["code"].as_str()),
+            (Some(2), Some("confirm_required"))
+        );
+    }
+
+    #[test]
     fn json_line_is_one_parseable_object_without_ansi_or_prefix() {
         let line = json_line(
             AUTH,
@@ -320,8 +397,8 @@ mod tests {
         );
         assert!(!line.contains('\n'));
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(v["error"]["exit"], 4);
-        assert_eq!(v["error"]["code"], "auth");
+        assert_eq!(v["error"]["exit"], 3);
+        assert_eq!(v["error"]["code"], "not_signed_in");
         assert_eq!(v["error"]["message"], "key rejected");
         assert_eq!(v["error"]["hint"], "sign in again: anyr login");
         assert_eq!(v["error"]["retryable"], false);
@@ -340,7 +417,7 @@ mod tests {
         assert_eq!(retry, vec![RATE_LIMITED, NETWORK]);
         let v: serde_json::Value = serde_json::from_str(&json_line(NETWORK, "x")).unwrap();
         assert_eq!(v["error"]["retryable"], true);
-        assert_eq!(v["error"]["code"], "network");
+        assert_eq!(v["error"]["code"], "gateway_unreachable");
     }
 
     #[test]
@@ -356,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn unanswered_requests_exit_7_but_server_errors_keep_their_code() {
+    fn unanswered_requests_exit_8_but_server_errors_keep_their_code() {
         let net = "Could not reach AnyRouter: https://x/api/v1/me: timed out";
         assert_eq!(refine(ERROR, net), NETWORK);
         assert_eq!(refine(ERROR, &format!("Could not launch: {net}")), NETWORK);

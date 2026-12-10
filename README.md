@@ -195,8 +195,9 @@ git diff | anyr chat "Review this" - --no-stream
 anyr help agents                         # the guide, from docs/agents.md
 ```
 
-Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 auth, 5 rate limited,
-6 needs --yes, 7 network, 8 payment required.
+Exit codes: 0 ok, 1 error (a missing id is code not_found), 2 usage or needs --yes,
+3 not signed in, 4 out of credits, 5 model needs your key, 6 rate limited,
+7 agent not installed, 8 gateway unreachable.
 
 ### Launch without a terminal
 
@@ -208,7 +209,7 @@ printf '%s\n' "$ANYROUTER_KEY" | anyr login --key-stdin   # the key never goes i
 anyr agents set claude --model z-ai/glm-4.7 --profile default
 anyr claude --dry-run --json      # the plan: model, masked key, argv, redacted env
 anyr agents list --json           # one row per agent
-anyr claude                       # agent missing: exit 3, names `anyr claude --install`
+anyr claude                       # agent missing: exit 7, names `anyr claude --install`
 anyr                              # no TTY: prints help, exit 0, never prompts
 ```
 
@@ -224,9 +225,9 @@ example `anyr claude`).
 | `agents get <agent> [--json]` | One row |
 | `agents set <agent> [--model M] [--profile P] [--key-stdin] [--args="..."]` | Binds them. The same values again change nothing, not even the file's bytes |
 | `agents unset <agent> [--model] [--profile] [--key] [--args] [--all]` | Clears them |
-| `agents install <agent> [--yes]` | Runs the agent's installer; off a terminal it needs `--yes` (exit 6) |
+| `agents install <agent> [--yes]` | Runs the agent's installer; off a terminal it needs `--yes` (exit 2) |
 
-An unknown agent or account exits 3, with the valid choices as the hint.
+An unknown agent or account exits 1 (code `not_found`), with the valid choices as the hint.
 
 `auth` is the whole account noun: `auth list|add|rename|remove` run the same
 code as `account`, and `auth status --local [--json]` lists every saved
@@ -257,7 +258,7 @@ cat body.json | anyr api POST /apps/explain/submissions --data - -H 'X-Trace: 1'
 
 Resources: `me credits keys logs presets aliases models providers dashboard hubs connections`.
 Run `anyr api --help` for verbs. Piped output is TSV; pass `--json` for JSON.
-Errors exit 2 (usage), 3 (404) or 4 (401/403).
+Errors exit 2 (usage), 1 (404, code `not_found`) or 3 (401/403).
 
 ### Publish to an app: `anyr publish`
 
@@ -329,7 +330,7 @@ anyr logs --json --status error | jq '.data | length'
 
 Columns: time (local), model, provider, status (error code inline), tokens in
 and out, cost, latency. `--json` prints the raw API body. A key without the
-needed scope exits 4 and names the scope.
+needed scope exits 3 and names the scope.
 
 ### Shared pool: `anyr pool`
 
@@ -918,9 +919,9 @@ when a command exits:
 - `commands`: how often each command ran, by its name in `anyr help --all`
   (aliases folded in); anything else, including a mistyped command, is
   `other`.
-- `exit`: how runs ended, by exit-code name (`ok`, `error`, `usage`,
-  `not_found`, `auth`, `rate_limited`, `confirm_required`, `network`,
-  `payment_required`), `agent` for a launched agent's own non-zero exit,
+- `exit`: how runs ended, by exit-code name (`ok`, `failed`, `bad_usage`,
+  `not_found`, `not_signed_in`, `rate_limited`, `confirm_required`,
+  `gateway_unreachable`, `credits_exhausted`), `agent` for a launched agent's own non-zero exit,
   else `other`.
 - `errors`: failed runs by the HTTP status their error names (`http_404`,
   ..., `http_other`), else by exit-code name.

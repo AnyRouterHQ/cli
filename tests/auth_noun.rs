@@ -113,7 +113,7 @@ fn plain_auth_status_json_keeps_its_fields_and_adds_profiles() {
     // Signed out still exits 4, as before.
     let empty = common::unique_temp_dir("anyr-auth-noun-out");
     let (code, _, _) = anyr(&empty, &["auth", "status", "--json"], &[]);
-    assert_eq!(code, 4);
+    assert_eq!(code, 3);
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn auth_account_verbs_run_the_account_code() {
     assert_eq!(code, 0, "{err}");
     let (code, _, _) = anyr(&home, &["auth", "remove", "job"], &[]);
     assert_eq!(
-        code, 3,
+        code, 1,
         "removing a missing account is not found, as in account"
     );
     let (_, out, _) = anyr(&home, &["auth", "list", "--json"], &[]);

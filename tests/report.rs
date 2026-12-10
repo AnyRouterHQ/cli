@@ -56,7 +56,7 @@ fn a_failed_run_leaves_a_redacted_last_error_that_report_shows() {
     let rec: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(rec["command"], "models");
     assert_eq!(rec["exit"], 2);
-    assert_eq!(rec["code"], "usage");
+    assert_eq!(rec["code"], "bad_usage");
 
     let out = anyr(&home, &["report", "--last", "--json"], &[]);
     assert!(out.status.success(), "{out:?}");
@@ -154,7 +154,7 @@ fn file_asks_first_off_a_terminal_and_never_runs_gh_without_yes() {
         &["report", "--last", "--file"],
         &[("PATH", &path), ("FAKE_GH_LOG", log.to_str().unwrap())],
     );
-    assert_eq!(out.status.code(), Some(6), "{out:?}");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(!log.exists(), "gh ran without --yes");
 }
 

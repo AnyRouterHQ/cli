@@ -395,7 +395,7 @@ fn create_for_an_agent_names_a_bound_account_with_no_key() {
     .unwrap();
     ok(&h, &["account", "use", "empty", "--agent", "pi"], None);
     let (code, _, err) = anyr(&h, &["keys", "create", "--agent", "pi"], None);
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("\"empty\" (bound to pi) has no key"), "{err}");
 }
 

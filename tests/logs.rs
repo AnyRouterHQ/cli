@@ -69,9 +69,9 @@ fn id_and_sessions_hit_their_routes() {
 }
 
 #[test]
-fn scope_error_exits_4_with_error_prefix() {
+fn scope_error_exits_3_with_error_prefix() {
     let (base, _rx) = serve(vec![(403, r#"{"error":{"message":"forbidden"}}"#.into())]);
     let (code, _, err) = run(&base, &["logs"], None);
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.starts_with("error:"), "{err}");
 }

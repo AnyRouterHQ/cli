@@ -37,5 +37,5 @@ Options:
 
 A version conflict (someone published first) exits 2 and prints the
 current version. A file edited while it uploads fails with exit 1 and
-commits nothing. Exit codes: 0 ok, 1 error, 2 usage or conflict,
-3 not found, 4 auth.
+commits nothing. Exit codes: 0 ok, 1 error or not found (code not_found),
+2 usage or conflict, 3 not signed in.

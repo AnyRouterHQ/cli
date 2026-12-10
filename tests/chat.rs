@@ -77,9 +77,9 @@ fn piped_stdin_alone_is_the_prompt() {
 #[test]
 fn failures_map_to_exit_codes_and_json_errors() {
     for (status, code, name) in [
-        (401, 4, "auth"),
-        (404, 3, "not_found"),
-        (429, 5, "rate_limited"),
+        (401, 3, "not_signed_in"),
+        (404, 1, "not_found"),
+        (429, 6, "rate_limited"),
     ] {
         let (base, _rx) = serve(vec![(status, r#"{"error":{"message":"nope"}}"#.into())]);
         let (got, out, err) = run(&base, &["chat", "hi", "--json"], None);

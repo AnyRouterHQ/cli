@@ -192,11 +192,11 @@ fn key_stdin_is_stored_never_echoed_and_unset_by_key() {
 }
 
 #[test]
-fn unknown_agent_and_unknown_profile_exit_3_with_a_hint() {
+fn unknown_agent_and_unknown_profile_exit_1_with_a_hint() {
     let h = home("notfound");
     login(&h);
     let (code, _, err) = anyr(&h, &["agents", "get", "vim", "--json"], None);
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
     let v: Value = serde_json::from_str(err.trim()).unwrap();
     assert!(
         v["error"]["hint"]
@@ -207,7 +207,7 @@ fn unknown_agent_and_unknown_profile_exit_3_with_a_hint() {
     );
     let before = config(&h);
     let (code, _, err) = anyr(&h, &["agents", "set", "claude", "--profile", "nope"], None);
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
     assert_eq!(config(&h), before);
 }
 
@@ -215,7 +215,7 @@ fn unknown_agent_and_unknown_profile_exit_3_with_a_hint() {
 fn install_off_a_tty_needs_yes() {
     let h = home("install");
     let (code, _, err) = anyr(&h, &["agents", "install", "claude", "--json"], None);
-    assert_eq!(code, 6, "{err}");
+    assert_eq!(code, 2, "{err}");
     let v: Value = serde_json::from_str(err.trim()).unwrap();
     assert!(
         v["error"]["hint"].as_str().unwrap().contains("--yes"),

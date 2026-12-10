@@ -111,7 +111,7 @@ fn every_launcher_state_has_a_non_interactive_path() {
 
     // S2: a missing agent is exit 3 with the exact rerun, never an install.
     let (code, out, err) = anyr(&home, &["claude", "--json"], None);
-    assert_eq!(code, 3, "{out}{err}");
+    assert_eq!(code, 7, "{out}{err}");
     let e: Value = serde_json::from_str(err.trim()).unwrap();
     let rerun = e["error"]["message"].as_str().unwrap_or_default();
     assert!(

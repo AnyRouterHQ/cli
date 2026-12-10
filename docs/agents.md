@@ -17,7 +17,7 @@ Output
                                 JSON object on stderr:
                                 {"error":{"code":"auth","exit":4,"message":"…",
                                 "hint":"…","retryable":false,"request_id":"…"}}
-                                retryable is true for exits 5 and 7; request_id
+                                retryable is true for exits 6 and 8; request_id
                                 is there when the server's reply carried one
   ANYR_OUTPUT=json              The same as passing --json to every command
   --quiet, ANYR_QUIET=1         No update notices and no background update
@@ -26,21 +26,25 @@ Output
   NO_COLOR=1                    No ANSI colour (also off whenever stdout is not
                                 a terminal)
   Without a TTY, anyr shows no prompts, spinners or update notices. Commands
-  that would ask first need --yes; without it they exit 6 and the hint is
+  that would ask first need --yes; without it they exit 2 and the hint is
   the same command with --yes added (a --key value becomes
   "$ANYROUTER_API_KEY").
 
 Exit codes
   0  ok            success
-  1  error         the request or command failed
-  2  usage         bad flag, argument or subcommand; nothing was sent
-  3  not_found     the model, key, id or resource does not exist
-  4  auth          no key, a rejected key, or a key without the scope
-  5  rate_limited  HTTP 429; retry later
-  6  confirm_required  asks first; rerun with --yes (the hint is the command)
-  7  network       no answer: DNS, TLS, connect or timeout; retry reads
-                   freely, and writes only when they are idempotent
-  8  payment_required  HTTP 402; add credits or change plan
+  1  failed        the request or command failed; error.code not_found
+                   when the model, key, id or resource does not exist
+  2  bad_usage     bad flag, argument or subcommand, or --no-input needed a
+                   value; error.code confirm_required when it asks first
+                   (rerun with --yes; the hint is the command)
+  3  not_signed_in no key, a rejected key, or a key without the scope
+  4  credits_exhausted  HTTP 402; add credits or change plan
+  5  byok_required HTTP 403; the model needs your own provider key
+  6  rate_limited  HTTP 429; retry later
+  7  agent_not_installed  the agent binary is not installed
+  8  gateway_unreachable  no answer: DNS, TLS, connect or timeout; retry
+                   reads freely, and writes only when they are idempotent
+  130 interrupted  stopped by a signal
 
 Auth
   ANYROUTER_API_KEY=sk-ar-v1-…  Inference key; no login needed
@@ -89,7 +93,7 @@ Agents and accounts, no TTY
   anyr agents list --json       installed, path, model, profile, key_source
   anyr agents unset claude --model     anyr agents install claude --yes
   anyr auth status --local --json      Every saved account, no network
-  A missing agent exits 3 and names the rerun (anyr claude --install)
+  A missing agent exits 7 and names the rerun (anyr claude --install)
 
 Launch a coding agent with an AnyRouter key
   anyr claude --dry-run         Print the command and env, launch nothing

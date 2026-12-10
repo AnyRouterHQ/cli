@@ -71,7 +71,7 @@ fn api_error_still_prints_local_status_and_says_why() {
 }
 
 #[test]
-fn signed_out_prints_the_login_hint_and_exits_4() {
+fn signed_out_prints_the_login_hint_and_exits_3() {
     let home = unique_temp_dir("anyr-status-signed-out");
     let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
         .env_clear()
@@ -85,7 +85,7 @@ fn signed_out_prints_the_login_hint_and_exits_4() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     // WHY: scripts branch on exit 4 (auth) to decide whether to log in.
-    assert_eq!(out.status.code(), Some(4), "{stdout}");
+    assert_eq!(out.status.code(), Some(3), "{stdout}");
     assert!(stdout.contains("Not signed in"), "{stdout}");
     assert!(stdout.contains("anyr login"), "{stdout}");
     let _ = std::fs::remove_dir_all(&home);

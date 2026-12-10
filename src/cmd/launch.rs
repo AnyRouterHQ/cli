@@ -306,15 +306,14 @@ pub(crate) enum Need {
 }
 
 impl Need {
-    /// The code `settle` reports for this need: 0 launched, 2 key setup,
-    /// 3 install, 4 auth, 5 unsupported.
+    /// The code `settle` reports for this need: 0 launched, 3 no key or a
+    /// rejected one, 7 agent not installed, 1 unsupported.
     pub(crate) fn code(self) -> i32 {
         match self {
             Need::Ready => crate::exit::OK,
-            Need::KeySetup => 2,
-            Need::Install => 3,
-            Need::Auth => crate::exit::AUTH,
-            Need::Unsupported => 5,
+            Need::KeySetup | Need::Auth => crate::exit::AUTH,
+            Need::Install => crate::exit::AGENT_NOT_INSTALLED,
+            Need::Unsupported => crate::exit::ERROR,
         }
     }
 }
@@ -1111,13 +1110,16 @@ mod tests {
         let mut no_key = base;
         no_key.key = "";
         assert_eq!(settle(&plan(no_key)), Need::KeySetup);
-        assert_eq!(settle(&plan(no_key)).code(), 2);
+        assert_eq!(settle(&plan(no_key)).code(), crate::exit::AUTH);
 
         let no_command = PlanInput {
             command: "",
             ..base
         };
-        assert_eq!(settle(&plan(no_command)).code(), 3);
+        assert_eq!(
+            settle(&plan(no_command)).code(),
+            crate::exit::AGENT_NOT_INSTALLED
+        );
 
         let auth = PlanInput {
             auth_failed: true,
@@ -1128,13 +1130,13 @@ mod tests {
 
         let no_model = PlanInput { model: "", ..base };
         assert_eq!(settle(&plan(no_model)), Need::Unsupported);
-        assert_eq!(settle(&plan(no_model)).code(), 5);
+        assert_eq!(settle(&plan(no_model)).code(), crate::exit::ERROR);
 
         let no_base = PlanInput {
             base_url: "",
             ..base
         };
-        assert_eq!(settle(&plan(no_base)).code(), 5);
+        assert_eq!(settle(&plan(no_base)).code(), crate::exit::ERROR);
     }
 
     /// The dry-run output renders from the plan and redacts every secret.

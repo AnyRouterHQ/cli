@@ -46,9 +46,9 @@ fn bad_limit_is_exit_2_and_sends_nothing() {
 }
 
 #[test]
-fn restricted_key_exits_4() {
+fn restricted_key_exits_3() {
     let (base, _rx) = serve(vec![(403, r#"{"error":{"message":"no scope"}}"#.into())]);
     let (code, _, err) = run(&base, &["transactions"], None);
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.starts_with("error:"), "{err}");
 }

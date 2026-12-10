@@ -208,7 +208,7 @@ fn call(
     }
     let (msg, code) = failure(status, &text, &format!("{method} {path}"));
     crate::exit::print(code, &msg);
-    Ok(Err(code))
+    Ok(Err(crate::exit::number(code)))
 }
 
 fn read_document(source: Option<&&str>) -> Result<Value, String> {
@@ -551,7 +551,7 @@ fn apps_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32
                 if !(200..300).contains(&status) {
                     let (msg, code) = failure(status, &text, &format!("DELETE {path}"));
                     crate::exit::print(code, &msg);
-                    return Ok(code);
+                    return Ok(crate::exit::number(code));
                 }
                 eprintln!("deleted {app}/{id}");
                 return Ok(0);

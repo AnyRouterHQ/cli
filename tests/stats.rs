@@ -116,11 +116,11 @@ fn public_reports_need_no_management_key() {
 }
 
 #[test]
-fn private_reports_without_a_management_key_exit_4_and_send_nothing() {
+fn private_reports_without_a_management_key_exit_3_and_send_nothing() {
     let (base, rx) = serve(vec![(200, SUMMARY.into())]);
     for report in ["summary", "usage", "keys"] {
         let (code, _, err) = anyr(&base, &["stats", report], false);
-        assert_eq!(code, 4, "{report}: {err}");
+        assert_eq!(code, 3, "{report}: {err}");
         assert!(err.contains("read:analytics"), "{err}");
     }
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
@@ -148,7 +148,7 @@ fn bad_reports_flags_and_values_exit_2_and_send_nothing() {
 
 #[test]
 fn server_errors_keep_their_exit_codes() {
-    for (status, want) in [(401, 4), (404, 3), (402, 8)] {
+    for (status, want) in [(401, 3), (404, 1), (402, 4)] {
         let (base, _rx) = serve(vec![(status, r#"{"error":{"message":"nope"}}"#.into())]);
         let (code, _, err) = anyr(&base, &["stats", "--json"], true);
         assert_eq!(code, want, "HTTP {status}: {err}");

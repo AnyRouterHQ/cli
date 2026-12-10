@@ -317,7 +317,7 @@ fn skipped_commands_still_return_json_usage_errors() {
         assert_eq!(code, 2, "anyr {name}: {out}{err}");
         let v: Value =
             serde_json::from_str(err.trim()).unwrap_or_else(|e| panic!("{name}: {e}: {err}"));
-        assert_eq!(v["error"]["code"], "usage", "{name}");
+        assert_eq!(v["error"]["code"], "bad_usage", "{name}");
     }
 }
 
@@ -332,12 +332,12 @@ fn anyr_output_env_turns_on_json_without_the_flag() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     let v: Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert_eq!(v["error"]["code"], "usage");
+    assert_eq!(v["error"]["code"], "bad_usage");
     assert!(v["error"]["hint"].as_str().unwrap().contains("--help"));
 }
 
 #[test]
-fn missing_key_is_exit_4_auth_on_every_account_command() {
+fn missing_key_is_exit_3_auth_on_every_account_command() {
     for args in [["whoami"], ["usage"], ["logs"], ["transactions"]] {
         let home = tempdir();
         let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
@@ -351,9 +351,9 @@ fn missing_key_is_exit_4_auth_on_every_account_command() {
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(4), "{args:?}: {err}");
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {err}");
         let v: Value = serde_json::from_str(err.trim()).unwrap();
-        assert_eq!(v["error"]["code"], "auth");
+        assert_eq!(v["error"]["code"], "not_signed_in");
     }
 }
 
@@ -369,7 +369,7 @@ fn error_output_masks_a_key_echoed_by_the_server() {
             args.push("--json");
         }
         let (code, out, err) = common::run(&base, &args, None);
-        assert_eq!(code, 4, "json={json}: {err}");
+        assert_eq!(code, 3, "json={json}: {err}");
         for stream in [&out, &err] {
             assert!(
                 !stream.contains(common::KEY),
@@ -385,19 +385,19 @@ fn error_output_masks_a_key_echoed_by_the_server() {
 
 #[test]
 fn payment_and_network_failures_have_their_own_codes() {
-    // WHY: an agent must tell "add credits" (8, do not retry) from "no
-    // answer" (7, retry) and from a plain failure (1).
+    // WHY: an agent must tell "add credits" (4, do not retry) from "no
+    // answer" (8, retry) and from a plain failure (1).
     let (base, _rx) = common::serve(vec![(402, r#"{"error":{"message":"no credits"}}"#.into())]);
     let (code, _, err) = common::run(&base, &["usage", "--json"], None);
-    assert_eq!(code, 8, "{err}");
+    assert_eq!(code, 4, "{err}");
     let v: Value = serde_json::from_str(err.trim()).unwrap();
-    assert_eq!(v["error"]["code"], "payment_required");
+    assert_eq!(v["error"]["code"], "credits_exhausted");
     assert_eq!(v["error"]["retryable"], false);
     assert_eq!(v["error"]["request_id"], "req_test_402", "{err}");
 
     let (base, _rx) = common::serve(vec![(429, "{}".into())]);
     let (code, _, err) = common::run(&base, &["usage", "--json"], None);
-    assert_eq!(code, 5, "{err}");
+    assert_eq!(code, 6, "{err}");
     let v: Value = serde_json::from_str(err.trim()).unwrap();
     assert_eq!(v["error"]["retryable"], true);
 
@@ -410,9 +410,9 @@ fn payment_and_network_failures_have_their_own_codes() {
     let base = format!("http://127.0.0.1:{port}/api");
     for args in [&["usage", "--json"][..], &["artifact", "ls", "--json"]] {
         let (code, _, err) = common::run(&base, args, None);
-        assert_eq!(code, 7, "{args:?}: {err}");
+        assert_eq!(code, 8, "{args:?}: {err}");
         let v: Value = serde_json::from_str(err.trim()).unwrap();
-        assert_eq!(v["error"]["code"], "network");
+        assert_eq!(v["error"]["code"], "gateway_unreachable");
         assert_eq!(v["error"]["retryable"], true);
         assert!(v["error"].get("request_id").is_none(), "{err}");
     }

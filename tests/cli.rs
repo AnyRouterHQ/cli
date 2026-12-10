@@ -1756,7 +1756,7 @@ fn login_without_a_terminal_or_key_names_the_flags_that_work() {
         .output()
         .expect("login");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
     // WHY: the old hint said "run `anyr login`", which is the command that failed.
     assert!(
         stderr.contains("anyr login --device") && stderr.contains("anyr login --key -"),
@@ -2375,10 +2375,10 @@ fn relay_usage_errors_exit_2_with_the_fix() {
 }
 
 #[test]
-fn relay_unpair_off_a_terminal_needs_yes_exit_6() {
+fn relay_unpair_off_a_terminal_needs_yes_exit_2() {
     let home = temp_home();
     let (code, _, stderr) = relay_in(&home, &["unpair"]);
-    assert_eq!(code, 6, "{stderr}");
+    assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("relay unpair --yes"), "{stderr}");
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -3164,7 +3164,7 @@ fn whoami_and_keys_fail_loud_without_config() {
         .output()
         .expect("missing key");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(4), "{stdout}");
+    assert_eq!(out.status.code(), Some(3), "{stdout}");
     assert!(stdout.contains("Not signed in"), "{stdout}");
     let out = anyr()
         .args(["keys", "list"])
@@ -3561,7 +3561,7 @@ fn usage_403_points_at_auth_login() {
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert_eq!(out.status.code(), Some(3), "{err}");
     assert!(
         err.contains("lacks scope `credits`") && err.contains("login"),
         "{err}"

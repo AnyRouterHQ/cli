@@ -44,7 +44,7 @@ codex appears on the card with no card change.
 | 6c | Key in the OS keychain | different | Key is in `config.yaml` (mode 0600) by design; AGENTS.md pins the file. |
 | 7 | Errors: 402 / 403 / 429 cards before the agent starts | missing | Launch has no gateway probe; the agent meets the error. Needs a preflight call. Phase 2. |
 | 8 | `--json` error envelope | different | Errors on **stderr**: `{"error":{"code","exit","message","hint","retryable","request_id"}}` (`src/exit.rs` `json_line`). A puts `{ok:false,error}` on **stdout**, and `{ok:true,data}` on success. Rust prints bare data on success. Wrapping every success is a breaking change for every script; owner call. |
-| 9 | Exit codes | different | See the table below. Not renumbered here. |
+| 9 | Exit codes | done (phase 2) | See the table below. Not renumbered here. |
 | 10 | `--no-input` | done (this PR) | `src/term.rs`, `src/commands.rs`, `ANYR_NO_INPUT=1`. |
 | 10b | No colour or spinner off a TTY; `--dry-run` redacted | done | `NO_COLOR`, TTY checks in `src/term.rs`; `--dry-run` and `--json --dry-run` (`tests/launch_json_dry_run.rs`). |
 | 11 | Noun-verb grammar, `anyr <noun> <verb>` | different | Plural nouns (`models`, `agents`, `keys`, `account`) with singular aliases for `model` and now `agent`. `anyr commands --json` lists them (`src/registry.rs`). |
@@ -79,7 +79,7 @@ Proposed phase 2, if the owner wants A's numbers: renumber `CODES` in `src/exit.
 
 ## Phase 2 checklist
 
-- [ ] Owner: renumber exit codes to A's table (section above), or keep Rust's and change A.
+- [x] Exit codes renumbered to A's table (owner pick: design A wins). not_found stays an error kind that exits 1 (code `not_found`), confirm_required exits 2 (code `confirm_required`); `src/exit.rs` `number()` maps the kind at the boundary. A 403 is `byok_required` (5) only when the gateway names a non-key error code, else not_signed_in (3).
 - [ ] Owner: `{ok,data}` success envelope on stdout, or keep bare data.
 - [x] Restore codex (2f951f8 reverted by hand: conflicts were test-only; display order claude, codex, opencode, pi, fx, grok, ...).
 - [ ] Preflight on launch: 402, 403 (BYOK) and 429 cards before the agent starts, with `retry_after_s`, `url` and `alternatives` in the JSON error.

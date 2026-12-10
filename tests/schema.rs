@@ -63,9 +63,9 @@ fn the_whole_map_covers_every_command_of_commands_json() {
 fn an_unknown_path_is_a_json_not_found_error() {
     // Agents read stderr as JSON for every schema call, --json or not.
     let (code, out, err) = anyr(&["schema", "keys", "nope"]);
-    assert_eq!(code, 3, "{out}{err}");
+    assert_eq!(code, 1, "{out}{err}");
     assert!(out.is_empty());
     let v: Value = serde_json::from_str(err.trim()).unwrap();
     assert_eq!(v["error"]["code"], "not_found");
-    assert_eq!(v["error"]["exit"], 3);
+    assert_eq!(v["error"]["exit"], 1);
 }

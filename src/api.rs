@@ -571,7 +571,7 @@ fn raw(
     } else {
         let code = exit_for(status);
         crate::exit::print(code, &format!("HTTP {status} {method} {path}"));
-        Ok(code)
+        Ok(crate::exit::number(code))
     }
 }
 
@@ -1050,8 +1050,8 @@ mod tests {
 
     #[test]
     fn auth_failures_get_distinct_exit_code() {
-        assert_eq!(exit_for(401), 4);
-        assert_eq!(exit_for(404), 3);
+        assert_eq!(exit_for(401), 3);
+        assert_eq!(exit_for(404), crate::exit::NOT_FOUND);
         assert_eq!(exit_for(500), 1);
     }
 }
