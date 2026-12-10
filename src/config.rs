@@ -403,17 +403,22 @@ impl Config {
     }
 
     /// The agent a bare launch starts: `--tool`, then `launcher.agent`
-    /// (`default_tool`), then the last one launched.
+    /// (`default_tool`), then the last one launched. A saved id that is not
+    /// an agent anyr launches (a leftover from another CLI) is no preference.
     pub fn preferred_agent(&self, flag: Option<&str>) -> Option<String> {
         let pinned = self
             .profiles
             .get(&self.active_profile)
             .and_then(|p| p.default_tool.as_deref());
-        [flag, pinned, self.last_tool.as_deref()]
+        let saved = [pinned, self.last_tool.as_deref()]
             .into_iter()
             .flatten()
             .map(str::trim)
-            .find(|s| !s.is_empty())
+            .find(|s| crate::agents::agent(s).is_some());
+        [flag.map(str::trim).filter(|s| !s.is_empty()), saved]
+            .into_iter()
+            .flatten()
+            .next()
             .map(str::to_string)
     }
 
@@ -1813,6 +1818,31 @@ profiles:
             cfg.agent_binding("grok")
                 .and_then(|b| b.default_model.as_deref()),
             Some("grok-4")
+        );
+    }
+
+    #[test]
+    fn a_saved_agent_id_anyr_does_not_launch_is_no_preference() {
+        // WHY: the TypeScript CLI shares this file and may save an id that is
+        // not a launcher here (an editor such as cursor); the key stays, the
+        // launcher skips it.
+        let mut cfg = parse_config(
+            "\
+active_profile: default
+last_tool: cursor
+profiles:
+  default:
+    api_key: sk-ar-v1-test
+    default_tool: cursor
+",
+        );
+        assert_eq!(cfg.preferred_agent(None), None);
+        cfg.last_tool = Some("pi".into());
+        assert_eq!(cfg.preferred_agent(None).as_deref(), Some("pi"));
+        assert_eq!(cfg.preferred_agent(Some("grok")).as_deref(), Some("grok"));
+        assert_eq!(
+            cfg.profiles["default"].default_tool.as_deref(),
+            Some("cursor")
         );
     }
 }
