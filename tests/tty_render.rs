@@ -1197,3 +1197,16 @@ fn logging_out_another_account_prints_the_command_that_names_it() {
     );
     assert!(!saved.contains("workkey"), "{saved}");
 }
+
+#[test]
+fn no_input_on_a_terminal_prints_help_instead_of_opening_the_launcher() {
+    // WHY: design A's rule for scripts that run under a pty (CI, agents): a
+    // run that asked for no input must never wait on a key.
+    let (_, shell) = shells().into_iter().next().unwrap();
+    let sandbox = Sandbox::new(&server());
+    let cmd = sandbox.command(&shell, &script("--no-input"), &[]);
+    let mut pty = Pty::spawn(cmd, 100, ROWS);
+    let screen = pty.wait_for(&["Everyday"]);
+    assert!(!screen.contents().contains("q quit"), "{}", dump(&screen));
+    pty.finish();
+}
