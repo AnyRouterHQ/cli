@@ -5,7 +5,7 @@ Usage:
   {bin} models [--free] [--type chat|embedding|decision] [--owner <org>] [--search <text>] [--sort price|context|new]
   {bin} models show <id> [--json]
   {bin} models use <id>
-  {bin} models use <id> --agent <claude|opencode|pi|fx|grok|pool>
+  {bin} models use <id> --agent <claude|codex|grok|opencode|pi|pool>
   {bin} models use --haiku|--sonnet|--opus|--fable <id>
   {bin} models --pick
   {bin} models --dump-tui

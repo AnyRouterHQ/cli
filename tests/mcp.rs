@@ -18,6 +18,7 @@ fn anyr_env(home: &Path, args: &[&str], extra: &[(&str, &str)]) -> (i32, String,
         .env("ANYROUTER_API_KEY", KEY)
         .env_remove("ANYROUTER_MANAGEMENT_KEY")
         .env_remove("XDG_CONFIG_HOME")
+        .env_remove("CODEX_HOME")
         .env("ANYROUTER_HOME", home.join(".anyrouter"))
         .env("HOME", home)
         .env("USERPROFILE", home)
@@ -65,7 +66,7 @@ fn claude_print_redacts_the_key_unless_show_key() {
 #[test]
 fn print_changes_nothing_for_every_file_agent() {
     let home = temp_home("print");
-    for agent in ["opencode", "cursor"] {
+    for agent in ["codex", "opencode", "cursor"] {
         let (code, out, err) = anyr(&home, &["mcp", "add", agent, "--print"]);
         assert_eq!(code, 0, "{agent}: {err}");
         assert!(out.contains(URL), "{agent}: {out}");
@@ -151,12 +152,25 @@ fn cursor_write_uses_env_interpolation_and_show_key_writes_the_key() {
 }
 
 #[test]
-fn mcp_add_no_longer_knows_codex_and_writes_nothing() {
-    let home = temp_home("codex-gone");
+fn codex_write_preserves_config_and_is_idempotent() {
+    let home = temp_home("codex");
+    let path = home.join(".codex/config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "model = \"gpt-5\"\n\n[mcp_servers.other]\nurl = \"https://o\"\n",
+    )
+    .unwrap();
     let (code, _, err) = anyr(&home, &["mcp", "add", "codex"]);
-    assert_eq!(code, 2, "{err}");
-    assert!(err.contains("Unknown agent"), "{err}");
-    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+    assert_eq!(code, 0, "{err}");
+    let first = std::fs::read_to_string(&path).unwrap();
+    assert!(first.starts_with("model = \"gpt-5\"\n\n[mcp_servers.other]\nurl = \"https://o\"\n"));
+    assert!(first.contains(&format!(
+        "[mcp_servers.anyrouter]\nurl = \"{URL}\"\nbearer_token_env_var = \"ANYROUTER_API_KEY\"\n"
+    )));
+    assert!(!first.contains(KEY));
+    anyr(&home, &["mcp", "add", "codex"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
 }
 
 #[cfg(unix)]
@@ -218,7 +232,7 @@ fn unknown_agent_and_bad_usage_exit_2() {
     let home = temp_home("usage");
     let (code, _, err) = anyr(&home, &["mcp", "add", "emacs"]);
     assert_eq!(code, 2, "{err}");
-    assert!(err.contains("claude|opencode|cursor|grok"), "{err}");
+    assert!(err.contains("claude|codex|opencode|cursor"), "{err}");
     assert_eq!(anyr(&home, &["mcp"]).0, 2);
 }
 

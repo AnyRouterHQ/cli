@@ -717,6 +717,7 @@ mod tests {
             "account",
             "usage",
             "claude",
+            "codex",
             "grok",
             "opencode",
             "pool",

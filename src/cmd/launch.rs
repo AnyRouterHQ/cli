@@ -680,14 +680,19 @@ pub(crate) fn launch(
         prepare_grok_home(&mut env_map, &path, &key, user_home.as_deref(), &model)?;
     }
     let mut args = Vec::new();
-    args.extend(provider_args_for(tool_name));
+    args.extend(provider_args_for(tool_name, &profile));
     let user_picked_model = tool_name == "kilo"
         && parsed
             .passthrough
             .iter()
             .any(|a| a == "-m" || a == "--model" || a.starts_with("--model="));
     if !user_picked_model {
-        args.extend(model_args_for(tool_name, &model, model_mode));
+        args.extend(model_args_for(
+            tool_name,
+            &model,
+            model_mode,
+            context_window,
+        ));
     }
     // Wire the AnyRouter MCP gateway in when the workspace asks for it.
     let mcp = crate::mcp_wiring::apply(

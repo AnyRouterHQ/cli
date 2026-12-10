@@ -13,7 +13,7 @@ File a report when:
 - `anyr` crashed (`anyr crashed at ...` on stderr).
 - The output contradicts `anyr schema <command>`: a missing field, a wrong type, an exit code that is not listed, or JSON where text was promised.
 
-A launched agent's own exit code (`anyr claude`, `anyr opencode`, ...) is the agent's, not anyr's. Do not report it.
+A launched agent's own exit code (`anyr claude`, `anyr codex`, ...) is the agent's, not anyr's. Do not report it.
 
 ## Steps
 

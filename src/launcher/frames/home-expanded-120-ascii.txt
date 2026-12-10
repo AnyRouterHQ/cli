@@ -12,6 +12,7 @@
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free - exacto
   - hide not installed
+  codex      Codex
   pool       Poolside
   qwen       Qwen Code
   goose      Goose
@@ -22,7 +23,6 @@
   account    default - me@example.com
   model      anyrouter/auto  shared default
   settings   ~/.anyrouter/config.yaml
-
 
 
 

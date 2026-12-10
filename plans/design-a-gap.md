@@ -81,7 +81,7 @@ Proposed phase 2, if the owner wants A's numbers: renumber `CODES` in `src/exit.
 
 - [ ] Owner: renumber exit codes to A's table (section above), or keep Rust's and change A.
 - [ ] Owner: `{ok,data}` success envelope on stdout, or keep bare data.
-- [ ] Restore codex (the revert conflicts; port its launch args, MCP wiring and portable cells from 2f951f8 by hand).
+- [x] Restore codex (2f951f8 reverted by hand: conflicts were test-only; display order claude, codex, opencode, pi, fx, grok, ...).
 - [ ] Preflight on launch: 402, 403 (BYOK) and 429 cards before the agent starts, with `retry_after_s`, `url` and `alternatives` in the JSON error.
 - [ ] `anyr model use <id> --session <id>` (needs the gateway session alias).
 - [ ] `agent show` with a FROM column per setting; `--project` and an `anyrouter.yaml` schema.

@@ -87,6 +87,22 @@ pub const AGENTS: &[Agent] = &[
         tint: Tint::Orange,
     },
     Agent {
+        id: "codex",
+        name: "Codex",
+        aliases: &[],
+        bin: "codex",
+        path_env: "ANYROUTER_CODEX_PATH",
+        install: "npm install -g @openai/codex",
+        docs: "https://github.com/openai/codex",
+        wire: Wire {
+            shadow_env: Some("OPENAI_API_KEY"),
+            ..OPENAI
+        },
+        mcp: Strategy::CodexOverrides,
+        help_example: "--search",
+        tint: Tint::Green,
+    },
+    Agent {
         id: "opencode",
         name: "OpenCode",
         aliases: &[],

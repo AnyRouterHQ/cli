@@ -16,5 +16,5 @@ profiles:
 agents:
   claude:
     default_model: stealth/ox-alpha
-  opencode:
+  codex:
     default_model: auto

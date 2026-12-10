@@ -535,9 +535,7 @@ pub fn acquire_api_key(
     eprintln!("{}", term::bold("Welcome to AnyRouter"));
     eprintln!(
         "{}",
-        term::dim(
-            "One key runs Claude Code, OpenCode, Grok Build and the rest through the gateway."
-        )
+        term::dim("One key runs Claude Code, Codex, Grok Build and the rest through the gateway.")
     );
     eprintln!();
 

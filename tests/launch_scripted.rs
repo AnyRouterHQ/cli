@@ -138,7 +138,7 @@ fn json_mode_on_a_tty_fails_with_the_key_hint_instead_of_logging_in() {
     let home = home("json-login");
     let mut cmd = anyr(&home);
     cmd.env("ANYR_OUTPUT", "json")
-        .args(["opencode", "--base-url", DEAD]);
+        .args(["codex", "--base-url", DEAD]);
     let (mut child, pty) = spawn_on_pty(cmd);
     let code = wait(&mut child, Duration::from_secs(15));
     let out = pty.final_text();

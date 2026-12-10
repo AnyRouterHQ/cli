@@ -741,7 +741,7 @@ pub(crate) fn run_models(
     if sub == Some("use") || has_alias_flags {
         if agent.is_some() {
             return Err(hint(
-                "Usage: {bin} models use <id> --agent <claude|opencode|pi|fx|grok|pool>",
+                "Usage: {bin} models use <id> --agent <claude|codex|grok|opencode|pi|pool>",
             ));
         }
         let mut assigned = false;

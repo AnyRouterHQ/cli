@@ -11,7 +11,7 @@ anyr 0.1.47 is ready · U restart to apply
   pi         Pi            @work deepseek/deepseek-v4-flash
   fx         fx            anyrouter/auto
   grok       Grok Build    anyrouter/free · exacto
-  + show not installed (6)
+  + show not installed (7)
   ── shortcuts
   account    default · me@example.com
   model      anyrouter/auto  shared default

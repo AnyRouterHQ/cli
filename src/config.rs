@@ -403,22 +403,17 @@ impl Config {
     }
 
     /// The agent a bare launch starts: `--tool`, then `launcher.agent`
-    /// (`default_tool`), then the last one launched. A saved id that is not
-    /// an agent anyr launches (a leftover from another CLI) is no preference.
+    /// (`default_tool`), then the last one launched.
     pub fn preferred_agent(&self, flag: Option<&str>) -> Option<String> {
         let pinned = self
             .profiles
             .get(&self.active_profile)
             .and_then(|p| p.default_tool.as_deref());
-        let saved = [pinned, self.last_tool.as_deref()]
+        [flag, pinned, self.last_tool.as_deref()]
             .into_iter()
             .flatten()
             .map(str::trim)
-            .find(|s| crate::agents::agent(s).is_some());
-        [flag.map(str::trim).filter(|s| !s.is_empty()), saved]
-            .into_iter()
-            .flatten()
-            .next()
+            .find(|s| !s.is_empty())
             .map(str::to_string)
     }
 
@@ -1309,9 +1304,6 @@ profiles:
                 t.shadow_env.as_deref().unwrap_or("null"),
             ));
         }
-        out.push_str(
-            "  codex:\n    command: /opt/codex/bin/codex\n    base_url_env: OPENAI_BASE_URL\n",
-        );
         out
     }
 
@@ -1350,11 +1342,17 @@ profiles:
     fn a_file_written_by_0_1_45_reads_the_same_and_is_rewritten_short() {
         let legacy = format!(
             "{ONE_ACCOUNT}{}",
-            legacy_tools_block().replacen(
-                "  claude:\n    command: claude",
-                "  claude:\n    command: /opt/claude",
-                1
-            )
+            legacy_tools_block()
+                .replacen(
+                    "  claude:\n    command: claude",
+                    "  claude:\n    command: /opt/claude",
+                    1
+                )
+                .replacen(
+                    "  codex:\n    command: codex",
+                    "  codex:\n    command: /opt/codex/bin/codex",
+                    1
+                )
         );
         let cfg = parse_config(&legacy);
         let short = serialize_config(&cfg);
@@ -1365,9 +1363,7 @@ profiles:
         );
         // WHY: the TypeScript CLI shares the file; codex keys must survive.
         assert!(
-            short.contains(
-                "  codex:\n    command: /opt/codex/bin/codex\n    base_url_env: OPENAI_BASE_URL"
-            ),
+            short.contains("  codex:\n    command: /opt/codex/bin/codex"),
             "{short}"
         );
         assert!(short.contains("command: /opt/claude"), "{short}");
@@ -1817,30 +1813,6 @@ profiles:
             cfg.agent_binding("grok")
                 .and_then(|b| b.default_model.as_deref()),
             Some("grok-4")
-        );
-    }
-
-    #[test]
-    fn a_saved_agent_id_anyr_does_not_launch_is_no_preference() {
-        // WHY: the TypeScript CLI shares this file and may still save an id
-        // that is not a launcher here; the key stays, the launcher skips it.
-        let mut cfg = parse_config(
-            "\
-active_profile: default
-last_tool: codex
-profiles:
-  default:
-    api_key: sk-ar-v1-test
-    default_tool: codex
-",
-        );
-        assert_eq!(cfg.preferred_agent(None), None);
-        cfg.last_tool = Some("pi".into());
-        assert_eq!(cfg.preferred_agent(None).as_deref(), Some("pi"));
-        assert_eq!(cfg.preferred_agent(Some("grok")).as_deref(), Some("grok"));
-        assert_eq!(
-            cfg.profiles["default"].default_tool.as_deref(),
-            Some("codex")
         );
     }
 }

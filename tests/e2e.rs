@@ -433,9 +433,13 @@ fn pi_sends_the_inference_key_on_old_and_new_pi() {
 
 #[cfg(unix)]
 #[test]
-fn claude_sends_the_inference_key_to_the_gateway() {
+fn claude_and_codex_send_the_inference_key_to_the_gateway() {
     let (_gw, reqs) = launch_fake("claude", "current", &[]);
     assert_agent_used_the_key("claude", "current", "/api/v1/messages", &reqs);
+    assert_eq!(json(&reqs[0].body)["model"], "z-ai/glm-4.7");
+
+    let (_gw, reqs) = launch_fake("codex", "current", &[]);
+    assert_agent_used_the_key("codex", "current", "/api/v1/responses", &reqs);
     assert_eq!(json(&reqs[0].body)["model"], "z-ai/glm-4.7");
 }
 

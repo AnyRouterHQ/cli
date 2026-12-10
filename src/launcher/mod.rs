@@ -2943,6 +2943,9 @@ mod tests {
             Screen::named("agent:cc"),
             Some(Screen::Agent(agent("claude")))
         );
-        assert_eq!(Screen::named("agent:codex"), None);
+        assert_eq!(
+            Screen::named("agent:codex"),
+            Some(Screen::Agent(agent("codex")))
+        );
     }
 }

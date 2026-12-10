@@ -6,15 +6,16 @@
   4   fx        anyrouter/auto
   5   grok      anyrouter/free - exacto
   6   - hide not installed
-  7   pool
-  8   qwen
-  9   goose
-  10  aider
-  11  crush
-  12  kilo
+  7   codex
+  8   pool
+  9   qwen
+  10  goose
+  11  aider
+  12  crush
+  13  kilo
   -- shortcuts
-  13  account   default - me@example.com
-  14  model     anyrouter/auto  shared default
-  15  settings  ~/.anyrouter/config.yaml
+  14  account   default - me@example.com
+  15  model     anyrouter/auto  shared default
+  16  settings  ~/.anyrouter/config.yaml
 
 number launch, m<n> model, c<n> configure, a account, s settings, ? keys, q quit

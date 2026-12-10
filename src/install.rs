@@ -351,9 +351,9 @@ mod tests {
     #[test]
     fn agent_available_honors_override() {
         let mut env = std::collections::BTreeMap::new();
-        env.insert("ANYR_AGENTS".into(), "opencode".into());
+        env.insert("ANYR_AGENTS".into(), "codex".into());
         assert!(!agent_available("claude", "claude", &env));
-        assert!(agent_available("opencode", "opencode", &env));
+        assert!(agent_available("codex", "codex", &env));
     }
 
     #[test]
