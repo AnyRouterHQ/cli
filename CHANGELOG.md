@@ -10,6 +10,19 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.54](https://github.com/AnyRouterHQ/cli/compare/v0.1.53...v0.1.54) (2026-12-10)
+
+
+### Features
+
+* **login:** name the default agent and model in the first sign-in summary ([8a9825e](https://github.com/AnyRouterHQ/cli/commit/8a9825ec1c3058b1f2a6aad7687ee6b87a3f213e))
+
+
+### Bug Fixes
+
+* **launcher:** close the gap under the logo, say the account once, drop "fx fx" ([8f0238e](https://github.com/AnyRouterHQ/cli/commit/8f0238eeb424d6eb94269d868a89f59fac1be488))
+* **launcher:** home card pass 3 for design A ([6a8fe35](https://github.com/AnyRouterHQ/cli/commit/6a8fe351320b0aa184b4e068d7294a413fc48d59))
+
 ## [0.1.53](https://github.com/AnyRouterHQ/cli/compare/v0.1.52...v0.1.53) (2026-12-10)
 
 
