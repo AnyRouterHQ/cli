@@ -10,6 +10,20 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.52](https://github.com/AnyRouterHQ/cli/compare/v0.1.51...v0.1.52) (2026-12-10)
+
+
+### Features
+
+* **agents:** agent set &lt;id&gt; model|effort|slots.TIER &lt;value&gt; ([63b6e5f](https://github.com/AnyRouterHQ/cli/commit/63b6e5fb66a5a150779a2a343a8c5a4b8d94aee2))
+* **cli:** --no-input never prompts, opens the launcher or a browser ([596f2a1](https://github.com/AnyRouterHQ/cli/commit/596f2a19ee5e1a3175bc82f0666bc2f0267acf1d))
+* **cli:** design A agent set, saved effort and --no-input ([d667eee](https://github.com/AnyRouterHQ/cli/commit/d667eeec88e9cfb8b9d88ffdc4839898596b31c6))
+
+
+### Bug Fixes
+
+* **agents:** format the agent set change and show a saved effort on the home row ([ab029ac](https://github.com/AnyRouterHQ/cli/commit/ab029acf2f9868e3555ff69e10ede58b3b1485ac))
+
 ## [0.1.51](https://github.com/AnyRouterHQ/cli/compare/v0.1.50...v0.1.51) (2026-12-09)
 
 
