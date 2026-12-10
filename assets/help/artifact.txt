@@ -7,6 +7,9 @@ Usage:
   {bin} artifact visibility <id> <v>            private | unlisted | public
   {bin} artifact visibility <id> --show-author  Show or hide your name on the page
   {bin} artifact visibility <id> --owner-data   Show or hide your usage on the page
+  {bin} artifact data <id> --data-mode <m>      Whose data a dashboard shows: owner | viewer | both
+  {bin} artifact connection tools <mcpconn_…> <tool>...
+                                                Choose the MCP tools a connection lets artifacts call
 
 A file (html or md) is sent inline. A folder is uploaded file by file;
 dotfiles, node_modules and .git are skipped. Limits: 5 MB for a single
@@ -29,6 +32,14 @@ Options:
                        When the page is unlisted or public, anyone with the
                        link sees your usage.
   --no-owner-data      Hide your usage again
+  --connection <id>    Dashboard JSON file: set its mcp source to this MCP
+                       Gateway connection (mcpconn_…). Needs a session or an
+                       ak_ management key; an API key is refused.
+  --tool <name>        Dashboard JSON file: set its mcp source to this tool
+                       (allow it first with artifact connection tools)
+  --data-mode <m>      owner (default) | viewer | both (capabilities.data_mode).
+                       both needs a session or an ak_ key; with data, change
+                       it later. Sent together with owner_data.
   --limit <n>          ls: rows per page, 1 to 100
   --cursor <c>         ls: continue from a next_cursor
   --all                ls: follow every page (with --json, one merged result)
