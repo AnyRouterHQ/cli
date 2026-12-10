@@ -14,7 +14,7 @@
   12  crush
   13  kilo
   -- shortcuts
-  14  account   default - me@example.com
+  14  account   switch - keys - sign out
   15  model     anyrouter/auto  shared default
   16  settings  ~/.anyrouter/config.yaml
 

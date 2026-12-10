@@ -1191,14 +1191,17 @@ fn the_footer_sits_on_the_bottom_row_whatever_the_list_length() {
 }
 
 #[test]
-fn a_notice_keeps_a_line_of_its_own_below_the_logo_and_the_list_does_not_move() {
-    // WHY: the notice sat against the logo's last row and the list jumped.
+fn a_notice_keeps_a_line_of_its_own_below_the_logo_and_the_list_sits_under_the_header_when_idle() {
+    // WHY: the notice sat against the logo's last row. An idle page keeps one
+    // blank row under the header, not the three a reserved notice row cost.
     let mut m = fixture(true);
     let quiet = text(&m, 80, 24);
     let row_of = |t: &str| t.lines().position(|l| l.contains("claude  ")).unwrap();
+    let logo_end = quiet.lines().position(|l| l.contains("▀█▄▀█▄")).unwrap();
+    assert_eq!(row_of(&quiet), logo_end + 2, "{quiet}");
     m.notice = Some("Could not reach the gateway.".into());
     let loud = text(&m, 80, 24);
-    assert_eq!(row_of(&quiet), row_of(&loud), "{loud}");
+    assert_eq!(row_of(&loud), row_of(&quiet) + 2, "{loud}");
     let at = loud
         .lines()
         .position(|l| l.contains("Could not reach"))
@@ -1293,9 +1296,9 @@ fn ready(m: &mut Launcher) {
 }
 
 #[test]
-fn a_staged_update_gets_one_quiet_line_and_a_footer_key_and_the_list_does_not_move() {
+fn a_staged_update_gets_one_quiet_line_and_a_footer_key() {
     // WHY: the update is offered, never forced. Idle shows neither the line
-    // nor the key, and the line takes the notice row, so the list stays put.
+    // nor the key; the line takes a row and its blank below.
     let mut m = fixture(true);
     let idle = text(&m, 80, 24);
     assert!(!idle.contains("restart to apply"), "{idle}");
@@ -1308,7 +1311,7 @@ fn a_staged_update_gets_one_quiet_line_and_a_footer_key_and_the_list_does_not_mo
     let footer = shown.lines().last().unwrap();
     assert!(footer.contains("U restart to apply"), "{footer:?}");
     let row_of = |t: &str| t.lines().position(|l| l.contains("claude  ")).unwrap();
-    assert_eq!(row_of(&idle), row_of(&shown), "{shown}");
+    assert_eq!(row_of(&idle) + 2, row_of(&shown), "{shown}");
     super::update(&mut m, Msg::Key(Key::Char('?')));
     assert!(text(&m, 80, 40).contains("restart to apply"));
 }
@@ -1478,14 +1481,13 @@ fn one_account_reads_profile_then_email_on_every_screen() {
     let mut home = Launcher::new(facts.clone(), Screen::Home);
     home.identity = fixture(true).identity;
     let t = text(&home, 120, 30);
-    assert!(
-        row_with(&t, "account   ").contains("default · me@example.com"),
-        "{t}"
-    );
+    // The header names the account; the shortcut row says what its key does.
     assert!(
         t.contains("account  default · me@example.com"),
         "header: {t}"
     );
+    assert_eq!(t.matches("me@example.com").count(), 1, "{t}");
+    assert!(row_with(&t, "account   ").contains("switch · keys"), "{t}");
     let agent = Launcher::new(
         facts.clone(),
         Screen::Agent(crate::agents::agent("claude").unwrap()),

@@ -4,17 +4,17 @@
 # # # #   # # #    $133.83 credits
 ### # # ### # #
 
-
-
 > claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
-  fx         fx            anyrouter/auto
+  fx                       anyrouter/auto
   grok       Grok Build    anyrouter/free - exacto
   - hide not installed
   codex      Codex
   pool       Poolside
   qwen       Qwen Code
-  v 9 more
+  goose      Goose
+  aider      Aider
+  v 7 more
 
 enter launch   m model   c configure   ? keys   q quit

@@ -4,17 +4,17 @@
  ▄█▀    ▀█▄██      press l to sign in, or a to switch accou…
 ▄█▀      ▀█▄▀█▄
 
-
-
 ❯ claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
-  fx         fx            anyrouter/auto
+  fx                       anyrouter/auto
   grok       Grok Build    anyrouter/free · exacto
   + show not installed (7)
   ── shortcuts
   account    not signed in
   model      anyrouter/auto  shared default
-  ↓ 2 more
+  settings   ~/.anyrouter/config.yaml
+  editors    cursor · cline · windsurf   anyr cursor
+
 
 ↵ sign in and launch   m model   a account   ? keys   q quit

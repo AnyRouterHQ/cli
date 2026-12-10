@@ -120,8 +120,9 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
         1
     };
     let mut lines = page.header;
-    // WHY: a notice set against the logo's last row read as part of it.
-    if caps.layout == Layout::Full && lines.len() > 1 {
+    // WHY: one blank row between the header and the page. A notice set against
+    // the logo's last row read as part of it.
+    if caps.layout == Layout::Full {
         lines.push(Vec::new());
     }
     // A file that cannot be read stays on every screen until a notice
@@ -167,13 +168,15 @@ pub fn view(m: &Launcher, caps: &Caps, cols: usize, rows: usize) -> Frame {
                         .map(|l| vec![piece(l, Tone::Warn)]),
                 );
             }
-            Update::Idle => lines.push(Vec::new()),
+            Update::Idle if caps.layout != Layout::Full => lines.push(Vec::new()),
+            Update::Idle => {}
         },
     }
-    // WHY: the row under the notice is always there, so the list never sits
-    // against it and does not move when one appears.
+    // WHY: a notice takes the blank row below it, so the list moves by a
+    // notice's rows only when one shows, and sits right under the header
+    // otherwise.
     if caps.layout == Layout::Full {
-        lines.push(Vec::new());
+        spacer(&mut lines);
     }
     lines.extend(page.pinned);
     let total = page.body.len();
@@ -793,7 +796,7 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize, rows: usize) -> Page
                 // The lead is wider in a typed list, where it holds the number.
                 let room = cols.saturating_sub(text_width(&line[0].0) + text_width(&label));
                 line.push(piece(label, Tone::Normal));
-                line.extend(shortcut_value(m, s, room, g));
+                line.extend(shortcut_value(m, s, room, g, cols));
                 body.push(line);
                 continue;
             }
@@ -807,7 +810,13 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize, rows: usize) -> Page
             at = body.len();
         }
         let id = pad(r.agent.id, id_pad);
-        let name = (caps.layout == Layout::Full).then(|| pad(r.agent.name, name_w + 3));
+        // WHY: a name equal to the id ("fx fx") says nothing twice.
+        let shown_name = if r.agent.name == r.agent.id {
+            ""
+        } else {
+            r.agent.name
+        };
+        let name = (caps.layout == Layout::Full).then(|| pad(shown_name, name_w + 3));
         let room = cols.saturating_sub(
             text_width(&line[0].0) + text_width(&id) + name.as_deref().map_or(0, text_width),
         );
@@ -819,12 +828,16 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize, rows: usize) -> Page
         body.push(line);
     }
     if caps.layout == Layout::Full {
-        let note =
-            "Editors get a config to paste, not a launch: cursor · cline · windsurf   anyr cursor";
-        body.push(vec![piece(
-            format!("  {}", clip(note, cols.saturating_sub(2), g.ellipsis)),
-            Tone::Muted,
-        )]);
+        // A row of the shortcuts block, not a cursor stop: an editor gets a
+        // config to paste, not a launch.
+        let label = pad("editors", id_pad);
+        let room = cols.saturating_sub(2 + text_width(&label));
+        let note = clip("cursor · cline · windsurf   anyr cursor", room, g.ellipsis);
+        body.push(vec![
+            piece("  ", Tone::Muted),
+            piece(label, Tone::Muted),
+            piece(note, Tone::Muted),
+        ]);
     }
     Page {
         header,
@@ -858,6 +871,9 @@ const FIELD_HINT_TOOLS: &str = "tools: only providers with tool support";
 const FIELD_HINT_1M: &str = "1M: only models with a 1M-token context";
 const FIELD_HINT_YOLO: &str = "yolo: skip the agent's permission prompts on every launch";
 
+/// From this width the header carries the account (see `header.rs`).
+const ACCOUNT_IN_HEADER: usize = 40;
+
 fn shortcut_label(s: Shortcut) -> &'static str {
     match s {
         Shortcut::Account => "account",
@@ -868,10 +884,16 @@ fn shortcut_label(s: Shortcut) -> &'static str {
 
 /// What a shortcut row shows: who is signed in, the shared model, or where
 /// the config file is.
-fn shortcut_value(m: &Launcher, s: Shortcut, room: usize, g: &Glyphs) -> Styled {
+fn shortcut_value(m: &Launcher, s: Shortcut, room: usize, g: &Glyphs, cols: usize) -> Styled {
     let f = &m.facts;
     match s {
         Shortcut::Account if !f.signed_in => vec![piece(signed_out_text(m), Tone::Warn)],
+        // WHY: the header already names the account from 40 columns; the row
+        // says what its key does instead of saying it twice.
+        Shortcut::Account if cols >= ACCOUNT_IN_HEADER => vec![piece(
+            clip("switch · keys · sign out", room, g.ellipsis),
+            Tone::Muted,
+        )],
         Shortcut::Account => vec![piece(clip(&who(m, g), room, g.ellipsis), Tone::Normal)],
         Shortcut::Model => {
             // WHY: the model is what the row is for, so the note after it goes

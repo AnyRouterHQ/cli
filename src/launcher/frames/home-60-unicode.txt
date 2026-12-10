@@ -4,17 +4,17 @@
  ▄█▀    ▀█▄██      $133.83 credits
 ▄█▀      ▀█▄▀█▄
 
-
-
 ❯ claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
-  fx         fx            anyrouter/auto
+  fx                       anyrouter/auto
   grok       Grok Build    anyrouter/free · exacto
   + show not installed (7)
   ── shortcuts
-  account    default · me@example.com
+  account    switch · keys · sign out
   model      anyrouter/auto  shared default
-  ↓ 2 more
+  settings   ~/.anyrouter/config.yaml
+  editors    cursor · cline · windsurf   anyr cursor
+
 
 ↵ launch   m model   c configure   ? keys   q quit

@@ -7,7 +7,7 @@
   grok      anyrouter/free - exacto
   + show not installed (7)
   -- shortcuts
-  account   default - me@example.com
+  account   switch - keys - sign out
   model     anyrouter/auto
   settings  ~/.anyrouter/config.yaml
 

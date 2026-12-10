@@ -4,19 +4,19 @@
 # # # #   # # #             press l to sign in, or a to switch account
 ### # # ### # #
 
-
-
 > claude     Claude Code   @work anyrouter/auto
   opencode   OpenCode      anyrouter/auto
   pi         Pi            @work deepseek/deepseek-v4-flash
-  fx         fx            anyrouter/auto
+  fx                       anyrouter/auto
   grok       Grok Build    anyrouter/free - exacto
   + show not installed (7)
   -- shortcuts
   account    not signed in
   model      anyrouter/auto  shared default
   settings   ~/.anyrouter/config.yaml
-  Editors get a config to paste, not a launch: cursor - cline - windsurf   anyr cursor
+  editors    cursor - cline - windsurf   anyr cursor
+
+
 
 
 
