@@ -109,6 +109,8 @@ fn launch(home: &Path, base: &str, model: &str) -> (String, String) {
         .env("HOME", home)
         .env("ANYROUTER_HOME", &config)
         .env("ANYR_NO_UPDATE", "1")
+        // These count catalog requests; the gateway check is tested on its own.
+        .env("ANYR_NO_PREFLIGHT", "1")
         .env("NO_COLOR", "1")
         .env("TERM", "dumb")
         .args(["claude", "--no-mcp", "--model", model])

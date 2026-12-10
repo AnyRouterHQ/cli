@@ -265,10 +265,16 @@ pub fn json_line(code: i32, message: &str) -> String {
     let plain = strip_ansi(&crate::key::mask_secrets(message));
     let mut text = Vec::new();
     let mut hints = Vec::new();
+    let mut url = None;
+    let mut retry_after = None;
     for line in plain.lines() {
         let t = line.trim();
         if let Some(h) = t.strip_prefix("hint:") {
             hints.push(h.trim().to_string());
+        } else if let Some(u) = t.strip_prefix("url:") {
+            url = Some(u.trim().to_string());
+        } else if let Some(s) = t.strip_prefix("retry_after_s:") {
+            retry_after = s.trim().parse::<u64>().ok();
         } else {
             text.push(line.trim_end());
         }
@@ -283,6 +289,19 @@ pub fn json_line(code: i32, message: &str) -> String {
         "message": msg,
         "retryable": retryable(code),
     });
+    let status = plain
+        .split_once("HTTP ")
+        .and_then(|(_, rest)| rest.get(..3))
+        .and_then(|s| s.parse::<u16>().ok());
+    if let Some(status) = status {
+        err["status"] = status.into();
+    }
+    if let Some(url) = url {
+        err["url"] = url.into();
+    }
+    if let Some(s) = retry_after {
+        err["retry_after_s"] = s.into();
+    }
     if !hints.is_empty() {
         err["hint"] = serde_json::Value::String(hints.join("\n"));
     }

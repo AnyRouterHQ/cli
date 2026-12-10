@@ -42,7 +42,7 @@ codex appears on the card with no card change.
 | 6 | First run: browser, device-code fallback, no wizard | done | `src/cmd/login.rs`, `src/auth.rs`: browser, then `--device`, `--key -`; signed-out card says `press l to sign in`. |
 | 6b | First run summary: "Found N agents", default model and agent | missing | Login ends with the saved-key line only. Phase 2. |
 | 6c | Key in the OS keychain | different | Key is in `config.yaml` (mode 0600) by design; AGENTS.md pins the file. |
-| 7 | Errors: 402 / 403 / 429 cards before the agent starts | missing | Launch has no gateway probe; the agent meets the error. Needs a preflight call. Phase 2. |
+| 7 | Errors: 402 / 403 / 429 cards before the agent starts | done (phase 2) | Launch has no gateway probe; the agent meets the error. Needs a preflight call. Phase 2. |
 | 8 | `--json` error envelope | done (phase 2) | Errors on **stderr**: `{"error":{"code","exit","message","hint","retryable","request_id"}}` (`src/exit.rs` `json_line`). A puts `{ok:false,error}` on **stdout**, and `{ok:true,data}` on success. Rust prints bare data on success. Wrapping every success is a breaking change for every script; owner call. |
 | 9 | Exit codes | done (phase 2) | See the table below. Not renumbered here. |
 | 10 | `--no-input` | done (this PR) | `src/term.rs`, `src/commands.rs`, `ANYR_NO_INPUT=1`. |
@@ -82,7 +82,7 @@ Proposed phase 2, if the owner wants A's numbers: renumber `CODES` in `src/exit.
 - [x] Exit codes renumbered to A's table (owner pick: design A wins). not_found stays an error kind that exits 1 (code `not_found`), confirm_required exits 2 (code `confirm_required`); `src/exit.rs` `number()` maps the kind at the boundary. A 403 is `byok_required` (5) only when the gateway names a non-key error code, else not_signed_in (3).
 - [x] `{ok,data}` success envelope and `{ok:false,error}` on stdout (text on stderr). `exit::print_data` / `cmd::view::print_json` are the one print path. Not wrapped, by design: `api` (server body), `schema`, `commands`, `help`, `eval` (own documents). `tests/json_contract.rs` walks every command and fails a bare answer.
 - [x] Restore codex (2f951f8 reverted by hand: conflicts were test-only; display order claude, codex, opencode, pi, fx, grok, ...).
-- [ ] Preflight on launch: 402, 403 (BYOK) and 429 cards before the agent starts, with `retry_after_s`, `url` and `alternatives` in the JSON error.
+- [x] Preflight on launch (`src/preflight.rs`): one chat probe, run beside the catalog and MCP lookups, for a concrete non-preset model on a real launch. 402 (4), 403 BYOK (5) and 429 (6) stop before the agent starts, with `hint`, `url`, `status` and `retry_after_s` in the JSON error. Anything inconclusive launches. `ANYR_NO_PREFLIGHT=1` or `ANYR_NO_CATALOG=1` skips it. Not built: the interactive 429 retry loop (r / m / q) and the `alternatives` list.
 - [ ] `anyr model use <id> --session <id>` (needs the gateway session alias).
 - [ ] `agent show` with a FROM column per setting; `--project` and an `anyrouter.yaml` schema.
 - [ ] Card: Today spend from a cached usage read, masked key on the card, editors line (cursor, cline, windsurf).

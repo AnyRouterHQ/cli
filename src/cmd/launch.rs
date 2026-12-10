@@ -591,37 +591,61 @@ pub(crate) fn launch(
     };
     // A cold launch asks for the catalog, the MCP setting and a `--preset`
     // check at the same time.
-    let (verified, (mut resolved, mcp_decision)) = both(
-        || match &preset_slug {
-            Some(slug) => crate::cmd::presets::verify_for_launch(parsed, env, &base, &key, slug),
-            None => Ok(()),
+    let probe_model = requested.clone();
+    let probe = !spot.dry_run
+        && preset_slug.is_none()
+        && catalog_lookup_enabled(env)
+        && env
+            .get("ANYR_NO_PREFLIGHT")
+            .is_none_or(|v| v.is_empty() || v == "0")
+        && !is_auto_model(&probe_model);
+    let (probed, (verified, (mut resolved, mcp_decision))) = both(
+        || {
+            if !probe {
+                return Ok(());
+            }
+            #[cfg(feature = "native")]
+            return crate::preflight::probe(&base, &key, tool_name, &probe_model);
+            #[cfg(not(feature = "native"))]
+            Ok(())
         },
         || {
             both(
-                || {
-                    resolve_session_model(
-                        &requested,
-                        &base,
-                        Some(&key),
-                        env,
-                        &spot,
-                        matches!(tool_name, "pi" | "crush" | "fx"),
-                    )
+                || match &preset_slug {
+                    Some(slug) => {
+                        crate::cmd::presets::verify_for_launch(parsed, env, &base, &key, slug)
+                    }
+                    None => Ok(()),
                 },
                 || {
-                    crate::mcp_wiring::decide(&crate::mcp_wiring::DecideInput {
-                        tool: tool_name,
-                        no_mcp_flag: parsed.flag_true("no-mcp"),
-                        config: existing.as_ref(),
-                        base: &base,
-                        key: &key,
-                        cache_dir: path.parent(),
-                        dry_run: parsed.flag_true("dry-run"),
-                    })
+                    both(
+                        || {
+                            resolve_session_model(
+                                &requested,
+                                &base,
+                                Some(&key),
+                                env,
+                                &spot,
+                                matches!(tool_name, "pi" | "crush" | "fx"),
+                            )
+                        },
+                        || {
+                            crate::mcp_wiring::decide(&crate::mcp_wiring::DecideInput {
+                                tool: tool_name,
+                                no_mcp_flag: parsed.flag_true("no-mcp"),
+                                config: existing.as_ref(),
+                                base: &base,
+                                key: &key,
+                                cache_dir: path.parent(),
+                                dry_run: parsed.flag_true("dry-run"),
+                            })
+                        },
+                    )
                 },
             )
         },
     );
+    probed?;
     verified?;
     let model = std::mem::take(&mut resolved.id);
     if !quiet {

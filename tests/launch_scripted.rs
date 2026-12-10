@@ -30,6 +30,8 @@ fn anyr(home: &std::path::Path) -> Command {
         .env("HOME", home)
         .env("PATH", home.join("empty-path"))
         .env("ANYR_NO_UPDATE", "1")
+        // These count catalog requests; the gateway check is tested on its own.
+        .env("ANYR_NO_PREFLIGHT", "1")
         .env("NO_COLOR", "1")
         .env("TERM", "dumb");
     cmd
