@@ -32,11 +32,11 @@ codex appears on the card with no card change.
 | 2 | Launch plus pick a model (`anyr claude -m`) | done | `-m`/`--model` and the picker (`src/cmd/model_picker.rs`, `anyr models --pick`), `m` on the card. `models use <id> --agent <a>` saves one agent's model (`src/cmd/models.rs`). |
 | 3 | Switch model mid-session, way 1: `/model` inside Claude Code | unverified | Depends on gateway model discovery being on in the child env; not checked here. |
 | 3b | Way 2: `anyr model use <id> --session <id>` | missing | Needs a gateway session alias (`new: gateway session alias` in A). Server work first. Phase 2. |
-| 3c | Way 3: relaunch and resume, `anyr claude -m <id> -- --resume` | done | Everything after `--` goes to the agent (`src/commands.rs`, `src/spawn.rs`). |
+| 3c | Way 3: relaunch and resume, `anyr claude -m <id> -- --resume` | done | Everything after `--` goes to the agent (`parsed.passthrough`, `src/cmd/launch.rs`). |
 | 4 | `anyr agent show` / `agent set` | done (this PR) | Singular noun `agent` for `agents`, `show` for `get`, `set <id> model\|effort\|slots.TIER <value>`, empty clears (`src/cmd/agents.rs`). Saved effort is what a launch uses without `--effort` (`src/cmd/launch.rs`). Works with no config and no key. |
 | 4b | Agent show: SETTING / VALUE / FROM table | different | `agents get` prints one row (id, installed, model, effort, profile, key_source, path). No per-setting FROM column. |
 | 4c | `--project`: write `anyrouter.yaml` | missing | Rust has no project file. Phase 2, with the schema. |
-| 4d | `anyr config edit` (validated on save) | done | `src/cmd/config_tui.rs`; needs a terminal and says where the file is without one. |
+| 4d | `anyr config edit` (validated on save) | done | `src/cmd/config_file.rs`; needs a terminal and says where the file is without one. |
 | 4e | Config v2 `agents:` map shared with the TypeScript CLI | different | Rust reads and writes `agents.<id>.default_model`, `profile`, `args`, `effort` (new, same name). JS v2 writes `model` and `slots`. Rust keeps unread keys (`AgentBinding.extra`), but the two spellings of model do not meet. Owner call; AGENTS.md forbids renaming Rust fields. Slots live on the profile (`claude_haiku`), not under the agent. |
 | 5 | Account screen: plan, credits split, today, lifetime, keys, `t k u s o` | different | Account screen `src/launcher/view.rs:1098`, `anyr account`, `credits`, `usage`, `keys`, `logout`. No monthly-plus-top-up split or lifetime line. `t` (top up) and `k` hotkeys missing. |
 | 6 | First run: browser, device-code fallback, no wizard | done | `src/cmd/login.rs`, `src/auth.rs`: browser, then `--device`, `--key -`; signed-out card says `press l to sign in`. |
@@ -51,7 +51,7 @@ codex appears on the card with no card change.
 
 ## Exit codes: why they are not renumbered
 
-Rust already publishes a table (README, `docs/agents.md`, `anyr commands --json`, `tests/e2e_live.rs`, 28 call sites in `src`). Every number from 3 to 8 means
+Rust already publishes a table (README, `docs/agents.md`, `anyr commands --json`, 28 `exit::` call sites and the live e2e tests in `src`). Every number from 3 to 8 means
 something else in A. Moving them breaks every script written against 0.1.x, so it needs an owner decision, as a `feat!`.
 
 | A | name in A | Rust today | note |
