@@ -15,6 +15,6 @@
   ── shortcuts
   account    default · me@example.com
   model      anyrouter/auto  shared default
-  settings   ~/.anyrouter/config.yaml
+  ↓ 2 more
 
 ↵ launch   m model   c configure   ? keys   q quit

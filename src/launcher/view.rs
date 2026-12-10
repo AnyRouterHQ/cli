@@ -818,6 +818,14 @@ fn home(m: &Launcher, caps: &Caps, g: &Glyphs, cols: usize, rows: usize) -> Page
         line.extend(detail(r, Some(room), g.ellipsis));
         body.push(line);
     }
+    if caps.layout == Layout::Full {
+        let note =
+            "Editors get a config to paste, not a launch: cursor · cline · windsurf   anyr cursor";
+        body.push(vec![piece(
+            format!("  {}", clip(note, cols.saturating_sub(2), g.ellipsis)),
+            Tone::Muted,
+        )]);
+    }
     Page {
         header,
         pinned: Vec::new(),

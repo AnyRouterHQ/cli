@@ -978,12 +978,17 @@ impl LauncherHost<'_> {
         }
         self.seen = cache.gen;
         let (identity, credits) = (cache.me.remote(), cache.value.remote());
+        let today = cache.today.fresh().cloned();
         let learned = cache.me.fresh().is_some();
         // An older gateway without /v1/me still answers credits; that is not
         // worth a notice. No credits is.
         let why = cache.value.failure().map(str::to_string);
         drop(cache);
-        let mut msgs = vec![Msg::Identity(identity), Msg::Credits(credits)];
+        let mut msgs = vec![
+            Msg::Identity(identity),
+            Msg::Credits(credits),
+            Msg::Today(today),
+        ];
         // WHY: who the account is now sits in the identity cache; the screens
         // read it from the facts.
         if learned {

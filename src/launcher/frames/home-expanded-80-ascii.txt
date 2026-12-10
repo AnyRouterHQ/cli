@@ -19,6 +19,6 @@
   aider      Aider
   crush      Crush
   kilo       Kilo Code
-  v 4 more
+  v 5 more
 
 enter launch   m model   c configure   a account   s settings   ? keys   q quit

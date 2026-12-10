@@ -16,7 +16,7 @@ anyr 0.1.47 is ready · U restart to apply
   account    default · me@example.com
   model      anyrouter/auto  shared default
   settings   ~/.anyrouter/config.yaml
-
+  Editors get a config to paste, not a launch: cursor · cline · windsurf   anyr…
 
 
 

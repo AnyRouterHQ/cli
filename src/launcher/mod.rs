@@ -568,6 +568,8 @@ pub enum Msg {
     Reloaded(Facts),
     Identity(Remote<MeInfo>),
     Credits(Remote<String>),
+    /// Spend since midnight UTC, once known.
+    Today(Option<String>),
     Notice(String),
     /// Unix seconds, for the login countdown.
     Tick(u64),
@@ -645,6 +647,7 @@ pub struct Launcher {
     pub facts: std::rc::Rc<Facts>,
     pub identity: Remote<MeInfo>,
     pub credits: Remote<String>,
+    pub today: Option<String>,
     /// The agent to launch once sign-in succeeds.
     pub resume: Option<&'static Agent>,
     /// The account the login in progress is for; None is the active one.
@@ -669,6 +672,7 @@ impl Launcher {
             facts: std::rc::Rc::new(facts),
             identity: Remote::Loading,
             credits: Remote::Loading,
+            today: None,
             resume: None,
             login_for: None,
             login_from: Screen::Home,
@@ -1706,6 +1710,10 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
         }
         Msg::Credits(credits) => {
             m.credits = credits;
+            Effect::None
+        }
+        Msg::Today(today) => {
+            m.today = today;
             Effect::None
         }
         Msg::Notice(text) => {

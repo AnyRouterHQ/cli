@@ -15,6 +15,6 @@
   codex      Codex
   pool       Poolside
   qwen       Qwen Code
-  ↓ 8 more
+  ↓ 9 more
 
 ↵ launch   m model   c configure   ? keys   q quit

@@ -15,6 +15,6 @@
   ── shortcuts
   account    not signed in
   model      anyrouter/auto  shared default
-  settings   ~/.anyrouter/config.yaml
+  ↓ 2 more
 
 ↵ sign in and launch   m model   a account   ? keys   q quit

@@ -24,9 +24,9 @@ codex appears on the card with no card change.
 | --- | --- | --- | --- |
 | 1 | Home card, `anyr` with no args | different | `src/launcher/view.rs:745` `home`, `src/cmd/menu.rs:run_launcher`. One screen, agent rows, keys `↵ m c a s ? q`, signed-out `l`. A prints once on the main screen and waits for one key; Rust draws a full-screen frame (`src/launcher/live.rs`, alternate screen) with a logo header, five widths and an ASCII set. Not rebuilt: that is the launcher P1 complaint ("four launchers") in reverse. |
 | 1a | Header: account, plan, masked key, "in keychain" | different | Header rows: `anyr`, `account`, `credits · plan` (`header.rs`). The masked key is on the account screen, not the card. |
-| 1b | Credits, Today, Default model line | different | Credits in the header, default model as the `model` shortcut row. **Today** (spend) is missing: it needs a usage call on the first frame, and the first frame must not wait for the network. |
+| 1b | Credits, Today, Default model line | done (phase 2: today on the credits line) | Credits in the header, default model as the `model` shortcut row. **Today** (spend) is missing: it needs a usage call on the first frame, and the first frame must not wait for the network. |
 | 1c | AGENT, MODEL, EFFORT, STATE columns | different | Rows show agent, name, model. Effort now shows as `· effort xhigh` once saved (this PR). STATE is a divider: installed agents first, the rest behind `+ show not installed (N)` (A lists them with "not installed"). |
-| 1d | Editors line (cursor, cline, windsurf: a config to paste) | missing | No editor agents in `src/agents.rs`. Phase 2. |
+| 1d | Editors line (cursor, cline, windsurf: a config to paste) | done (phase 2: a muted line under the shortcuts, wide layout) | No editor agents in `src/agents.rs`. Phase 2. |
 | 1e | Number keys 1-5 select | different | Arrow keys and `j k`; a typed line (`TERM=dumb`) numbers rows. |
 | 1f | Skip line: `anyr claude` launches now, `anyr status --json` | done | `anyr <agent>` launches; `status` is an alias of `whoami`, JSON on `--json`. Not printed on the card. |
 | 2 | Launch plus pick a model (`anyr claude -m`) | done | `-m`/`--model` and the picker (`src/cmd/model_picker.rs`, `anyr models --pick`), `m` on the card. `models use <id> --agent <a>` saves one agent's model (`src/cmd/models.rs`). |
@@ -85,7 +85,7 @@ Proposed phase 2, if the owner wants A's numbers: renumber `CODES` in `src/exit.
 - [x] Preflight on launch (`src/preflight.rs`): one chat probe, run beside the catalog and MCP lookups, for a concrete non-preset model on a real launch. 402 (4), 403 BYOK (5) and 429 (6) stop before the agent starts, with `hint`, `url`, `status` and `retry_after_s` in the JSON error. Anything inconclusive launches. `ANYR_NO_PREFLIGHT=1` or `ANYR_NO_CATALOG=1` skips it. Not built: the interactive 429 retry loop (r / m / q) and the `alternatives` list.
 - [ ] `anyr model use <id> --session <id>` (needs the gateway session alias).
 - [ ] `agent show` with a FROM column per setting; `--project` and an `anyrouter.yaml` schema.
-- [ ] Card: Today spend from a cached usage read, masked key on the card, editors line (cursor, cline, windsurf).
+- [x] Card: today spend (`today_cost` from the `/v1/credits` call the launcher already makes, now always asked; the first frame still does not wait) and the editors line. Not built: the masked key on the card.
 - [ ] First-run summary after login (agents found, default model, default agent).
 - [ ] Decide the config spelling shared with the TypeScript CLI (`model` or `default_model`, `slots`).
 - [ ] Account screen: monthly and top-up split, lifetime, `t` top up, `k` new key.

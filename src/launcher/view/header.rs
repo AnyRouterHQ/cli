@@ -246,6 +246,12 @@ fn wide(m: &Launcher, g: &Glyphs, room: usize) -> [Styled; 3] {
     if let (Some(p), Slot::Ready(_) | Slot::Stale(_)) = (plan, &slot) {
         third.push(piece(format!(" · {p}"), Tone::Muted));
     }
+    if let (Some(today), Slot::Ready(_)) = (&m.today, &slot) {
+        third.push(piece(
+            format!(" · today {}", pretty_usd(today).0),
+            Tone::Muted,
+        ));
+    }
     [first, second, third]
 }
 

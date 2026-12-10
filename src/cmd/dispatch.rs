@@ -748,6 +748,8 @@ impl<T: Clone> Looked<T> {
 #[derive(Clone)]
 pub(crate) struct CreditsCache {
     pub(crate) value: Looked<String>,
+    /// Spend since midnight UTC, from the same `/v1/credits` answer.
+    pub(crate) today: Looked<String>,
     pub(crate) me: Looked<crate::http::MeInfo>,
     pub(crate) key: Looked<crate::http::KeyInfo>,
     pub(crate) gen: u64,
@@ -762,6 +764,7 @@ impl CreditsCache {
     pub(crate) fn fresh() -> Self {
         Self {
             value: Looked::none(),
+            today: Looked::none(),
             me: Looked::none(),
             key: Looked::none(),
             gen: 0,
@@ -823,13 +826,12 @@ impl CreditsCache {
                 self.gen = self.gen.saturating_add(1);
                 early(self);
                 let (credits, key_info) = std::thread::scope(|s| {
-                    let credits = from_me.is_none().then(|| {
-                        s.spawn(|| match left() {
-                            t if t < Duration::from_millis(50) => Err(expired("/v1/credits")),
-                            t => fetch_credits_within(base_url, key, t)
-                                .map(|c| format_usd(c["balance"].as_f64().unwrap_or(0.0))),
-                        })
-                    });
+                    // WHY: /v1/credits also carries today's spend, so it is asked
+                    // even when /v1/me had the balance.
+                    let credits = Some(s.spawn(|| match left() {
+                        t if t < Duration::from_millis(50) => Err(expired("/v1/credits")),
+                        t => fetch_credits_within(base_url, key, t),
+                    }));
                     let key_info = want_key_name.then(|| {
                         s.spawn(|| match left() {
                             t if t < Duration::from_millis(50) => Err(expired("/v1/key")),
@@ -843,13 +845,26 @@ impl CreditsCache {
                     )
                 });
                 if let Some(credits) = credits {
-                    self.value.take(credits);
+                    if from_me.is_none() {
+                        self.value.take(
+                            credits
+                                .clone()
+                                .map(|c| format_usd(c["balance"].as_f64().unwrap_or(0.0))),
+                        );
+                    }
+                    self.today.take(credits.and_then(|c| {
+                        c["today_cost"]
+                            .as_f64()
+                            .map(format_usd)
+                            .ok_or_else(|| "no spend reported".to_string())
+                    }));
                 }
                 if let Some(key_info) = key_info {
                     self.key.take(key_info);
                 }
             }
             None => {
+                self.today.take(Err("No API key.".into()));
                 self.me.take(Err("No API key.".into()));
                 self.key.take(Err("No API key.".into()));
                 self.value.take(Err("No API key.".into()));
