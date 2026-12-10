@@ -600,7 +600,7 @@ pub(crate) fn launch(
             .is_none_or(|v| v.is_empty() || v == "0")
         && !is_auto_model(&probe_model);
     let (probed, (verified, (mut resolved, mcp_decision))) = both(
-        || {
+        || -> Result<(), String> {
             if !probe {
                 return Ok(());
             }

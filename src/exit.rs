@@ -99,7 +99,7 @@ fn request_id() -> Option<String> {
     REQUEST_ID.with(|r| r.borrow().clone())
 }
 
-/// Switch error output to one JSON object per error on stderr.
+/// Also print each error as one JSON envelope on stdout.
 pub fn set_json_errors(on: bool) {
     JSON_ERRORS.with(|c| c.set(on));
 }
