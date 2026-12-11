@@ -287,8 +287,15 @@ fn live_artifact_publish_private_then_delete() {
     let (code, out, err) = anyr(&home, &key, &["artifact", "rm", &id, "--yes", "--json"]);
     assert_eq!(code, 0, "rm failed: {out}{err}");
     assert_eq!(json(&out)["deleted"], true);
-    let (code, _, _) = anyr(&home, &key, &["artifact", "rm", &id, "--yes"]);
-    assert_eq!(code, 3, "a deleted artifact must be not found (exit 3)");
+    let (code, out, _) = anyr(&home, &key, &["artifact", "rm", &id, "--yes", "--json"]);
+    assert_eq!(
+        code, 1,
+        "a deleted artifact must be not found (exit 1): {out}"
+    );
+    assert!(
+        out.contains("\"code\":\"not_found\""),
+        "not_found envelope: {out}"
+    );
     std::mem::forget(guard);
 }
 
