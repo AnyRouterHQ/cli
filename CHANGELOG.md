@@ -10,6 +10,18 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.55](https://github.com/AnyRouterHQ/cli/compare/v0.1.54...v0.1.55) (2026-12-11)
+
+
+### Features
+
+* **artifact:** publish MCP-source dashboards with --connection/--tool/--data-mode ([#520](https://github.com/AnyRouterHQ/cli/issues/520)) ([7223fb1](https://github.com/AnyRouterHQ/cli/commit/7223fb1c87648cba11450b764410373fc6c60f57))
+
+
+### Bug Fixes
+
+* **cli:** signed-out exit, completion, schema exits, usage errors, global flags, launcher order ([#518](https://github.com/AnyRouterHQ/cli/issues/518)) ([12e0e47](https://github.com/AnyRouterHQ/cli/commit/12e0e47ce8ea00fb9e06cd21610e57bc01618b34))
+
 ## [0.1.54](https://github.com/AnyRouterHQ/cli/compare/v0.1.53...v0.1.54) (2026-12-10)
 
 
