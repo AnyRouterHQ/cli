@@ -71,6 +71,12 @@ pub static VALUE_FLAGS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "prompts",
         "max-tokens",
         "concurrency",
+        "provider",
+        "gpu",
+        "max-hours",
+        "idle-stop",
+        "region",
+        "out",
     ])
 });
 
