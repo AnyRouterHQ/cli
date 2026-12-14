@@ -201,6 +201,8 @@ mod tests {
             );
         };
         sh(&repo, &["git", "init", "-q"]);
+        // Windows git defaults to core.autocrlf=true and would write CRLF on apply.
+        sh(&repo, &["git", "config", "core.autocrlf", "false"]);
         std::fs::write(repo.join("a.txt"), "one\n").unwrap();
         std::fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
         let tar = pack(&repo, false).unwrap();

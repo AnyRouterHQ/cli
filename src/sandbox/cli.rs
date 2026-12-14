@@ -1,7 +1,6 @@
 //! `anyr sandbox up|attach|pull|down|ls`.
 
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::path::PathBuf;
 
 use serde_json::json;
@@ -60,10 +59,41 @@ fn id_arg(p: &ParsedArgs) -> Result<&str, String> {
 /// 24 random bytes as hex: the per-launch bearer token of the model server.
 fn random_token() -> Result<String, String> {
     let mut b = [0u8; 24];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .map_err(|e| format!("no randomness for the sandbox token: {e}"))?;
+    fill_random(&mut b).map_err(|e| format!("no randomness for the sandbox token: {e}"))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+#[cfg(not(windows))]
+fn fill_random(buf: &mut [u8]) -> std::io::Result<()> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf))
+}
+
+/// Windows has no `/dev/urandom`; ask the system RNG (CNG) directly.
+#[cfg(windows)]
+fn fill_random(buf: &mut [u8]) -> std::io::Result<()> {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(algorithm: *mut u8, buf: *mut u8, len: u32, flags: u32) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x2;
+    // SAFETY: `buf` is valid for `len` bytes; a null algorithm handle plus the
+    // system-preferred flag is the documented way to use the default RNG.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "BCryptGenRandom: {status:#x}"
+        )))
+    }
 }
 
 pub fn run(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, String> {
