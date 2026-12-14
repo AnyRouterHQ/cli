@@ -335,6 +335,7 @@ fn downgrade_hint(channel: Channel) -> String {
 /// Install-time error for a failed asset download. A 404 means the selected
 /// release has no binary assets uploaded yet (stable v0.1.11 shipped empty),
 /// so name the release instead of surfacing a bare HTTP code.
+#[cfg(any(feature = "native", test))]
 fn download_status_error(status: u16, url: &str) -> String {
     if status == 404 {
         if let Some(tag) = url

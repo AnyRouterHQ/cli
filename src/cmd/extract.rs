@@ -30,10 +30,10 @@ pub(crate) enum Shape {
 }
 
 pub(crate) fn fields_schema(fields: &[String]) -> Value {
-    let props: Map<String, Value> = fields
-        .iter()
-        .map(|f| (f.clone(), json!({"type": ["string", "null"]})))
-        .collect();
+    let mut props = Map::new();
+    for f in fields {
+        props.insert(f.clone(), json!({"type": ["string", "null"]}));
+    }
     json!({"type": "object", "properties": props, "required": fields, "additionalProperties": false})
 }
 

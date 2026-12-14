@@ -443,6 +443,16 @@ fn dispatch(
                 stub("telemetry")
             }
         }
+        "sandbox" => {
+            #[cfg(feature = "native")]
+            {
+                crate::sandbox::cli::run(parsed, env)
+            }
+            #[cfg(not(feature = "native"))]
+            {
+                stub("sandbox")
+            }
+        }
         "pool" if is_pool_subcommand(parsed) => run_pool(parsed, env),
         c if crate::agents::IDS.contains(&c) => run_launch(command, parsed, env),
         "chat" => {

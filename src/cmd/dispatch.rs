@@ -128,7 +128,7 @@ pub(crate) fn cmd_kind(command: &str) -> Option<CmdKind> {
         | "plan" | "fix" | "deploy" | "cp" | "relay" | "decision" | "commands" | "api"
         | "completion" | "byok" | "publish" | "apps" | "artifact" | "chat" | "logs"
         | "transactions" | "credits" | "stats" | "embed" | "extract" | "generation" | "presets"
-        | "mcp" | "eval" | "task" | "delegate" | "schema" | "telemetry" | "report" => {
+        | "mcp" | "eval" | "task" | "delegate" | "schema" | "telemetry" | "report" | "sandbox" => {
             CmdKind::Implemented
         }
         c if crate::agents::IDS.contains(&c) => CmdKind::Implemented,
@@ -229,6 +229,10 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("commands", "Full command map"),
     ("schema", "Typed command map for agents (JSON)"),
     ("telemetry", "Anonymous usage pings: status, on, off, reset"),
+    (
+        "sandbox",
+        "Coding agent and open-weight model in a private cloud sandbox",
+    ),
     ("report", "Redacted bug report; --file opens a GitHub issue"),
     ("help", "Show help"),
 ];
@@ -523,6 +527,8 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
         "apps" => crate::publish::APPS_FLAGS,
         "completion" | "schema" => &[],
         "telemetry" => &["json", "dry-run"],
+        #[cfg(feature = "native")]
+        "sandbox" => crate::sandbox::cli::FLAGS,
         "report" => &["json", "last", "title", "file", "yes"],
         "onboard" | "impl" | "plan" | "fix" | "deploy" | "cp" => &["json", "copy"],
         "upgrade" => &[

@@ -310,6 +310,7 @@ fn is_page(topic: &str) -> bool {
             | "eval"
             | "schema"
             | "telemetry"
+            | "sandbox"
             | "report"
             | "completion"
     )

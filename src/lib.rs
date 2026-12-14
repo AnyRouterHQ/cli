@@ -34,6 +34,8 @@ pub mod registry;
 #[cfg(feature = "native")]
 pub mod relay;
 pub mod report;
+#[cfg(feature = "native")]
+pub mod sandbox;
 pub mod schema;
 pub mod sort;
 pub mod spawn;
