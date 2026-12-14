@@ -98,14 +98,9 @@ fn usage(msg: &str) -> String {
 fn mgmt_ctx(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<Ctx, String> {
     let ctx = context(parsed, env);
     let Some(mk) = ctx.management_key.clone() else {
-        return Err(crate::exit::tag(
-            crate::exit::AUTH,
-            format!(
-            "{} byok needs a management key (ak_…); your API key cannot manage provider keys.\n{} create one at {} with read:byok and write:byok, then:\n      export ANYROUTER_MANAGEMENT_KEY=ak_…",
-            term::err("error:"),
-            term::dim("hint:"),
-            crate::onboard::MANAGEMENT_KEYS_URL
-        ),
+        return Err(crate::api::management_key_missing(
+            "byok needs",
+            "read:byok and write:byok",
         ));
     };
     Ok(Ctx {

@@ -10,6 +10,56 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.55](https://github.com/AnyRouterHQ/cli/compare/v0.1.54...v0.1.55) (2026-12-11)
+
+
+### Features
+
+* **artifact:** publish MCP-source dashboards with --connection/--tool/--data-mode ([#520](https://github.com/AnyRouterHQ/cli/issues/520)) ([7223fb1](https://github.com/AnyRouterHQ/cli/commit/7223fb1c87648cba11450b764410373fc6c60f57))
+
+
+### Bug Fixes
+
+* **cli:** signed-out exit, completion, schema exits, usage errors, global flags, launcher order ([#518](https://github.com/AnyRouterHQ/cli/issues/518)) ([12e0e47](https://github.com/AnyRouterHQ/cli/commit/12e0e47ce8ea00fb9e06cd21610e57bc01618b34))
+
+## [0.1.54](https://github.com/AnyRouterHQ/cli/compare/v0.1.53...v0.1.54) (2026-12-10)
+
+
+### Features
+
+* **login:** name the default agent and model in the first sign-in summary ([8a9825e](https://github.com/AnyRouterHQ/cli/commit/8a9825ec1c3058b1f2a6aad7687ee6b87a3f213e))
+
+
+### Bug Fixes
+
+* **launcher:** close the gap under the logo, say the account once, drop "fx fx" ([8f0238e](https://github.com/AnyRouterHQ/cli/commit/8f0238eeb424d6eb94269d868a89f59fac1be488))
+* **launcher:** home card pass 3 for design A ([6a8fe35](https://github.com/AnyRouterHQ/cli/commit/6a8fe351320b0aa184b4e068d7294a413fc48d59))
+
+## [0.1.53](https://github.com/AnyRouterHQ/cli/compare/v0.1.52...v0.1.53) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** --json answers are {ok,data}, failures {ok:false,error}
+* **cli:** exit codes follow design A
+
+### Features
+
+* **agents:** launch codex again ([2b7e1f4](https://github.com/AnyRouterHQ/cli/commit/2b7e1f46c13c2c8f09aa4c7e3880b5735566350d))
+* **cli:** --json answers are {ok,data}, failures {ok:false,error} ([cbe36e4](https://github.com/AnyRouterHQ/cli/commit/cbe36e43662ab86cd35d3635bf1301f820e5cc25))
+* **cli:** design A phase 2, exit codes, envelope, preflight cards ([b16ad6f](https://github.com/AnyRouterHQ/cli/commit/b16ad6f4936426c059089eb8568924f40d8f58fa))
+* **cli:** exit codes follow design A ([e5dd93f](https://github.com/AnyRouterHQ/cli/commit/e5dd93f28acdccbf9115a805dbb118133882fc55))
+* **launcher:** today's spend and the editors line on the home card ([b62116b](https://github.com/AnyRouterHQ/cli/commit/b62116b7416fb64b9ec92548497da13aac2537a4))
+* **launch:** stop with a plain next step on 402, 403 and 429 ([6a06037](https://github.com/AnyRouterHQ/cli/commit/6a060374d52352c26cb9312fc104edb534c1e21a))
+* **login:** the first sign-in says which agents are installed ([12a9823](https://github.com/AnyRouterHQ/cli/commit/12a98231406c24f0b68fed3041bfcd437495c993))
+
+
+### Bug Fixes
+
+* **cli:** smoke expects the design A exit codes for 401, 402 and 429 ([7872eaa](https://github.com/AnyRouterHQ/cli/commit/7872eaa68c3984f74ed02e2c3d5cb713c5b97d9f))
+* **cli:** wasm closure type and smoke script for the stdout error envelope ([1fe6295](https://github.com/AnyRouterHQ/cli/commit/1fe62958ff237d7759493306d5dcc29888fceaeb))
+* **config:** a saved agent id anyr does not launch is still no preference ([78b0728](https://github.com/AnyRouterHQ/cli/commit/78b0728991927dcbdd4b5fa295debe7e10448961))
+
 ## [0.1.52](https://github.com/AnyRouterHQ/cli/compare/v0.1.51...v0.1.52) (2026-12-10)
 
 

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 fn probes_the_resolved_base_with_the_key() {
     let (base, rx) = serve(vec![(200, "{}".into()), (200, r#"{"data":[]}"#.into())]);
     let (_, out, err) = run(&base, &["relay", "doctor", "--json"], None);
-    let v: serde_json::Value =
-        serde_json::from_str(&out).unwrap_or_else(|e| panic!("not JSON ({e}): {out}{err}"));
+    let v = common::data(&out);
+    let _ = &err;
     let check = |name: &str| {
         v["checks"]
             .as_array()
@@ -54,7 +54,7 @@ fn a_silent_cloud_fails_the_checks_instead_of_hanging() {
         started.elapsed()
     );
     assert_eq!(code, 1, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     let network = v["checks"]
         .as_array()
         .unwrap()

@@ -169,7 +169,7 @@ fn json_flag_prints_the_server_response() {
         ],
     );
     assert_eq!(code, 0, "{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["id"], "abc123");
 }
 
@@ -329,7 +329,7 @@ fn public_needs_yes_without_a_terminal_and_sends_nothing() {
     };
     let a = args(&[]);
     let (code, _, err) = anyr(&dir, &refs(&a));
-    assert_eq!(code, 6, "{err}");
+    assert_eq!(code, 2, "{err}");
     assert!(err.contains("--yes"), "{err}");
     assert!(seen.lock().unwrap().is_empty());
     let a = args(&["--yes"]);
@@ -339,7 +339,7 @@ fn public_needs_yes_without_a_terminal_and_sends_nothing() {
 }
 
 #[test]
-fn missing_key_exits_4_without_a_request() {
+fn missing_key_exits_3_without_a_request() {
     let dir = tmp("nokey");
     std::fs::write(dir.join("a.html"), "x").unwrap();
     let (base, seen) = serve(vec![(201, OK.into())]);
@@ -353,21 +353,21 @@ fn missing_key_exits_4_without_a_request() {
             &base,
         ],
     );
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(out.is_empty());
     assert!(err.contains("ANYROUTER_API_KEY"), "{err}");
     assert!(seen.lock().unwrap().is_empty());
 }
 
 #[test]
-fn server_401_exits_4_and_404_exits_3() {
+fn server_401_exits_3_and_404_exits_1() {
     let dir = tmp("status");
     let (base, _) = serve(vec![(401, r#"{"error":{"message":"bad key"}}"#.into())]);
     let (code, _, err) = anyr(
         &dir,
         &["artifact", "ls", "--base-url", &base, "--key", "sk-ar-bad"],
     );
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("bad key"), "{err}");
     let (base, _) = serve(vec![(404, r#"{"error":{"message":"not found"}}"#.into())]);
     let (code, _, err) = anyr(
@@ -383,7 +383,7 @@ fn server_401_exits_4_and_404_exits_3() {
             "sk-ar-test",
         ],
     );
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
 }
 
 #[test]
@@ -402,7 +402,7 @@ fn rm_confirms_unless_yes_and_sends_delete() {
             "sk-ar-test",
         ],
     );
-    assert_eq!(code, 6, "{err}");
+    assert_eq!(code, 2, "{err}");
     assert!(err.contains("--yes"), "{err}");
     assert!(seen.lock().unwrap().is_empty());
     let (code, _, err) = anyr(
@@ -798,7 +798,7 @@ fn owner_data_on_a_shared_page_warns_that_everyone_with_the_link_sees_usage() {
 }
 
 #[test]
-fn owner_data_inference_key_403_points_at_the_dashboard_and_exits_4() {
+fn owner_data_inference_key_403_points_at_the_dashboard_and_exits_3() {
     let dir = tmp("ownerdata-403");
     std::fs::write(dir.join("p.html"), "<h1>Hi</h1>").unwrap();
     let (base, _seen) = serve(vec![
@@ -821,7 +821,7 @@ fn owner_data_inference_key_403_points_at_the_dashboard_and_exits_4() {
             "sk-ar-test",
         ],
     );
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("owner_data_requires_owner_session"), "{err}");
     assert!(err.contains("artifact settings"), "{err}");
 }
@@ -829,7 +829,13 @@ fn owner_data_inference_key_403_points_at_the_dashboard_and_exits_4() {
 #[test]
 fn visibility_can_toggle_owner_data_without_a_visibility_word() {
     let dir = tmp("ownerdata-vis");
-    let (base, seen) = serve(vec![(200, "{}".into()), (200, "{}".into())]);
+    // Each capabilities change is a GET (current object) then the PATCH.
+    let (base, seen) = serve(vec![
+        (200, "{}".into()),
+        (200, "{}".into()),
+        (200, "{}".into()),
+        (200, "{}".into()),
+    ]);
     let (code, _, err) = anyr(
         &dir,
         &[
@@ -861,14 +867,14 @@ fn visibility_can_toggle_owner_data_without_a_visibility_word() {
     assert_eq!(code, 0, "{err}");
     let seen = seen.lock().unwrap();
     assert!(
-        seen[0].ends_with(r#"{"capabilities":{"owner_data":true}}"#),
-        "{}",
-        seen[0]
-    );
-    assert!(
-        seen[1].ends_with(r#"{"capabilities":{"owner_data":false}}"#),
+        seen[1].ends_with(r#"{"capabilities":{"owner_data":true}}"#),
         "{}",
         seen[1]
+    );
+    assert!(
+        seen[3].ends_with(r#"{"capabilities":{"owner_data":false}}"#),
+        "{}",
+        seen[3]
     );
 }
 
@@ -946,7 +952,7 @@ fn ls_all_follows_next_cursor_and_merges_pages() {
         ],
     );
     assert_eq!(code, 0, "{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     let ids: Vec<&str> = v["data"]
         .as_array()
         .unwrap()
@@ -1136,7 +1142,7 @@ fn rm_if_exists_of_a_missing_artifact_is_success() {
     ];
     let (code, out, err) = anyr(&dir, &args);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["deleted"], false);
     let (base, _seen) = serve(vec![(404, r#"{"error":{"message":"not found"}}"#.into())]);
     let args = [
@@ -1150,5 +1156,215 @@ fn rm_if_exists_of_a_missing_artifact_is_success() {
         "sk-ar-test",
     ];
     let (code, _, err) = anyr(&dir, &args);
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
+}
+
+const MCP_DASH: &str = r#"{"version":1,"title":"t","sources":[{"id":"docs","type":"mcp","connection":"mcpconn_oldoldold","tool":"old_tool","args":{"q":"x"}}],"widgets":[]}"#;
+
+fn body_of(req: &str) -> serde_json::Value {
+    serde_json::from_str(req.splitn(5, ' ').nth(4).unwrap()).unwrap()
+}
+
+#[test]
+fn publish_rewrites_the_mcp_source_and_sends_data_mode() {
+    let dir = tmp("mcp");
+    std::fs::write(dir.join("page.dashboard.json"), MCP_DASH).unwrap();
+    let (base, seen) = serve(vec![(201, OK.into())]);
+    let (code, _, err) = anyr(
+        &dir,
+        &[
+            "artifact",
+            "publish",
+            dir.join("page.dashboard.json").to_str().unwrap(),
+            "--connection",
+            "mcpconn_abc12345",
+            "--tool",
+            "firecrawl_search",
+            "--data-mode",
+            "viewer",
+            "--base-url",
+            &base,
+            "--key",
+            "ak_test",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let body = body_of(&seen.lock().unwrap()[0]);
+    // WHY: the server only reads the connection and tool from the manifest.
+    let manifest: serde_json::Value = serde_json::from_str(
+        body["files"]["page.dashboard.json"]["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest["sources"][0]["connection"], "mcpconn_abc12345");
+    assert_eq!(manifest["sources"][0]["tool"], "firecrawl_search");
+    assert_eq!(manifest["sources"][0]["args"]["q"], "x");
+    assert_eq!(body["capabilities"]["data_mode"], "viewer");
+    assert!(body["capabilities"].get("owner_data").is_none());
+}
+
+#[test]
+fn bad_mcp_flags_fail_locally_without_a_request() {
+    let dir = tmp("mcpbad");
+    std::fs::write(dir.join("page.dashboard.json"), MCP_DASH).unwrap();
+    std::fs::write(
+        dir.join("two.dashboard.json"),
+        MCP_DASH.replace(
+            r#""sources":["#,
+            r#""sources":[{"id":"b","type":"mcp","connection":"mcpconn_oldoldold","tool":"t"},"#,
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("plain.html"), "<p>x</p>").unwrap();
+    let (base, seen) = serve(vec![]);
+    let page = dir.join("page.dashboard.json");
+    let page = page.to_str().unwrap();
+    for extra in [
+        vec!["--connection", "nope"],
+        vec!["--connection", "mcpconn_abc12345/../x"],
+        vec!["--tool", "bad tool"],
+        vec!["--data-mode", "everyone"],
+    ] {
+        let mut args = vec![
+            "artifact",
+            "publish",
+            page,
+            "--base-url",
+            &base,
+            "--key",
+            "ak_test",
+        ];
+        args.extend(extra.iter());
+        let (code, _, err) = anyr(&dir, &args);
+        assert_eq!(code, 2, "{extra:?}: {err}");
+    }
+    for file in ["two.dashboard.json", "plain.html"] {
+        let path = dir.join(file);
+        let (code, _, err) = anyr(
+            &dir,
+            &[
+                "artifact",
+                "publish",
+                path.to_str().unwrap(),
+                "--connection",
+                "mcpconn_abc12345",
+                "--base-url",
+                &base,
+                "--key",
+                "ak_test",
+            ],
+        );
+        assert_eq!(code, 2, "{file}: {err}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn data_reads_capabilities_then_patches_the_merged_object() {
+    let dir = tmp("data");
+    let (base, seen) = serve(vec![
+        (
+            200,
+            r#"{"id":"abc123","capabilities":{"owner_data":true,"db":true}}"#.into(),
+        ),
+        (200, "{}".into()),
+    ]);
+    let (code, _, err) = anyr(
+        &dir,
+        &[
+            "artifact",
+            "data",
+            "abc123",
+            "--data-mode",
+            "both",
+            "--base-url",
+            &base,
+            "--key",
+            "ak_test",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen[0].starts_with("GET /api/v1/artifacts/abc123 "),
+        "{}",
+        seen[0]
+    );
+    assert!(
+        seen[1].starts_with("PATCH /api/v1/artifacts/abc123 "),
+        "{}",
+        seen[1]
+    );
+    // WHY: PATCH replaces capabilities, so owner_data and db must ride along.
+    let caps = &body_of(&seen[1])["capabilities"];
+    assert_eq!(caps["data_mode"], "both");
+    assert_eq!(caps["owner_data"], true);
+    assert_eq!(caps["db"], true);
+}
+
+#[test]
+fn data_without_flags_or_with_a_bad_mode_is_a_usage_error() {
+    let dir = tmp("databad");
+    let (base, seen) = serve(vec![]);
+    for extra in [vec![], vec!["--data-mode", "all"]] {
+        let mut args = vec![
+            "artifact",
+            "data",
+            "abc123",
+            "--base-url",
+            &base,
+            "--key",
+            "ak_test",
+        ];
+        args.extend(extra.iter());
+        let (code, _, _) = anyr(&dir, &args);
+        assert_eq!(code, 2);
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn connection_tools_puts_the_tool_list() {
+    let dir = tmp("conn");
+    let (base, seen) = serve(vec![(200, "{}".into())]);
+    let (code, _, err) = anyr(
+        &dir,
+        &[
+            "artifact",
+            "connection",
+            "tools",
+            "mcpconn_abc12345",
+            "firecrawl_search",
+            "firecrawl_scrape",
+            "--base-url",
+            &base,
+            "--key",
+            "ak_test",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let s = seen.lock().unwrap()[0].clone();
+    assert!(
+        s.starts_with("PUT /api/v1/artifacts/connections/mcpconn_abc12345/tools "),
+        "{s}"
+    );
+    assert_eq!(
+        body_of(&s)["tools"],
+        serde_json::json!(["firecrawl_search", "firecrawl_scrape"])
+    );
+    let (code, _, _) = anyr(
+        &dir,
+        &[
+            "artifact",
+            "connection",
+            "tools",
+            "mcpconn_abc12345",
+            "--base-url",
+            &base,
+            "--key",
+            "ak_test",
+        ],
+    );
+    assert_eq!(code, 2);
 }

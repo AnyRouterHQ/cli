@@ -446,6 +446,7 @@ pub fn item_icon(label: &str) -> &'static str {
         || stem == "agent"
         || crate::agents::IDS.contains(&stem)
         || l.contains("claude")
+        || l.contains("codex")
     {
         "› "
     } else {

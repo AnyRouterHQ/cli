@@ -180,6 +180,17 @@ fn ours(host: &str) -> bool {
         .any(|h| host == *h || host.strip_suffix(h).is_some_and(|p| p.ends_with('.')))
 }
 
+/// `launcher.claude.model` is one of our own setting names, not a file.
+#[cfg(feature = "native")]
+fn is_setting_name(core: &str) -> bool {
+    core.contains('.') && crate::cmd::settings::parse_key(core).is_ok()
+}
+
+#[cfg(not(feature = "native"))]
+fn is_setting_name(_: &str) -> bool {
+    false
+}
+
 /// What a word becomes, or `None` to keep it. Only plain words survive:
 /// letters (up to 20), numbers and versions, our own hosts. Anything mixing
 /// letters with digits, `-`, `_`, `.`, `:`, `=`, `+` is an id, a token, a
@@ -197,7 +208,7 @@ fn classify(core: &str) -> Option<String> {
             "<url>".into()
         });
     }
-    if PLACEHOLDERS.contains(&core) || ours(&lower) {
+    if PLACEHOLDERS.contains(&core) || ours(&lower) || is_setting_name(core) {
         return None;
     }
     let keyish = [
@@ -812,5 +823,13 @@ mod fuzz {
             let _ = case;
         }
         assert!(checked >= CASES * 8);
+    }
+
+    #[test]
+    fn setting_names_stay_readable_but_file_names_do_not() {
+        let out = redact("launcher.claude.model is not set; claude uses the shared default model.");
+        assert!(out.contains("launcher.claude.model"), "{out}");
+        assert!(!out.contains("<file>"), "{out}");
+        assert!(redact("cannot read secrets.yaml").contains("<file>"));
     }
 }

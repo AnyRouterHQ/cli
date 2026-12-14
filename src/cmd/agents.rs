@@ -148,7 +148,7 @@ fn show(
 /// One agent on one line: id, installed or not, then what is saved.
 fn print_line(r: &Value) {
     let mut line = format!(
-        "{:<9}{}",
+        "{:<9}{:<9}",
         r["id"].as_str().unwrap_or_default(),
         if r["installed"] == true {
             "installed"

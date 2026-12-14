@@ -280,8 +280,8 @@ fn counters_hold_registry_names_only_and_ride_the_next_daily_ping() {
     assert_eq!(day["commands"]["other"], 1, "{raw}");
     assert_eq!(day["commands"]["models"], 1, "{raw}");
     assert_eq!(day["exit"]["ok"], 1, "{raw}");
-    assert_eq!(day["exit"]["usage"], 2, "{raw}");
-    assert_eq!(day["errors"]["usage"], 2, "{raw}");
+    assert_eq!(day["exit"]["bad_usage"], 2, "{raw}");
+    assert_eq!(day["errors"]["bad_usage"], 2, "{raw}");
     assert!(day["slowest"].is_string(), "{raw}");
 
     // Move those counts to yesterday and make the daily ping due.
@@ -296,7 +296,7 @@ fn counters_hold_registry_names_only_and_ride_the_next_daily_ping() {
     assert_eq!(body["event"], "cli_daily");
     let props = &body["properties"];
     assert_eq!(props["commands"]["help"], 1);
-    assert_eq!(props["exit"]["usage"], 2);
+    assert_eq!(props["exit"]["bad_usage"], 2);
     assert_eq!(props["slowest"], day["slowest"]);
     let left: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(usage(&home)).unwrap()).unwrap();
@@ -344,8 +344,7 @@ fn a_launcher_counts_its_agent_and_the_agents_own_exit_code() {
 }
 
 fn json(out: &std::process::Output) -> serde_json::Value {
-    serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)))
+    common::data(&String::from_utf8_lossy(&out.stdout))
 }
 
 #[test]

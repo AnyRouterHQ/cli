@@ -40,6 +40,9 @@ pub const FLAGS: &[&str] = &[
     "no-show-author",
     "owner-data",
     "no-owner-data",
+    "connection",
+    "tool",
+    "data-mode",
     "if-exists",
 ];
 
@@ -51,7 +54,17 @@ pub const VERBS: &[(&str, &str)] = &[
         "visibility",
         "Set private, unlisted or public, and whether your name shows",
     ),
+    (
+        "data",
+        "Change whose data a dashboard shows (owner, viewer, both)",
+    ),
+    (
+        "connection",
+        "Choose the MCP tools a connection lets artifacts call",
+    ),
 ];
+
+pub(crate) const DATA_MODES: [&str; 3] = ["owner", "viewer", "both"];
 
 pub(crate) const VISIBILITIES: [&str; 3] = ["private", "unlisted", "public"];
 
@@ -126,6 +139,8 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
             let id = need("id")?;
             set_visibility(&ctx, parsed, id, rest.get(1).copied())
         }
+        "data" => set_data(&ctx, parsed, need("id")?),
+        "connection" => connection(&ctx, rest),
         other => {
             return Err(format!(
                 "{USAGE}unknown artifact command \"{other}\"; use: {}",
@@ -138,7 +153,7 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
         Err(f) => {
             let code = crate::exit::refine(f.code, &f.message);
             crate::exit::print(code, &f.message);
-            Ok(code)
+            Ok(crate::exit::number(code))
         }
     }
 }
@@ -147,6 +162,8 @@ fn publish(ctx: &Ctx, parsed: &ParsedArgs, path: &str) -> Res<()> {
     let visibility = visibility_flag(parsed)?;
     let show_author = show_author_flag(parsed)?;
     let owner_data = owner_data_flag(parsed)?;
+    let data_mode = data_mode_flag(parsed)?;
+    let source = McpSource::from_flags(parsed)?;
     let id = match get_string_flag(&parsed.flags, "id") {
         Some(id) => Some(checked_id(&id)?),
         None => None,
@@ -159,11 +176,22 @@ fn publish(ctx: &Ctx, parsed: &ParsedArgs, path: &str) -> Res<()> {
         None
     };
     // Local checks first, so a bad path never costs a network call.
+    if source.is_some() && entries.is_some() {
+        return Err(usage(
+            "--connection and --tool rewrite one dashboard JSON file; pass the file, not a folder.",
+        ));
+    }
     let inline_files = match &entries {
         Some(_) => None,
-        None => Some(inline_file(src, meta.len())?),
+        None => {
+            let mut files = inline_file(src, meta.len())?;
+            if let Some(s) = &source {
+                s.apply(&mut files)?;
+            }
+            Some(files)
+        }
     };
-    ctx.key().map_err(|e| Fail::new(4, e))?;
+    ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
     if visibility.as_deref() == Some("public") {
         confirm_public(parsed, "Publish this artifact as public?")?;
     }
@@ -184,8 +212,8 @@ fn publish(ctx: &Ctx, parsed: &ParsedArgs, path: &str) -> Res<()> {
     }
     // Owner data is the `capabilities.owner_data` capability, so it rides in
     // the same map the server validates; sent only when asked.
-    if let Some(o) = owner_data {
-        body.insert("capabilities".into(), json!({ "owner_data": o }));
+    if let Some(caps) = capabilities(owner_data, data_mode.as_deref()) {
+        body.insert("capabilities".into(), caps);
     }
     let versions_path = match &id {
         Some(id) => {
@@ -258,7 +286,7 @@ fn upload_missing(ctx: &Ctx, upload: &str, started: &Value, entries: &[Entry]) -
                 .collect()
         })
         .unwrap_or_default();
-    let key = ctx.key().map_err(|e| Fail::new(4, e))?;
+    let key = ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
     let mut pending: Vec<&Entry> = Vec::new();
     for entry in entries {
         // Identical files share one blob; upload each hash once.
@@ -319,7 +347,7 @@ fn print_published(
     requested_visibility: Option<&str>,
 ) -> Res<()> {
     if ctx.json {
-        println!("{}", serde_json::to_string_pretty(done).unwrap_or_default());
+        crate::cmd::view::print_json(done);
         return Ok(());
     }
     let url = done
@@ -462,7 +490,7 @@ fn next_cursor(page: &Value) -> Option<String> {
 
 fn remove(ctx: &Ctx, parsed: &ParsedArgs, id: &str) -> Res<()> {
     let id = checked_id(id)?;
-    ctx.key().map_err(|e| Fail::new(4, e))?;
+    ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
     confirm(
         parsed,
         &format!("Delete artifact {id}? Its URL stops working."),
@@ -476,7 +504,7 @@ fn remove(ctx: &Ctx, parsed: &ParsedArgs, id: &str) -> Res<()> {
         return Err(f);
     }
     if ctx.json {
-        println!("{}", json!({ "id": id, "deleted": true }));
+        crate::cmd::view::print_json(&json!({ "id": id, "deleted": true }));
     } else {
         eprintln!("{} deleted {id}", term::ok("✓"));
     }
@@ -501,7 +529,7 @@ fn set_visibility(ctx: &Ctx, parsed: &ParsedArgs, id: &str, v: Option<&str>) -> 
             )));
         }
     };
-    ctx.key().map_err(|e| Fail::new(4, e))?;
+    ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
     if v == Some("public") {
         confirm_public(parsed, "Make this artifact public?")?;
     }
@@ -512,8 +540,11 @@ fn set_visibility(ctx: &Ctx, parsed: &ParsedArgs, id: &str, v: Option<&str>) -> 
     if let Some(s) = show_author {
         body.insert("show_author".into(), json!(s));
     }
-    if let Some(o) = owner_data {
-        body.insert("capabilities".into(), json!({ "owner_data": o }));
+    if owner_data.is_some() {
+        body.insert(
+            "capabilities".into(),
+            merged_capabilities(ctx, &id, owner_data, None)?,
+        );
     }
     let (_, out) = call(
         ctx,
@@ -522,7 +553,7 @@ fn set_visibility(ctx: &Ctx, parsed: &ParsedArgs, id: &str, v: Option<&str>) -> 
         Some(&Value::Object(body)),
     )?;
     if ctx.json {
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::cmd::view::print_json(&out);
     } else {
         if let Some(v) = v {
             eprintln!("{} {id} is now {v}", term::ok("✓"));
@@ -537,6 +568,80 @@ fn set_visibility(ctx: &Ctx, parsed: &ParsedArgs, id: &str, v: Option<&str>) -> 
             Some(false) => eprintln!("{} {id} hides your usage", term::ok("✓")),
             None => {}
         }
+    }
+    Ok(())
+}
+
+/// `anyr artifact data <id> --data-mode owner|viewer|both [--owner-data|--no-owner-data]`.
+fn set_data(ctx: &Ctx, parsed: &ParsedArgs, id: &str) -> Res<()> {
+    let id = checked_id(id)?;
+    let owner_data = owner_data_flag(parsed)?;
+    let data_mode = data_mode_flag(parsed)?;
+    if owner_data.is_none() && data_mode.is_none() {
+        let bin = crate::help::invoked_bin();
+        return Err(usage(format!(
+            "Usage: {bin} artifact data <id> --data-mode owner|viewer|both [--owner-data|--no-owner-data]"
+        )));
+    }
+    ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
+    let caps = merged_capabilities(ctx, &id, owner_data, data_mode.as_deref())?;
+    let (_, out) = call(
+        ctx,
+        "PATCH",
+        &format!("/v1/artifacts/{id}"),
+        Some(&json!({ "capabilities": caps })),
+    )?;
+    if ctx.json {
+        crate::cmd::view::print_json(&out);
+    } else {
+        if let Some(m) = data_mode {
+            eprintln!("{} {id} data mode is {m}", term::ok("✓"));
+        }
+        match owner_data {
+            Some(true) => eprintln!("{} {id} shows your usage", term::ok("✓")),
+            Some(false) => eprintln!("{} {id} hides your usage", term::ok("✓")),
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// `anyr artifact connection tools <connection-id> <tool>...`: the tools of
+/// one MCP Gateway connection that an artifact source may call.
+fn connection(ctx: &Ctx, rest: &[&str]) -> Res<()> {
+    let bin = crate::help::invoked_bin();
+    let tools_usage = || {
+        usage(format!(
+            "Usage: {bin} artifact connection tools <mcpconn_…> <tool>..."
+        ))
+    };
+    if rest.first().copied() != Some("tools") {
+        return Err(tools_usage());
+    }
+    let id = rest.get(1).copied().ok_or_else(tools_usage)?;
+    let id = checked_connection_id(id)?;
+    let tools = &rest[2..];
+    if tools.is_empty() {
+        return Err(tools_usage());
+    }
+    for t in tools {
+        checked_tool(t)?;
+    }
+    ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
+    let (_, out) = call(
+        ctx,
+        "PUT",
+        &format!("/v1/artifacts/connections/{id}/tools"),
+        Some(&json!({ "tools": tools })),
+    )?;
+    if ctx.json {
+        crate::cmd::view::print_json(&out);
+    } else {
+        eprintln!(
+            "{} {id} allows {} for artifacts",
+            term::ok("✓"),
+            tools.join(", ")
+        );
     }
     Ok(())
 }
@@ -565,7 +670,7 @@ fn current_version(ctx: &Ctx, id: &str) -> Res<u64> {
 /// One authenticated call. Non-2xx becomes a `Fail` with the mapped exit
 /// code; 409 reports the current version and exits 2.
 fn call(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> Res<(u16, Value)> {
-    let key = ctx.key().map_err(|e| Fail::new(4, e))?;
+    let key = ctx.key().map_err(|e| Fail::new(crate::exit::AUTH, e))?;
     let body = body.map(Value::to_string);
     let (status, text) =
         request(ctx, method, path, body.as_deref(), Some(key)).map_err(|e| Fail::new(1, e))?;
@@ -701,6 +806,141 @@ fn owner_data_flag(parsed: &ParsedArgs) -> Res<Option<bool>> {
         (true, false) => Ok(Some(true)),
         (false, true) => Ok(Some(false)),
         (false, false) => Ok(None),
+    }
+}
+
+/// `--data-mode owner|viewer|both`; None when absent.
+fn data_mode_flag(parsed: &ParsedArgs) -> Res<Option<String>> {
+    match get_string_flag(&parsed.flags, "data-mode") {
+        None => Ok(None),
+        Some(m) if DATA_MODES.contains(&m.as_str()) => Ok(Some(m)),
+        Some(m) => Err(usage(format!(
+            "unknown data mode \"{m}\"; use owner, viewer or both."
+        ))),
+    }
+}
+
+/// The `capabilities` object to send on publish; None when neither flag is given.
+fn capabilities(owner_data: Option<bool>, data_mode: Option<&str>) -> Option<Value> {
+    let mut caps = Map::new();
+    if let Some(o) = owner_data {
+        caps.insert("owner_data".into(), json!(o));
+    }
+    if let Some(m) = data_mode {
+        caps.insert("data_mode".into(), json!(m));
+    }
+    (!caps.is_empty()).then_some(Value::Object(caps))
+}
+
+/// PATCH replaces `capabilities` whole, so read the current object and
+/// change only what was asked; otherwise setting one key would drop the other.
+fn merged_capabilities(
+    ctx: &Ctx,
+    id: &str,
+    owner_data: Option<bool>,
+    data_mode: Option<&str>,
+) -> Res<Value> {
+    let (_, current) = call(ctx, "GET", &format!("/v1/artifacts/{id}"), None)?;
+    let mut caps = current
+        .get("capabilities")
+        .or_else(|| current.pointer("/artifact/capabilities"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(o) = owner_data {
+        caps.insert("owner_data".into(), json!(o));
+    }
+    if let Some(m) = data_mode {
+        caps.insert("data_mode".into(), json!(m));
+    }
+    Ok(Value::Object(caps))
+}
+
+/// `--connection` / `--tool` rewrite the one `mcp` source of a dashboard
+/// manifest before it is sent, so one file publishes under any owner's connection.
+struct McpSource {
+    connection: Option<String>,
+    tool: Option<String>,
+}
+
+impl McpSource {
+    fn from_flags(parsed: &ParsedArgs) -> Res<Option<Self>> {
+        let connection = get_string_flag(&parsed.flags, "connection");
+        let tool = get_string_flag(&parsed.flags, "tool");
+        if let Some(c) = &connection {
+            checked_connection_id(c)?;
+        }
+        if let Some(t) = &tool {
+            checked_tool(t)?;
+        }
+        if connection.is_none() && tool.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self { connection, tool }))
+    }
+
+    /// Edit the manifest inside the single inlined file in place.
+    fn apply(&self, files: &mut Value) -> Res<()> {
+        let (name, entry) = files
+            .as_object_mut()
+            .and_then(|m| m.iter_mut().next())
+            .ok_or_else(|| usage("nothing to publish."))?;
+        let name = name.clone();
+        let text = entry.get("content").and_then(Value::as_str).unwrap_or("");
+        let mut manifest: Value = serde_json::from_str(text).map_err(|_| {
+            usage(format!(
+                "{name} is not a dashboard JSON file; --connection and --tool rewrite its mcp source."
+            ))
+        })?;
+        let mcp: Vec<&mut Value> = manifest
+            .get_mut("sources")
+            .and_then(Value::as_array_mut)
+            .map(|s| {
+                s.iter_mut()
+                    .filter(|s| s.get("type").and_then(Value::as_str) == Some("mcp"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let [source] = mcp.try_into().map_err(|v: Vec<&mut Value>| {
+            usage(format!(
+                "{name} has {} mcp sources; --connection and --tool need exactly one.",
+                v.len()
+            ))
+        })?;
+        if let Some(c) = &self.connection {
+            source["connection"] = json!(c);
+        }
+        if let Some(t) = &self.tool {
+            source["tool"] = json!(t);
+        }
+        entry["content"] = json!(serde_json::to_string_pretty(&manifest).unwrap_or_default());
+        Ok(())
+    }
+}
+
+/// `mcpconn_` plus the id the server mints; ids go into URL paths.
+fn checked_connection_id(id: &str) -> Res<String> {
+    let body = id.strip_prefix("mcpconn_").unwrap_or("");
+    let ok = (8..=64).contains(&body.len()) && body.bytes().all(|b| b.is_ascii_alphanumeric());
+    if ok {
+        Ok(id.to_string())
+    } else {
+        Err(usage(format!(
+            "\"{id}\" is not an MCP connection id (mcpconn_…); find it in MCP Gateway."
+        )))
+    }
+}
+
+/// An MCP tool name as the dashboard manifest accepts it.
+fn checked_tool(tool: &str) -> Res<()> {
+    let ok = (1..=128).contains(&tool.len())
+        && tool
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'/'));
+    if ok {
+        Ok(())
+    } else {
+        Err(usage(format!("\"{tool}\" is not a valid MCP tool name.")))
     }
 }
 
@@ -850,8 +1090,11 @@ mod tests {
 
     #[test]
     fn statuses_map_to_exit_codes() {
-        assert_eq!(check(None, 401, "{}").err().unwrap().code, 4);
-        assert_eq!(check(None, 404, "{}").err().unwrap().code, 3);
+        assert_eq!(check(None, 401, "{}").err().unwrap().code, 3);
+        assert_eq!(
+            check(None, 404, "{}").err().unwrap().code,
+            crate::exit::NOT_FOUND
+        );
         assert_eq!(check(None, 500, "{}").err().unwrap().code, 1);
         assert!(check(None, 201, "{}").is_ok());
     }
@@ -867,7 +1110,7 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert_eq!(f.code, 4);
+        assert_eq!(f.code, 3);
         assert!(
             f.message.contains("owner_data_requires_owner_session"),
             "{}",

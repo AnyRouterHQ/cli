@@ -67,7 +67,7 @@ fn json_shape_has_plan_result_usage_and_cost() {
     ]);
     let (code, out, err) = run(&base, &["task", "x", "--yes", "--json"], None);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["plan"], "the plan");
     assert_eq!(v["result"], "the result");
     assert_eq!(v["usage"]["plan"]["prompt_tokens"], 1_000_000);

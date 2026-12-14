@@ -49,9 +49,24 @@ def claude() -> tuple[str, str, dict]:
     return url, os.environ["ANTHROPIC_AUTH_TOKEN"], body
 
 
+def codex() -> tuple[str, str, dict]:
+    # Codex reads the provider from `-c key=value` overrides; env_key names the
+    # variable that holds the key.
+    conf = {}
+    args = sys.argv[1:]
+    for i, a in enumerate(args):
+        if a == "-c" and i + 1 < len(args):
+            k, _, v = args[i + 1].partition("=")
+            conf[k] = v.strip('"')
+    assert conf.get("model_provider") == "anyrouter", conf
+    base = conf["model_providers.anyrouter.base_url"]
+    key = os.environ[conf["model_providers.anyrouter.env_key"]]
+    return base.rstrip("/") + "/responses", key, {"model": conf.get("model", "")}
+
+
 def main() -> int:
     agent = os.environ["FAKE_AGENT"]
-    url, key, body = {"pi": pi, "claude": claude}[agent]()
+    url, key, body = {"pi": pi, "claude": claude, "codex": codex}[agent]()
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode(),

@@ -10,9 +10,9 @@ use std::process::{Command, Stdio};
 const DEFAULT_KEY: &str = "sk-ar-v1-defaultaccountkey000000aaaa";
 const WORK_KEY: &str = "sk-ar-v1-workaccountkey000000000bbbb";
 const CLAUDE_KEY: &str = "sk-ar-v1-claudeownkey00000000000cccc";
-const QWEN_KEY: &str = "sk-ar-v1-qwenownkey0000000000000dddd";
-const MINTED_KEY: &str = "sk-ar-v1-mintedforqwen0000000000eeee";
-const ALL_KEYS: [&str; 5] = [DEFAULT_KEY, WORK_KEY, CLAUDE_KEY, QWEN_KEY, MINTED_KEY];
+const CODEX_KEY: &str = "sk-ar-v1-codexownkey000000000000dddd";
+const MINTED_KEY: &str = "sk-ar-v1-mintedforcodex000000000eeee";
+const ALL_KEYS: [&str; 5] = [DEFAULT_KEY, WORK_KEY, CLAUDE_KEY, CODEX_KEY, MINTED_KEY];
 
 fn home() -> common::TempDir {
     let dir = unique_temp_dir("anyr-agent-keys");
@@ -105,7 +105,7 @@ fn config(home: &Path) -> String {
 #[test]
 fn each_agent_launches_with_its_own_key_or_account() {
     // WHY: the point of per-agent keys is that spend, limits and revocation
-    // stay apart. If claude and qwen ever launch with the same key, they
+    // stay apart. If claude and codex ever launch with the same key, they
     // don't.
     let h = home();
     ok(
@@ -113,15 +113,19 @@ fn each_agent_launches_with_its_own_key_or_account() {
         &["keys", "set", "--agent", "claude", "-"],
         Some(CLAUDE_KEY),
     );
-    ok(&h, &["keys", "set", "--agent", "qwen", "-"], Some(QWEN_KEY));
+    ok(
+        &h,
+        &["keys", "set", "--agent", "codex", "-"],
+        Some(CODEX_KEY),
+    );
     ok(&h, &["account", "use", "work", "--agent", "opencode"], None);
 
     let claude = launch_auth(&h, "claude", "ANTHROPIC_AUTH_TOKEN", &[]);
-    let qwen = launch_auth(&h, "qwen", "OPENAI_API_KEY", &[]);
+    let codex = launch_auth(&h, "codex", "OPENAI_API_KEY", &[]);
     let opencode = launch_auth(&h, "opencode", "OPENAI_API_KEY", &[]);
     let pi = launch_auth(&h, "pi", "ANYROUTER_API_KEY", &[]);
     assert!(claude.ends_with(last4(CLAUDE_KEY)), "{claude}");
-    assert!(qwen.ends_with(last4(QWEN_KEY)), "{qwen}");
+    assert!(codex.ends_with(last4(CODEX_KEY)), "{codex}");
     assert!(opencode.ends_with(last4(WORK_KEY)), "{opencode}");
     assert!(pi.ends_with(last4(DEFAULT_KEY)), "unbound agent: {pi}");
 
@@ -136,7 +140,7 @@ fn each_agent_launches_with_its_own_key_or_account() {
         ],
         None,
     );
-    let v: serde_json::Value = serde_json::from_str(&status).unwrap();
+    let v: serde_json::Value = common::data(&status);
     let rows = v["agents"].as_array().unwrap();
     let row = |agent: &str| {
         rows.iter()
@@ -145,7 +149,7 @@ fn each_agent_launches_with_its_own_key_or_account() {
             .clone()
     };
     assert_eq!(row("claude")["source"], "agent_key");
-    assert_eq!(row("qwen")["source"], "agent_key");
+    assert_eq!(row("codex")["source"], "agent_key");
     assert_eq!(row("opencode")["source"], "agent_account");
     assert_eq!(row("opencode")["account"], "work");
     assert!(row("opencode")["key_masked"]
@@ -207,7 +211,7 @@ fn set_refuses_a_bad_key_without_echoing_or_saving_it() {
         "ak_managementkey0000000000000000",
         "sk-ar-v1-has space in it 000000000",
         "sk-ar-v1-testkey",
-        &format!("{CLAUDE_KEY}{QWEN_KEY}"),
+        &format!("{CLAUDE_KEY}{CODEX_KEY}"),
     ] {
         let (code, out, err) = anyr(&h, &["keys", "set", "--agent", "claude", "-"], Some(bad));
         assert_eq!(code, 1, "{bad}: {out}{err}");
@@ -232,7 +236,7 @@ fn create_for_an_agent_mints_in_that_agents_account_and_saves_it() {
     // WHY: a key minted with the active account's credential but stored on an
     // agent bound to `work` would bill the wrong account.
     let h = home();
-    ok(&h, &["account", "use", "work", "--agent", "qwen"], None);
+    ok(&h, &["account", "use", "work", "--agent", "codex"], None);
     let (base, rx) = serve(vec![(
         201,
         format!(r#"{{"key":"{MINTED_KEY}","data":{{"hash":"h1"}}}}"#),
@@ -243,7 +247,7 @@ fn create_for_an_agent_mints_in_that_agents_account_and_saves_it() {
             "keys",
             "create",
             "--agent",
-            "qwen",
+            "codex",
             "--limit",
             "5",
             "--base-url",
@@ -255,14 +259,14 @@ fn create_for_an_agent_mints_in_that_agents_account_and_saves_it() {
     assert_eq!(seen.auth, format!("Bearer {WORK_KEY}"));
     let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
     assert!(
-        body["name"].as_str().unwrap().starts_with("cli-qwen-"),
+        body["name"].as_str().unwrap().starts_with("cli-codex-"),
         "{body}"
     );
     assert_eq!(body["limit"], 5.0);
     assert_eq!(out.matches(MINTED_KEY).count(), 1, "shown once:\n{out}");
 
-    let qwen = launch_auth(&h, "qwen", "OPENAI_API_KEY", &[]);
-    assert!(qwen.ends_with(last4(MINTED_KEY)), "{qwen}");
+    let codex = launch_auth(&h, "codex", "OPENAI_API_KEY", &[]);
+    assert!(codex.ends_with(last4(MINTED_KEY)), "{codex}");
     let claude = launch_auth(&h, "claude", "ANTHROPIC_AUTH_TOKEN", &[]);
     assert!(claude.ends_with(last4(DEFAULT_KEY)), "{claude}");
 }
@@ -312,7 +316,7 @@ fn create_json_for_an_agent_saves_and_prints_one_object() {
         ],
         None,
     );
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["key"], MINTED_KEY);
     assert_eq!(v["hash"], "h1");
     assert_eq!(v["agent"], "claude");
@@ -324,18 +328,18 @@ fn create_json_for_an_agent_saves_and_prints_one_object() {
 #[test]
 fn renaming_or_removing_an_account_keeps_agent_bindings_consistent() {
     let h = home();
-    ok(&h, &["account", "use", "work", "--agent", "qwen"], None);
+    ok(&h, &["account", "use", "work", "--agent", "codex"], None);
     ok(&h, &["account", "rename", "work", "job"], None);
-    let qwen = launch_auth(&h, "qwen", "OPENAI_API_KEY", &[]);
+    let codex = launch_auth(&h, "codex", "OPENAI_API_KEY", &[]);
     assert!(
-        qwen.ends_with(last4(WORK_KEY)),
-        "rename kept binding: {qwen}"
+        codex.ends_with(last4(WORK_KEY)),
+        "rename kept binding: {codex}"
     );
 
     let out = ok(&h, &["account", "remove", "job"], None);
-    assert!(out.contains("Unbound qwen"), "{out}");
-    let qwen = launch_auth(&h, "qwen", "OPENAI_API_KEY", &[]);
-    assert!(qwen.ends_with(last4(DEFAULT_KEY)), "{qwen}");
+    assert!(out.contains("Unbound codex"), "{out}");
+    let codex = launch_auth(&h, "codex", "OPENAI_API_KEY", &[]);
+    assert!(codex.ends_with(last4(DEFAULT_KEY)), "{codex}");
     assert!(!config(&h).contains("job"), "{}", config(&h));
 }
 
@@ -344,7 +348,7 @@ fn create_for_an_agent_refuses_a_key_override_and_sends_nothing() {
     // WHY: `--key` or ANYROUTER_API_KEY would mint in that key's account, and
     // the env var would keep beating the new key at every launch.
     let h = home();
-    ok(&h, &["account", "use", "work", "--agent", "qwen"], None);
+    ok(&h, &["account", "use", "work", "--agent", "codex"], None);
     let before = config(&h);
     let (base, rx) = serve(vec![(
         201,
@@ -352,7 +356,7 @@ fn create_for_an_agent_refuses_a_key_override_and_sends_nothing() {
     )]);
     let (code, _, err) = anyr_env(
         &h,
-        &["keys", "create", "--agent", "qwen", "--base-url", &base],
+        &["keys", "create", "--agent", "codex", "--base-url", &base],
         None,
         &[("ANYROUTER_API_KEY", DEFAULT_KEY)],
     );
@@ -364,7 +368,7 @@ fn create_for_an_agent_refuses_a_key_override_and_sends_nothing() {
             "keys",
             "create",
             "--agent",
-            "qwen",
+            "codex",
             "--key",
             DEFAULT_KEY,
             "--base-url",
@@ -391,14 +395,14 @@ fn create_for_an_agent_names_a_bound_account_with_no_key() {
     .unwrap();
     ok(&h, &["account", "use", "empty", "--agent", "pi"], None);
     let (code, _, err) = anyr(&h, &["keys", "create", "--agent", "pi"], None);
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("\"empty\" (bound to pi) has no key"), "{err}");
 }
 
 #[test]
 fn create_for_an_agent_under_another_profile_says_its_key_wins() {
     let h = home();
-    ok(&h, &["account", "use", "work", "--agent", "qwen"], None);
+    ok(&h, &["account", "use", "work", "--agent", "codex"], None);
     let (base, rx) = serve(vec![(
         201,
         format!(r#"{{"key":"{MINTED_KEY}","data":{{"hash":"h1"}}}}"#),
@@ -409,7 +413,7 @@ fn create_for_an_agent_under_another_profile_says_its_key_wins() {
             "keys",
             "create",
             "--agent",
-            "qwen",
+            "codex",
             "--quiet",
             "--base-url",
             &base,
@@ -439,14 +443,14 @@ fn create_for_an_agent_never_loses_the_minted_key() {
             "keys",
             "create",
             "--agent",
-            "qwen",
+            "codex",
             "--quiet",
             "--base-url",
             &base,
         ],
         None,
     );
-    let line = launch_auth(&h, "qwen", "OPENAI_API_KEY", &[]);
+    let line = launch_auth(&h, "codex", "OPENAI_API_KEY", &[]);
     assert!(
         line.ends_with("zzzz"),
         "a server key is saved as sent: {line}"
@@ -461,7 +465,7 @@ fn create_for_an_agent_never_loses_the_minted_key() {
     std::fs::create_dir_all(h.join("config.yaml.tmp").join("blocker")).unwrap();
     let (code, out, err) = anyr(
         &h,
-        &["keys", "create", "--agent", "qwen", "--base-url", &base],
+        &["keys", "create", "--agent", "codex", "--base-url", &base],
         None,
     );
     assert_ne!(code, 0, "the save must fail here:\n{out}{err}");
@@ -469,5 +473,5 @@ fn create_for_an_agent_never_loses_the_minted_key() {
         out.contains(MINTED_KEY),
         "shown before the failed save:\n{out}{err}"
     );
-    assert!(err.contains("was not saved for qwen"), "{err}");
+    assert!(err.contains("was not saved for codex"), "{err}");
 }

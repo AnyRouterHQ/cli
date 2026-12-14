@@ -34,8 +34,8 @@ CLI login (`{bin} auth login`) creates a key with full access.
 days, or replaced by a newer login on the same device) with the reason. It
 never removes anything; revoke each one yourself.
 
-One key per coding agent: `--agent <agent>` (claude, opencode, pi, grok,
-...) gives that agent its own key, so its spend, limits and revocation stay
+One key per coding agent: `--agent <agent>` (claude, codex, opencode, grok,
+pi, ...) gives that agent its own key, so its spend, limits and revocation stay
 apart from the rest. `keys create --agent` mints the key in the account that
 agent uses and saves it for that agent (with `--quiet` it still saves, and
 prints only the secret). It refuses while --key or ANYROUTER_API_KEY is set.

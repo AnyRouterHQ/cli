@@ -4,6 +4,8 @@
 //! cargo `target/` refuses to self-update) and points it at a loopback server
 //! through `ANYR_UPDATE_BASE_URL`.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -409,7 +411,7 @@ fn update_check_listing_failure_stays_silent_like_no_new_version() {
         "check failed on a bad listing: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let body: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let body: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(body["status"], "up_to_date", "{body}");
     assert_eq!(body["current"], env!("CARGO_PKG_VERSION"), "{body}");
     assert_eq!(body["latest"], env!("CARGO_PKG_VERSION"), "{body}");
@@ -427,7 +429,7 @@ fn update_check_without_a_release_asset_still_has_a_json_status() {
         "check failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let body: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let body: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(body["status"], "no_release", "{body}");
     assert_eq!(body["current"], env!("CARGO_PKG_VERSION"), "{body}");
 }
@@ -520,7 +522,7 @@ fn failed_download_leaves_the_binary_intact() {
     assert!(!stderr.contains("download"), "{stderr}");
     // `update --status --json` reports it.
     let status = install.run(&mock, &["update", "--status", "--json"], &[]);
-    let body: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    let body = common::data(&String::from_utf8_lossy(&status.stdout));
     assert!(body["last_error"].as_str().is_some(), "{body}");
     assert_eq!(body["current"], env!("CARGO_PKG_VERSION"));
 }

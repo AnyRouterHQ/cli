@@ -53,14 +53,17 @@ run() {
   code=$?
 }
 is_json() { "$PY" -c 'import json,sys; json.load(open(sys.argv[1]))' "$1" 2>/dev/null; }
-# The single JSON error object on stderr carries this exit code.
+# stdout is one {"ok":false,"error":{…}} object carrying this exit code; stderr
+# holds the human text.
 err_envelope() { # <exit>
-  "$PY" - "$work/err" "$1" <<'PY' 2>/dev/null
+  [ -s "$work/err" ] || return 1
+  "$PY" - "$work/out" "$1" <<'PY' 2>/dev/null
 import json, sys
 lines = [l for l in open(sys.argv[1]) if l.strip()]
 assert len(lines) == 1
-e = json.loads(lines[0])["error"]
-assert e["exit"] == int(sys.argv[2]) and e["message"]
+d = json.loads(lines[0])
+e = d["error"]
+assert d["ok"] is False and e["exit"] == int(sys.argv[2]) and e["message"]
 PY
 }
 expect() { # <name> <want-exit>
@@ -87,12 +90,12 @@ grep -qiE '\[y/n\]|press enter|paste' "$work/out" "$work/err" && fail "bare anyr
 pass "bare anyr, stdin /dev/null: no prompt"
 
 run "$null" no-such-command --json; expect "unknown command --json" 2
-err_envelope 2 || fail "unknown command: stderr is not one JSON error with exit 2"
-pass "unknown command: exit 2 with a JSON error"
+err_envelope 2 || fail "unknown command: stdout is not one {ok:false,error} object, or stderr is empty, with exit 2"
+pass "unknown command: exit 2, JSON error on stdout"
 
-run "$null" artifact rm smoke123 --json; expect "artifact rm without --yes" 6
-err_envelope 6 || fail "artifact rm: stderr is not one JSON error with exit 6"
-pass "mutating command without --yes: exit 6"
+run "$null" artifact rm smoke123 --json; expect "artifact rm without --yes" 2
+err_envelope 2 || fail "artifact rm: stdout is not one {ok:false,error} object, or stderr is empty, with exit 2"
+pass "mutating command without --yes: exit 2"
 
 [ "$mode" = "--mock" ] || { echo "smoke: offline ok"; exit 0; }
 
@@ -121,7 +124,7 @@ for cmd in "whoami" "keys list" "usage" "logs" "credits" "stats"; do
   pass "$cmd --json (mock)"
 done
 
-for pair in "401:4" "402:8" "429:5"; do
+for pair in "401:3" "402:4" "429:6"; do
   status="${pair%%:*}" want="${pair##*:}"
   run "$null" api GET "/status/$status" --json; expect "HTTP $status" "$want"
   pass "HTTP $status -> exit $want (mock)"

@@ -43,7 +43,7 @@ fn one_file_prints_its_object_and_sends_the_text_with_the_schema() {
     let (base, rx) = serve(vec![(200, reply(r#"{"vendor":"ACME","total":"41.50"}"#))]);
     let (code, out, err) = run(&base, &["extract", &path, "--fields", "vendor,total"], None);
     assert_eq!(code, 0, "{out}{err}");
-    let got: Value = serde_json::from_str(&out).unwrap();
+    let got: Value = common::data(&out);
     assert_eq!(got, json!({"vendor": "ACME", "total": "41.50"}));
     let seen = rx.recv().unwrap();
     assert_eq!(seen.path, "/api/v1/chat/completions");
@@ -65,7 +65,7 @@ fn several_files_print_one_object_keyed_by_path_in_one_request_each() {
     let (base, rx) = serve(vec![(200, reply(r#"{"n":1}"#)), (200, reply(r#"{"n":2}"#))]);
     let (code, out, err) = run(&base, &["extract", &a, &b], None);
     assert_eq!(code, 0, "{err}");
-    let got: Value = serde_json::from_str(&out).unwrap();
+    let got: Value = common::data(&out);
     assert_eq!(got[a.as_str()]["n"], 1);
     assert_eq!(got[b.as_str()]["n"], 2);
     assert!(rx.recv().unwrap().body.contains("\"json_object\""));
@@ -126,10 +126,7 @@ fn a_schema_file_is_sent_as_the_response_schema_and_fields_cannot_be_mixed_with_
         None,
     );
     assert_eq!(code, 0, "{err}");
-    assert_eq!(
-        serde_json::from_str::<Value>(&out).unwrap(),
-        json!({"n": 3})
-    );
+    assert_eq!(common::data(&out), json!({"n": 3}));
     let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
     assert_eq!(
         body["response_format"]["json_schema"]["schema"]["properties"]["n"]["type"],
@@ -195,10 +192,7 @@ fn json_is_accepted_and_the_output_is_json_either_way() {
     let (base, _rx) = serve(vec![(200, reply(r#"{"a":"b"}"#))]);
     let (code, out, err) = run(&base, &["extract", &path, "--json"], None);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(
-        serde_json::from_str::<Value>(&out).unwrap(),
-        json!({"a": "b"})
-    );
+    assert_eq!(common::data(&out), json!({"a": "b"}));
 }
 
 #[test]

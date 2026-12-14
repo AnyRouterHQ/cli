@@ -64,7 +64,7 @@ fn json_prints_the_raw_body() {
     let (base, _rx) = serve(vec![(200, PROVIDERS.into())]);
     let (code, out, _) = run(&base, &["pool", "providers", "--json"], None);
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["providers"][0]["key_count"], 7);
 }
 
@@ -77,7 +77,7 @@ fn stats_json_wraps_the_three_bodies() {
     ]);
     let (code, out, _) = run(&base, &["pool", "stats", "--json"], None);
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["stats"]["requests_today"], 1234);
     assert_eq!(v["free_coverage"]["backends"][1], "nvidia");
 }

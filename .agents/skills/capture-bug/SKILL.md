@@ -9,11 +9,11 @@ Use this when `anyr` misbehaves, not when the task itself failed.
 
 File a report when:
 
-- `anyr` exited non-zero and the task did not expect it. Expected failures are not bugs: a missing key (exit 4), a 429 (exit 5), a confirmation that needs `--yes` (exit 6), or a model that does not exist (exit 3).
+- `anyr` exited non-zero and the task did not expect it. Expected failures are not bugs: a missing key (exit 3), out of credits (exit 4), a 429 (exit 6), a confirmation that needs `--yes` (exit 2), or a model that does not exist (exit 1, code not_found).
 - `anyr` crashed (`anyr crashed at ...` on stderr).
 - The output contradicts `anyr schema <command>`: a missing field, a wrong type, an exit code that is not listed, or JSON where text was promised.
 
-A launched agent's own exit code (`anyr claude`, `anyr opencode`, ...) is the agent's, not anyr's. Do not report it.
+A launched agent's own exit code (`anyr claude`, `anyr codex`, ...) is the agent's, not anyr's. Do not report it.
 
 ## Steps
 

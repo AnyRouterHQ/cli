@@ -166,7 +166,7 @@ cmd_doctor() {
   fi
   check pty 1 "$pty_state"
 
-  check paid_guard 1 "do not run anyr claude/opencode/… without --dry-run"
+  check paid_guard 1 "do not run anyr claude/codex/… without --dry-run"
 
   if [[ "$failed" -ne 0 ]]; then
     die "doctor found a problem. Do not drive this instance."

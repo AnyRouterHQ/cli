@@ -13,7 +13,7 @@ There is no long-lived server. Launch builds the binary once, then each drive is
 
 Never point this skill at the operator's real `~/.anyrouter`. Two verification homes can exist on disk, but this helper allows only one active run. Refuse to drive an `anyr` process you did not start.
 
-Do **not** run `anyr claude`, `anyr opencode`, or any other agent launch without `--dry-run`. `--yolo` / `--ok` / `--yes` without `--dry-run` starts a real coding agent and can burn paid tokens. `--yolo` is not a free path; it only adds `--dangerously-skip-permissions` to Claude. There is no documented free/yolo token path in this repo.
+Do **not** run `anyr claude`, `anyr codex`, or any other agent launch without `--dry-run`. `--yolo` / `--ok` / `--yes` without `--dry-run` starts a real coding agent and can burn paid tokens. `--yolo` is not a free path; it only adds `--dangerously-skip-permissions` to Claude. There is no documented free/yolo token path in this repo.
 
 ## Launch
 

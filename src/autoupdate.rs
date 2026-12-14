@@ -316,7 +316,16 @@ pub fn skip_reason(
 ) -> Option<&'static str> {
     if matches!(
         command,
-        "upgrade" | "update" | "help" | "--help" | "-h" | "--version" | "-v" | "completion"
+        "upgrade"
+            | "update"
+            | "help"
+            | "--help"
+            | "-h"
+            | "--version"
+            | "-v"
+            | "-V"
+            | "version"
+            | "completion"
     ) || parsed.flag_true("help")
     {
         return Some("command");
@@ -1114,7 +1123,7 @@ mod tests {
             tty: false,
             dev_build: false,
         };
-        for cmd in ["claude", "cc", "opencode", "pool", "poolside", "fx"] {
+        for cmd in ["claude", "cc", "codex", "pool", "poolside", "fx"] {
             assert_eq!(
                 skip_reason(cmd, &parsed(cmd, &[]), &base, no_tty),
                 None,

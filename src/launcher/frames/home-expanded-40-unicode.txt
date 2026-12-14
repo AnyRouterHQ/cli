@@ -6,9 +6,9 @@
   fx        anyrouter/auto
   grok      anyrouter/free · exacto
   − hide not installed
+  codex
   pool
   qwen
-  goose
-  ↓ 7 more
+  ↓ 8 more
 
 ↵ launch   m model   ? keys   q quit

@@ -23,5 +23,6 @@ Visibility: unlisted (default; link works, not listed), private (only you),
 public (listed after review). Re-running the same document is safe: it carries a
 stable Idempotency-Key, so the server returns the original instead of a copy.
 
-Exit codes: 0 ok, 1 error, 2 usage or invalid document, 3 not found, 4 auth, 5 rate limited,
-6 needs --yes, 7 network, 8 payment required.
+Exit codes: 0 ok, 1 error (a missing id is code not_found), 2 usage or needs --yes,
+3 not signed in, 4 out of credits, 5 model needs your key, 6 rate limited,
+7 agent not installed, 8 gateway unreachable.

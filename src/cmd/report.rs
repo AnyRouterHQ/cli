@@ -20,7 +20,7 @@ pub(crate) fn run(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result
     let body = markdown(&bundle);
     if !parsed.flag_true("file") {
         if parsed.flag_true("json") {
-            println!("{bundle}");
+            crate::exit::print_data(&bundle);
         } else {
             print!("{body}");
         }
@@ -37,9 +37,8 @@ pub(crate) fn run(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result
         None => ("url", issue_url(&title, &body)),
     };
     if parsed.flag_true("json") {
-        println!(
-            "{}",
-            json!({ "filed": how, "url": url, "fingerprint": bundle["fingerprint"] })
+        crate::exit::print_data(
+            &json!({ "filed": how, "url": url, "fingerprint": bundle["fingerprint"] }),
         );
     } else if how == "url" {
         println!("Open this to file it (gh is not installed):\n{url}");

@@ -6,7 +6,7 @@
   fx        anyrouter/auto
   grok      anyrou… · exacto
   − hide not installed
-  pool
-  ↓ 9 more
+  codex
+  ↓ 10 more
 
 ↵ launch   ? keys   q quit

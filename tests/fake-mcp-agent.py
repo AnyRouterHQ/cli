@@ -3,7 +3,7 @@
 
 `anyr <agent>` execs this in place of the real binary (ANYROUTER_<AGENT>_PATH).
 It finds the MCP server config the way that agent does (Claude Code's
---mcp-config with ${VAR} header expansion,
+--mcp-config with ${VAR} header expansion, Codex's -c mcp_servers overrides,
 OpenCode's inline config with {env:VAR}, Grok's config.toml with
 bearer_token_file), then calls initialize and tools/list on it, so the mock
 sees exactly the URL and credential the real agent would send. It prints the
@@ -33,6 +33,19 @@ def claude():
             auth = re.sub(r"\$\{(\w+)\}", expand, s["headers"]["Authorization"])
             return s["url"], auth
     return None
+
+
+def codex():
+    conf = {}
+    args = sys.argv[1:]
+    for i, a in enumerate(args):
+        if a == "-c" and i + 1 < len(args):
+            k, _, v = args[i + 1].partition("=")
+            conf[k] = v.strip('"')
+    url = conf.get(f"mcp_servers.{NAME}.url")
+    if not url:
+        return None
+    return url, "Bearer " + os.environ[conf[f"mcp_servers.{NAME}.bearer_token_env_var"]]
 
 
 def opencode(var="OPENCODE_CONFIG_CONTENT"):
@@ -89,6 +102,7 @@ def main() -> int:
     agent = os.environ["FAKE_AGENT"]
     server = {
         "claude": claude,
+        "codex": codex,
         "opencode": opencode,
         "kilo": lambda: opencode("KILO_CONFIG_CONTENT"),
         "crush": crush,

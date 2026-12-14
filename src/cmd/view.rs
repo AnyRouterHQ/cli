@@ -51,11 +51,12 @@ pub(crate) fn print_table(headers: &[&str], rows: &[Vec<String>]) {
     );
 }
 
+/// The one way a command prints its `--json` answer: `{"ok":true,"data":…}`
+/// on stdout. A failure prints `{"ok":false,"error":…}` there too
+/// (`exit::print`). Streams, `api`, `schema` and `commands` print their own
+/// documents and do not use it.
 pub(crate) fn print_json(value: &Value) {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(value).unwrap_or_default()
-    );
+    crate::exit::print_data(value);
 }
 
 /// `--limit` must be a whole number in `1..=max`.

@@ -40,7 +40,7 @@ fn json_prints_the_raw_body() {
     let (base, _rx) = serve(vec![(200, BODY.into())]);
     let (code, out, _) = run(&base, &["logs", "--json", "--status", "error"], None);
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["data"].as_array().unwrap().len(), 1);
 }
 
@@ -69,9 +69,9 @@ fn id_and_sessions_hit_their_routes() {
 }
 
 #[test]
-fn scope_error_exits_4_with_error_prefix() {
+fn scope_error_exits_3_with_error_prefix() {
     let (base, _rx) = serve(vec![(403, r#"{"error":{"message":"forbidden"}}"#.into())]);
     let (code, _, err) = run(&base, &["logs"], None);
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.starts_with("error:"), "{err}");
 }

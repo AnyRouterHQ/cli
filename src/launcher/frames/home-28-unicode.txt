@@ -5,7 +5,7 @@
   pi        @work deepseek/…
   fx        anyrouter/auto
   grok      anyrou… · exacto
-  + show not installed (6)
+  + show not installed (7)
   ── shortcuts
   ↓ 3 more
 

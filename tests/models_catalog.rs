@@ -26,7 +26,7 @@ fn type_and_json_print_the_filtered_list() {
     let (base, _rx) = serve(vec![(200, CATALOG.into())]);
     let (code, out, _) = run(&base, &["models", "--type", "embedding", "--json"], None);
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["data"].as_array().unwrap().len(), 1);
     assert_eq!(v["data"][0]["id"], "baai/bge");
 }
@@ -66,10 +66,7 @@ fn show_prints_detail_and_unknown_id_exits_1() {
     );
     let (code, out, _) = run(&base, &["models", "show", "z-ai/glm-4.7", "--json"], None);
     assert_eq!(code, 0);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&out).unwrap()["id"],
-        "z-ai/glm-4.7"
-    );
+    assert_eq!(common::data(&out)["id"], "z-ai/glm-4.7");
     let (code, _, err) = run(&base, &["models", "show", "nope/nope"], None);
     assert_eq!(code, 1, "{err}");
     assert!(

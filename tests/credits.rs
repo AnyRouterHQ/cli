@@ -65,7 +65,7 @@ fn a_flag_of_the_other_verb_or_an_unknown_verb_is_exit_2_and_sends_nothing() {
 
 #[test]
 fn server_errors_keep_their_exit_codes() {
-    for (status, want) in [(401, 4), (402, 8), (404, 3)] {
+    for (status, want) in [(401, 3), (402, 4), (404, 1)] {
         let body = r#"{"error":{"message":"nope"}}"#;
         let (base, _rx) = serve(vec![(status, body.into()), (status, body.into())]);
         let (code, _, err) = run(&base, &["credits", "--json"], None);

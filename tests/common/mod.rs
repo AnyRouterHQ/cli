@@ -10,6 +10,22 @@ use std::sync::mpsc;
 
 pub const KEY: &str = "sk-ar-v1-testkey0123456789";
 
+/// The `data` of a `--json` success envelope `{"ok":true,"data":…}` printed on stdout.
+pub fn data(out: &str) -> serde_json::Value {
+    let v: serde_json::Value = serde_json::from_str(out.trim())
+        .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {out}"));
+    assert_eq!(v["ok"], true, "not a success envelope: {out}");
+    v["data"].clone()
+}
+
+/// A `--json` failure envelope `{"ok":false,"error":{…}}` printed on stdout.
+pub fn failure(out: &str) -> serde_json::Value {
+    let v: serde_json::Value = serde_json::from_str(out.trim())
+        .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {out}"));
+    assert_eq!(v["ok"], false, "not a failure envelope: {out}");
+    v
+}
+
 /// One request as the server saw it.
 #[derive(Debug)]
 pub struct Seen {

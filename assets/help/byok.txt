@@ -14,7 +14,7 @@ Usage:
 The key is read from $ANYR_BYOK_KEY, else stdin when piped, else a hidden
 prompt. It is never accepted as an argument and never printed.
 --donate shows the pool terms and asks to confirm; scripts pass --yes.
-Without a terminal and without --yes, --donate exits 6 and sends nothing.
+Without a terminal and without --yes, --donate exits 2 and sends nothing.
 
 Needs a management key (ak_…) with read:byok and write:byok:
   export ANYROUTER_MANAGEMENT_KEY=ak_…

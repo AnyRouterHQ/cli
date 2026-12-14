@@ -1,6 +1,5 @@
 < Sign in
 
-
   1. Open this page in any browser
 
      https://anyrouter.dev/cli/device?code=ABCD-EFGH
@@ -11,6 +10,7 @@
 
   Waiting for approval. Expires in 9:41.
   A browser was opened on this machine.
+
 
 
 

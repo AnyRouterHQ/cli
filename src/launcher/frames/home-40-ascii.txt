@@ -5,9 +5,9 @@
   pi        @work deepseek/deepseek-v...
   fx        anyrouter/auto
   grok      anyrouter/free - exacto
-  + show not installed (6)
+  + show not installed (7)
   -- shortcuts
-  account   default - me@example.com
+  account   switch - keys - sign out
   model     anyrouter/auto
   settings  ~/.anyrouter/config.yaml
 

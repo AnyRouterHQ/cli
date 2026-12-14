@@ -17,7 +17,8 @@ pub(crate) fn run_decision(
     env: &BTreeMap<String, String>,
 ) -> Result<i32, String> {
     let stdin_json = read_stdin_json(parsed)?;
-    let body = build_decision_body(parsed, stdin_json.as_deref())?;
+    let body = build_decision_body(parsed, stdin_json.as_deref())
+        .map_err(|e| crate::exit::tag(crate::exit::USAGE, e))?;
 
     let path = config_path(parsed, env);
     let existing = crate::config::load_config(&path)?;
@@ -45,7 +46,7 @@ pub(crate) fn run_decision(
     let response = create_decision(&base_url, &api_key, &body)?;
 
     let rendered = if parsed.flag_true("json") {
-        serde_json::to_string(&response)
+        serde_json::to_string(&crate::exit::ok_envelope(&response))
     } else {
         serde_json::to_string_pretty(&response)
     }

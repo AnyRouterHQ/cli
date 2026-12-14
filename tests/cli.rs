@@ -392,6 +392,7 @@ fn documented_commands_are_known_not_unknown() {
         "usage",
         "whoami",
         "claude",
+        "codex",
         "grok",
         "opencode",
         "pi",
@@ -482,7 +483,7 @@ fn spawn_targets_dry_run_inject_gateway_and_redact_key() {
             "ANTHROPIC_BASE_URL",
         ),
         (
-            &["qwen", "--dry-run", "--yes", "--key", key],
+            &["codex", "--dry-run", "--yes", "--key", key],
             "OPENAI_BASE_URL",
         ),
         (
@@ -894,6 +895,33 @@ fn claude_yolo_with_ox_alpha_1m_still_works() {
 }
 
 #[test]
+fn codex_yolo_flag_maps_to_codex_bypass_flag() {
+    let key = "sk-ar-v1-fixture-key-0001";
+    let (code, stdout, stderr) = {
+        let out = anyr()
+            .args(["codex", "--dry-run", "--yes", "--key", key, "--yolo"])
+            .env("ANYROUTER_HOME", temp_home())
+            .env_remove("ANYROUTER_API_KEY")
+            .output()
+            .expect("dry-run");
+        (
+            out.status.code().unwrap_or(1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert!(
+        stdout.contains("\"--dangerously-bypass-approvals-and-sandbox\""),
+        "--yolo should map to codex's own bypass flag:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("--dangerously-skip-permissions"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn claude_dry_run_fable_flag_beats_pinned_model() {
     let key = "sk-ar-v1-fixture-key-0001";
     let (code, stdout, stderr) = {
@@ -1045,7 +1073,7 @@ fn launch_remembers_explicit_model_as_session_default() {
         .expect("launch");
     assert_eq!(out.status.code().unwrap_or(1), 0);
 
-    // A Claude `[1m]` suffix must not be written into config (Pi 404s on it).
+    // A Claude `[1m]` suffix must not be written into config (Pi/Codex 404 on it).
     let home_suffix = temp_home();
     let out = anyr()
         .args([
@@ -1728,7 +1756,7 @@ fn login_without_a_terminal_or_key_names_the_flags_that_work() {
         .output()
         .expect("login");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
     // WHY: the old hint said "run `anyr login`", which is the command that failed.
     assert!(
         stderr.contains("anyr login --device") && stderr.contains("anyr login --key -"),
@@ -1993,14 +2021,14 @@ profiles:
 agents:
   claude:
     default_model: stealth/ox-alpha
-  opencode:
+  codex:
     default_model: auto
 ",
     )
     .unwrap();
     let out = anyr()
         .args(["menu", "--dump-tui", "--config", path.to_str().unwrap()])
-        .env("ANYR_AGENTS", "claude,opencode")
+        .env("ANYR_AGENTS", "claude,codex")
         .output()
         .expect("menu dump");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2021,7 +2049,7 @@ agents:
         stdout.contains("Claude Code") && stdout.contains("stealth/ox-alpha"),
         "{stdout}"
     );
-    assert!(stdout.contains("opencode"), "{stdout}");
+    assert!(stdout.contains("codex"), "{stdout}");
     assert!(
         stdout.contains("↵ launch") && stdout.contains("q quit"),
         "{stdout}"
@@ -2291,7 +2319,7 @@ fn relay_status_json_is_machine_readable_without_probing() {
     let started = std::time::Instant::now();
     let (code, stdout, _) = relay_in(&home, &["status", "--json"]);
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&stdout).expect("status --json is JSON");
+    let v: serde_json::Value = common::data(&stdout);
     assert_eq!(v["running"], false);
     assert_eq!(v["pool"]["enabled"], true);
     assert_eq!(v["pool"]["source"], "default");
@@ -2308,7 +2336,7 @@ fn relay_pool_off_is_saved_and_survives_for_the_next_start() {
     assert_eq!(code, 0, "{stdout}");
     assert!(stdout.contains("Saved"), "{stdout}");
     let (_, stdout, _) = relay_in(&home, &["pool", "--json"]);
-    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let v: serde_json::Value = common::data(&stdout);
     assert_eq!(v["enabled"], false);
     assert_eq!(v["source"], "saved");
     let _ = std::fs::remove_dir_all(&home);
@@ -2347,10 +2375,10 @@ fn relay_usage_errors_exit_2_with_the_fix() {
 }
 
 #[test]
-fn relay_unpair_off_a_terminal_needs_yes_exit_6() {
+fn relay_unpair_off_a_terminal_needs_yes_exit_2() {
     let home = temp_home();
     let (code, _, stderr) = relay_in(&home, &["unpair"]);
-    assert_eq!(code, 6, "{stderr}");
+    assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("relay unpair --yes"), "{stderr}");
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -3136,7 +3164,7 @@ fn whoami_and_keys_fail_loud_without_config() {
         .output()
         .expect("missing key");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(4), "{stdout}");
+    assert_eq!(out.status.code(), Some(3), "{stdout}");
     assert!(stdout.contains("Not signed in"), "{stdout}");
     let out = anyr()
         .args(["keys", "list"])
@@ -3469,7 +3497,7 @@ fn dash_key_with_empty_stdin_fails_on_non_login_commands() {
 
 #[test]
 fn launch_help_lists_claude_only_flags_for_claude_alone() {
-    // WHY: `opencode --help` used to advertise --haiku/--hub, which only Claude
+    // WHY: `codex --help` used to advertise --haiku/--hub, which only Claude
     // Code honours, so users tried flags that silently did nothing. --yolo is
     // portable, so each help names what it maps to.
     let (_, claude, _) = run(&["claude", "--help"]);
@@ -3477,6 +3505,7 @@ fn launch_help_lists_claude_only_flags_for_claude_alone() {
         assert!(claude.contains(flag), "claude help lacks {flag}:\n{claude}");
     }
     for (agent, yolo) in [
+        ("codex", "passes --dangerously-bypass-approvals-and-sandbox"),
         ("grok", "passes --always-approve"),
         ("opencode", "passes --auto"),
         ("pi", "No effect: Pi has no flag to skip permission prompts"),
@@ -3532,7 +3561,7 @@ fn usage_403_points_at_auth_login() {
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert_eq!(out.status.code(), Some(3), "{err}");
     assert!(
         err.contains("lacks scope `credits`") && err.contains("login"),
         "{err}"
@@ -3649,7 +3678,7 @@ fn auth_status_json_has_user_and_masked_key() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(v["account"], "default");
     assert_eq!(v["user"]["name"], "Duyet Le");
     assert_eq!(v["user"]["email"], "me@duyet.net");
@@ -3682,7 +3711,7 @@ fn whoami_keeps_the_exit_tag_out_of_identity_error_on_401() {
         assert!(!stdout.contains('\u{1}'), "{stdout:?}");
         assert!(!stderr.contains('\u{1}'), "{stderr:?}");
         if json {
-            let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+            let v: serde_json::Value = common::data(&stdout);
             let msg = v["identity_error"].as_str().unwrap();
             assert!(!msg.is_empty() && !msg.contains('\u{1}'), "{v}");
         }
@@ -3716,74 +3745,13 @@ fn auth_status_json_reports_identity_error_when_the_server_never_answers() {
         started.elapsed()
     );
     assert_eq!(out.status.code(), Some(0));
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert!(
         v["identity_error"].as_str().is_some_and(|e| !e.is_empty()),
         "{v}"
     );
     assert_eq!(v["default_model"], "poolside/laguna-s-2.1");
     drop(listener);
-}
-
-#[test]
-fn codex_is_not_launchable_or_advertised() {
-    // WHY: anyr dropped Codex. If it stays reachable or listed, users run an
-    // agent anyr no longer wires up, and a stale id hides in help and completion.
-    let home = temp_home();
-    let out = anyr()
-        .arg("codex")
-        .env("ANYROUTER_HOME", &home)
-        .output()
-        .expect("spawn anyr");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("anyr no longer launches codex"), "{stderr}");
-    for id in ["claude", "opencode", "pi", "fx", "grok", "pool"] {
-        assert!(stderr.contains(id), "hint should name {id}: {stderr}");
-    }
-
-    let agents = |args: &[&str]| {
-        let out = anyr()
-            .args(args)
-            .env("ANYROUTER_HOME", &home)
-            .output()
-            .expect("spawn anyr");
-        assert_eq!(out.status.code(), Some(0), "{args:?}");
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    let list: serde_json::Value =
-        serde_json::from_str(&agents(&["agents", "list", "--json"])).unwrap();
-    let ids: Vec<&str> = list
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids.len(), 11, "{ids:?}");
-    assert!(!ids.contains(&"codex"), "{ids:?}");
-
-    let mut surfaces = vec![
-        agents(&["commands", "--json"]),
-        agents(&["--help"]),
-        agents(&["help", "--all"]),
-        agents(&["help", "agents"]),
-    ];
-    for shell in ["bash", "zsh", "fish", "powershell"] {
-        surfaces.push(agents(&["completion", shell]));
-    }
-    for id in &ids {
-        surfaces.push(agents(&[id, "--help"]));
-    }
-    let help_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/help");
-    for page in std::fs::read_dir(help_dir).unwrap() {
-        surfaces.push(std::fs::read_to_string(page.unwrap().path()).unwrap());
-    }
-    for text in surfaces {
-        assert!(
-            !text.to_lowercase().contains("codex"),
-            "a shipped surface still names codex:\n{text}"
-        );
-    }
 }
 
 #[test]
@@ -3901,7 +3869,7 @@ fn config_open_json_reports_the_path_and_whether_it_opened() {
         .stdin(Stdio::null())
         .output()
         .expect("config open --json");
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let json: serde_json::Value = common::data(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(json["path"], dir.join("config.yaml").to_str().unwrap());
     assert_eq!(json["opened"], false);
     let _ = std::fs::remove_dir_all(&dir);

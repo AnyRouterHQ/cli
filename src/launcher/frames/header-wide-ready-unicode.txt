@@ -1,5 +1,5 @@
      ▄▄▀█████▄
     ▄███    ▀█     anyr     0.1.46 · stable
    ██  ▀█▄▄▄█▀     account  default · me@example.com
- ▄█▀    ▀█▄██      credits  $133.83 · Pro
+ ▄█▀    ▀█▄██      credits  $133.83 · Pro · today $0.86
 ▄█▀      ▀█▄▀█▄

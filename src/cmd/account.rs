@@ -36,7 +36,7 @@ pub(crate) fn run_logout(
         return already_signed_out(parsed);
     };
     if parsed.flag_true("json") {
-        println!("{}", serde_json::json!({ "logged_out": name }));
+        crate::cmd::view::print_json(&serde_json::json!({ "logged_out": name }));
         return Ok(0);
     }
     println!(
@@ -71,7 +71,7 @@ pub(crate) fn clear_keys(
 
 fn already_signed_out(parsed: &ParsedArgs) -> Result<i32, String> {
     if parsed.flag_true("json") {
-        println!("{}", serde_json::json!({ "logged_out": null }));
+        crate::cmd::view::print_json(&serde_json::json!({ "logged_out": null }));
     } else {
         println!("Already signed out.");
     }
@@ -127,10 +127,7 @@ pub(crate) fn run_account(
                         })
                     })
                     .collect();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&rows).unwrap_or_else(|_| "[]".into())
-                );
+                crate::cmd::view::print_json(&serde_json::Value::Array(rows));
                 return Ok(0);
             }
             for (name, profile) in &cfg.profiles {

@@ -69,7 +69,7 @@ fn create_json_prints_one_object_and_does_not_prompt() {
     let (base, _rx) = serve(vec![created()]);
     let (code, out, err) = run(&base, &["keys", "create", "ci", "--json"], None);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["name"], "ci");
     assert_eq!(v["hash"], "h2");
     assert_eq!(v["key"], SECRET);
@@ -149,12 +149,12 @@ fn update_patches_only_given_fields_by_hash_prefix() {
 }
 
 #[test]
-fn update_without_management_key_exits_4_with_a_dashboard_hint() {
+fn update_without_management_key_exits_3_with_a_dashboard_hint() {
     // WHY: the server now refuses sk-ar keys on PATCH. Tell the user how to get
     // an ak_ key instead of letting the request 401 with a bare error.
     let (base, _rx) = serve(vec![(200, LIST.into())]);
     let (code, _, err) = run(&base, &["keys", "update", "abc123", "--limit", "1"], None);
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("ANYROUTER_MANAGEMENT_KEY"), "{err}");
     assert!(err.contains("ak_"), "{err}");
 }
@@ -171,7 +171,7 @@ fn update_with_a_rejected_management_key_points_at_both_fixes() {
         None,
         &[("ANYROUTER_MANAGEMENT_KEY", "ak_rejected")],
     );
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("write:llm-keys"), "{err}");
     assert!(
         err.contains("dashboard/keys") && err.contains("management-keys"),
@@ -205,10 +205,10 @@ fn show_prints_limit_spent_endpoints_expiry() {
 }
 
 #[test]
-fn restricted_key_exits_4() {
+fn restricted_key_exits_3() {
     let (base, _rx) = serve(vec![(403, r#"{"error":{"message":"no scope"}}"#.into())]);
     let (code, _, err) = run(&base, &["keys", "create", "x", "--quiet"], None);
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.starts_with("error:"), "{err}");
 }
 
@@ -227,9 +227,9 @@ fn ls_and_rm_are_hidden_aliases_of_list_and_revoke() {
     assert_eq!(rx.recv().unwrap().path, "/api/v1/keys");
     // Without a TTY or --yes, `rm` refuses like `revoke` (exit 6, nothing
     // sent), and the hint is the same command with --yes.
-    let (code, _, err) = run(&base, &["keys", "rm", "abc123", "--json"], None);
-    assert_eq!(code, 6, "{err}");
-    let v: serde_json::Value = serde_json::from_str(err.trim()).unwrap();
+    let (code, out, err) = run(&base, &["keys", "rm", "abc123", "--json"], None);
+    assert_eq!(code, 2, "{err}");
+    let v: serde_json::Value = common::failure(&out);
     assert_eq!(v["error"]["code"], "confirm_required");
     assert_eq!(v["error"]["retryable"], false);
     let hint = v["error"]["hint"].as_str().unwrap();
@@ -238,7 +238,7 @@ fn ls_and_rm_are_hidden_aliases_of_list_and_revoke() {
         "{err}"
     );
     let (code, _, err) = run(&base, &["keys", "rm", "zzz", "--yes"], None);
-    assert_eq!(code, 3, "an unknown hash is not found: {err}");
+    assert_eq!(code, 1, "an unknown hash is not found: {err}");
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn create_if_missing_returns_the_existing_key_without_minting() {
         None,
     );
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["created"], false);
     assert_eq!(v["hash"], "abc123def456");
     assert!(
@@ -290,7 +290,7 @@ fn create_if_missing_creates_when_no_active_key_has_the_name() {
         None,
     );
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["created"], true);
     assert_eq!(v["key"], SECRET);
     assert_eq!(rx.recv().unwrap().method, "GET");
@@ -308,14 +308,14 @@ fn revoke_if_exists_on_a_missing_key_is_success_and_sends_no_delete() {
         None,
     );
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["deleted"], false);
     assert_eq!(rx.recv().unwrap().method, "GET");
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
     // Without the flag a missing key is still exit 3.
     let (base, _rx) = serve(vec![(200, LIST.into())]);
     let (code, _, err) = run(&base, &["keys", "revoke", "zzz", "--yes"], None);
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn create_if_missing_refuses_agent_and_revoke_if_exists_keeps_server_errors() {
         &[("ANYROUTER_MANAGEMENT_KEY", MGMT)],
     );
     assert_eq!(code, 0, "{out}{err}");
-    assert!(out.contains("\"deleted\":false"), "{out}");
+    assert_eq!(common::data(&out)["deleted"], false, "{out}");
 }
 
 #[test]
@@ -395,7 +395,7 @@ fn revoke_sends_the_management_key_and_explains_a_401() {
         None,
         &[("ANYROUTER_MANAGEMENT_KEY", "ak_rejected")],
     );
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("management key"), "{err}");
     assert!(err.contains("dashboard/keys"), "{err}");
 }

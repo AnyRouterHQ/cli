@@ -135,7 +135,7 @@ pub(crate) fn run_config(
     match sub {
         Some("path") => {
             if parsed.flag_true("json") {
-                println!("{}", serde_json::json!({ "path": path.display().to_string() }));
+                crate::cmd::view::print_json(&serde_json::json!({ "path": path.display().to_string() }));
             } else {
                 println!("{}", path.display());
             }
@@ -186,10 +186,7 @@ pub(crate) fn run_config(
                     "auto_update": cfg.auto_update(),
                     "channel": cfg.channel(),
                 });
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
-                );
+                crate::cmd::view::print_json(&payload);
                 Ok(0)
             } else {
                 print_config_status(parsed, env, &path)?;

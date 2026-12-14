@@ -33,7 +33,7 @@ fn json_is_the_raw_body() {
     let (base, _rx) = serve(vec![(200, BODY.into())]);
     let (code, out, _) = run(&base, &["transactions", "--json"], None);
     assert_eq!(code, 0);
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["data"][0]["type"], "purchase");
 }
 
@@ -46,9 +46,9 @@ fn bad_limit_is_exit_2_and_sends_nothing() {
 }
 
 #[test]
-fn restricted_key_exits_4() {
+fn restricted_key_exits_3() {
     let (base, _rx) = serve(vec![(403, r#"{"error":{"message":"no scope"}}"#.into())]);
     let (code, _, err) = run(&base, &["transactions"], None);
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.starts_with("error:"), "{err}");
 }

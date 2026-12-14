@@ -6,9 +6,9 @@
   fx        anyrouter/auto
   grok      anyrouter/free - exacto
   - hide not installed
+  codex
   pool
   qwen
-  goose
-  v 7 more
+  v 8 more
 
 enter launch   m model   ? keys   q quit

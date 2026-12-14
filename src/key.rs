@@ -340,6 +340,7 @@ pub fn profile_or_default(
         None if cfg.profiles.is_empty() && resolve_api_key(flags, env, None).is_some() => {
             Ok(Profile::default())
         }
+        None if cfg.profiles.is_empty() => Err(no_key_error()),
         None => Err(format!(
             "Profile \"{name}\" was not found in AnyRouter config."
         )),
@@ -651,7 +652,7 @@ agents:
             ))
         );
         assert_eq!(
-            launch(&cfg, &[], &[], "opencode"),
+            launch(&cfg, &[], &[], "codex"),
             Some((
                 "sk-ar-v1-default-key-aaaa".into(),
                 KeySource::Account("default".into())
@@ -664,7 +665,7 @@ agents:
         let cfg = cfg_two_agents();
         let flag = "sk-ar-v1-from-the-flag-dddd";
         let env = "sk-ar-v1-from-the-env-eeee";
-        for tool in ["claude", "grok", "opencode"] {
+        for tool in ["claude", "grok", "codex"] {
             assert_eq!(
                 launch(&cfg, &[("key", flag)], &[("ANYROUTER_API_KEY", env)], tool),
                 Some((flag.into(), KeySource::Flag))
@@ -689,7 +690,7 @@ agents:
             ))
         );
         assert_eq!(
-            launch(&cfg, &[], &[("ANYROUTER_PROFILE", "work")], "opencode"),
+            launch(&cfg, &[], &[("ANYROUTER_PROFILE", "work")], "codex"),
             Some((
                 "sk-ar-v1-work-key-bbbb".into(),
                 KeySource::Account("work".into())
@@ -778,5 +779,22 @@ agents:
             resolve_launch_model(&flags, None, &empty, "claude"),
             "anyrouter/auto"
         );
+    }
+
+    #[test]
+    fn an_empty_profile_map_reads_as_signed_out_not_a_missing_profile() {
+        let cfg = Config::default();
+        let err = profile_or_default(&cfg, "default", &HashMap::new(), &BTreeMap::new())
+            .expect_err("no profiles and no key");
+        assert_eq!(crate::exit::classify(&err).0, crate::exit::AUTH);
+    }
+
+    #[test]
+    fn a_missing_named_profile_in_a_populated_config_stays_an_error() {
+        let mut cfg = Config::default();
+        cfg.profiles.insert("work".into(), Profile::default());
+        let err =
+            profile_or_default(&cfg, "typo", &HashMap::new(), &BTreeMap::new()).expect_err("typo");
+        assert_eq!(crate::exit::classify(&err).0, crate::exit::ERROR);
     }
 }

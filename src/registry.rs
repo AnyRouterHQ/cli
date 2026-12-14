@@ -30,7 +30,7 @@ pub const EVERYDAY: &[&str] = &[
 pub const GLOBAL_FLAGS: &[(&str, &str)] = &[
     (
         "json",
-        "JSON on stdout where the command has a JSON form; errors as one JSON object on stderr",
+        "{ok,data} on stdout where the command has a JSON form; errors as {ok:false,error} on stdout, text on stderr",
     ),
     ("quiet", "No update notices or background update check"),
     ("help", "Help for this command"),
@@ -97,12 +97,12 @@ pub fn subcommands(canonical: &str) -> &'static [&'static str] {
         "logs" => &["sessions"],
         "credits" => &["balance", "history"],
         "stats" => crate::cmd::stats::SUBCOMMANDS,
-        "config" => &["get", "path", "edit", "open", "use"],
+        "config" => &["get", "set", "unset", "path", "edit", "open", "use"],
         "relay" => &[
             "start", "stop", "status", "logs", "models", "devices", "pool", "pair", "rename",
             "unpair", "doctor",
         ],
-        "artifact" => &["publish", "ls", "rm", "visibility"],
+        "artifact" => &["publish", "ls", "rm", "visibility", "data", "connection"],
         "apps" => &["schema", "ls", "rm", "visibility"],
         "pool" => crate::cmd::pool::SUBCOMMANDS,
         "api" => &[
@@ -244,7 +244,7 @@ pub struct Spec {
     pub auth: Auth,
     pub network: bool,
     pub mutating: bool,
-    /// Asks before acting; off a terminal it needs `--yes` (else exit 6).
+    /// Asks before acting; off a terminal it needs `--yes` (else exit 2).
     pub confirms: bool,
     pub args: &'static [&'static str],
 }
@@ -356,6 +356,12 @@ pub const SPECS: &[Spec] = &[
     guarded("artifact publish", Sk, &["<file|dir>"]),
     guarded("artifact rm", Sk, &["<id>"]),
     guarded("artifact visibility", Sk, &["<id>", "<visibility>"]),
+    guarded("artifact data", Sk, &["<id>"]),
+    write(
+        "artifact connection",
+        Ak,
+        &["tools", "<connection>", "<tool>"],
+    ),
     local("account", &[]),
     edit("account use", &["<name>"]),
     write("account add", Auth::None, &["[name]"]),
@@ -435,7 +441,7 @@ pub const SPECS: &[Spec] = &[
 ];
 
 /// Every launcher (`anyr claude`, …) without a row of its own. A headless
-/// run (`-p`) asks before spending, so it can exit 6.
+/// run (`-p`) asks before spending, so it can exit 2.
 const LAUNCH: Spec = Spec {
     confirms: true,
     ..read("", Sk, &["[agent args…]"])
@@ -460,6 +466,7 @@ fn flag_enum(command: &str, flag: &str) -> Option<&'static [&'static str]> {
         ("upgrade", "channel") => Some(&["stable", "beta"]),
         ("publish", "visibility") => Some(crate::publish::VISIBILITIES),
         ("artifact", "visibility") => Some(&crate::artifact::VISIBILITIES),
+        ("artifact", "data-mode") => Some(&crate::artifact::DATA_MODES),
         ("stats", "range") => Some(&["3m", "12m", "all"]),
         _ => None,
     }
@@ -520,7 +527,7 @@ pub fn spec(path: &str) -> Spec {
 }
 
 /// Exit codes a path can return, from what it does.
-fn exits(s: &Spec) -> Vec<i32> {
+fn exits(command: &str, s: &Spec) -> Vec<i32> {
     use crate::exit::*;
     let mut codes = vec![OK, ERROR, USAGE];
     if s.network {
@@ -532,7 +539,12 @@ fn exits(s: &Spec) -> Vec<i32> {
     if s.confirms {
         codes.push(CONFIRM_REQUIRED);
     }
+    if crate::agents::IDS.contains(&command) {
+        codes.extend([BYOK_REQUIRED, AGENT_NOT_INSTALLED]);
+    }
+    let mut codes: Vec<i32> = codes.into_iter().map(number).collect();
     crate::sort::sort(&mut codes);
+    codes.dedup();
     codes
 }
 
@@ -554,6 +566,8 @@ const IDEMPOTENT: &[&str] = &[
     "keys update",
     "mcp add",
     "artifact visibility",
+    "artifact data",
+    "artifact connection",
     "apps visibility",
     "account use",
     "auth logout",
@@ -625,7 +639,7 @@ fn schema_entry(command: &'static str, sub: Option<&'static str>, out: &Value) -
         "mutating": s.mutating,
         "idempotent": !s.mutating || IDEMPOTENT.contains(&path.as_str()),
         "json": has_json_output(command),
-        "exits": exits(&s),
+        "exits": exits(command, &s),
     });
     if let Some(schema) = out["commands"].get(&path) {
         e["output"] = with_defs(schema, &out["$defs"]);
@@ -651,7 +665,7 @@ fn schema_entries() -> Vec<Value> {
 }
 
 /// `anyr schema [command [subcommand]]`: the whole map, or one entry. An
-/// unknown path is a not-found error (exit 3).
+/// unknown path is a not-found error (exit 1, code not_found).
 pub fn schema(path: &[String]) -> Result<Value, String> {
     let Some(first) = path.first() else {
         let global: Vec<Value> = GLOBAL_FLAGS
@@ -729,6 +743,7 @@ mod tests {
             "account",
             "usage",
             "claude",
+            "codex",
             "grok",
             "opencode",
             "pool",
@@ -806,7 +821,7 @@ mod tests {
             .iter()
             .map(|c| c["code"].as_i64().unwrap())
             .collect();
-        assert_eq!(codes, vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(codes, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 130]);
         let find = |n: &str| {
             t["commands"]
                 .as_array()
@@ -866,7 +881,21 @@ mod tests {
                 assert_eq!(kind == "enum", f["enum"].is_array(), "{path} --{name}");
             }
             assert!(e["exits"].as_array().unwrap().contains(&json!(0)), "{path}");
+            for code in e["exits"].as_array().unwrap() {
+                let code = code.as_i64().unwrap() as i32;
+                assert!(
+                    crate::exit::CODES.iter().any(|(c, _, _)| *c == code),
+                    "{path} lists exit {code}, which is never returned"
+                );
+            }
         }
+        let claude = all["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "claude")
+            .unwrap();
+        assert!(claude["exits"].as_array().unwrap().contains(&json!(7)));
         assert_eq!(all["schema"], SCHEMA_V2);
     }
 
@@ -937,7 +966,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_path_returns_one_entry_and_unknown_paths_exit_3() {
+    fn schema_path_returns_one_entry_and_unknown_paths_exit_1() {
         let e = schema(&["keys".into(), "create".into()]).unwrap();
         assert_eq!(e["name"], "keys create");
         assert_eq!(e["schema"], SCHEMA_V2);

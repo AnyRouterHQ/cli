@@ -148,7 +148,7 @@ Everyday
   {bin} login                     Sign in (browser; --device on a server)
   {bin} chat \"<prompt>\"           Ask a model; --json for scripts
   {bin} models                    Browse models; `models use <id>` sets the default
-  {bin} claude                    Launch Claude Code (also opencode, pi, fx, grok, pool)
+  {bin} claude                    Launch Claude Code (also codex, grok, opencode, pi, pool)
   {bin} relay                     Serve this machine's local models
   {bin} artifact publish <file>   Publish a page or folder to a URL
   {bin} usage                     Credits remaining

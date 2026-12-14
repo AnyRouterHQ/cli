@@ -27,7 +27,7 @@ pub(crate) fn run(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result
         }
     };
     if json_out {
-        println!("{out}");
+        crate::exit::print_data(&out);
     } else {
         print!("{}", text(&out));
     }

@@ -3080,7 +3080,7 @@ fn run_relay_status(
             "models": prefs.models,
             "next": next.replace('`', ""),
         });
-        println!("{v:#}");
+        crate::exit::print_data(&v);
         return Ok(0);
     }
     let p = Paint(crate::term::color_enabled());
@@ -3163,7 +3163,7 @@ fn run_relay_models(env: &BTreeMap<String, String>, json_out: bool) -> Result<i3
             "auto_detect": auto,
             "local_models": prefs.local_models,
         });
-        println!("{v:#}");
+        crate::exit::print_data(&v);
         return Ok(0);
     }
     let p = Paint(crate::term::color_enabled());
@@ -3301,7 +3301,7 @@ fn run_relay_models_auto(
                 "default"
             };
             if json_out {
-                println!("{:#}", json!({ "auto_detect": on, "source": source }));
+                crate::cmd::view::print_json(&json!({ "auto_detect": on, "source": source }));
                 return Ok(0);
             }
             println!("Auto-detect: {}", if on { "on" } else { "off" });
@@ -3315,7 +3315,7 @@ fn run_relay_models_auto(
             state::save_prefs(&paths, &prefs)?;
             let running = matches!(state::running(&paths), state::Running::Yes(_));
             if json_out {
-                println!("{:#}", json!({ "auto_detect": on, "source": "saved" }));
+                crate::cmd::view::print_json(&json!({ "auto_detect": on, "source": "saved" }));
                 return Ok(0);
             }
             println!("Auto-detect {} (saved).", if on { "on" } else { "off" });
@@ -3341,7 +3341,7 @@ fn run_relay_models_allow_all(
     state::save_prefs(&paths, &prefs)?;
     let running = matches!(state::running(&paths), state::Running::Yes(_));
     if json_out {
-        println!("{:#}", json!({ "local_models": null }));
+        crate::cmd::view::print_json(&json!({ "local_models": null }));
         return Ok(0);
     }
     println!("Exposure: every detected local model will be advertised.");
@@ -3407,7 +3407,7 @@ fn run_relay_pool(
     let Some(on) = set else {
         let (on, src) = state::effective_pool(None, &prefs);
         if json_out {
-            println!("{:#}", json!({ "enabled": on, "source": src.name() }));
+            crate::cmd::view::print_json(&json!({ "enabled": on, "source": src.name() }));
         } else {
             println!("Pool {}  ({})", view::pool_text(on), src.name());
             println!("Learn more: {POOL_URL}");
@@ -3427,15 +3427,12 @@ fn run_relay_pool(
     let remote =
         resolve_relay_device_id(parsed, env).and_then(|id| set_relay_pool(&id, on, parsed, env));
     if json_out {
-        println!(
-            "{:#}",
-            json!({
-                "enabled": on,
-                "source": "saved",
-                "device_updated": remote.is_ok(),
-                "error": remote.as_ref().err(),
-            })
-        );
+        crate::cmd::view::print_json(&json!({
+            "enabled": on,
+            "source": "saved",
+            "device_updated": remote.is_ok(),
+            "error": remote.as_ref().err(),
+        }));
         return Ok(0);
     }
     println!("Pool {}.", view::pool_text(on));
@@ -3619,7 +3616,7 @@ fn run_relay_doctor(
     let checks = doctor::run_checks(&SystemProbe { parsed, env }, &bin);
     let code = i32::from(doctor::failed(&checks));
     if json_out {
-        println!("{:#}", doctor::to_json(&checks));
+        crate::cmd::view::print_json(&doctor::to_json(&checks));
         return Ok(code);
     }
     let p = Paint(crate::term::color_enabled());

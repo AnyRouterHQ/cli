@@ -357,7 +357,9 @@ fn an_idle_launcher_neither_paints_nor_wakes_twenty_times_a_second() {
     // A key still lands at once.
     let pressed = Instant::now();
     pty.send(b"a");
-    pty.wait_for(&["‹ Account"]);
+    // WHY: the footer is the last row drawn. The title alone can sit on the
+    // screen beside the home footer, and "q quit" then matches the old frame.
+    pty.wait_for(&["‹ Account", "esc back"]);
     assert!(
         pressed.elapsed() < Duration::from_secs(3),
         "a key took {:?} to show",

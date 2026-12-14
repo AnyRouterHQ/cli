@@ -34,6 +34,8 @@ pub static VALUE_FLAGS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "hub",
         "source",
         "tool",
+        "connection",
+        "data-mode",
         "agent",
         "channel",
         "fixture",

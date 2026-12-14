@@ -28,6 +28,7 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
         "agents" => &[
             ("list", "Every agent: installed, model, account, key source"),
             ("get", "One agent's settings"),
+            ("show", "Alias of get"),
             ("set", "Bind a model, account, key (stdin) or args"),
             ("unset", "Clear a model, account, key or args"),
             ("install", "Run the agent's installer"),
@@ -36,6 +37,8 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
             ("list", "List accounts"),
             ("use", "Switch the active account"),
             ("add", "Sign in to another account"),
+            ("rename", "Rename an account"),
+            ("remove", "Remove an account"),
         ],
         "keys" => &[
             ("list", "List API keys"),
@@ -48,6 +51,7 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
             ("rotate", "New secret for a key; the old one stops working"),
             ("revoke", "Revoke an API key"),
         ],
+        "logs" => &[("sessions", "List agent sessions")],
         "credits" => &[
             ("balance", "Credits remaining (same as usage)"),
             ("history", "Credit ledger (same as transactions)"),
@@ -61,6 +65,8 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "config" => &[
             ("get", "Print current settings"),
+            ("set", "Change a setting"),
+            ("unset", "Clear a setting"),
             ("path", "Print the config file path"),
             ("edit", "Edit the config file in your editor"),
             ("open", "Open the config file with the system opener"),
@@ -91,6 +97,7 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
         "models" => &[
             ("list", "List catalog model ids"),
             ("ls", "Alias of list"),
+            ("show", "Show one model"),
             ("use", "Set the default model"),
         ],
         "byok" => &[
@@ -105,7 +112,7 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "mcp" => &[
             ("url", "Print the MCP endpoint URL"),
-            ("add", "Wire it into claude, opencode, cursor or grok"),
+            ("add", "Wire it into claude, codex, opencode or cursor"),
             ("connections", "List upstream MCP connections"),
         ],
         "presets" => &[
@@ -130,8 +137,16 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
             ("devices", "List, rename, pool or remove paired devices"),
             ("pool", "Show or set pool sharing (on|off)"),
             ("pair", "Pair this device"),
+            ("rename", "Rename a paired device"),
             ("unpair", "Remove this device from your account"),
             ("doctor", "Check macOS, fm serve, Decider, network, auth"),
+        ],
+        "onboard" => &[
+            ("impl", "Prompt to implement"),
+            ("plan", "Prompt to plan"),
+            ("fix", "Prompt to fix"),
+            ("deploy", "Prompt to deploy"),
+            ("cp", "Prompt to commit and push"),
         ],
         "api" => crate::api::RESOURCES,
         "apps" => crate::publish::APPS_VERBS,
@@ -266,6 +281,19 @@ mod tests {
     }
 
     #[test]
+    fn completion_offers_every_subcommand_help_documents() {
+        for name in crate::registry::canonical_names() {
+            let offered: Vec<&str> = subcommands(name).iter().map(|(n, _)| *n).collect();
+            for sub in crate::registry::subcommands(name) {
+                assert!(
+                    offered.contains(sub),
+                    "`{name} {sub}` is documented but not completed"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn top_level_lists_launch_and_api_commands() {
         let out = complete(&words(&[""]), &BTreeMap::new());
         let v = values(&out);
@@ -288,7 +316,7 @@ mod tests {
 
     #[test]
     fn launchers_complete_portable_flags() {
-        let out = complete(&words(&["opencode", "--add"]), &BTreeMap::new());
+        let out = complete(&words(&["codex", "--add"]), &BTreeMap::new());
         assert_eq!(values(&out), ["--add-dir"], "{out:?}");
         let out = complete(&words(&["usage", "--add"]), &BTreeMap::new());
         assert!(values(&out).is_empty(), "{out:?}");

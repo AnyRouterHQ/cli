@@ -28,7 +28,7 @@ Preconditions:
 
 - `control-anyr doctor` is clean.
 - Isolated config contains the fixture `default` profile.
-- Helper sets `ANYR_AGENTS=claude,opencode` unless a recipe overrides it.
+- Helper sets `ANYR_AGENTS=claude,codex` unless a recipe overrides it.
 
 - **Home dump.** Run `control-anyr cli --out artifacts/tui-launcher/menu-dump.txt -- menu --dump-tui`. Exit code `0`. Stdout has no ESC (`\x1b`). Stdout contains `anyr 0.1.`, `claude`, `↵ launch` and `q quit`. Stdout does not contain `verify-fixture-not-a-real-key` or `codex`.
 - **ASCII dump.** Run `ANYR_ASCII=1 control-anyr cli --out artifacts/tui-launcher/menu-ascii.txt -- menu --dump-tui` (export the variable for that one command). Exit `0`. Stdout contains `> claude` and `enter launch`, and every byte is below 0x80.

@@ -165,12 +165,12 @@ fn raw_patch_sends_typed_fields() {
 }
 
 #[test]
-fn unauthorized_exits_4_with_login_hint() {
+fn unauthorized_exits_3_with_login_hint() {
     let (base, _rx) = serve_once(401, r#"{"error":{"message":"invalid key"}}"#);
     let (code, _, err) = run(&["api", "credits", "--base-url", &base, "--key", "sk-ar-bad"]);
     // WHY: curated verbs and raw calls share one exit table, so a script
     // branches on auth failure (4) the same way for both.
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(
         err.contains("invalid key") && err.contains("login"),
         "{err}"
@@ -179,21 +179,21 @@ fn unauthorized_exits_4_with_login_hint() {
     let (base, _rx) = serve_once(401, r#"{"error":"nope"}"#);
     let (code, _, _) = run(&["api", "/credits", "--base-url", &base, "--key", "sk-ar-bad"]);
     // WHY: scripts branch on auth failure without parsing text.
-    assert_eq!(code, 4);
+    assert_eq!(code, 3);
 }
 
 #[test]
 fn presets_without_management_key_explains_how_to_get_one() {
     let (code, _, err) = run(&["api", "presets", "list", "--key", "sk-ar-test"]);
     // A missing management key is an auth failure (exit 4), not a generic one.
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("ANYROUTER_MANAGEMENT_KEY"), "{err}");
 }
 
 #[test]
 fn revoke_refuses_without_yes_when_not_interactive() {
     let (code, _, err) = run(&["api", "keys", "revoke", "h1", "--key", "sk-ar-test"]);
-    assert_eq!(code, 6, "confirm_required");
+    assert_eq!(code, 2, "confirm_required");
     assert!(err.contains("--yes"), "{err}");
 }
 
@@ -209,7 +209,7 @@ fn keys_update_requires_a_management_key_and_sends_it() {
         "--key",
         "sk-ar-test",
     ]);
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.contains("ANYROUTER_MANAGEMENT_KEY"), "{err}");
 
     let (base, rx) = serve_once(200, r#"{"ok":true}"#);
@@ -339,7 +339,7 @@ fn model_list_json_matches_models_json() {
     let (base, _rx) = serve_once(200, MODELS_BODY);
     let (code, out, err) = run(&["model", "list", "--json", "--base-url", &base]);
     assert_eq!(code, 0, "{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["models"][0]["id"], "anthropic/claude-sonnet-4.6");
 }
 
@@ -414,7 +414,7 @@ fn html_error_body_is_summarised_not_dumped() {
         "--key",
         "sk-ar-test",
     ]);
-    assert_eq!(code, 3, "404 is not found: {err}");
+    assert_eq!(code, 1, "404 is not found: {err}");
     // WHY: a proxy/CDN HTML page must not flood the terminal or hide the status.
     assert!(
         err.contains("HTTP 404: Not Found: <!doctype html> <html>"),
@@ -483,7 +483,7 @@ fn config_get_json_reports_env_key_source() {
         .output()
         .unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
-    let v: serde_json::Value = serde_json::from_str(&out).expect(&out);
+    let v: serde_json::Value = common::data(&out);
     // WHY: scripts must see the key that will actually be used, masked.
     assert_eq!(v["api_key_source"], "env");
     assert!(v["api_key"].as_str().unwrap().starts_with("sk-ar-v1-abcd"));
@@ -494,18 +494,18 @@ fn config_get_json_reports_env_key_source() {
         .env_remove("ANYROUTER_API_KEY")
         .output()
         .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let v: serde_json::Value = common::data(&String::from_utf8_lossy(&o.stdout));
     assert_eq!(v["api_key_source"], "none");
     assert!(v["api_key"].is_null());
 }
 
 #[test]
-fn restricted_key_403_names_the_missing_scope_and_exits_4() {
+fn restricted_key_403_names_the_missing_scope_and_exits_3() {
     // WHY: a restricted sk-ar key used to get a bare "HTTP 403"; the user
     // must learn which scope is missing and how to fix it.
     let (base, _rx) = serve_once(403, r#"{"error":{"message":"not permitted"}}"#);
     let (code, _, err) = run(&["usage", "--base-url", &base, "--key", "sk-ar-restricted"]);
-    assert_eq!(code, 4, "{err}");
+    assert_eq!(code, 3, "{err}");
     assert!(err.lines().any(|l| l.starts_with("error:")), "{err:?}");
     assert!(err.contains("lacks scope `credits`"), "{err}");
 }
@@ -559,7 +559,7 @@ fn chat_one_shot_streams_the_reply_to_stdout() {
 fn chat_server_error_prints_the_message_and_fails() {
     let (base, _rx) = serve_once(402, r#"{"error":{"message":"no credits"}}"#);
     let (code, out, err) = run(&["chat", "hi", "--base-url", &base, "--key", "sk-ar-test"]);
-    assert_eq!(code, 8, "HTTP 402 is payment_required");
+    assert_eq!(code, 4, "HTTP 402 is payment_required");
     assert!(out.is_empty(), "{out:?}");
     assert!(err.contains("error: HTTP 402: no credits"), "{err}");
 }

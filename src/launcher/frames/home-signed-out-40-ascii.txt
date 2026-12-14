@@ -5,7 +5,7 @@
   pi        @work deepseek/deepseek-v...
   fx        anyrouter/auto
   grok      anyrouter/free - exacto
-  + show not installed (6)
+  + show not installed (7)
   -- shortcuts
   account   not signed in
   model     anyrouter/auto

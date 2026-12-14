@@ -138,7 +138,7 @@ fn rotate_json_returns_the_secret_and_where_it_was_saved() {
     let h = home(&base, true);
     let (code, out, err) = anyr(&h, &["keys", "rotate", "id-laptop", "--yes", "--json"]);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["key"], NEW_KEY);
     assert_eq!(v["hash"], hash(NEW_KEY));
     assert_eq!(v["saved"], true);
@@ -156,7 +156,7 @@ fn rotating_a_key_that_is_not_stored_leaves_config_alone() {
     let before = config(&h);
     let (code, out, err) = anyr(&h, &["keys", "rotate", "dddd", "--yes", "--json"]);
     assert_eq!(code, 0, "{out}{err}");
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let v: serde_json::Value = common::data(&out);
     assert_eq!(v["saved"], false);
     assert_eq!(v["stored"], serde_json::json!([]));
     assert_eq!(config(&h), before);
@@ -178,11 +178,11 @@ fn a_failed_config_write_still_prints_the_new_key_and_fails() {
 }
 
 #[test]
-fn without_a_management_key_it_exits_4_and_sends_nothing() {
+fn without_a_management_key_it_exits_3_and_sends_nothing() {
     let (base, rx) = serve(vec![list(), rotated()]);
     let h = home(&base, false);
     let (code, out, err) = anyr(&h, &["keys", "rotate", "aaaa", "--yes"]);
-    assert_eq!(code, 4, "{out}{err}");
+    assert_eq!(code, 3, "{out}{err}");
     assert!(err.contains("ak_"), "{err}");
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
 }
@@ -192,14 +192,14 @@ fn off_a_terminal_it_needs_yes_and_sends_nothing() {
     let (base, rx) = serve(vec![list(), rotated()]);
     let h = home(&base, true);
     let (code, _, err) = anyr(&h, &["keys", "rotate", "aaaa"]);
-    assert_eq!(code, 6, "{err}");
+    assert_eq!(code, 2, "{err}");
     assert!(err.contains("--yes"), "{err}");
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
 }
 
 #[test]
 fn server_errors_map_to_exit_codes_and_keep_the_old_key() {
-    for (status, want) in [(401, 4), (404, 3), (402, 8)] {
+    for (status, want) in [(401, 3), (404, 1), (402, 4)] {
         let (base, _rx) = serve(vec![
             list(),
             (status, r#"{"error":{"message":"nope"}}"#.into()),
@@ -212,11 +212,11 @@ fn server_errors_map_to_exit_codes_and_keep_the_old_key() {
 }
 
 #[test]
-fn an_unknown_key_is_exit_3_before_any_rotate() {
+fn an_unknown_key_is_exit_1_before_any_rotate() {
     let (base, rx) = serve(vec![list()]);
     let h = home(&base, true);
     let (code, _, err) = anyr(&h, &["keys", "rotate", "zzzz", "--yes"]);
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 1, "{err}");
     rx.recv().unwrap();
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
 }

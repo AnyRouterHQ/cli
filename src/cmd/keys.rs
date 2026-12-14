@@ -150,10 +150,7 @@ fn print_existing_key(parsed: &ParsedArgs, row: &crate::http::RemoteKey) {
             "created_at": row.created_at,
             "created": false,
         });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&body).unwrap_or_else(|_| "{}".into())
-        );
+        crate::cmd::view::print_json(&body);
     } else {
         // stderr: `KEY=$(… --quiet)` must never capture a sentence as a key.
         eprintln!(
@@ -249,10 +246,7 @@ pub(crate) fn run_keys(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
                         })
                     })
                     .collect();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "[]".into())
-                );
+                crate::cmd::view::print_json(&serde_json::Value::Array(payload));
                 return Ok(0);
             }
             if rows.is_empty() {
@@ -353,10 +347,7 @@ pub(crate) fn run_keys(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
                     "saved": saved,
                     "created": true,
                 });
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&body).unwrap_or_else(|_| "{}".into())
-                );
+                crate::cmd::view::print_json(&body);
             };
             if let Some(agent) = &agent {
                 // Show the secret before saving: if the save fails, the key
