@@ -1763,11 +1763,12 @@ fn on_key(m: &mut Launcher, key: Key) -> Effect {
 
 /// How many keys the `?` overlay lists in this state.
 fn help_len(m: &Launcher) -> usize {
-    bindings(m)
-        .filter(|b| b.acts(m))
-        .map(|b| (b.glyph, b.label))
-        .collect::<std::collections::BTreeSet<_>>()
-        .len()
+    crate::sort::set(
+        bindings(m)
+            .filter(|b| b.acts(m))
+            .map(|b| (b.glyph, b.label)),
+    )
+    .len()
 }
 
 fn on_modal(m: &mut Launcher, modal: Modal, key: Key) -> Effect {

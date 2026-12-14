@@ -2377,7 +2377,7 @@ fn run_relay_start(
     args.device = resolve_device(args.name.as_deref(), parsed, env, quiet || detached_child);
     let serve = if detached_child {
         env.get(daemon::ENV_SERVE)
-            .map(|s| s.split(',').filter_map(OnDeviceModel::from_id).collect())
+            .map(|s| crate::sort::set(s.split(',').filter_map(OnDeviceModel::from_id)))
             .unwrap_or_default()
     } else {
         resolve_serve(&choice, &paths, launches_servers(&args))?

@@ -71,18 +71,14 @@ impl Store {
         let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else {
             return Store::default();
         };
-        Store(
-            map.into_iter()
-                .map(|(k, v)| {
-                    let id = Identity {
-                        email: text(&v, "email"),
-                        username: text(&v, "username"),
-                        key_name: text(&v, "key_name"),
-                    };
-                    (k, id)
-                })
-                .collect(),
-        )
+        Store(crate::sort::map(map.into_iter().map(|(k, v)| {
+            let id = Identity {
+                email: text(&v, "email"),
+                username: text(&v, "username"),
+                key_name: text(&v, "key_name"),
+            };
+            (k, id)
+        })))
     }
 
     pub fn get(&self, profile: &str, key: Option<&str>) -> Option<Identity> {
@@ -99,13 +95,13 @@ pub fn remember(config_path: &Path, profile: &str, key: &str, id: &Identity) {
         .get(&name)
         .map_or_else(|| id.clone(), |old| old.merged(id));
     store.insert(name, merged);
-    let doc: serde_json::Map<String, Value> = store
-        .into_iter()
-        .map(|(k, v)| {
-            let body = json!({ "email": v.email, "username": v.username, "key_name": v.key_name });
-            (k, body)
-        })
-        .collect();
+    let mut doc = serde_json::Map::new();
+    for (k, v) in store {
+        doc.insert(
+            k,
+            json!({ "email": v.email, "username": v.username, "key_name": v.key_name }),
+        );
+    }
     crate::launch_cache::write_json(&path(config_path), &Value::Object(doc));
 }
 

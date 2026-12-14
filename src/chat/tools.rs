@@ -270,7 +270,7 @@ fn list_dir(path: &str, depth: u64) -> Result<String, String> {
             .map_err(|e| format!("Could not list {}: {e}", dir.display()))?
             .filter_map(Result::ok)
             .collect();
-        entries.sort_by_key(|e| e.file_name());
+        crate::sort::sort_by_key(&mut entries, |e| e.file_name());
         for e in entries {
             let name = e.file_name().to_string_lossy().into_owned();
             if NOISY_DIRS.contains(&name.as_str()) {

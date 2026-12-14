@@ -847,10 +847,11 @@ const ROOT_KEYS: &[&str] = &[
 
 /// The entries of `map` whose key is not in `read`.
 fn unread(map: &BTreeMap<String, YamlValue>, read: &[&str]) -> BTreeMap<String, YamlValue> {
-    map.iter()
-        .filter(|(k, _)| !read.contains(&k.as_str()))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
+    crate::sort::map(
+        map.iter()
+            .filter(|(k, _)| !read.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone())),
+    )
 }
 
 pub fn parse_config(source: &str) -> Config {

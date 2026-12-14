@@ -66,7 +66,11 @@ pub fn download_argv(hf_id: &str) -> Vec<String> {
 pub fn download_env(local_env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     local_env
         .get("HF_TOKEN")
-        .map(|t| BTreeMap::from([("HF_TOKEN".to_string(), t.clone())]))
+        .map(|t| {
+            let mut env = BTreeMap::new();
+            env.insert("HF_TOKEN".to_string(), t.clone());
+            env
+        })
         .unwrap_or_default()
 }
 

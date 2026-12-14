@@ -153,7 +153,8 @@ fn start(
     o: &UpOpts,
     log: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
-    let token_env = BTreeMap::from([("ANYR_TOKEN".to_string(), o.token.clone())]);
+    let mut token_env = BTreeMap::new();
+    token_env.insert("ANYR_TOKEN".to_string(), o.token.clone());
     if !o.privacy {
         log("downloading weights");
         download(sb, id, o)?;
