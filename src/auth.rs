@@ -266,18 +266,29 @@ pub fn open_url_detached(url: &str) -> bool {
 fn print_device_block(start: &DeviceStart, opened: bool) {
     let mins = (start.expires_in / 60).max(1);
     eprintln!();
-    if opened {
-        eprintln!("  {}", term::bold("Opened your browser to approve login."));
-    } else {
-        eprintln!("  {}", term::bold("Open this URL to sign in:"));
+    eprintln!("  {}", term::bold("Sign in to AnyRouter"));
+    if !start.user_code.is_empty() {
+        eprintln!();
+        eprintln!("    {}", term::bold(&start.user_code));
     }
     eprintln!();
+    if opened {
+        eprintln!(
+            "  {}",
+            term::dim("Your browser should open. Approve there — this terminal waits.")
+        );
+    } else {
+        eprintln!(
+            "  {}",
+            term::dim("Open this URL and approve — this terminal waits.")
+        );
+    }
     eprintln!("    {}", term::link(&start.verification_uri));
     eprintln!();
     eprintln!(
         "  {}",
         term::dim(&format!(
-            "Approve in the browser — this terminal continues when you're done. Expires in {mins} min."
+            "The code expires in {mins} min. Press Ctrl-C to stop."
         ))
     );
     eprintln!();
@@ -298,11 +309,34 @@ pub fn start_device_flow(base_url: &str, tool: Option<&str>) -> Result<DeviceSta
         crate::civil::now_secs(),
     );
     let body = device_start_body(tool, &label);
-    let (status, resp) = http_post(&url, None, Some(&body))?;
+    let (status, resp) = match http_post(&url, None, Some(&body)) {
+        Ok(ok) => ok,
+        Err(err) if err.contains("could not connect") => {
+            thread::sleep(Duration::from_millis(300));
+            http_post(&url, None, Some(&body))?
+        }
+        Err(err) => return Err(err),
+    };
     if !(200..300).contains(&status) {
         return Err(device_start_failure(status));
     }
     parse_device_start(&resp)
+}
+
+/// What to print when device login cannot start, before the paste prompt.
+/// The start URL is a POST the CLI makes. Opening it is not sign-in.
+pub fn login_fallback_notice(err: &str) -> String {
+    let mut out = String::new();
+    out.push_str(err);
+    out.push_str("\n\n");
+    if err.contains("/auth/cli/device/start") || err.contains("could not connect") {
+        out.push_str("That URL is the CLI's POST call, not a page to open.\n");
+        out.push_str("Sign in at https://anyrouter.dev/cli/device\n");
+        out.push_str("Or paste a key from https://anyrouter.dev/dashboard/keys");
+    } else {
+        out.push_str("Paste a key from https://anyrouter.dev/dashboard/keys");
+    }
+    out
 }
 
 /// What a device-start answer other than 2xx reads as.
@@ -561,7 +595,8 @@ pub fn acquire_api_key(
             },
         }),
         Err(err) => {
-            eprintln!("{}", term::warn(&format!("{err} — paste a key instead.")));
+            eprintln!("{}", term::warn(&login_fallback_notice(&err)));
+            eprintln!();
             let api_key = term::prompt_secret("Paste your AnyRouter API key (sk-ar-...): ")?;
             if api_key.is_empty() {
                 return Err("No key entered.".into());
@@ -577,6 +612,19 @@ pub fn acquire_api_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_fallback_points_away_from_the_post_url() {
+        let err = "Could not reach AnyRouter: https://anyrouter.dev/api/v1/auth/cli/device/start: could not connect";
+        let note = login_fallback_notice(err);
+        assert!(note.contains("not a page to open"), "{note}");
+        assert!(note.contains("https://anyrouter.dev/cli/device"), "{note}");
+        assert!(
+            note.contains("https://anyrouter.dev/dashboard/keys"),
+            "{note}"
+        );
+        assert!(!note.contains("paste a key instead"), "{note}");
+    }
 
     #[test]
     fn device_start_names_the_key_after_the_device() {
