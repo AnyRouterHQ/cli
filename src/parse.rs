@@ -5,6 +5,10 @@ pub static VALUE_FLAGS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     HashSet::from([
         "model",
         "effort",
+        "footer",
+        "schema",
+        "fields",
+        "prompt",
         "preset",
         "key",
         "args",
@@ -98,7 +102,19 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let tokens: Vec<String> = argv.into_iter().map(|s| s.as_ref().to_string()).collect();
+    let mut tokens: Vec<String> = argv.into_iter().map(|s| s.as_ref().to_string()).collect();
+    // `anyr chat -m <id>` is the short form of `--model`; before a `--` only.
+    if tokens.first().is_some_and(|c| c == "chat") {
+        let end = tokens
+            .iter()
+            .position(|t| t == "--")
+            .unwrap_or(tokens.len());
+        for t in &mut tokens[1..end] {
+            if t == "-m" {
+                *t = "--model".to_string();
+            }
+        }
+    }
     let command = tokens
         .first()
         .cloned()
@@ -257,6 +273,17 @@ pub fn get_string_flag(flags: &HashMap<String, FlagValue>, name: &str) -> Option
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chat_dash_m_is_the_model_flag_but_only_for_chat_and_only_before_the_separator() {
+        let p = parse_cli_args(["chat", "-m", "a/b", "hi"]).unwrap();
+        assert_eq!(get_string_flag(&p.flags, "model").as_deref(), Some("a/b"));
+        assert_eq!(p.passthrough, ["hi"]);
+        let p = parse_cli_args(["chat", "hi", "--", "-m"]).unwrap();
+        assert_eq!(p.passthrough, ["hi", "-m"]);
+        let p = parse_cli_args(["embed", "-m"]).unwrap();
+        assert_eq!(p.passthrough, ["-m"], "other commands keep -m as a word");
+    }
+
     #[test]
     fn update_status_is_a_switch_not_a_value_flag() {
         let p = parse_cli_args(["update", "--status", "--json"]).unwrap();

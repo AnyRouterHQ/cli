@@ -210,9 +210,80 @@ fn demo_whoami() -> String {
     )
 }
 
+/// `/v1/auth/cli/device/start` reply as the page needs it: JSON with the
+/// code to show, the URL to open and the poll interval.
+pub fn device_start_json(body: &str) -> Result<String, String> {
+    let s = crate::auth::parse_device_start(body)?;
+    Ok(serde_json::json!({
+        "device_code": s.device_code,
+        "user_code": s.user_code,
+        "verification_uri": s.verification_uri,
+        "interval": s.interval,
+        "expires_in": s.expires_in,
+    })
+    .to_string())
+}
+
+/// One `/v1/auth/cli/device/token` poll as JSON: `state` is pending,
+/// slow_down, denied, expired, failed or ready; `key` only when ready.
+pub fn device_poll_json(status: u16, body: &str) -> String {
+    use crate::auth::DevicePoll;
+    let v = match crate::auth::parse_device_token(status, body) {
+        DevicePoll::Pending => serde_json::json!({"state": "pending"}),
+        DevicePoll::SlowDown => serde_json::json!({"state": "slow_down"}),
+        DevicePoll::Denied => serde_json::json!({"state": "denied"}),
+        DevicePoll::Expired => serde_json::json!({"state": "expired"}),
+        DevicePoll::Failed(m) => serde_json::json!({"state": "failed", "message": m}),
+        DevicePoll::Ready(t) => serde_json::json!({"state": "ready", "key": t.api_key}),
+    };
+    v.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_start_carries_the_code_and_a_url_with_the_code() {
+        let out = device_start_json(
+            r#"{"device_code":"dc_1","user_code":"ABCD-EFGH","verification_uri":"https://anyrouter.dev/cli/device","interval":5,"expires_in":600}"#,
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["device_code"], "dc_1");
+        assert_eq!(
+            v["verification_uri"],
+            "https://anyrouter.dev/cli/device?code=ABCD-EFGH"
+        );
+        assert!(device_start_json("{}").unwrap_err().contains("device_code"));
+    }
+
+    #[test]
+    fn every_poll_outcome_maps_to_one_state_and_only_ready_has_a_key() {
+        let state = |s: u16, b: &str| -> serde_json::Value {
+            serde_json::from_str(&device_poll_json(s, b)).unwrap()
+        };
+        assert_eq!(
+            state(400, r#"{"error":"authorization_pending"}"#)["state"],
+            "pending"
+        );
+        assert_eq!(state(400, r#"{"error":"slow_down"}"#)["state"], "slow_down");
+        assert_eq!(
+            state(400, r#"{"error":"access_denied"}"#)["state"],
+            "denied"
+        );
+        assert_eq!(
+            state(400, r#"{"error":{"code":"expired_token"}}"#)["state"],
+            "expired"
+        );
+        assert_eq!(state(500, "oops")["state"], "failed");
+        let ready = state(200, r#"{"key":"sk-ar-v1-abc"}"#);
+        assert_eq!(
+            (ready["state"].as_str(), ready["key"].as_str()),
+            (Some("ready"), Some("sk-ar-v1-abc"))
+        );
+        assert!(state(200, "{}").get("key").is_none());
+    }
 
     #[test]
     fn help_is_real_root_help() {

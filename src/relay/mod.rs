@@ -48,7 +48,7 @@ mod daemon;
 mod devices;
 mod devname;
 mod doctor;
-mod foundation;
+pub(crate) mod foundation;
 mod live;
 mod servers;
 mod state;

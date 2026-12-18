@@ -287,8 +287,8 @@ pub(crate) fn cmd_kind(command: &str) -> Option<CmdKind> {
         | "upgrade" | "onboard" | "impl" | "plan" | "fix" | "deploy" | "cp" | "relay"
         | "decision" | "commands" | "api" | "completion" | "byok" | "publish" | "apps"
         | "artifact" | "chat" | "logs" | "transactions" | "credits" | "stats" | "embed"
-        | "generation" | "presets" | "mcp" | "eval" | "task" | "delegate" | "schema"
-        | "telemetry" | "report" => CmdKind::Implemented,
+        | "extract" | "generation" | "presets" | "mcp" | "eval" | "task" | "delegate"
+        | "schema" | "telemetry" | "report" => CmdKind::Implemented,
         "cursor" | "cline" | "windsurf" => CmdKind::HelpOnly,
         "audit" | "skills" | "prompt" => CmdKind::Stub,
         _ => return None,
@@ -351,6 +351,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "Ask a model: prompt, stdin or a REPL; --json for scripts",
     ),
     ("embed", "Embed text (args, --file or stdin)"),
+    ("extract", "Extract structured JSON from files"),
     ("eval", "Compare one prompt across models"),
     ("task", "Plan with one model, implement with another"),
     ("delegate", "Hand a task to another coding agent"),
@@ -542,6 +543,9 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
             "base-url",
             "config",
         ],
+        "extract" => &[
+            "model", "schema", "fields", "prompt", "key", "profile", "base-url", "config",
+        ],
         "eval" => &[
             "model",
             "file",
@@ -558,6 +562,11 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
         "chat" => &[
             "model",
             "system",
+            "effort",
+            "footer",
+            "yolo",
+            "auto-approve",
+            "no-tools",
             "key",
             "profile",
             "base-url",

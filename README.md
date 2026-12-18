@@ -132,6 +132,16 @@ git diff | anyr chat "Review this" -
 anyr chat "Reply with ok" --json
 ```
 
+Run `anyr chat` with no prompt on a terminal for an interactive session. The
+prompt supports the usual line editing (`Alt`/`Ctrl`+`←`/`→` by word,
+`Alt`/`Ctrl`+`Backspace` and `Ctrl-W` delete a word, `Ctrl-A`/`E` jump to the
+start/end, `Ctrl-U`/`K` delete to the start/end), and `Up`/`Down` recall
+earlier prompts. Type `/help` for the session commands: `/model`, `/reasoning`,
+`/login`, `/logout`, `/whoami`, `/clear`, `/system`, `/usage`, `/save`, `/copy`,
+`/footer` and `/exit`. A thinking model's reasoning streams in dim text, and the
+stats line under each answer reports reasoning tokens and cost; `--footer
+persistent` keeps those lines in your scrollback instead of erasing them.
+
 More first steps:
 
 ```bash
@@ -611,15 +621,14 @@ chat-agent launchers refuse known Decisions models; use `anyr decision` for
 On a terminal, bare `anyr` / `anyr menu` opens the Ratatui launcher by default.
 Pipes and CI still get `--help` (or `anyr menu --dump-tui` for a plain frame).
 
-Release size is tracked on every PR (`scripts/bench.py`): stripped
+Release size is tracked on every PR (`benches/bench.rs`, run with `cargo bench`): stripped
 `anyr-linux-x86_64` must stay ≤ 3,579,931 bytes,
 and `--version`, `--help`, `account --json` and `claude --dry-run --json` must
 each start in ≤ 5 ms median. Locally:
 
 ```bash
 cargo build --release
-strip -s target/release/anyr 2>/dev/null || true
-python scripts/bench.py measure --bin target/release/anyr \
+cargo bench --bench bench -- measure --bin target/release/anyr \
   --asset anyr-linux-x86_64 --kind native --out /tmp/anyr-bench.json
 ```
 

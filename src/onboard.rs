@@ -153,7 +153,7 @@ fn pick_variant_interactive() -> Result<&'static PromptVariant, String> {
     Ok(&VARIANTS[idx])
 }
 
-fn copy_to_clipboard(text: &str) -> Result<(), String> {
+pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
     let candidates: &[(&str, &[&str])] = &[
         ("wl-copy", &[]),
         ("pbcopy", &[]),

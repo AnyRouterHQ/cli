@@ -116,6 +116,7 @@ fn a_server_error_that_echoes_the_key_is_masked() {
 
 mod stream {
     use super::common::KEY;
+    use super::{serve, COMPLETION};
     use serde_json::Value;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -418,6 +419,208 @@ mod stream {
         assert!(repl.text().contains(ERASE_LINE), "{:?}", repl.text());
     }
 
+    /// A REPL that talks to a server which answers every turn the same way,
+    /// so slash-command and editing tests need no SSE choreography.
+    #[cfg(unix)]
+    fn repl_answering(base: &str) -> Repl {
+        let repl = Repl::start(base);
+        repl.wait_for("> ", 0);
+        repl
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_prompt_accepts_editing_keys_and_submits_the_edited_line() {
+        let (base, _rx) = serve(vec![(200, COMPLETION.into()), (200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        // Type "hxllo", jump to the start, step past `h`, delete the `x`,
+        // then type `e` -> "hello".
+        repl.send("hxllo");
+        repl.wait_for("hxllo", 0);
+        repl.send("\x01"); // Ctrl-A -> Home
+        repl.send("\x1b[C"); // Right, now between `h` and `x`
+        repl.send("\x1b[3~"); // Delete removes `x`
+        repl.send("e");
+        repl.wait_for("hello", 0);
+        repl.send("\n");
+        // The server saw exactly the edited text.
+        let seen = _rx.recv().unwrap();
+        let body: Value = serde_json::from_str(&seen.body).unwrap();
+        assert_eq!(body["messages"][0]["content"], "hello", "{body}");
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_a_ctrl_e_and_word_chords_edit_the_prompt() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        // "hello world", Ctrl-A to start, Alt-F twice to jump past both
+        // words, then insert a marker at the end.
+        repl.send("hello world");
+        repl.wait_for("hello world", 0);
+        repl.send("\x01"); // Ctrl-A -> Home
+        repl.send("\x1bf"); // Alt-F -> forward a word
+        repl.send("\x1bf"); // Alt-F -> forward a word (now at the end)
+        repl.send("!");
+        repl.wait_for("hello world!", 0);
+        // Ctrl-W deletes the `world!` word, leaving "hello " (trimmed on send).
+        repl.send("\x17");
+        repl.wait_for("hello", 0);
+        repl.send("\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(body["messages"][0]["content"], "hello", "{body}");
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn up_and_down_recall_previous_prompts() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into()), (200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        repl.send("first prompt\n");
+        let at = repl.wait_for("first prompt", 0);
+        let _ = at;
+        let _ = rx.recv().unwrap();
+        let at = repl.wait_for("> ", 0);
+        // Up recalls "first prompt"; Enter sends it again.
+        repl.send("\x1b[A");
+        repl.wait_for("first prompt", at);
+        repl.send("\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(body["messages"][0]["content"], "first prompt");
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slash_help_lists_commands_without_talking_to_the_model() {
+        let (base, rx) = serve(vec![]);
+        let mut repl = repl_answering(&base);
+        repl.send("/help\n");
+        let at = repl.wait_for("Commands:", 0);
+        for name in [
+            "/model",
+            "/reasoning",
+            "/login",
+            "/footer",
+            "/usage",
+            "/exit",
+        ] {
+            repl.wait_for(name, at);
+        }
+        // Nothing reached the server.
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a slash command must not call the model"
+        );
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slash_model_switches_without_dropping_the_conversation() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into()), (200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        repl.send("hi\n");
+        let _ = rx.recv().unwrap();
+        let at = repl.wait_for("> ", 0);
+        repl.send("/model some/other-model\n");
+        repl.wait_for("Switched model to some/other-model", at);
+        let at = repl.text().len();
+        repl.send("second\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(body["model"], "some/other-model");
+        // The first user turn is still in the history.
+        assert_eq!(body["messages"][0]["content"], "hi", "{body}");
+        assert_eq!(body["messages"].as_array().unwrap().len(), 3, "{body}");
+        let _ = at;
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slash_usage_and_footer_are_answered_locally() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        repl.send("hi\n");
+        let _ = rx.recv().unwrap();
+        let at = repl.wait_for("> ", 0);
+        repl.send("/usage\n");
+        let at = repl.wait_for("1 turn", at);
+        repl.send("/footer persistent\n");
+        let at = repl.wait_for("Footer set to persistent", at);
+        repl.send("/footer\n");
+        repl.wait_for("Footer: persistent", at);
+        assert!(
+            rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "local commands must not call the model"
+        );
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_persistent_footer_is_not_erased_on_the_next_prompt() {
+        let (base, release, _seen) = serve_sse();
+        release.send(()).unwrap();
+        let (master, slave) = pty();
+        resize(&master, 120);
+        let child = Command::new(env!("CARGO_BIN_EXE_anyr"))
+            .env("ANYR_NO_UPDATE", "1")
+            .env("NO_COLOR", "1")
+            .env("ANYROUTER_API_KEY", KEY)
+            .env(
+                "ANYROUTER_HOME",
+                std::env::temp_dir().join("anyr-common-test-empty"),
+            )
+            .args([
+                "chat",
+                "--model",
+                "z-ai/glm-4.7-flash",
+                "--footer",
+                "persistent",
+            ])
+            .args(["--base-url", &base])
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave))
+            .spawn()
+            .unwrap();
+        let input = std::fs::File::from(master);
+        let mut reader = input.try_clone().unwrap();
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = output.clone();
+        let (drained_tx, drained) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                sink.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+            let _ = drained_tx.send(());
+        });
+        let mut repl = Repl {
+            child,
+            input,
+            output,
+            drained,
+        };
+        let at = repl.wait_for("> ", 0);
+        repl.send("hi\n");
+        let at = repl.wait_for("req_abcdef01", at);
+        repl.wait_for("> ", at);
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+        // Persistent keeps the footer in scrollback: no erase sequence.
+        assert!(!repl.text().contains(ERASE_LINE), "{:?}", repl.text());
+    }
+
     #[cfg(unix)]
     fn resize(master: &std::os::fd::OwnedFd, cols: u16) {
         use std::os::fd::AsRawFd;
@@ -459,4 +662,161 @@ mod stream {
             )
         }
     }
+}
+
+#[test]
+fn yolo_runs_a_streamed_tool_call_and_sends_its_result_back() {
+    let dir = std::env::temp_dir().join(format!("anyr-chat-tool-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("note.txt");
+    std::fs::write(&file, "alpha\nbeta\n").unwrap();
+    let args = serde_json::json!({"path": file}).to_string();
+    // The call arrives in pieces, as a real stream sends it: id and name once,
+    // the JSON arguments split across chunks.
+    let (a, b) = args.split_at(args.len() / 2);
+    let chunk = |tc: Value| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"delta":{"tool_calls":[tc]}}]})
+        )
+    };
+    let first = [
+        chunk(serde_json::json!({"index":0,"id":"call_9","function":{"name":"read_file","arguments":a}})),
+        chunk(serde_json::json!({"index":0,"function":{"arguments":b}})),
+        "data: [DONE]\n\n".to_string(),
+    ]
+    .concat();
+    let second = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"it says alpha\"}}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (base, rx) = serve(vec![(200, first), (200, second.into())]);
+    let (code, out, err) = run(&base, &["chat", "read the note", "--yolo"], None);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("read_file") && out.contains("it says alpha"),
+        "{out}"
+    );
+
+    let one: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    assert_eq!(one["tools"].as_array().unwrap().len(), 5, "{one}");
+    let two: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    let msgs = two["messages"].as_array().unwrap();
+    assert_eq!(msgs[1]["tool_calls"][0]["id"], "call_9");
+    assert_eq!(msgs[2]["role"], "tool");
+    assert_eq!(msgs[2]["tool_call_id"], "call_9");
+    assert_eq!(msgs[2]["content"], "1 | alpha\n2 | beta");
+}
+
+#[test]
+fn without_yolo_or_a_terminal_chat_offers_no_tools() {
+    let (base, rx) = serve(vec![(200, "data: [DONE]\n\n".into())]);
+    let (code, _, err) = run(&base, &["chat", "hi"], None);
+    assert_eq!(code, 0, "{err}");
+    let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    assert!(body.get("tools").is_none(), "{body}");
+}
+
+fn tool_call_stream(id: &str, name: &str, args: &str) -> String {
+    let tc = serde_json::json!({"index":0,"id":id,"function":{"name":name,"arguments":args}});
+    format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({"choices":[{"delta":{"tool_calls":[tc]}}]})
+    )
+}
+
+const FINAL: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n";
+
+#[test]
+fn the_apple_model_off_a_supported_mac_fails_before_any_request_and_says_why() {
+    let (base, rx) = serve(vec![(200, FINAL.into())]);
+    let (code, out, err) = run(
+        &base,
+        &["chat", "hi", "--model", "apple/foundation-model"],
+        None,
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        err.contains("macOS 26") && err.contains("anyr relay"),
+        "{err}"
+    );
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "nothing may reach the gateway"
+    );
+}
+
+#[test]
+fn no_tools_keeps_plain_chat_even_with_yolo() {
+    let (base, rx) = serve(vec![(200, FINAL.into())]);
+    let (code, _, err) = run(&base, &["chat", "hi", "--yolo", "--no-tools"], None);
+    assert_eq!(code, 0, "{err}");
+    let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    assert!(body.get("tools").is_none(), "{body}");
+}
+
+#[test]
+fn a_failing_tool_goes_back_to_the_model_as_an_error_and_the_loop_goes_on() {
+    let args = serde_json::json!({"path": "/no/such/file/anyr"}).to_string();
+    let (base, rx) = serve(vec![
+        (200, tool_call_stream("c1", "read_file", &args)),
+        (200, FINAL.into()),
+    ]);
+    let (code, out, err) = run(&base, &["chat", "go", "--yolo"], None);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("done"), "{out}");
+    let _first = rx.recv().unwrap();
+    let two: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    let tool = &two["messages"][2];
+    assert_eq!(tool["role"], "tool");
+    assert!(
+        tool["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Error: Could not read"),
+        "{tool}"
+    );
+}
+
+#[test]
+fn broken_tool_arguments_are_reported_to_the_model_not_a_crash() {
+    let (base, rx) = serve(vec![
+        (200, tool_call_stream("c1", "bash", "{not json")),
+        (200, FINAL.into()),
+    ]);
+    let (code, _, err) = run(&base, &["chat", "go", "--yolo"], None);
+    assert_eq!(code, 0, "{err}");
+    let _first = rx.recv().unwrap();
+    let two: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    assert!(two["messages"][2]["content"]
+        .as_str()
+        .unwrap()
+        .contains("not valid JSON"));
+}
+
+#[test]
+fn a_model_that_never_stops_calling_tools_is_cut_off_with_an_error() {
+    let args = serde_json::json!({"command": "true"}).to_string();
+    let replies = (0..30)
+        .map(|_| (200, tool_call_stream("c", "bash", &args)))
+        .collect();
+    let (base, _rx) = serve(replies);
+    let (code, _, err) = run(&base, &["chat", "loop", "--yolo"], None);
+    assert_ne!(code, 0);
+    assert!(err.contains("Stopped after 25 rounds"), "{err}");
+}
+
+#[test]
+fn a_tool_that_writes_runs_under_yolo_and_the_file_is_there() {
+    let dir = std::env::temp_dir().join(format!("anyr-chat-write-{}", std::process::id()));
+    let path = dir.join("out/new.txt");
+    let args = serde_json::json!({"path": path, "content": "hello"}).to_string();
+    let (base, _rx) = serve(vec![
+        (200, tool_call_stream("w1", "write_file", &args)),
+        (200, FINAL.into()),
+    ]);
+    let (code, _, err) = run(&base, &["chat", "write it", "--yolo"], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");
 }

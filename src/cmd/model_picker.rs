@@ -15,6 +15,8 @@ pub(crate) enum Tag {
     New,
     /// Priced below its list price.
     Sale,
+    /// Runs on this machine, not through the gateway.
+    Local,
 }
 
 /// Same window as the web catalog's "New" badge.
@@ -35,6 +37,9 @@ pub(crate) struct ModelRow {
 pub(crate) fn model_rows(ids: &[String], catalog: &PickerCatalog, now: i64) -> Vec<ModelRow> {
     ids.iter()
         .map(|id| {
+            if id == crate::cmd::models::APPLE_MODEL_ID {
+                return apple_row();
+            }
             let m = catalog.models.iter().find(|m| {
                 let c = catalog_model_id(&m.id);
                 &c == id || (is_auto_model(id) && is_auto_model(&c))
@@ -64,6 +69,25 @@ pub(crate) fn model_rows(ids: &[String], catalog: &PickerCatalog, now: i64) -> V
             }
         })
         .collect()
+}
+
+/// The Apple system model: free, offline, 8K of context, on this Mac.
+fn apple_row() -> ModelRow {
+    ModelRow {
+        id: crate::cmd::models::APPLE_MODEL_ID.to_string(),
+        name: Some("Apple Intelligence".into()),
+        pricing: Some(ModelPricing {
+            input: 0.0,
+            output: 0.0,
+            cached_input: None,
+            list_input: None,
+            list_output: None,
+            billing: Some("free".into()),
+        }),
+        smart: None,
+        context: Some(8192),
+        tags: vec![Tag::Free, Tag::Local],
+    }
 }
 
 /// A short price for a column cell. The detail block shows the exact one.
@@ -114,6 +138,7 @@ fn tag(t: Tag) -> (&'static str, Tone) {
         Tag::Free => ("free", Tone::Good),
         Tag::New => ("new", Tone::Model),
         Tag::Sale => ("sale", Tone::Warn),
+        Tag::Local => ("local", Tone::Good),
     }
 }
 
@@ -237,7 +262,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::cmd::models::{pick_ids, render_model_picker_dump};
+    use crate::cmd::models::{pick_ids_with, render_model_picker_dump};
     use crate::http::CatalogModel;
 
     fn cm(id: &str, context_length: Option<i64>) -> CatalogModel {
@@ -271,9 +296,21 @@ mod tests {
     const DAY: i64 = 86_400;
 
     #[test]
+    fn the_apple_model_row_is_free_local_and_8k_without_a_catalog_entry() {
+        let rows = model_rows(
+            &[crate::cmd::models::APPLE_MODEL_ID.to_string()],
+            &PickerCatalog::default(),
+            0,
+        );
+        assert_eq!(rows[0].tags, vec![Tag::Free, Tag::Local]);
+        assert_eq!(rows[0].context, Some(8192));
+        assert_eq!(rows[0].name.as_deref(), Some("Apple Intelligence"));
+    }
+
+    #[test]
     fn auto_row_shows_preset_id_not_most_used() {
         let c = catalog(vec![cm("stealth/ox-alpha", Some(1_000_000))]);
-        let rows = model_rows(&pick_ids(&c.models), &c, NOW);
+        let rows = model_rows(&pick_ids_with(&c.models, false), &c, NOW);
         assert_eq!(rows[0].id, "anyrouter/auto");
         assert_eq!(rows[1].id, "stealth/ox-alpha");
         assert_eq!(rows[1].context, Some(1_000_000));
@@ -296,7 +333,7 @@ mod tests {
             cm("c/unpriced", None),
         ]);
         c.smart.insert("b/old-paid".into(), 59.9);
-        let rows = model_rows(&pick_ids(&c.models), &c, NOW);
+        let rows = model_rows(&pick_ids_with(&c.models, false), &c, NOW);
         let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
         assert_eq!(row("a/new-free").tags, vec![Tag::Free, Tag::New]);
         assert_eq!(row("a/new-free").smart, None);
@@ -310,12 +347,12 @@ mod tests {
     fn sale_tag_needs_a_list_price_above_the_price() {
         let mut m = priced("a/x", 1.0, 2.0, "credits");
         let c = catalog(vec![m.clone()]);
-        assert!(!model_rows(&pick_ids(&c.models), &c, NOW)[1]
+        assert!(!model_rows(&pick_ids_with(&c.models, false), &c, NOW)[1]
             .tags
             .contains(&Tag::Sale));
         m.pricing.as_mut().unwrap().list_output = Some(4.0);
         let c = catalog(vec![m]);
-        assert!(model_rows(&pick_ids(&c.models), &c, NOW)[1]
+        assert!(model_rows(&pick_ids_with(&c.models, false), &c, NOW)[1]
             .tags
             .contains(&Tag::Sale));
     }
@@ -346,7 +383,7 @@ mod tests {
             cm("stealth/ox-alpha", Some(1_000_000)),
             cm("openai/gpt-5.4-mini", None),
         ]);
-        let ids = pick_ids(&c.models);
+        let ids = pick_ids_with(&c.models, false);
         assert_eq!(ids[0], "anyrouter/auto");
         let rows = model_rows(&ids, &c, NOW);
         let mut state =
@@ -363,7 +400,7 @@ mod tests {
         // WHY: rows now carry prices; typing "1" must not match "$1.25".
         use crate::tui::{drive_picker, Action, PickerState};
         let c = catalog(vec![priced("a/alpha", 1.25, 10.0, "credits")]);
-        let ids = pick_ids(&c.models);
+        let ids = pick_ids_with(&c.models, false);
         let rows = model_rows(&ids, &c, NOW);
         let mut state = PickerState::new("m", ids, Some(0)).with_table(model_table(&rows));
         drive_picker(

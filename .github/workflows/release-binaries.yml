@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           # Compile the tagged source. Scripts used only after this step
-          # (bench.py) exist on historical tags; upload retry is inlined.
+          # (benches/bench.rs) exist on historical tags; upload retry is inlined.
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name || github.sha }}
 
       - uses: dtolnay/rust-toolchain@stable
@@ -128,7 +128,7 @@ jobs:
       - name: bench
         shell: bash
         run: |
-          python scripts/bench.py measure \
+          cargo bench --locked --bench bench --target "${{ matrix.target }}" -- measure \
             --bin "${{ matrix.asset }}" \
             --asset "${{ matrix.asset }}" \
             --target "${{ matrix.target }}" \
@@ -204,7 +204,9 @@ jobs:
           wasm-bindgen --target web --out-dir target/wasm-pkg \
             target/wasm32-unknown-unknown/release/anyr_cli.wasm
           cp target/wasm-pkg/anyr_cli_bg.wasm anyr.wasm
-          python scripts/bench.py measure \
+          # The page loads the glue and the wasm from the same release.
+          cp target/wasm-pkg/anyr_cli.js anyr.js
+          cargo bench --locked --no-default-features --bench bench -- measure \
             --bin anyr.wasm \
             --asset anyr.wasm \
             --target wasm32-unknown-unknown \
@@ -213,7 +215,9 @@ jobs:
 
       - uses: actions/attest-build-provenance@v4
         with:
-          subject-path: anyr.wasm
+          subject-path: |
+            anyr.wasm
+            anyr.js
 
       - name: upload wasm assets
         shell: bash
@@ -224,7 +228,7 @@ jobs:
           set -euo pipefail
           n=1
           while true; do
-            if out=$(gh release upload "${RELEASE_TAG}" anyr.wasm --clobber 2>&1); then
+            if out=$(gh release upload "${RELEASE_TAG}" anyr.wasm anyr.js --clobber 2>&1); then
               printf '%s\n' "$out"
               break
             fi
@@ -268,7 +272,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          gh release download "${RELEASE_TAG}" --dir dist --pattern 'anyr-*' || true
+          gh release download "${RELEASE_TAG}" --dir dist --pattern 'anyr-*' --pattern 'anyr.wasm' --pattern 'anyr.js' || true
           count="$(find dist -maxdepth 1 -type f -name 'anyr-*' | wc -l | tr -d ' ')"
           echo "binaries on ${RELEASE_TAG}: ${count}"
           ls -la dist || true
@@ -276,7 +280,8 @@ jobs:
             echo "hard gate: no anyr-* binaries on ${RELEASE_TAG}; cannot write checksums.txt" >&2
             exit 1
           fi
-          ( cd dist && sha256sum anyr-* > checksums.txt )
+          # The browser terminal checks anyr.wasm and anyr.js against this file.
+          ( cd dist && sha256sum anyr-* $(ls anyr.wasm anyr.js 2>/dev/null) > checksums.txt )
           test -s dist/checksums.txt
           cat dist/checksums.txt
           n=1
@@ -325,7 +330,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
         run: |
-          python scripts/bench.py report artifacts \
+          cargo bench --locked --no-default-features --bench bench -- report artifacts \
             --out bench-report.md --json-out bench-report.json \
             --title "Binary size and startup (${RELEASE_TAG})" || true
           python scripts/release_notes.py github \

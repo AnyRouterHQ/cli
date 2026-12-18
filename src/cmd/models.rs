@@ -17,8 +17,33 @@ use crate::term;
 
 use crate::cmd::dispatch::{catalog_lookup_enabled, config_path, hint, tui_wants_dump};
 
+/// The Apple system model, run on this Mac. Not a gateway model.
+pub(crate) const APPLE_MODEL_ID: &str = "apple/foundation-model";
+
+/// True on Apple Silicon with macOS 26+ and Apple Intelligence ready. Always
+/// false off-Mac and in the browser build.
+pub(crate) fn apple_model_available() -> bool {
+    #[cfg(feature = "native")]
+    {
+        crate::relay::foundation::foundation_model_available()
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        false
+    }
+}
+
 pub(crate) fn pick_ids(models: &[CatalogModel]) -> Vec<String> {
+    pick_ids_with(models, apple_model_available())
+}
+
+/// `local`: this machine can run the Apple system model, so it is offered
+/// right after `anyrouter/auto`.
+pub(crate) fn pick_ids_with(models: &[CatalogModel], local: bool) -> Vec<String> {
     let mut ids = vec!["anyrouter/auto".into()];
+    if local {
+        ids.push(APPLE_MODEL_ID.into());
+    }
     let mut catalog: Vec<String> = models
         .iter()
         .map(|m| catalog_model_id(&m.id))
@@ -754,7 +779,7 @@ mod picker_catalog_tests {
             cm("anthropic/claude-sonnet-4.6", Some(200_000)),
             cm("auto", None),
         ];
-        let ids = pick_ids(&models);
+        let ids = pick_ids_with(&models, false);
         assert_eq!(ids[0], "anyrouter/auto");
         assert_eq!(
             ids,
@@ -769,8 +794,25 @@ mod picker_catalog_tests {
     }
 
     #[test]
+    fn the_apple_model_sits_second_only_when_this_machine_can_run_it() {
+        let models = vec![cm("anthropic/claude-sonnet-4.6", Some(200_000))];
+        assert_eq!(
+            pick_ids_with(&models, true),
+            vec![
+                "anyrouter/auto",
+                APPLE_MODEL_ID,
+                "anthropic/claude-sonnet-4.6"
+            ]
+        );
+        assert_eq!(
+            pick_ids_with(&models, false),
+            vec!["anyrouter/auto", "anthropic/claude-sonnet-4.6"]
+        );
+    }
+
+    #[test]
     fn pick_ids_empty_catalog_still_has_preset() {
-        assert_eq!(pick_ids(&[]), vec!["anyrouter/auto"]);
+        assert_eq!(pick_ids_with(&[], false), vec!["anyrouter/auto"]);
     }
 
     const KEY: &str = "sk-ar-v1-pickertest";
@@ -818,7 +860,7 @@ mod picker_catalog_tests {
         );
         for catalog in [first, again] {
             assert_eq!(
-                pick_ids(&catalog.models),
+                pick_ids_with(&catalog.models, false),
                 vec!["anyrouter/auto", "cached/m"]
             );
             assert_eq!(catalog.smart.get("cached/m"), Some(&42.0));
@@ -834,7 +876,7 @@ mod picker_catalog_tests {
             .save(&[cm("cached/m", Some(8192))], now_secs());
         let catalog = models_for_picker(Some(&d), base, Some(KEY), &BTreeMap::new());
         assert_eq!(
-            pick_ids(&catalog.models),
+            pick_ids_with(&catalog.models, false),
             vec!["anyrouter/auto", "cached/m"]
         );
     }
