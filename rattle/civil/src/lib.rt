@@ -5,6 +5,8 @@
 //! needs 32 GiB of memory and four to six hours, and the host that wrote
 //! this port has 15 GB. Treat it as a starting point, not verified code.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 /// Floor division for a positive divisor (what `i64::div_euclid` does here).
 fn div_floor(a: i64, b: i64) -> i64 {
     let q = a / b;
@@ -73,6 +75,14 @@ pub fn parse_utc(stamp: &str) -> Option<i64> {
     let mi = parse_digits(&stamp[14..16])?;
     let s = parse_digits(&stamp[17..19])?;
     Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s)
+}
+
+/// Seconds since the unix epoch, now.
+pub fn now_secs() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(_) => 0,
+    }
 }
 
 #[cfg(test)]
