@@ -5,7 +5,9 @@
 //! the Rattle toolchain needs 32 GiB of memory, and this host has 15 GB.
 //!
 //! One design difference: `sorted_indices` takes a generic `F: Fn(..)`
-//! instead of `&dyn Fn(..)`, because Rattle has no `dyn Trait` type.
+//! instead of `&dyn Fn(..)`. Rattle has no `dyn Trait` type of its own: a
+//! pointer to one is a two-word library struct that a generic must
+//! explicitly support, so the generic bound is the simpler port.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};

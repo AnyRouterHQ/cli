@@ -43,22 +43,12 @@ pub fn ymd(epoch_secs: i64) -> String {
     format!("{:04}-{:02}-{:02}", y, m, d)
 }
 
-fn parse_digits(s: &str) -> Option<i64> {
-    let b = s.as_bytes();
-    if b.is_empty() {
-        return None;
-    }
-    let mut n: i64 = 0;
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        if c < b'0' || c > b'9' {
-            return None;
-        }
-        n = n * 10 + i64::from(c - b'0');
-        i += 1;
-    }
-    Some(n)
+/// A fixed-width numeric field, or `None` off a character boundary or on a
+/// non-number. `get` instead of `&stamp[r]`: the dialect's slicing operator
+/// is `get(..).unwrap()`, which would panic where the Rust original returned
+/// `None`.
+fn parse_field(s: &str, r: std::ops::Range<usize>) -> Option<i64> {
+    s.get(r)?.parse::<i64>().ok()
 }
 
 /// Unix seconds for `YYYY-MM-DDTHH:MM:SS` (a `T` or a space), read as UTC.
@@ -68,12 +58,12 @@ pub fn parse_utc(stamp: &str) -> Option<i64> {
     if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !(b[10] == b'T' || b[10] == b' ') {
         return None;
     }
-    let y = parse_digits(&stamp[0..4])?;
-    let mo = parse_digits(&stamp[5..7])?;
-    let d = parse_digits(&stamp[8..10])?;
-    let h = parse_digits(&stamp[11..13])?;
-    let mi = parse_digits(&stamp[14..16])?;
-    let s = parse_digits(&stamp[17..19])?;
+    let y = parse_field(stamp, 0..4)?;
+    let mo = parse_field(stamp, 5..7)?;
+    let d = parse_field(stamp, 8..10)?;
+    let h = parse_field(stamp, 11..13)?;
+    let mi = parse_field(stamp, 14..16)?;
+    let s = parse_field(stamp, 17..19)?;
     Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s)
 }
 
@@ -109,6 +99,8 @@ mod tests {
         assert_eq!(parse_utc("2026-08-21 09:02:36"), Some(1_787_302_956));
         assert_eq!(parse_utc("2026-08-21T09:02:36.123Z"), Some(1_787_302_956));
         assert_eq!(parse_utc("yesterday"), None);
+        // A multibyte character in a fixed field is out, not a panic.
+        assert_eq!(parse_utc("2026-08-21T\u{20ac}9:02:36"), None);
         assert_eq!(ymd(1_787_302_956), "2026-08-21");
     }
 }
