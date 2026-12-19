@@ -407,7 +407,7 @@
     <p>A search of Rattle's library found <code>BTreeMap</code>, <code>BTreeSet</code>, <code>HashMap</code>, <code>HashSet</code>, <code>LazyLock</code>, <code>SystemTime</code>, <code>format!</code> and <code>div_euclid</code>, so the remaining pure modules are plausible ports. It found no process-spawning <code>Command</code> type at all, which confirms that blocker.</p>
     <h3>Porting notes for the next modules</h3>
     <ul>
-      <li><code>parse.rs</code>: its <code>static VALUE_FLAGS: LazyLock&lt;HashSet&lt;&hellip;&gt;&gt;</code> needs <code>const_eval = True</code> on the Bazel rule, per the Rattle guide. It is the clearest of the three.</li>
+      <li><code>parse.rs</code>: its <code>static VALUE_FLAGS: LazyLock&lt;HashSet&lt;&hellip;&gt;&gt;</code> needs <code>const_eval = True</code> on the Bazel rule, per the Rattle guide. It also calls <code>dispatch::launch_flags</code> and <code>key::mask_secrets</code>, so a standalone crate needs those factored out or stubbed first.</li>
       <li><code>completion.rs</code>: only static slices of string tuples, so it should port with little change.</li>
       <li><code>sort.rs</code>: its helper takes <code>&amp;dyn Fn(usize, usize) -&gt; Ordering</code>. Rattle has no <code>dyn Trait</code> type; only two-word library structs such as <code>Box&lt;dyn Trait&gt;</code>, so the helper has to become generic over <code>F: Fn(usize, usize) -&gt; Ordering</code>.</li>
     </ul>
