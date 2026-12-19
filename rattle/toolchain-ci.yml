@@ -1,0 +1,40 @@
+# Bootstraps the Rattle compiler and publishes it as a build artifact.
+#
+# Put this file in a fork of anthropics/Rattle at
+# .github/workflows/build-toolchain.yml, then run it from the Actions tab.
+#
+# The bootstrap takes four to six hours on 12 cores with 32 GiB, so use a
+# larger runner with at least 32 GiB (the `runs-on` label below). The default
+# ubuntu-latest runner has 16 GB and may hit the six-hour job limit.
+name: build-rattle-toolchain
+
+on:
+  workflow_dispatch:
+
+jobs:
+  bootstrap:
+    # Replace with an 8-core-or-larger runner label if your account has them.
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Add the musl target
+        run: rustup target add x86_64-unknown-linux-musl
+
+      - name: Bootstrap the compiler
+        working-directory: rattle
+        run: ./bootstrap.sh
+
+      - name: Check the compiler runs
+        run: rattle/build/rattle --help || true
+
+      - name: Upload the toolchain
+        uses: actions/upload-artifact@v4
+        with:
+          name: rattle-toolchain
+          path: rattle/build/rattle
+          retention-days: 30

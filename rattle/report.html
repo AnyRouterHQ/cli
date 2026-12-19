@@ -242,8 +242,8 @@
   <div class="pills">
     <span class="pill blocked">Verdict: not yet</span>
     <span class="pill blocked">Toolchain: blocked on this host</span>
-    <span class="pill partial">Dual codebase: 1 of 4 pure modules</span>
-    <span class="pill started">Port started: civil.rs</span>
+    <span class="pill partial">Dual codebase: 2 of 4 pure modules</span>
+    <span class="pill started">Ports: civil.rs, sort.rs</span>
   </div>
 
   <section>
@@ -262,7 +262,7 @@
       <div class="card">
         <p class="k">What is worth doing now?</p>
         <p class="v">A narrow dual build.</p>
-        <p>Port dependency-free modules first (963 lines across four files). I started with <code>civil.rs</code> in <code>rattle/civil/</code>; it is written but not compiled.</p>
+        <p>Port dependency-free modules first (963 lines across four files). <code>civil.rs</code> and <code>sort.rs</code> are ported in <code>rattle/</code>; both are written but not compiled.</p>
       </div>
     </div>
   </section>
@@ -402,6 +402,8 @@
     <ul>
       <li><code>rattle/civil/src/lib.rt</code> &mdash; a Rust-dialect port of <code>src/civil.rs</code>: <code>days_from_civil</code>, <code>civil_from_days</code>, <code>ymd</code>, <code>parse_utc</code>, plus the original tests.</li>
       <li><code>rattle/civil/BUILD.bazel</code> &mdash; a <code>rattle_library</code> rule.</li>
+      <li><code>rattle/sort/src/lib.rt</code> &mdash; the same for <code>sort.rs</code>, with <code>sorted_indices</code> made generic over <code>F: Fn</code> because Rattle has no <code>dyn Trait</code>.</li>
+      <li><code>rattle/toolchain-ci.yml</code> &mdash; a GitHub Actions workflow that bootstraps the compiler on a runner and uploads <code>build/rattle</code>.</li>
       <li><code>rattle/README.md</code> &mdash; how to build and verify it on a compatible machine.</li>
     </ul>
     <p>A search of Rattle's library found <code>BTreeMap</code>, <code>BTreeSet</code>, <code>HashMap</code>, <code>HashSet</code>, <code>LazyLock</code>, <code>SystemTime</code>, <code>format!</code> and <code>div_euclid</code>, so the remaining pure modules are plausible ports. It found no process-spawning <code>Command</code> type at all, which confirms that blocker.</p>
@@ -409,7 +411,7 @@
     <ul>
       <li><code>parse.rs</code>: its <code>static VALUE_FLAGS: LazyLock&lt;HashSet&lt;&hellip;&gt;&gt;</code> needs <code>const_eval = True</code> on the Bazel rule, per the Rattle guide. It also calls <code>dispatch::launch_flags</code> and <code>key::mask_secrets</code>, so a standalone crate needs those factored out or stubbed first.</li>
       <li><code>completion.rs</code>: only static slices of string tuples, so it should port with little change.</li>
-      <li><code>sort.rs</code>: its helper takes <code>&amp;dyn Fn(usize, usize) -&gt; Ordering</code>. Rattle has no <code>dyn Trait</code> type; only two-word library structs such as <code>Box&lt;dyn Trait&gt;</code>, so the helper has to become generic over <code>F: Fn(usize, usize) -&gt; Ordering</code>.</li>
+      <li><code>sort.rs</code>: its helper takes <code>&amp;dyn Fn(usize, usize) -&gt; Ordering</code>. Rattle has no <code>dyn Trait</code> type; only two-word library structs such as <code>Box&lt;dyn Trait&gt;</code>, so the port made the helper generic over <code>F: Fn(usize, usize) -&gt; Ordering</code>.</li>
     </ul>
     <div class="note"><strong>Unverified code.</strong> The port has never been compiled. I found no Rattle toolchain on this host and could not build one within its memory limit. Treat it as a reviewed starting point, not as working code.</div>
     <p>To verify it, on an x86-64 Linux machine with AVX2, Bazelisk, and at least 32 GiB of memory:</p>
@@ -422,7 +424,7 @@ bazel test //civil:civil</code></pre>
   <section>
     <h2>If you want to keep going</h2>
     <ul>
-      <li><strong>Phase 0, infrastructure:</strong> get a 32 GiB x86-64 Linux machine and build the Rattle compiler. Nothing else can be measured before this.</li>
+      <li><strong>Phase 0, infrastructure:</strong> bootstrap the Rattle compiler, either on a 32 GiB x86-64 Linux machine or from a fork of the Rattle repo with a GitHub Actions workflow (<code>rattle/toolchain-ci.yml</code>) that uploads <code>build/rattle</code> as an artifact. Nothing else can be measured before this.</li>
       <li><strong>Phase 1, pure modules:</strong> port <code>civil.rs</code> (79 lines), <code>sort.rs</code> (118), <code>completion.rs</code> (356), <code>parse.rs</code> (410). This is the only part with a plausible path today.</li>
       <li><strong>Phase 2, data layer:</strong> replace <code>serde_json</code> with hand-written types. Possible, but real work.</li>
       <li><strong>Phase 3, network and process:</strong> HTTP, TLS, WebSocket, and spawning agents. Blocked until Rattle's library covers them.</li>

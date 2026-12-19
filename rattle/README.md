@@ -29,6 +29,18 @@ memory:
 bazel test //civil:civil
 ```
 
+## Without a 32 GiB machine
+
+Rattle publishes no prebuilt compiler, so the toolchain has to be built.
+`toolchain-ci.yml` is a GitHub Actions workflow that runs `bootstrap.sh` on a
+runner and uploads `build/rattle` as an artifact. Put it in a fork of
+`anthropics/Rattle` at `.github/workflows/build-toolchain.yml` and run it from
+the Actions tab. Use a runner with 32 GiB or more; the default 16 GB runner may
+hit the six-hour job limit.
+
+The bootstrap sizes its own parallelism from free memory (up to 4 GiB per
+job), so it can also run on a smaller machine, only slower.
+
 ## What can be ported today
 
 Only modules that use nothing but `std`: `civil.rs` (79 lines), `sort.rs`
