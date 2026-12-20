@@ -26,9 +26,13 @@ RATTLE_SRC=${RATTLE_SRC:-/tmp/rattle/rattle}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+have_rattle=1
 for f in "$RATTLE" "$IMAGE" "$RATTLE_SRC/library/core/src/lib.rt"; do
-  [ -e "$f" ] || { echo "missing $f (set RATTLE, IMAGE and RATTLE_SRC)" >&2; exit 1; }
+  if [ ! -e "$f" ]; then have_rattle=0; fi
 done
+if [ "$have_rattle" = 0 ]; then
+  echo "no Rattle toolchain (set RATTLE, IMAGE and RATTLE_SRC); running Rust only" >&2
+fi
 
 L="--library-crates core,os,access,heap,global,alloc,std"
 ALL=""
@@ -49,6 +53,7 @@ deps_for() {
   esac
 }
 
+if [ "$have_rattle" = 1 ]; then
 echo "building ports" >&2
 for c in civil sort; do
   "$RATTLE" interface $L --crate-name $c --output "$work/$c.interface" $ALL "$here/$c/src/lib.rt"
@@ -74,6 +79,7 @@ start=$(date +%s%N)
   "$work/civil.bodies" "$work/sort.bodies" "$work/bench.bodies"
 compile_ms=$(( ($(date +%s%N) - start) / 1000000 ))
 "$RATTLE" link $L --crate-name bench --output "$work/bench" --unproved --image "$IMAGE" "$work/bench.o"
+fi
 
 rustc -O "$here/bench/rust.rs" -o "$work/rust-O" 2>/dev/null
 rustc -C opt-level=0 "$here/bench/rust.rs" -o "$work/rust-O0" 2>/dev/null
@@ -91,8 +97,10 @@ history="$here/bench-history.md"
 }
 stamp=$(date -u '+%Y-%m-%d %H:%M')
 
+bins="rust-O rust-O0"
+[ "$have_rattle" = 1 ] && bins="bench $bins"
 for mode in civil sort all; do
-  for b in bench rust-O rust-O0; do
+  for b in $bins; do
     bin="$work/$b"
     checksum=$("$bin" "$mode")
     times=()

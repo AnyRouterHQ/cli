@@ -1,0 +1,36 @@
+# Runs the Rust baseline benchmark on a schedule and warns on a regression.
+#
+# The Rattle rows need a bootstrapped Rattle toolchain, which CI does not have
+# (see rattle/toolchain-ci.yml in the AnyRouterHQ/rattle fork). bench.sh detects
+# that and runs the Rust side only, so this job always produces a data point.
+name: rattle-bench
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Benchmark
+        run: |
+          before=$(grep '| rust-O all |' rattle/bench-history.md | tail -1 | awk -F'|' '{print $5}' | tr -d ' ')
+          ./rattle/bench.sh 5
+          after=$(grep '| rust-O all |' rattle/bench-history.md | tail -1 | awk -F'|' '{print $5}' | tr -d ' ')
+          echo "rust-O all median: before=${before:-none} after=$after ms"
+          if [ -n "$before" ] && [ "$after" -gt $(( before * 12 / 10 )) ]; then
+            echo "::warning::benchmark regressed by more than 20% (${before} -> ${after} ms)"
+          fi
+
+      - name: Upload the history
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-history
+          path: rattle/bench-history.md
+          retention-days: 90
