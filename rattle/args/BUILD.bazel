@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "args",
+    deps = [
+        "//redact",
+        "@rattle//library/std",
+    ],
+    const_eval = True,
+)
