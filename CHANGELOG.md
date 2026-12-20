@@ -10,6 +10,23 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.56](https://github.com/AnyRouterHQ/cli/compare/v0.1.55...v0.1.56) (2026-12-20)
+
+
+### Features
+
+* **rattle:** add experimental Rattle port of civil.rs and feasibility report ([8ba8657](https://github.com/AnyRouterHQ/cli/commit/8ba865767c20d0f34b16faf4f03770873123d169))
+* **rattle:** port sort.rs and add a GitHub Actions toolchain build ([21c80ab](https://github.com/AnyRouterHQ/cli/commit/21c80abbd3da1a33fc80e9ef342ca057bd78e945))
+* **sandbox:** anyr sandbox with private GPU agent on Modal ([#501](https://github.com/AnyRouterHQ/cli/issues/501)) ([8dc96a5](https://github.com/AnyRouterHQ/cli/commit/8dc96a5381e8f97d681ef89d28c4c2d729c9288c))
+
+
+### Bug Fixes
+
+* **auth:** a failed device login points at the sign-in page, not the POST url ([44ff4f7](https://github.com/AnyRouterHQ/cli/commit/44ff4f77434b02d1574c9e1cbbee6bd760834a5c))
+* **launch:** inflate gzip model lists and register grok models ([c22ff2f](https://github.com/AnyRouterHQ/cli/commit/c22ff2f37e595c73593d536c89c432b1417a717b))
+* **launch:** inflate gzip model lists and register grok models ([54bdfa6](https://github.com/AnyRouterHQ/cli/commit/54bdfa6bdb86f538f49afaa55a11c7670a99fb40))
+* **rattle:** avoid panicking slices and sign-strict parsing in ports ([bd03c0d](https://github.com/AnyRouterHQ/cli/commit/bd03c0d78562d203de2e1cefc059b82d362a239a))
+
 ## [0.1.55](https://github.com/AnyRouterHQ/cli/compare/v0.1.54...v0.1.55) (2026-12-11)
 
 
