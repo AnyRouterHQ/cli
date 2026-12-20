@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rattle vs Rust</title>
+<meta name="description" content="Side by side: what Rattle does better, worse and differently from Rust, measured on the anyr CLI.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+  /* Design plan
+     Color: cool paper neutral, two subject accents: rust orange and rattle teal.
+     Type: Space Grotesk (display), IBM Plex Sans (body), IBM Plex Mono (data).
+     Layout: reading column; a two-sided compare block that stacks on phones. */
+  :root {
+    --bg: #f5f6f5;
+    --surface: #ffffff;
+    --ink: #171c1e;
+    --muted: #5c686d;
+    --line: #d9dee0;
+    --rust: #a8491f;
+    --rust-soft: #f7e8df;
+    --rattle: #0d675c;
+    --rattle-soft: #e0eeeb;
+    --warn: #7d5800;
+    --warn-soft: #f6ecd4;
+    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --display: "Space Grotesk", var(--sans);
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111516;
+      --surface: #181f21;
+      --ink: #e6eaea;
+      --muted: #97a3a6;
+      --line: #2a3234;
+      --rust: #e59a6b;
+      --rust-soft: #35241a;
+      --rattle: #63c8b9;
+      --rattle-soft: #16302c;
+      --warn: #d9a84a;
+      --warn-soft: #33290f;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111516;
+    --surface: #181f21;
+    --ink: #e6eaea;
+    --muted: #97a3a6;
+    --line: #2a3234;
+    --rust: #e59a6b;
+    --rust-soft: #35241a;
+    --rattle: #63c8b9;
+    --rattle-soft: #16302c;
+    --warn: #d9a84a;
+    --warn-soft: #33290f;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.6;
+    padding-left: max(20px, env(safe-area-inset-left, 0px));
+    padding-right: max(20px, env(safe-area-inset-right, 0px));
+    padding-block: 3rem 4rem;
+  }
+  .wrap { max-width: 920px; margin: 0 auto; }
+  .eyebrow {
+    font-family: var(--mono); font-size: 0.72rem; text-transform: uppercase;
+    letter-spacing: 0.14em; color: var(--muted); margin: 0 0 1rem;
+  }
+  h1 {
+    font-family: var(--display); font-size: clamp(2.3rem, 7vw, 4rem);
+    line-height: 1; letter-spacing: -0.03em; margin: 0 0 1rem; text-wrap: balance;
+  }
+  h1 .a { color: var(--rust); }
+  h1 .b { color: var(--rattle); }
+  .thesis { font-size: 1.12rem; max-width: 62ch; margin: 0 0 2.4rem; }
+  .thesis strong { font-weight: 600; }
+
+  section { margin: 0 0 3rem; }
+  h2 {
+    font-family: var(--display); font-size: 1.4rem; letter-spacing: -0.01em;
+    margin: 0 0 1rem; padding-top: 1.4rem; border-top: 1px solid var(--line);
+    text-wrap: balance;
+  }
+  h3 { font-family: var(--display); font-size: 1.02rem; margin: 1.6rem 0 0.5rem; }
+  p { margin: 0 0 0.9rem; max-width: 72ch; }
+  ul { margin: 0 0 1rem; padding-left: 1.2rem; max-width: 72ch; }
+  li { margin: 0 0 0.4rem; }
+  a { color: var(--rattle); text-underline-offset: 2px; }
+  code {
+    font-family: var(--mono); font-size: 0.86em; background: var(--rattle-soft);
+    padding: 0.1em 0.35em; border-radius: 4px;
+  }
+  .muted { color: var(--muted); }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.9rem; }
+  .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 1rem 1.1rem; }
+  .tile .big { font-family: var(--display); font-size: 1.6rem; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .tile .cap { font-family: var(--mono); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); margin: 0.3rem 0 0; }
+  .tile .note { font-size: 0.86rem; color: var(--muted); margin: 0.4rem 0 0; }
+
+  /* Side by side */
+  .versus { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; }
+  .side { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 1rem 1.1rem; }
+  .side h3 { margin: 0 0 0.2rem; font-size: 1.1rem; }
+  .side.rust h3 { color: var(--rust); }
+  .side.rattle h3 { color: var(--rattle); }
+  .side .k { font-family: var(--mono); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); margin: 0.9rem 0 0.15rem; }
+  .side .k:first-of-type { margin-top: 0.6rem; }
+  .side p { font-size: 0.92rem; margin: 0; }
+  @media (max-width: 620px) { .versus { grid-template-columns: 1fr; } }
+
+  .highlight { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.9rem; }
+  .hcard { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--rattle); border-radius: 10px; padding: 0.95rem 1.05rem; }
+  .hcard .n { font-family: var(--mono); font-size: 0.7rem; color: var(--rattle); letter-spacing: 0.1em; }
+  .hcard h3 { margin: 0.25rem 0 0.35rem; font-size: 1rem; }
+  .hcard p { font-size: 0.9rem; margin: 0; color: var(--muted); }
+
+  .table-scroll { overflow-x: auto; margin: 0 0 1.2rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 0.65rem 0.8rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-family: var(--mono); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); font-weight: 500; }
+  tr:last-child td { border-bottom: none; }
+  td code { background: none; padding: 0; }
+
+  .note { background: var(--warn-soft); border-radius: 10px; padding: 0.9rem 1.1rem; margin: 0 0 1.2rem; font-size: 0.92rem; }
+  .note strong { color: var(--warn); }
+
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem; }
+  .two-col > div { min-width: 0; }
+  @media (max-width: 620px) { .two-col { grid-template-columns: 1fr; } }
+
+  footer { border-top: 1px solid var(--line); padding-top: 1.3rem; color: var(--muted); font-size: 0.84rem; }
+  footer p { max-width: 80ch; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <p class="eyebrow">Measured 2026-12-20 · anyr CLI · AMD Ryzen 7 5800H, 15 GB</p>
+  <h1><span class="a">Rattle</span> vs <span class="b">Rust</span></h1>
+  <p class="thesis">Rattle is not a faster Rust, and it does not try to be. It is Rust's syntax and MIR with a <strong>proof system attached</strong>. Here is what that buys, what it costs, and what actually happened when I built it and ported real code.</p>
+
+  <section>
+    <h2>At a glance</h2>
+    <div class="tiles">
+      <div class="tile">
+        <div class="big">97 / 84 ms</div>
+        <p class="cap">Rattle O3 / Rust -O</p>
+        <p class="note">Same workload, same checksum. Rattle is 15% slower here, not faster.</p>
+      </div>
+      <div class="tile">
+        <div class="big">5 / 5</div>
+        <p class="cap">Ported tests passing</p>
+        <p class="note">Two real CLI modules ported, compiled and tested under Rattle's own harness.</p>
+      </div>
+      <div class="tile">
+        <div class="big">~8 h</div>
+        <p class="cap">To bootstrap the compiler</p>
+        <p class="note">On one job, on this machine. The docs suggest 4 to 6 hours with 32 GiB.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Side by side</h2>
+    <div class="versus">
+      <div class="side rust">
+        <h3>Rust</h3>
+        <p class="k">Guarantee</p>
+        <p>Memory and thread safety by construction. No functional correctness proofs.</p>
+        <p class="k">Speed (measured)</p>
+        <p>84 ms at <code>-O</code>, 196 ms at <code>-O0</code> on the civil workload.</p>
+        <p class="k">Compile time</p>
+        <p>132 ms at <code>-O</code> for a 79-line module.</p>
+        <p class="k">Ecosystem</p>
+        <p>Huge crate ecosystem, package manager included.</p>
+        <p class="k">Platforms</p>
+        <p>Linux, macOS, Windows, wasm and more.</p>
+        <p class="k">Maturity</p>
+        <p>Production language, stable toolchain.</p>
+      </div>
+      <div class="side rattle">
+        <h3>Rattle</h3>
+        <p class="k">Guarantee</p>
+        <p>Memory safety, plus optional functional correctness proofs carried down to the executable.</p>
+        <p class="k">Speed (measured)</p>
+        <p>97 ms at whole-program O3. 1,180 ms for an unoptimized crate.</p>
+        <p class="k">Compile time</p>
+        <p>2.07 s for the same module, with a dev-build compiler.</p>
+        <p class="k">Ecosystem</p>
+        <p>No package manager. The standard library is incomplete.</p>
+        <p class="k">Platforms</p>
+        <p>x86-64 Linux only.</p>
+        <p class="k">Maturity</p>
+        <p>Research preview, explicitly not maintained.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>The most impressive thing I found</h2>
+    <div class="highlight">
+      <div class="hcard">
+        <p class="n">01</p>
+        <h3>The compiler proves itself into existence</h3>
+        <p>It is written in Rattle and bootstraps from AnTT, a Lean-like proof assistant, then rebuilds itself until two O3 builds match byte for byte. I built it here, on a 15 GB laptop chip.</p>
+      </div>
+      <div class="hcard">
+        <p class="n">02</p>
+        <h3>unsafe is verified too</h3>
+        <p>Its docs say a verified program with no foreign code has no undefined behavior, because <code>unsafe</code> blocks are checked in the program logic, not trusted.</p>
+      </div>
+      <div class="hcard">
+        <p class="n">03</p>
+        <h3>Proofs reach the binary</h3>
+        <p>It has formal semantics for its MIR, and a verified backend carries a proof down to an x86 Linux executable. That is a CompCert-style claim for a Rust dialect.</p>
+      </div>
+      <div class="hcard">
+        <p class="n">04</p>
+        <h3>It is not a toy</h3>
+        <p>My ported module ran within 15% of Rust at O3 with identical output, and all five ported tests passed. The gap is the ecosystem, not the codegen.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Rust idioms, and how they work in Rattle now</h2>
+    <p>From porting real modules and reading the docs. Each row is something I hit.</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Rust</th><th>Rattle today</th><th>What I did</th></tr></thead>
+        <tbody>
+          <tr><td><code>&amp;dyn Fn</code> parameter</td><td>No <code>dyn Trait</code> type of its own; trait objects are two-word library structs that a generic must explicitly accept.</td><td>Made the helper generic over <code>F: Fn</code>.</td></tr>
+          <tr><td><code>&amp;s[i..j]</code> on text</td><td>The Rust dialect lowers it to <code>s.get(i..j).unwrap()</code>, so it panics where Rust's <code>get</code> returned <code>None</code>.</td><td>Used <code>s.get(i..j)?</code> and <code>parse::&lt;i64&gt;</code>.</td></tr>
+          <tr><td>Values may be dropped</td><td>Types are linear by default; a value must be consumed exactly once unless it is <code>Drop</code> or <code>Copy</code>.</td><td>Derived <code>Drop</code> where Rust would have.</td></tr>
+          <tr><td>A panic unwinds</td><td>A panic aborts with SIGILL, running no destructors.</td><td>Behavior to design around.</td></tr>
+          <tr><td>Overflow panics in debug</td><td>Plain Rattle turns it into a proof obligation; the Rust dialect panics as Rust does.</td><td>Stayed in the dialect.</td></tr>
+          <tr><td><code>static X: LazyLock&lt;T&gt;</code></td><td>Exists, but a static that calls into the library needs <code>const_eval = True</code> on the Bazel rule.</td><td>Documented for the next port.</td></tr>
+          <tr><td><code>build.rs</code>, proc macros</td><td>Not supported.</td><td>Blocked: the CLI packs help pages in a build script.</td></tr>
+          <tr><td><code>std::process::Command</code></td><td>Not in the library at all.</td><td>Blocked: the CLI launches agents.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Why Rattle could be better</h2>
+    <div class="two-col">
+      <div>
+        <h3>The case for it</h3>
+        <p>It keeps Rust's syntax, MIR, standard library shape and a Polonius-based borrow checker, so Rust knowledge carries over. Then it adds contracts in <code>requires</code> / <code>ensures</code> clauses, checked by a proof assistant, and verifies the unsafe code too. The authors' stated motivation is blunt: as LLMs write most code, formal verification is how you keep it correct. That is a real answer to a real problem that Rust does not address.</p>
+      </div>
+      <div>
+        <h3>The case against it today</h3>
+        <p>The ecosystem is the whole story of why Rust wins. Rattle has no package manager, no TLS, no TUI, no WebSocket, no process spawning, and one platform. It is a research preview that is not maintained and not accepting contributions. For production software, that is disqualifying right now; for verified libraries and research, it is genuinely interesting.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Verdict</h2>
+    <p>If you want speed, use Rust: Rattle matched it closely but did not beat it. If you want a program whose correctness can be <em>proved</em>, Rattle is the most impressive thing I have seen in that space, and it costs you the ecosystem. For the anyr CLI, that trade does not pay yet.</p>
+    <div class="note"><strong>Labels matter.</strong> Numbers here are measured on this machine; statements about what Rattle guarantees come from its own documentation and are marked as its claims.</div>
+  </section>
+
+  <footer>
+    <p>Measured on an AMD Ryzen 7 5800H, 16 threads, 15 GB RAM, rustc 1.98.1, Rattle bootstrapped locally. Sources: the Rattle repository and its <code>GUIDE.md</code> and <code>REFERENCE.md</code>, the anyr CLI source, and my own benchmark runs. The longer feasibility report is <a href="report.html">report.html</a> in this artifact.</p>
+  </footer>
+
+</div>
+</body>
+</html>
