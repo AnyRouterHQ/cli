@@ -1,0 +1,133 @@
+#![dialect(Rust)]
+//! Secret redaction, ported from `src/key.rs` (`mask_api_key`, `after_escape`,
+//! `mask_secrets`). Compiles and passes its tests with the locally
+//! bootstrapped Rattle compiler.
+
+/// Mask an API key: a short prefix, an ellipsis, and the last four characters.
+/// A key too short to hide behind that keeps only its family marker.
+pub fn mask_api_key(key: Option<&str>) -> String {
+    let k = key.unwrap_or("").trim();
+    if k.is_empty() {
+        return "<none>".to_string();
+    }
+    let prefix_len = if k.starts_with("sk-ar-v1-") { 14 } else { 8 };
+    if k.chars().count() <= prefix_len + 8 {
+        let marker = if k.starts_with("sk-ar-v1-") {
+            "sk-ar-v1-"
+        } else if k.starts_with("ak_") {
+            "ak_"
+        } else {
+            ""
+        };
+        return format!("{}…", marker);
+    }
+    let prefix: String = k.chars().take(prefix_len).collect();
+    let suffix: String = k
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    format!("{prefix}…{suffix}")
+}
+
+/// True when `out` ends in a `%XX` escape or a literal `\n`, `\t`, `\r`.
+fn after_escape(out: &str) -> bool {
+    let b = out.as_bytes();
+    let n = b.len();
+    let pct = n >= 3 && b[n - 3] == b'%' && b[n - 2..].iter().all(|c| c.is_ascii_hexdigit());
+    let esc = n >= 2 && b[n - 2] == b'\\' && matches!(b[n - 1], b'n' | b't' | b'r');
+    pct || esc
+}
+
+/// Mask every `sk-ar-v1-…` and `ak_…` token in free text. A token runs from its
+/// marker to the first character outside `[A-Za-z0-9_-]`. The short `ak_`
+/// marker must not be glued to a preceding word character, except after an
+/// escaped separator.
+pub fn mask_secrets(text: &str) -> String {
+    const MARKERS: [&str; 2] = ["sk-ar-v1-", "ak_"];
+    let is_token_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut prev_word = false;
+    while let Some(c) = rest.chars().next() {
+        let long_marker = rest.starts_with(MARKERS[0]);
+        let short_ok = rest.starts_with(MARKERS[1]) && (!prev_word || after_escape(&out));
+        if long_marker || short_ok {
+            let end = rest.find(|c: char| !is_token_char(c)).unwrap_or(rest.len());
+            let token = &rest[..end];
+            let prefix_len = if token.starts_with("sk-ar-v1-") { 14 } else { 8 };
+            if token.chars().count() > prefix_len + 4 {
+                out.push_str(&mask_api_key(Some(token)));
+            } else {
+                out.extend(token.chars().take(prefix_len));
+                out.push('…');
+            }
+            rest = &rest[end..];
+            prev_word = true;
+            continue;
+        }
+        prev_word = is_token_char(c);
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_api_key_never_shows_a_short_key_whole() {
+        assert_eq!(mask_api_key(Some("sk-ar-v1-abc")), "sk-ar-v1-…");
+        assert_eq!(mask_api_key(Some("sk-ar-v1-abcdefgh1234")), "sk-ar-v1-…");
+        assert_eq!(mask_api_key(Some("ak_short12345")), "ak_…");
+        assert_eq!(mask_api_key(Some("short-secret")), "…");
+        assert_eq!(
+            mask_api_key(Some("sk-ar-v1-abcdefghijklmnop1234")),
+            "sk-ar-v1-abcde…1234"
+        );
+    }
+
+    #[test]
+    fn mask_secrets_hides_keys_wherever_they_sit() {
+        let k = "sk-ar-v1-abcdefghijklmnop1234";
+        let m = mask_api_key(Some(k));
+        assert_eq!(mask_secrets(&format!("bad key {k}")), format!("bad key {m}"));
+        assert_eq!(mask_secrets(&format!("{k} and {k}")), format!("{m} and {m}"));
+        assert_eq!(
+            mask_secrets(&format!("\"{k}\" '{k}'")),
+            format!("\"{m}\" '{m}'")
+        );
+        assert_eq!(mask_secrets(&format!("x{k}")), format!("x{m}"));
+        assert_eq!(mask_secrets(&format!("line\n{k}")), format!("line\n{m}"));
+        assert_eq!(mask_secrets(&format!("line\\n{k}")), format!("line\\n{m}"));
+    }
+
+    #[test]
+    fn mask_secrets_ak_keys_respect_word_boundaries() {
+        let k = "ak_abcdefghijklmnop1234";
+        let m = mask_api_key(Some(k));
+        assert_eq!(
+            mask_secrets("break_even and sneak_peek"),
+            "break_even and sneak_peek"
+        );
+        assert_eq!(mask_secrets(&format!("q=%20{k}")), format!("q=%20{m}"));
+        assert_eq!(mask_secrets(&format!("a\t{k}")), format!("a\t{m}"));
+        assert!(!mask_secrets(&format!("key: {k}")).contains("abcdefghijklmnop"));
+    }
+
+    #[test]
+    fn mask_secrets_keeps_non_ascii_text_intact() {
+        let k = "sk-ar-v1-abcdefghijklmnop1234";
+        let m = mask_api_key(Some(k));
+        assert_eq!(
+            mask_secrets(&format!("lỗi 🔑 {k}é日本語")),
+            format!("lỗi 🔑 {m}é日本語")
+        );
+        assert_eq!(mask_secrets("日本語 ak_"), "日本語 ak_…");
+    }
+}

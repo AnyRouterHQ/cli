@@ -242,7 +242,7 @@
   <div class="pills">
     <span class="pill blocked">Full CLI rewrite: not yet</span>
     <span class="pill started">Toolchain: built locally in ~8 h</span>
-    <span class="pill partial">Dual codebase: the 2 separable modules</span>
+    <span class="pill partial">Dual codebase: 3 modules</span>
     <span class="pill started">Ports: compiled to objects</span>
   </div>
 
@@ -329,7 +329,7 @@
           <tr><td>JSON</td><td class="mono">serde_json</td><td>No serde; hand-written types possible</td><td><span class="tag p">work needed</span></td></tr>
           <tr><td>Build scripts, proc macros</td><td class="mono">build.rs</td><td>Unsupported</td><td><span class="tag b">blocked</span></td></tr>
           <tr><td>CI</td><td>GitHub Actions + cargo</td><td>Bazelisk + Bazel monorepo</td><td><span class="tag p">work needed</span></td></tr>
-          <tr><td>Pure std modules (civil, sort, completion, parse)</td><td>963 lines</td><td>2 ported and compiled to objects</td><td><span class="tag o">portable</span></td></tr>
+          <tr><td>Pure std modules (civil, sort, redact, completion, parse)</td><td>~1,063 lines</td><td>3 ported and compiled to objects</td><td><span class="tag o">portable</span></td></tr>
         </tbody>
       </table>
     </div>
@@ -416,6 +416,7 @@
       <li><code>rattle/civil/src/lib.rt</code> &mdash; a Rust-dialect port of <code>src/civil.rs</code>: <code>days_from_civil</code>, <code>civil_from_days</code>, <code>ymd</code>, <code>parse_utc</code>, plus the original tests.</li>
       <li><code>rattle/civil/BUILD.bazel</code> &mdash; a <code>rattle_library</code> rule.</li>
       <li><code>rattle/sort/src/lib.rt</code> &mdash; the same for <code>sort.rs</code>, with <code>sorted_indices</code> made generic over <code>F: Fn</code> because Rattle has no <code>dyn Trait</code>.</li>
+      <li><code>rattle/redact/src/lib.rt</code> &mdash; <code>mask_api_key</code>, <code>after_escape</code> and <code>mask_secrets</code> from <code>key.rs</code>, with four tests.</li>
       <li><code>rattle/toolchain-ci.yml</code> &mdash; a GitHub Actions workflow that bootstraps the compiler on a runner and uploads <code>build/rattle</code>.</li>
       <li><code>rattle/bench/</code> &mdash; the same benchmark in Rattle and in Rust, which print equal checksums.</li>
       <li><code>rattle/README.md</code> &mdash; how to build and verify it on a compatible machine.</li>
@@ -427,7 +428,7 @@
       <li><code>completion.rs</code>: not separable after all. It imports <code>dispatch</code>, <code>portable</code>, <code>parse</code>, <code>api</code>, <code>publish</code>, <code>artifact</code>, <code>help</code> and <code>registry</code>, so porting it means porting most of the command layer first.</li>
       <li><code>sort.rs</code>: its helper takes <code>&amp;dyn Fn(usize, usize) -&gt; Ordering</code>. Rattle has no <code>dyn Trait</code> type; only two-word library structs such as <code>Box&lt;dyn Trait&gt;</code>, so the port made the helper generic over <code>F: Fn(usize, usize) -&gt; Ordering</code>.</li>
     </ul>
-    <div class="note"><strong>Compiled and tested, not proved.</strong> Both ports compile to object code with the locally built Rattle compiler, the benchmark runs at baseline and whole-program O3, and all five <code>#[test]</code> functions pass through Rattle's test harness. No proofs were checked.</div>
+    <div class="note"><strong>Compiled and tested, not proved.</strong> The three ports compile to object code with the locally built Rattle compiler, the benchmark runs at baseline and whole-program O3, and all nine <code>#[test]</code> functions pass through Rattle's test harness. No proofs were checked.</div>
     <p>To verify it, on an x86-64 Linux machine with AVX2, Bazelisk, and at least 32 GiB of memory:</p>
     <pre><code># once, in the Rattle checkout
 ./rattle/bootstrap.sh

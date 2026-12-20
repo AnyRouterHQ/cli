@@ -5,10 +5,10 @@ A second, experimental implementation of parts of the CLI in
 Rust-like verified language. This folder is additive: `cargo` ignores it, and
 the shipping CLI is still the Rust crate in `src/`.
 
-Status: **compiled and tested, not proved**. Both ports build to object
+Status: **compiled and tested, not proved**. The three ports build to object
 code with a locally bootstrapped Rattle compiler. The bootstrap ran on this
 15 GB host with one job in about 8 hours, below its recommended 32 GiB. The
-civil benchmark prints the same checksum as Rust, and all five `#[test]`
+civil benchmark prints the same checksum as Rust, and all nine `#[test]`
 functions pass through Rattle's test harness. No proofs were checked. See
 `report.html` for the full study and measurements.
 
@@ -19,7 +19,10 @@ functions pass through Rattle's test harness. No proofs were checked. See
 | `civil/src/lib.rt` | Rust-dialect port of `../src/civil.rs` (UTC calendar math) |
 | `civil/BUILD.bazel` | `rattle_library` rule for the port |
 | `sort/src/lib.rt` | Port of `../src/sort.rs` (shared stable sort, map, set) |
+| `redact/src/lib.rt` | Port of `../src/key.rs` secret masking |
 | `bench/` | The same benchmark in Rattle and Rust |
+| `bench.sh` | Builds both sides, runs each N times, appends to the history |
+| `bench-history.md` | Every benchmark run, so builds can be compared over time |
 | `toolchain-ci.yml` | GitHub Actions workflow that bootstraps the toolchain |
 | `report.html` | Research report: what Rattle can and cannot do for this CLI |
 
@@ -50,8 +53,8 @@ job), so it can also run on a smaller machine, only slower.
 ## What can be ported today
 
 Only modules that use nothing but `std` and no other CLI module. `civil.rs`
-(79 lines) and `sort.rs` (118) are ported. `parse.rs` and `completion.rs` also
-use only `std`, but they call the command layer (`dispatch`, `key`, `portable`,
-`api`, `publish`, `artifact`, `help`, `registry`), so that has to be ported
-first. Network, TLS, WebSocket, TUI and process spawning are blocked by
-Rattle's missing library support.
+(79 lines), `sort.rs` (118) and the masking functions of `key.rs` are ported.
+`parse.rs` and `completion.rs` also use only `std`, but they call the command
+layer (`dispatch`, `key`, `portable`, `api`, `publish`, `artifact`, `help`,
+`registry`), so that has to be ported first. Network, TLS, WebSocket, TUI and
+process spawning are blocked by Rattle's missing library support.
