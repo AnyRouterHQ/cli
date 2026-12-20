@@ -256,8 +256,8 @@
       </div>
       <div class="card">
         <p class="k">Is it faster?</p>
-        <p class="v">Slower today, in a caveat-heavy test.</p>
-        <p>On the civil workload: Rattle 1,180 ms, Rust -O0 196 ms, Rust -O 84 ms, all with the same checksum. The Rattle benchmark crate itself was not optimized, so this is not Rattle's best case.</p>
+        <p class="v">Close, not faster.</p>
+        <p>Same workload, same checksum: Rattle at whole-program O3 runs in 97 ms, Rust -O in 84 ms and Rust -O0 in 196 ms. An unoptimized Rattle crate took 1,180 ms.</p>
       </div>
       <div class="card">
         <p class="k">What is worth doing now?</p>
@@ -374,12 +374,13 @@
         <thead><tr><th>Binary</th><th>Runs (ms)</th><th>Median</th><th>Checksum</th></tr></thead>
         <tbody>
           <tr><td>Rattle, crate unoptimized, library at O3</td><td class="mono">1175, 1189, 1175</td><td class="mono">1180</td><td class="mono">339456637607</td></tr>
+          <tr><td>Rattle, whole-program <code>-O3</code></td><td class="mono">97, 96, 97</td><td class="mono">97</td><td class="mono">339456637607</td></tr>
           <tr><td>Rust <code>-O0</code></td><td class="mono">197, 195, 197</td><td class="mono">196</td><td class="mono">339456637607</td></tr>
           <tr><td>Rust <code>-O</code></td><td class="mono">83, 83, 86</td><td class="mono">84</td><td class="mono">339456637607</td></tr>
         </tbody>
       </table>
     </div>
-    <p>The equal checksums show the port is behaviorally correct on this input. The caveat is real: the Rattle benchmark crate was compiled baseline, since the <code>-O3</code> object step needs library bodies that only the later optimize stages produce. Rattle's O3 performance is therefore still unmeasured.</p>
+    <p>All four binaries print the same checksum, so the port is behaviorally correct on this input. The first Rattle row is the crate compiled baseline; the second is a whole-program O3 build of the benchmark, with bodies generated for every library crate. It took 8 s to compile.</p>
 
     <h3>What the Rattle project claims</h3>
     <div class="table-scroll">
@@ -426,7 +427,7 @@
       <li><code>completion.rs</code>: not separable after all. It imports <code>dispatch</code>, <code>portable</code>, <code>parse</code>, <code>api</code>, <code>publish</code>, <code>artifact</code>, <code>help</code> and <code>registry</code>, so porting it means porting most of the command layer first.</li>
       <li><code>sort.rs</code>: its helper takes <code>&amp;dyn Fn(usize, usize) -&gt; Ordering</code>. Rattle has no <code>dyn Trait</code> type; only two-word library structs such as <code>Box&lt;dyn Trait&gt;</code>, so the port made the helper generic over <code>F: Fn(usize, usize) -&gt; Ordering</code>.</li>
     </ul>
-    <div class="note"><strong>Compiled and exercised, not proved.</strong> Both ports compile to object code with the locally built Rattle compiler. The civil benchmark prints the same checksum as Rust, and a smoke program exercises sort's <code>sort</code>, <code>map</code> and <code>set</code> with the expected output. No proofs were checked, the <code>#[test]</code> functions were not run through Rattle's test harness, and the crates were not built at O3.</div>
+    <div class="note"><strong>Compiled and exercised, not proved.</strong> Both ports compile to object code with the locally built Rattle compiler, the benchmark runs at baseline and whole-program O3, and a smoke program exercises sort's <code>sort</code>, <code>map</code> and <code>set</code> with the expected output. No proofs were checked and the <code>#[test]</code> functions were not run through Rattle's test harness.</div>
     <p>To verify it, on an x86-64 Linux machine with AVX2, Bazelisk, and at least 32 GiB of memory:</p>
     <pre><code># once, in the Rattle checkout
 ./rattle/bootstrap.sh
