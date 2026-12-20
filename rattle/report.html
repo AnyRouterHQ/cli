@@ -426,7 +426,7 @@
       <li><code>completion.rs</code>: only static slices of string tuples, so it should port with little change.</li>
       <li><code>sort.rs</code>: its helper takes <code>&amp;dyn Fn(usize, usize) -&gt; Ordering</code>. Rattle has no <code>dyn Trait</code> type; only two-word library structs such as <code>Box&lt;dyn Trait&gt;</code>, so the port made the helper generic over <code>F: Fn(usize, usize) -&gt; Ordering</code>.</li>
     </ul>
-    <div class="note"><strong>Compiled, not proved.</strong> Both ports compile to object code with the locally built Rattle compiler, and the benchmark prints the same checksum as Rust. No proofs were checked, the <code>#[test]</code> functions were not run through Rattle's test harness, and the crates were not built at O3.</div>
+    <div class="note"><strong>Compiled and exercised, not proved.</strong> Both ports compile to object code with the locally built Rattle compiler. The civil benchmark prints the same checksum as Rust, and a smoke program exercises sort's <code>sort</code>, <code>map</code> and <code>set</code> with the expected output. No proofs were checked, the <code>#[test]</code> functions were not run through Rattle's test harness, and the crates were not built at O3.</div>
     <p>To verify it, on an x86-64 Linux machine with AVX2, Bazelisk, and at least 32 GiB of memory:</p>
     <pre><code># once, in the Rattle checkout
 ./rattle/bootstrap.sh

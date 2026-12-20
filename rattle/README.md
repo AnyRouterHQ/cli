@@ -5,11 +5,13 @@ A second, experimental implementation of parts of the CLI in
 Rust-like verified language. This folder is additive: `cargo` ignores it, and
 the shipping CLI is still the Rust crate in `src/`.
 
-Status: **compiled, not proved**. Both ports build to object code with a
-locally bootstrapped Rattle compiler. The bootstrap ran on this 15 GB host with
-one job in about 8 hours, below its recommended 32 GiB. Their `#[test]`
-functions have not been run through Rattle's test harness, and no proofs were
-checked. See `report.html` for the full study and measurements.
+Status: **compiled and exercised, not proved**. Both ports build to object
+code with a locally bootstrapped Rattle compiler. The bootstrap ran on this
+15 GB host with one job in about 8 hours, below its recommended 32 GiB. The
+civil benchmark prints the same checksum as Rust, and a smoke program runs
+sort's `sort`, `map` and `set`. Their `#[test]` functions have not been run
+through Rattle's test harness, and no proofs were checked. See `report.html`
+for the full study and measurements.
 
 ## Layout
 
