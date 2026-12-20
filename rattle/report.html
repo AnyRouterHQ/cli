@@ -367,6 +367,7 @@
 
     <h3>Measured here, Rust build</h3>
     <p><code>cargo check --locked</code> over the whole CLI, with dependencies already compiled in <code>target/</code>: <strong>17.29 s wall</strong>, 538 MB peak RSS.</p>
+    <p>Binary size: the Rattle benchmark is 65 MB, a static-pie binary linked with the 58 MB runtime image; the Rust benchmark is 4.4 MB, dynamically linked against glibc. Not directly comparable, but it shows the size cost on the Rattle side.</p>
 
     <h3>Measured here, Rattle side</h3>
     <p>The same workload, 5,000,000 iterations over the ported civil functions, whole-process wall time, three runs each:</p>
