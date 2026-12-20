@@ -91,20 +91,22 @@ history="$here/bench-history.md"
 }
 stamp=$(date -u '+%Y-%m-%d %H:%M')
 
-for b in bench rust-O rust-O0; do
-  bin="$work/$b"
-  checksum=$("$bin")
-  times=()
-  for _ in $(seq "$runs"); do
-    s=$(date +%s%N)
-    "$bin" > /dev/null
-    times+=( $(( ($(date +%s%N) - s) / 1000000 )) )
+for mode in civil sort all; do
+  for b in bench rust-O rust-O0; do
+    bin="$work/$b"
+    checksum=$("$bin" "$mode")
+    times=()
+    for _ in $(seq "$runs"); do
+      s=$(date +%s%N)
+      "$bin" "$mode" > /dev/null
+      times+=( $(( ($(date +%s%N) - s) / 1000000 )) )
+    done
+    sorted=($(printf '%s\n' "${times[@]}" | sort -n))
+    min=${sorted[0]}
+    med=$(median "${times[@]}")
+    label="$([ "$b" = bench ] && echo "Rattle O3" || echo "$b") $mode"
+    extra=$([ "$b" = bench ] && echo "$compile_ms" || echo "-")
+    printf '%-16s min %4s ms  median %4s ms  checksum %s\n' "$label" "$min" "$med" "$checksum"
+    echo "| $stamp | $label | $min | $med | $checksum | $extra |" >> "$history"
   done
-  sorted=($(printf '%s\n' "${times[@]}" | sort -n))
-  min=${sorted[0]}
-  med=$(median "${times[@]}")
-  label=$([ "$b" = bench ] && echo "Rattle O3" || echo "$b")
-  extra=$([ "$b" = bench ] && echo "$compile_ms" || echo "-")
-  printf '%-10s min %4s ms  median %4s ms  checksum %s\n' "$label" "$min" "$med" "$checksum"
-  echo "| $stamp | $label | $min | $med | $checksum | $extra |" >> "$history"
 done
