@@ -49,6 +49,9 @@ job), so it can also run on a smaller machine, only slower.
 
 ## What can be ported today
 
-Only modules that use nothing but `std`: `civil.rs` (79 lines), `sort.rs`
-(118), `completion.rs` (356), `parse.rs` (410). Network, TLS, WebSocket, TUI
-and process spawning are blocked by Rattle's missing library support.
+Only modules that use nothing but `std` and no other CLI module. `civil.rs`
+(79 lines) and `sort.rs` (118) are ported. `parse.rs` and `completion.rs` also
+use only `std`, but they call the command layer (`dispatch`, `key`, `portable`,
+`api`, `publish`, `artifact`, `help`, `registry`), so that has to be ported
+first. Network, TLS, WebSocket, TUI and process spawning are blocked by
+Rattle's missing library support.
