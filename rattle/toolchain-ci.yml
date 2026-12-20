@@ -3,24 +3,28 @@
 # Put this file in a fork of anthropics/Rattle at
 # .github/workflows/build-toolchain.yml, then run it from the Actions tab.
 #
-# The bootstrap takes four to six hours on 12 cores with 32 GiB, so use a
-# larger runner with at least 32 GiB (the `runs-on` label below). The default
-# ubuntu-latest runner has 16 GB and may hit the six-hour job limit.
+# The bootstrap takes four to six hours on 12 cores with 32 GiB, so it runs as
+# two chained jobs to stay under GitHub's six-hour job limit:
+#   bootstrap  stages 0 to 2, which produce the full compiler with its prover
+#   optimize   stages 3 to 5, which rebuild it at O3 and check two builds match
+# The second job downloads the first job's compiler as an artifact.
 name: build-rattle-toolchain
 
 on:
   workflow_dispatch:
 
+env:
+  # Each compiler job may take 4 GiB, so two is the safe number on 16 GB runners.
+  JOBS: "2"
+  CARGO_BUILD_JOBS: "2"
+
 jobs:
   bootstrap:
-    # Replace with an 8-core-or-larger runner label if your account has them.
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
 
       - name: Add the musl target
         # Inside antt/, so rustup uses the nightly pinned by its
@@ -28,12 +32,63 @@ jobs:
         working-directory: antt
         run: rustup target add x86_64-unknown-linux-musl
 
-      - name: Bootstrap the compiler
+      - name: Stages 0 to 2
         working-directory: rattle
-        run: ./bootstrap.sh
+        run: |
+          source bootstrap/steps.sh
+          mkdir -p build/stage1 build/stage2
+          build_antt
+          generate_sources
+          bootstrap/mounts/generate.sh
+          compile_with_antt build/stage1/bootstrap
+          compile_with_prover build/stage1/bootstrap build/stage2
+          build_image
+          link build/stage1/bootstrap build/stage2 rattle --image $image
 
-      - name: Check the compiler runs
-        run: rattle/build/rattle --help || true
+      - name: Upload the compiler
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage2
+          path: |
+            rattle/build/stage2
+            rattle/build/cargo/x86_64-unknown-linux-musl/release/image
+          retention-days: 7
+
+  optimize:
+    needs: bootstrap
+    # Replace with an 8-core or larger runner label if your account has them.
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Download the compiler
+        uses: actions/download-artifact@v4
+        with:
+          name: stage2
+          path: rattle/build
+
+      - name: Stages 3 to 5
+        working-directory: rattle
+        run: |
+          source bootstrap/steps.sh
+          mkdir -p build/stage3 build/stage4 build/stage5
+          # `optimize` starts as many jobs as `nproc` says, ignoring memory, so
+          # cap it on a 16 GB runner.
+          shim=$(mktemp -d)
+          printf '#!/bin/sh\necho 2\n' > "$shim/nproc"
+          chmod +x "$shim/nproc"
+          export PATH="$shim:$PATH"
+          optimize build/stage2/rattle build/stage3
+          link build/stage2/rattle build/stage3 rattle --image $image
+          for stage in 4 5; do
+            optimize build/stage$((stage - 1))/rattle build/stage$stage -O3 --profile compiler/cli/rattle/profile.txt
+            link build/stage$((stage - 1))/rattle build/stage$stage rattle --image $image
+          done
+          diff --recursive --brief build/stage4 build/stage5
+          install build/stage5/rattle build/rattle
+          sha256sum build/rattle
 
       - name: Upload the toolchain
         uses: actions/upload-artifact@v4
