@@ -5,9 +5,11 @@ A second, experimental implementation of parts of the CLI in
 Rust-like verified language. This folder is additive: `cargo` ignores it, and
 the shipping CLI is still the Rust crate in `src/`.
 
-Status: **not compiled**. Bootstrapping the Rattle compiler needs 32 GiB of
-memory and four to six hours on 12 cores; the host that wrote this port has
-15 GB. See `report.html` for the full feasibility study and measurements.
+Status: **compiled, not proved**. Both ports build to object code with a
+locally bootstrapped Rattle compiler. The bootstrap ran on this 15 GB host with
+one job in about 8 hours, below its recommended 32 GiB. Their `#[test]`
+functions have not been run through Rattle's test harness, and no proofs were
+checked. See `report.html` for the full study and measurements.
 
 ## Layout
 
@@ -15,6 +17,9 @@ memory and four to six hours on 12 cores; the host that wrote this port has
 | --- | --- |
 | `civil/src/lib.rt` | Rust-dialect port of `../src/civil.rs` (UTC calendar math) |
 | `civil/BUILD.bazel` | `rattle_library` rule for the port |
+| `sort/src/lib.rt` | Port of `../src/sort.rs` (shared stable sort, map, set) |
+| `bench/` | The same benchmark in Rattle and Rust |
+| `toolchain-ci.yml` | GitHub Actions workflow that bootstraps the toolchain |
 | `report.html` | Research report: what Rattle can and cannot do for this CLI |
 
 ## Verifying on a capable machine

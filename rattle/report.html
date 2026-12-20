@@ -238,12 +238,12 @@
 
   <p class="eyebrow">Feasibility study · 2026-12-20 · anyrouter-dev/cli</p>
   <h1>AnyRouter CLI in Rattle</h1>
-  <p class="thesis">Could the <code>anyr</code> CLI move from Rust to Rattle? Not yet. Rattle is a research-preview language that cannot build this CLI's dependency stack, and its compiler cannot even be built on this 15&nbsp;GB host. The study below separates what was measured from what the Rattle project claims, and starts the port with the one module that is actually portable.</p>
+  <p class="thesis">Could the <code>anyr</code> CLI move from Rust to Rattle? Not yet: Rattle lacks TLS, a TUI, WebSocket and process spawning. But the toolchain does build and run on this 15&nbsp;GB host, slower than the documented 32&nbsp;GiB setup, and the two ported modules compile and produce the same results as their Rust originals. Below, what ran here is separated from what the Rattle project merely claims.</p>
   <div class="pills">
-    <span class="pill blocked">Verdict: not yet</span>
-    <span class="pill blocked">Toolchain: blocked on this host</span>
+    <span class="pill blocked">Full CLI rewrite: not yet</span>
+    <span class="pill started">Toolchain: built locally in ~8 h</span>
     <span class="pill partial">Dual codebase: 2 of 4 pure modules</span>
-    <span class="pill started">Ports: civil.rs, sort.rs</span>
+    <span class="pill started">Ports: compiled to objects</span>
   </div>
 
   <section>
@@ -256,13 +256,13 @@
       </div>
       <div class="card">
         <p class="k">Is it faster?</p>
-        <p class="v">Unknown, not measured.</p>
-        <p>No Rattle binary could be produced here, so no honest Rust-vs-Rattle number exists yet. Rattle's own README claims 10× faster debug builds and O3 parity as goals, not published measurements.</p>
+        <p class="v">Slower today, in a caveat-heavy test.</p>
+        <p>On the civil workload: Rattle 1,180 ms, Rust -O0 196 ms, Rust -O 84 ms, all with the same checksum. The Rattle benchmark crate itself was not optimized, so this is not Rattle's best case.</p>
       </div>
       <div class="card">
         <p class="k">What is worth doing now?</p>
-        <p class="v">A narrow dual build.</p>
-        <p>Port dependency-free modules first (963 lines across four files). <code>civil.rs</code> and <code>sort.rs</code> are ported in <code>rattle/</code>; both are written but not compiled.</p>
+        <p class="v">Keep Rust for the CLI; grow the dual build.</p>
+        <p><code>civil.rs</code> and <code>sort.rs</code> are ported in <code>rattle/</code> and compile to object code with the locally built compiler. The remaining pure modules need care; the network, process and TUI layers stay blocked.</p>
       </div>
     </div>
   </section>
@@ -290,9 +290,9 @@
 
   <section>
     <h2>Can Rattle build here?</h2>
-    <p>No. The Rattle README asks for <strong>32 GiB of memory and 4&ndash;6 hours on 12 cores</strong> to bootstrap the compiler, and 16 GiB just to build programs. This host has 15 GB in total and about 10 GB available.</p>
+    <p><strong>Yes, but slowly.</strong> The Rattle README asks for <strong>32 GiB of memory and 4&ndash;6 hours on 12 cores</strong> to bootstrap the compiler, and 16 GiB to build programs. This host has 15 GB in total. But the bootstrap sizes its parallelism from free memory (up to 4 GiB per job), so I ran it with one job and it finished: AnTT in 16 minutes, the bootstrap compiler in 7 hours, the full compiler with prover in 52 minutes. Peak available memory fell to 1.1 GB during AnTT and 4.3 GB during Stage 1.</p>
     <div class="chart">
-      <p class="chart-title">Memory required vs. available</p>
+      <p class="chart-title">Memory: Rattle's recommendation vs. this host</p>
       <div class="bar-row">
         <span class="bar-label">Rattle bootstrap</span>
         <span class="bar-track"><span class="bar-fill warn" style="width:100%"></span></span>
@@ -309,7 +309,7 @@
         <span class="bar-val">10 GB</span>
       </div>
     </div>
-    <p>That is why this report has no Rattle benchmark: there was no compiler to run. Fabricating one would be worse than leaving the cell empty.</p>
+    <p>The GitHub Actions run on the fork reached Stage 3 in six hours and was then killed by GitHub's job limit. CI on a 16 GB runner is not enough; a 32 GiB larger runner would finish in one run.</p>
   </section>
 
   <section>
@@ -320,7 +320,7 @@
           <tr><th>Requirement</th><th>Rust today</th><th>Rattle today</th><th>Status</th></tr>
         </thead>
         <tbody>
-          <tr><td>Toolchain on this host</td><td class="mono">cargo 1.98.1</td><td>Needs 32 GiB to bootstrap</td><td><span class="tag b">blocked</span></td></tr>
+          <tr><td>Toolchain on this host</td><td class="mono">cargo 1.98.1</td><td>Built here in ~8 h, one job</td><td><span class="tag o">works, slow</span></td></tr>
           <tr><td>Targets</td><td>x86_64 linux, wasm32, macOS</td><td>x86-64 Linux only</td><td><span class="tag b">blocked</span></td></tr>
           <tr><td>HTTP and TLS</td><td class="mono">ureq + rustls</td><td>No package manager, no crypto stack</td><td><span class="tag b">blocked</span></td></tr>
           <tr><td>WebSocket relay</td><td class="mono">tungstenite</td><td>Not in the library</td><td><span class="tag b">blocked</span></td></tr>
@@ -329,7 +329,7 @@
           <tr><td>JSON</td><td class="mono">serde_json</td><td>No serde; hand-written types possible</td><td><span class="tag p">work needed</span></td></tr>
           <tr><td>Build scripts, proc macros</td><td class="mono">build.rs</td><td>Unsupported</td><td><span class="tag b">blocked</span></td></tr>
           <tr><td>CI</td><td>GitHub Actions + cargo</td><td>Bazelisk + Bazel monorepo</td><td><span class="tag p">work needed</span></td></tr>
-          <tr><td>Pure std modules (civil, sort, completion, parse)</td><td>963 lines</td><td>Std has BTreeMap, HashMap, LazyLock; not verified</td><td><span class="tag p">plausible</span></td></tr>
+          <tr><td>Pure std modules (civil, sort, completion, parse)</td><td>963 lines</td><td>2 ported and compiled to objects</td><td><span class="tag o">portable</span></td></tr>
         </tbody>
       </table>
     </div>
@@ -368,7 +368,18 @@
     <p><code>cargo check --locked</code> over the whole CLI, with dependencies already compiled in <code>target/</code>: <strong>17.29 s wall</strong>, 538 MB peak RSS.</p>
 
     <h3>Measured here, Rattle side</h3>
-    <p>None. The toolchain cannot be built on this host, so there is no compile time, binary size, or runtime number to report. Any "Rust vs Rattle" figure beyond the Rust rows above would be invented.</p>
+    <p>The same workload, 5,000,000 iterations over the ported civil functions, whole-process wall time, three runs each:</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Binary</th><th>Runs (ms)</th><th>Median</th><th>Checksum</th></tr></thead>
+        <tbody>
+          <tr><td>Rattle, crate unoptimized, library at O3</td><td class="mono">1175, 1189, 1175</td><td class="mono">1180</td><td class="mono">339456637607</td></tr>
+          <tr><td>Rust <code>-O0</code></td><td class="mono">197, 195, 197</td><td class="mono">196</td><td class="mono">339456637607</td></tr>
+          <tr><td>Rust <code>-O</code></td><td class="mono">83, 83, 86</td><td class="mono">84</td><td class="mono">339456637607</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The equal checksums show the port is behaviorally correct on this input. The caveat is real: the Rattle benchmark crate was compiled baseline, since the <code>-O3</code> object step needs library bodies that only the later optimize stages produce. Rattle's O3 performance is therefore still unmeasured.</p>
 
     <h3>What the Rattle project claims</h3>
     <div class="table-scroll">
@@ -390,6 +401,7 @@
     <p>The interesting claim about Rattle is compile speed, and it is exactly the claim I could not test. What is known:</p>
     <ul>
       <li>Rust CLI: <span class="num">17.29 s</span> for an incremental full-crate <code>cargo check</code> here.</li>
+      <li>One 79-line module (civil): Rattle <span class="num">2.07 s</span> for interface, codegen-interface and object; Rust <span class="num">132 ms</span> at <code>-O</code> and <span class="num">79 ms</span> in debug. The Rattle compiler used is a Stage 2 dev build, not its O3 release, so this understates its speed.</li>
       <li>Rattle's own compiler bootstrap: <span class="num">4&ndash;6 hours</span> on 12 cores, per its README. Rebuilding from an existing compiler: about <span class="num">45 minutes</span>.</li>
       <li>Rattle's design target for user programs: 10&times; faster debug builds than Rust and sub-100&nbsp;ms incremental. Unverified.</li>
     </ul>
@@ -404,6 +416,7 @@
       <li><code>rattle/civil/BUILD.bazel</code> &mdash; a <code>rattle_library</code> rule.</li>
       <li><code>rattle/sort/src/lib.rt</code> &mdash; the same for <code>sort.rs</code>, with <code>sorted_indices</code> made generic over <code>F: Fn</code> because Rattle has no <code>dyn Trait</code>.</li>
       <li><code>rattle/toolchain-ci.yml</code> &mdash; a GitHub Actions workflow that bootstraps the compiler on a runner and uploads <code>build/rattle</code>.</li>
+      <li><code>rattle/bench/</code> &mdash; the same benchmark in Rattle and in Rust, which print equal checksums.</li>
       <li><code>rattle/README.md</code> &mdash; how to build and verify it on a compatible machine.</li>
     </ul>
     <p>A search of Rattle's library found <code>BTreeMap</code>, <code>BTreeSet</code>, <code>HashMap</code>, <code>HashSet</code>, <code>LazyLock</code>, <code>SystemTime</code>, <code>format!</code> and <code>div_euclid</code>, so the remaining pure modules are plausible ports. It found no process-spawning <code>Command</code> type at all, which confirms that blocker.</p>
@@ -413,7 +426,7 @@
       <li><code>completion.rs</code>: only static slices of string tuples, so it should port with little change.</li>
       <li><code>sort.rs</code>: its helper takes <code>&amp;dyn Fn(usize, usize) -&gt; Ordering</code>. Rattle has no <code>dyn Trait</code> type; only two-word library structs such as <code>Box&lt;dyn Trait&gt;</code>, so the port made the helper generic over <code>F: Fn(usize, usize) -&gt; Ordering</code>.</li>
     </ul>
-    <div class="note"><strong>Unverified code.</strong> The port has never been compiled. I found no Rattle toolchain on this host and could not build one within its memory limit. Treat it as a reviewed starting point, not as working code.</div>
+    <div class="note"><strong>Compiled, not proved.</strong> Both ports compile to object code with the locally built Rattle compiler, and the benchmark prints the same checksum as Rust. No proofs were checked, the <code>#[test]</code> functions were not run through Rattle's test harness, and the crates were not built at O3.</div>
     <p>To verify it, on an x86-64 Linux machine with AVX2, Bazelisk, and at least 32 GiB of memory:</p>
     <pre><code># once, in the Rattle checkout
 ./rattle/bootstrap.sh
@@ -424,7 +437,7 @@ bazel test //civil:civil</code></pre>
   <section>
     <h2>If you want to keep going</h2>
     <ul>
-      <li><strong>Phase 0, infrastructure:</strong> bootstrap the Rattle compiler, either on a 32 GiB x86-64 Linux machine or from a fork of the Rattle repo with a GitHub Actions workflow (<code>rattle/toolchain-ci.yml</code>) that uploads <code>build/rattle</code> as an artifact. Nothing else can be measured before this.</li>
+      <li><strong>Phase 0, infrastructure:</strong> done locally. The compiler bootstrapped in about 8 hours with one job. The fork's Actions workflow needs a 32 GiB runner, since a 16 GB runner hits the 6-hour limit at Stage 3.</li>
       <li><strong>Phase 1, pure modules:</strong> port <code>civil.rs</code> (79 lines), <code>sort.rs</code> (118), <code>completion.rs</code> (356), <code>parse.rs</code> (410). This is the only part with a plausible path today.</li>
       <li><strong>Phase 2, data layer:</strong> replace <code>serde_json</code> with hand-written types. Possible, but real work.</li>
       <li><strong>Phase 3, network and process:</strong> HTTP, TLS, WebSocket, and spawning agents. Blocked until Rattle's library covers them.</li>
