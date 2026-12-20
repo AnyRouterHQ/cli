@@ -857,8 +857,7 @@ pub fn grok_session_summary_model(model: &str) -> String {
 
 /// Set `models.session_summary` in a grok `config.toml` text (#225).
 pub fn grok_config_with_session_summary(text: &str, model_id: &str) -> String {
-    let escaped = model_id.replace('\\', "\\\\").replace('"', "\\\"");
-    let line = format!("session_summary = \"{escaped}\"");
+    let line = format!("session_summary = \"{}\"", toml_basic(model_id));
     let mut out: Vec<String> = Vec::new();
     let mut in_models = false;
     let mut replaced = false;
@@ -900,6 +899,40 @@ pub fn grok_config_with_session_summary(text: &str, model_id: &str) -> String {
     s
 }
 
+/// Point `model_id` at `base_url` so Grok does not have to read `{base}/models`.
+pub fn grok_config_with_model_table(text: &str, model_id: &str, base_url: &str) -> String {
+    let header = format!("[model.\"{}\"]", toml_basic(model_id));
+    let mut out = Vec::new();
+    let mut skipping = false;
+    for raw in text.lines() {
+        let t = raw.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            skipping = t == header;
+        }
+        if !skipping {
+            out.push(raw.to_string());
+        }
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    if !out.is_empty() {
+        out.push(String::new());
+    }
+    out.push(header);
+    out.push(format!("model = \"{}\"", toml_basic(model_id)));
+    out.push(format!("base_url = \"{}\"", toml_basic(base_url)));
+    out.push("env_key = \"ANYROUTER_API_KEY\"".to_string());
+    out.push("api_backend = \"chat_completions\"".to_string());
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
+}
+
+fn toml_basic(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 pub fn prepare_grok_home(
     env: &mut BTreeMap<String, String>,
     config_path: &Path,
@@ -924,7 +957,19 @@ pub fn prepare_grok_home(
         // AnyRouter-owned copy only — never the user's file.
         let cfg_path = dir.join("config.toml");
         let text = std::fs::read_to_string(&cfg_path).unwrap_or_default();
-        let next = grok_config_with_session_summary(&text, &grok_session_summary_model(model));
+        let summary = grok_session_summary_model(model);
+        let mut next = grok_config_with_session_summary(&text, &summary);
+        let catalog = catalog_model_id(model);
+        let base = env
+            .get("GROK_MODELS_BASE_URL")
+            .cloned()
+            .filter(|s| !s.is_empty());
+        if !catalog.is_empty() && !is_auto_model(&catalog) {
+            if let Some(base) = base {
+                next = grok_config_with_model_table(&next, &catalog, &base);
+                env.remove("GROK_MODELS_BASE_URL");
+            }
+        }
         std::fs::write(&cfg_path, next)
             .map_err(|e| format!("Could not write {}: {e}", cfg_path.display()))?;
     }
@@ -2452,6 +2497,30 @@ mod tests {
             out2.contains("[models]\nsession_summary = \"anyrouter/free\""),
             "{out2}"
         );
+    }
+
+    #[test]
+    fn grok_model_table_names_the_launch_model_and_replaces_a_previous_one() {
+        let out = grok_config_with_model_table(
+            "[ui]\nyolo = false\n",
+            "anyrouter/free",
+            "https://anyrouter.dev/api/v1",
+        );
+        assert!(out.starts_with("[ui]\nyolo = false\n"), "{out}");
+        assert!(out.contains("[model.\"anyrouter/free\"]\n"), "{out}");
+        assert!(
+            out.contains("base_url = \"https://anyrouter.dev/api/v1\"\n"),
+            "{out}"
+        );
+        assert!(out.contains("env_key = \"ANYROUTER_API_KEY\"\n"), "{out}");
+        assert!(
+            out.contains("api_backend = \"chat_completions\"\n"),
+            "{out}"
+        );
+        let again = grok_config_with_model_table(&out, "anyrouter/free", "https://example.test/v1");
+        assert_eq!(again.matches("[model.").count(), 1, "{again}");
+        assert!(again.contains("https://example.test/v1"), "{again}");
+        assert!(!again.contains("anyrouter.dev"), "{again}");
     }
 
     #[test]
