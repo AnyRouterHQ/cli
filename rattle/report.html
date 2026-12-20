@@ -242,7 +242,7 @@
   <div class="pills">
     <span class="pill blocked">Full CLI rewrite: not yet</span>
     <span class="pill started">Toolchain: built locally in ~8 h</span>
-    <span class="pill partial">Dual codebase: 2 of 4 pure modules</span>
+    <span class="pill partial">Dual codebase: the 2 separable modules</span>
     <span class="pill started">Ports: compiled to objects</span>
   </div>
 
@@ -423,7 +423,7 @@
     <h3>Porting notes for the next modules</h3>
     <ul>
       <li><code>parse.rs</code>: its <code>static VALUE_FLAGS: LazyLock&lt;HashSet&lt;&hellip;&gt;&gt;</code> needs <code>const_eval = True</code> on the Bazel rule, per the Rattle guide. It also calls <code>dispatch::launch_flags</code> and <code>key::mask_secrets</code>, so a standalone crate needs those factored out or stubbed first.</li>
-      <li><code>completion.rs</code>: only static slices of string tuples, so it should port with little change.</li>
+      <li><code>completion.rs</code>: not separable after all. It imports <code>dispatch</code>, <code>portable</code>, <code>parse</code>, <code>api</code>, <code>publish</code>, <code>artifact</code>, <code>help</code> and <code>registry</code>, so porting it means porting most of the command layer first.</li>
       <li><code>sort.rs</code>: its helper takes <code>&amp;dyn Fn(usize, usize) -&gt; Ordering</code>. Rattle has no <code>dyn Trait</code> type; only two-word library structs such as <code>Box&lt;dyn Trait&gt;</code>, so the port made the helper generic over <code>F: Fn(usize, usize) -&gt; Ordering</code>.</li>
     </ul>
     <div class="note"><strong>Compiled and exercised, not proved.</strong> Both ports compile to object code with the locally built Rattle compiler. The civil benchmark prints the same checksum as Rust, and a smoke program exercises sort's <code>sort</code>, <code>map</code> and <code>set</code> with the expected output. No proofs were checked, the <code>#[test]</code> functions were not run through Rattle's test harness, and the crates were not built at O3.</div>
@@ -438,7 +438,7 @@ bazel test //civil:civil</code></pre>
     <h2>If you want to keep going</h2>
     <ul>
       <li><strong>Phase 0, infrastructure:</strong> done locally. The compiler bootstrapped in about 8 hours with one job. The fork's Actions workflow needs a 32 GiB runner, since a 16 GB runner hits the 6-hour limit at Stage 3.</li>
-      <li><strong>Phase 1, pure modules:</strong> port <code>civil.rs</code> (79 lines), <code>sort.rs</code> (118), <code>completion.rs</code> (356), <code>parse.rs</code> (410). This is the only part with a plausible path today.</li>
+      <li><strong>Phase 1, pure modules:</strong> <code>civil.rs</code> (79 lines) and <code>sort.rs</code> (118) are done. <code>parse.rs</code> (410) needs the dispatch and key helpers factored out, and <code>completion.rs</code> (356) needs most of the command layer. The rest is blocked.</li>
       <li><strong>Phase 2, data layer:</strong> replace <code>serde_json</code> with hand-written types. Possible, but real work.</li>
       <li><strong>Phase 3, network and process:</strong> HTTP, TLS, WebSocket, and spawning agents. Blocked until Rattle's library covers them.</li>
       <li><strong>Phase 4, TUI:</strong> blocked on an incomplete standard library.</li>
