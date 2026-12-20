@@ -420,7 +420,7 @@ fn combined(o: &Output) -> String {
 fn a_model_set_for_an_agent_reads_back_and_unset_forgets_it() {
     // WHY: issue #434. `set` used to drop an explicit auto pin, so `get`
     // printed nothing and exited 1 with an empty error.
-    for model in ["anyrouter/auto", "openai/gpt-5-mini"] {
+    for model in ["anyrouter/auto", "anyrouter/free", "openai/gpt-5-mini"] {
         let h = two_accounts("model-roundtrip");
         let set = anyr(&h, &["config", "set", "launcher.claude.model", model]);
         assert_eq!(set.status.code(), Some(0), "{model}: {}", combined(&set));
@@ -513,4 +513,35 @@ fn a_launch_with_model_auto_pins_it_like_config_set() {
     );
     assert_eq!(launched.status.code(), Some(0), "{}", combined(&launched));
     assert_eq!(config_get_model(&via_launch, "claude"), want);
+}
+
+#[test]
+fn fresh_home_round_trips_anyrouter_free_the_way_the_regression_does() {
+    // The regression sets HOME and does not pre-seed a config or ANYROUTER_HOME.
+    let dir = home("fresh-free");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_anyr"))
+            .env("HOME", &dir)
+            .env_remove("ANYROUTER_HOME")
+            .env("ANYR_NO_UPDATE", "1")
+            .env("ANYR_NO_CATALOG", "1")
+            .env("NO_COLOR", "1")
+            .env_remove("ANYROUTER_API_KEY")
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let set = run(&["config", "set", "launcher.claude.model", "anyrouter/free"]);
+    assert_eq!(set.status.code(), Some(0), "{}", combined(&set));
+    let got = run(&["config", "get", "launcher.claude.model"]);
+    let text = combined(&got);
+    assert_eq!(got.status.code(), Some(0), "{text}");
+    assert!(text.contains("anyrouter/free"), "{text}");
+    let unset = run(&["config", "unset", "launcher.claude.model"]);
+    assert_eq!(unset.status.code(), Some(0), "{}", combined(&unset));
+    let after = run(&["config", "get", "launcher.claude.model"]);
+    let cleared = combined(&after);
+    assert_eq!(after.status.code(), Some(1), "{cleared}");
+    assert!(!cleared.contains("anyrouter/free"), "{cleared}");
 }

@@ -392,6 +392,65 @@ fn note_request_id(resp: &ureq::Response) {
     crate::exit::set_request_id(id);
 }
 
+/// ureq already inflates one `Content-Encoding: gzip`. The models list is
+/// gzip again inside that, and `into_string` turns the leftover into "".
+#[cfg(feature = "native")]
+const RESPONSE_BYTE_LIMIT: usize = 10 * 1024 * 1024;
+
+#[cfg(feature = "native")]
+fn response_text(resp: ureq::Response) -> String {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    let mut reader = resp.into_reader().take(RESPONSE_BYTE_LIMIT as u64 + 1);
+    if reader.read_to_end(&mut raw).is_err() || raw.len() > RESPONSE_BYTE_LIMIT {
+        return String::new();
+    }
+    let bytes = inflate_gzip_layers(&raw, RESPONSE_BYTE_LIMIT);
+    String::from_utf8(bytes).unwrap_or_default()
+}
+
+/// Inflate a gzip member that is still sitting in the body, at most twice.
+fn inflate_gzip_layers(raw: &[u8], limit: usize) -> Vec<u8> {
+    let mut cur = raw.to_vec();
+    for _ in 0..2 {
+        match gunzip_member(&cur, limit) {
+            Some(next) => cur = next,
+            None => break,
+        }
+    }
+    cur
+}
+
+fn gunzip_member(raw: &[u8], limit: usize) -> Option<Vec<u8>> {
+    if raw.len() < 18 || raw[0] != 0x1f || raw[1] != 0x8b || raw[2] != 8 {
+        return None;
+    }
+    let flags = raw[3];
+    let mut i = 10usize;
+    if flags & 0x04 != 0 {
+        if i + 2 > raw.len() {
+            return None;
+        }
+        let xlen = u16::from_le_bytes([raw[i], raw[i + 1]]) as usize;
+        i += 2 + xlen;
+    }
+    if flags & 0x08 != 0 {
+        let end = raw[i..].iter().position(|b| *b == 0)?;
+        i += end + 1;
+    }
+    if flags & 0x10 != 0 {
+        let end = raw[i..].iter().position(|b| *b == 0)?;
+        i += end + 1;
+    }
+    if flags & 0x02 != 0 {
+        i += 2;
+    }
+    if i + 8 > raw.len() {
+        return None;
+    }
+    miniz_oxide::inflate::decompress_to_vec_with_limit(&raw[i..raw.len() - 8], limit).ok()
+}
+
 #[cfg(feature = "native")]
 fn into_status_body(result: Result<ureq::Response, ureq::Error>) -> Result<(u16, String), String> {
     if let Ok(resp) | Err(ureq::Error::Status(_, resp)) = &result {
@@ -400,14 +459,14 @@ fn into_status_body(result: Result<ureq::Response, ureq::Error>) -> Result<(u16,
     match result {
         Ok(resp) => {
             let status = resp.status();
-            let body = resp.into_string().unwrap_or_default();
+            let body = response_text(resp);
             Ok((status, body))
         }
         Err(ureq::Error::Status(code, resp)) => {
             if let Some(why) = proxy_status("AnyRouter", code, &resp) {
                 return Err(why);
             }
-            let body = resp.into_string().unwrap_or_default();
+            let body = response_text(resp);
             Ok((code, body))
         }
         Err(err) => Err(unreachable("AnyRouter", &err)),
@@ -560,14 +619,14 @@ fn into_status_body_labeled(
     match result {
         Ok(resp) => {
             let status = resp.status();
-            let body = resp.into_string().unwrap_or_default();
+            let body = response_text(resp);
             Ok((status, body))
         }
         Err(ureq::Error::Status(code, resp)) => {
             if let Some(why) = proxy_status(service, code, &resp) {
                 return Err(why);
             }
-            let body = resp.into_string().unwrap_or_default();
+            let body = response_text(resp);
             Ok((code, body))
         }
         Err(err) => Err(unreachable(service, &err)),
@@ -724,7 +783,7 @@ pub fn http_post_json_headers(
                 .map(|v| (n.to_ascii_lowercase(), v.to_string()))
         })
         .collect();
-    Ok((status, headers, resp.into_string().unwrap_or_default()))
+    Ok((status, headers, response_text(resp)))
 }
 
 /// Any method with extra request headers (`anyr api -H k:v`, Idempotency-Key).
@@ -1713,6 +1772,29 @@ pub fn keys_newest_first(mut keys: Vec<RemoteKey>) -> Vec<RemoteKey> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gzip_models_list_parses_after_the_leftover_layer_is_inflated() {
+        // One layer is what ureq leaves after it strips Content-Encoding.
+        // Two layers is the body when that strip did not happen.
+        let once = [
+            31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 139, 174, 86, 202, 76, 81, 178, 82, 74, 204, 171, 44,
+            202, 47, 45, 73, 45, 210, 79, 43, 74, 77, 85, 170, 141, 5, 0, 173, 217, 220, 79, 25, 0,
+            0, 0,
+        ];
+        let twice = [
+            31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 147, 239, 230, 96, 0, 1, 38, 230, 238, 117, 97, 167,
+            124, 2, 55, 5, 121, 157, 89, 173, 115, 74, 95, 215, 83, 247, 146, 191, 182, 151, 111,
+            232, 170, 94, 86, 134, 181, 55, 239, 248, 75, 2, 21, 1, 0, 108, 71, 85, 117, 45, 0, 0,
+            0,
+        ];
+        for raw in [once.as_slice(), twice.as_slice()] {
+            let text =
+                String::from_utf8(super::inflate_gzip_layers(raw, 10 * 1024 * 1024)).expect("json");
+            let models = super::parse_models_body(&text).expect(&text);
+            assert_eq!(models[0].id, "anyrouter/free");
+        }
+    }
+
     #[cfg(feature = "native")]
     #[test]
     fn model_path_encodes_each_segment_and_keeps_the_slash() {

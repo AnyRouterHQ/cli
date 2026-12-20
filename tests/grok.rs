@@ -10,23 +10,35 @@ use std::time::Duration;
 /// session it runs the auth provider command and uses its `access_token`.
 /// A non-empty `XAI_API_KEY` / `GROK_CODE_XAI_API_KEY` sends it through the
 /// unreliable key probe, so the fake fails when either is set.
-/// It then POSTs one chat completion to `$GROK_MODELS_BASE_URL`.
+/// It then POSTs one chat completion to the `base_url` in `$GROK_HOME/config.toml`.
+/// `GROK_MODELS_BASE_URL` makes Grok 2 read `{base}/models` first; that body is
+/// gzip, so Grok exits with "the answer is not JSON".
 const FAKE_GROK: &str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys, urllib.request, urllib.error
 if sys.argv[1:3] != ["-m", "deepseek/deepseek-v4-flash"]:
     raise SystemExit("unknown model id (grok would open its own default)")
 if os.environ.get("XAI_API_KEY") or os.environ.get("GROK_CODE_XAI_API_KEY"):
     raise SystemExit("Not signed in")
+if os.environ.get("GROK_MODELS_BASE_URL"):
+    raise SystemExit("the answer is not JSON: expected value at line 1 column 1")
 home = os.environ.get("GROK_HOME") or os.path.join(os.environ["HOME"], ".grok")
-with open(os.path.join(home, "config.toml"), "a") as f:
+cfg = os.path.join(home, "config.toml")
+with open(cfg, "a") as f:
     f.write("launch_wrote = true\n")
+base = None
+for line in open(cfg):
+    line = line.strip()
+    if line.startswith("base_url = "):
+        base = line.split("=", 1)[1].strip().strip('"')
+if not base:
+    raise SystemExit("unknown model id (grok would open its own default)")
 session = os.path.join(home, "auth.json")
 if os.path.exists(session):
     token = json.load(open(session))["access_token"]
 else:
     out = subprocess.run(os.environ["GROK_AUTH_PROVIDER_COMMAND"], shell=True, capture_output=True, text=True, check=True).stdout
     token = json.loads(out)["access_token"]
-req = urllib.request.Request(os.environ["GROK_MODELS_BASE_URL"] + "/chat/completions", data=b"{}", headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+req = urllib.request.Request(base + "/chat/completions", data=b"{}", headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
 try:
     urllib.request.urlopen(req, timeout=5)
 except urllib.error.HTTPError:
