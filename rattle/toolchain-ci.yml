@@ -61,7 +61,6 @@ jobs:
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
 
       - name: Download the compiler
         uses: actions/download-artifact@v4
@@ -72,6 +71,8 @@ jobs:
       - name: Stages 3 to 5
         working-directory: rattle
         run: |
+          # Artifacts do not keep the executable bit.
+          chmod +x build/stage2/rattle
           source bootstrap/steps.sh
           mkdir -p build/stage3 build/stage4 build/stage5
           # `optimize` starts as many jobs as `nproc` says, ignoring memory, so
