@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AnyRouter CLI in Rattle</title>
+<meta name="description" content="Index of the Rattle study: the feasibility report, the Rattle vs Rust comparison, and the benchmark.">
+<style>
+  :root {
+    --bg: #f5f6f5; --surface: #ffffff; --ink: #171c1e; --muted: #5c686d; --line: #d9dee0; --accent: #0d675c;
+    --sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+    --display: "Space Grotesk", var(--sans);
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg: #111516; --surface: #181f21; --ink: #e6eaea; --muted: #97a3a6; --line: #2a3234; --accent: #63c8b9; color-scheme: dark; }
+  }
+  :root[data-theme="dark"] { --bg: #111516; --surface: #181f21; --ink: #e6eaea; --muted: #97a3a6; --line: #2a3234; --accent: #63c8b9; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); line-height: 1.6;
+    padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px));
+    padding-block: 3rem 4rem;
+  }
+  .wrap { max-width: 780px; margin: 0 auto; }
+  h1 { font-family: var(--display); font-size: clamp(2rem, 6vw, 3rem); letter-spacing: -0.02em; margin: 0 0 0.6rem; }
+  p { margin: 0 0 1.6rem; max-width: 62ch; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.9rem; }
+  a.card {
+    display: block; background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+    padding: 1.1rem 1.2rem; text-decoration: none; color: var(--ink);
+  }
+  a.card:hover, a.card:focus-visible { border-color: var(--accent); }
+  .card .k { font-family: ui-monospace, Menlo, monospace; font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--accent); margin: 0 0 0.4rem; }
+  .card h2 { font-family: var(--display); font-size: 1.1rem; margin: 0 0 0.3rem; }
+  .card p { font-size: 0.9rem; color: var(--muted); margin: 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>AnyRouter CLI in Rattle</h1>
+  <p>Three documents from the study of porting the anyr CLI to Rattle, a Rust-like verified language.</p>
+  <div class="cards">
+    <a class="card" href="report.html">
+      <p class="k">Study</p>
+      <h2>Feasibility report</h2>
+      <p>What Rattle can and cannot do for this CLI, the toolchain build, and the measurements.</p>
+    </a>
+    <a class="card" href="compare.html">
+      <p class="k">Languages</p>
+      <h2>Rattle vs Rust</h2>
+      <p>A neutral side-by-side comparison, with code, idioms and speed.</p>
+    </a>
+    <a class="card" href="bench.html">
+      <p class="k">Numbers</p>
+      <h2>Benchmark report</h2>
+      <p>Repeated rounds at matched optimization levels, with averages and deltas.</p>
+    </a>
+  </div>
+</div>
+</body>
+</html>
