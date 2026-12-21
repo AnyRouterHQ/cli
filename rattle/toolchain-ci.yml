@@ -96,3 +96,39 @@ jobs:
           name: rattle-toolchain
           path: rattle/build/rattle
           retention-days: 30
+
+  check:
+    # Builds and tests the anyr Rattle ports with the compiler just built.
+    needs: optimize
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: AnyRouterHQ/cli
+          path: cli
+
+      - uses: actions/checkout@v4
+        with:
+          repository: AnyRouterHQ/rattle
+          path: rattle-src
+
+      # The compiler's library interfaces, objects and runtime image.
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage2
+          path: rattle-src/rattle/build
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: rattle-toolchain
+          path: toolchain
+
+      - name: Check the ports
+        run: |
+          chmod +x toolchain/rattle
+          RATTLE=$PWD/toolchain/rattle \
+          LIB=$PWD/rattle-src/rattle/build/stage2 \
+          IMAGE=$PWD/rattle-src/rattle/build/cargo/x86_64-unknown-linux-musl/release/image \
+          RATTLE_SRC=$PWD/rattle-src/rattle \
+          cli/rattle/check.sh
