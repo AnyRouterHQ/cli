@@ -55,6 +55,10 @@ jobs:
           path: |
             rattle/build/stage2
             rattle/build/cargo/x86_64-unknown-linux-musl/release/image
+            rattle/build/compiler
+            rattle/build/call-table
+            rattle/build/mounts
+            rattle/build/x86-model
           retention-days: 7
 
   optimize:
