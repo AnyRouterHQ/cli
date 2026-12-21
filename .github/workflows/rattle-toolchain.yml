@@ -1,0 +1,155 @@
+# Builds the Rattle compiler from the AnyRouterHQ/rattle fork, then builds,
+# tests and benchmarks the anyr Rattle ports against it.
+#
+# Run it from the Actions tab (workflow_dispatch). It lives here rather than in
+# the Rattle fork because Actions is enabled on this repository.
+#
+# Two chained jobs stay under GitHub's six-hour limit:
+#   bootstrap  stages 0 to 2, the full compiler with its prover
+#   optimize   stages 3 to 5, an O3 rebuild that checks two builds match
+#   check      the port tests and a short benchmark
+name: rattle-toolchain
+
+on:
+  workflow_dispatch:
+
+env:
+  # Each compiler job may take 4 GiB, so two is the safe number on 16 GB runners.
+  JOBS: "2"
+  CARGO_BUILD_JOBS: "2"
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: AnyRouterHQ/rattle
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Add the musl target
+        # Inside antt/, so rustup uses the nightly pinned by its
+        # rust-toolchain.toml, which is the toolchain the bootstrap compiles with.
+        working-directory: antt
+        run: rustup target add x86_64-unknown-linux-musl
+
+      - name: Stages 0 to 2
+        working-directory: rattle
+        run: |
+          source bootstrap/steps.sh
+          mkdir -p build/stage1 build/stage2
+          build_antt
+          generate_sources
+          bootstrap/mounts/generate.sh
+          compile_with_antt build/stage1/bootstrap
+          compile_with_prover build/stage1/bootstrap build/stage2
+          build_image
+          link build/stage1/bootstrap build/stage2 rattle --image $image
+
+      - name: Upload the compiler
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage2
+          path: |
+            rattle/build/stage2
+            rattle/build/cargo/x86_64-unknown-linux-musl/release/image
+          retention-days: 7
+
+  optimize:
+    needs: bootstrap
+    # Replace with an 8-core or larger runner label if your account has them.
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: AnyRouterHQ/rattle
+
+      - name: Download the compiler
+        uses: actions/download-artifact@v4
+        with:
+          name: stage2
+          path: rattle/build
+
+      - name: Stages 3 to 5
+        working-directory: rattle
+        run: |
+          # Artifacts do not keep the executable bit.
+          chmod +x build/stage2/rattle
+          source bootstrap/steps.sh
+          mkdir -p build/stage3 build/stage4 build/stage5
+          # `optimize` starts as many jobs as `nproc` says, ignoring memory, so
+          # cap it on a 16 GB runner.
+          shim=$(mktemp -d)
+          printf '#!/bin/sh\necho 2\n' > "$shim/nproc"
+          chmod +x "$shim/nproc"
+          export PATH="$shim:$PATH"
+          optimize build/stage2/rattle build/stage3
+          link build/stage2/rattle build/stage3 rattle --image $image
+          for stage in 4 5; do
+            optimize build/stage$((stage - 1))/rattle build/stage$stage -O3 --profile compiler/cli/rattle/profile.txt
+            link build/stage$((stage - 1))/rattle build/stage$stage rattle --image $image
+          done
+          diff --recursive --brief build/stage4 build/stage5
+          install build/stage5/rattle build/rattle
+          sha256sum build/rattle
+
+      - name: Upload the toolchain
+        uses: actions/upload-artifact@v4
+        with:
+          name: rattle-toolchain
+          path: rattle/build/rattle
+          retention-days: 30
+
+  check:
+    needs: [bootstrap, optimize]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: cli
+      - uses: actions/checkout@v4
+        with:
+          repository: AnyRouterHQ/rattle
+          path: rattle-src
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage2
+          path: rattle-src/build
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: rattle-toolchain
+          path: toolchain
+
+      - name: Check the ports
+        env:
+          RATTLE: ${{ github.workspace }}/toolchain/rattle
+          LIB: ${{ github.workspace }}/rattle-src/build/stage2
+          IMAGE: ${{ github.workspace }}/rattle-src/build/cargo/x86_64-unknown-linux-musl/release/image
+          RATTLE_SRC: ${{ github.workspace }}/rattle-src
+        run: |
+          chmod +x "$RATTLE"
+          cli/rattle/check.sh
+
+      - name: Benchmark
+        env:
+          RATTLE: ${{ github.workspace }}/toolchain/rattle
+          LIB: ${{ github.workspace }}/rattle-src/build/stage2
+          IMAGE: ${{ github.workspace }}/rattle-src/build/cargo/x86_64-unknown-linux-musl/release/image
+          RATTLE_SRC: ${{ github.workspace }}/rattle-src
+        run: |
+          cd cli
+          ./rattle/bench.sh 20
+          ./rattle/bench-diff.sh
+
+      - name: Upload the benchmark history
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-bench-history
+          path: cli/rattle/bench-history.md
+          retention-days: 90
