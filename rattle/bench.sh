@@ -81,6 +81,7 @@ compile_ms=$(( ($(date +%s%N) - start) / 1000000 ))
 "$RATTLE" link $L --crate-name bench --output "$work/bench" --unproved --image "$IMAGE" "$work/bench.o"
 fi
 
+rustc -C opt-level=3 "$here/bench/rust.rs" -o "$work/rust-O3" 2>/dev/null
 rustc -O "$here/bench/rust.rs" -o "$work/rust-O" 2>/dev/null
 rustc -C opt-level=0 "$here/bench/rust.rs" -o "$work/rust-O0" 2>/dev/null
 
@@ -97,7 +98,7 @@ history="$here/bench-history.md"
 }
 stamp=$(date -u '+%Y-%m-%d %H:%M')
 
-bins="rust-O rust-O0"
+bins="rust-O3 rust-O rust-O0"
 [ "$have_rattle" = 1 ] && bins="bench $bins"
 for mode in civil sort all; do
   for b in $bins; do
