@@ -142,9 +142,9 @@
     <h2>At a glance</h2>
     <div class="tiles">
       <div class="tile">
-        <div class="big">74 / 102 ms</div>
+        <div class="big">83 / 110 ms</div>
         <p class="cap">Rattle O3 / Rust -O</p>
-        <p class="note">Combined workload, identical output. Calendar alone: 39 vs 50 ms. Sort alone: 37 vs 57 ms.</p>
+        <p class="note">Combined workload, 100 runs each, identical output. Calendar: 41 vs 51 ms. Sort: 43 vs 65 ms.</p>
       </div>
       <div class="tile">
         <div class="big">2.07 / 0.13 s</div>
@@ -314,7 +314,7 @@ pub fn at(&amp;self, index: usize) -&gt; &amp;T
 
   <section>
     <h2>Verdict</h2>
-    <p>They are not substitutes today. Rust is the production choice across platforms and tasks. Rattle is the interesting choice when you need a program to be proved correct, and you can live inside x86-64 Linux and a small library. On speed, Rattle's whole-program O3 was faster than Rust -O in these microbenchmarks (74 vs 102 ms combined). That is a small, specific result: the sort half compares two standard libraries, so treat it as a sign, not a ranking.</p>
+    <p>They are not substitutes today. Rust is the production choice across platforms and tasks. Rattle is the interesting choice when you need a program to be proved correct, and you can live inside x86-64 Linux and a small library. On speed, Rattle's whole-program O3 was faster than Rust -O in these microbenchmarks (83 vs 110 ms combined, 100 runs each). That is a small, specific result: the sort half compares two standard libraries, so treat it as a sign, not a ranking.</p>
   </section>
 
   <footer>
