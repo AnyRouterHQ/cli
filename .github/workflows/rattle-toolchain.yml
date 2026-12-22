@@ -148,7 +148,8 @@ jobs:
           RATTLE_SRC: ${{ github.workspace }}/rattle-src/rattle
         run: |
           cd cli
-          ./rattle/bench.sh 20
+          # Several rounds per dispatch, all on the same runner specs.
+          ./rattle/bench-loop.sh 5 50
           ./rattle/bench-diff.sh
 
       - name: Upload the benchmark history
