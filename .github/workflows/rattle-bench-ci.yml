@@ -64,6 +64,8 @@ jobs:
           IMAGE: ${{ github.workspace }}/rattle-src/build/cargo/x86_64-unknown-linux-musl/release/image
           RATTLE_SRC: ${{ github.workspace }}/rattle-src/rattle
         run: |
+          # Start CI's history empty so the artifact holds only CI rows.
+          rm -f rattle/bench-history.md
           ./rattle/bench-loop.sh "${{ inputs.rounds }}" "${{ inputs.runs }}"
           ./rattle/bench-diff.sh
 

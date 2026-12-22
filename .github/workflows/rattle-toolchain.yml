@@ -148,6 +148,8 @@ jobs:
           RATTLE_SRC: ${{ github.workspace }}/rattle-src/rattle
         run: |
           cd cli
+          # Start CI's history empty so the artifact holds only CI rows.
+          rm -f rattle/bench-history.md
           # Several rounds per dispatch, all on the same runner specs.
           ./rattle/bench-loop.sh 5 50
           ./rattle/bench-diff.sh
