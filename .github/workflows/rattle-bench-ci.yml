@@ -1,0 +1,75 @@
+# Runs the port tests and several benchmark rounds on CI, reusing a toolchain
+# that a rattle-toolchain run already built, so a dispatch takes minutes
+# instead of hours.
+#
+# Inputs:
+#   run_id   the rattle-toolchain run that produced the `stage2` and
+#             `rattle-toolchain` artifacts (default: a known good run)
+#   rounds   benchmark rounds (default 20)
+#   runs     repetitions per binary per mode per round (default 50)
+name: rattle-bench-ci
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run id with the stage2 and rattle-toolchain artifacts"
+        required: true
+        default: "50965888193"
+      rounds:
+        description: "Benchmark rounds"
+        required: true
+        default: "20"
+      runs:
+        description: "Runs per binary per mode per round"
+        required: true
+        default: "50"
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: AnyRouterHQ/rattle
+          path: rattle-src
+
+      - name: Download the toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ inputs.run_id }}" --repo "${{ github.repository }}" --name stage2 --dir rattle-src/build
+          gh run download "${{ inputs.run_id }}" --repo "${{ github.repository }}" --name rattle-toolchain --dir toolchain
+          chmod +x toolchain/rattle
+
+      - name: Check the ports
+        env:
+          RATTLE: ${{ github.workspace }}/toolchain/rattle
+          LIB: ${{ github.workspace }}/rattle-src/build/stage2
+          IMAGE: ${{ github.workspace }}/rattle-src/build/cargo/x86_64-unknown-linux-musl/release/image
+          RATTLE_SRC: ${{ github.workspace }}/rattle-src/rattle
+        run: ./rattle/check.sh
+
+      - name: Benchmark
+        env:
+          RATTLE: ${{ github.workspace }}/toolchain/rattle
+          LIB: ${{ github.workspace }}/rattle-src/build/stage2
+          IMAGE: ${{ github.workspace }}/rattle-src/build/cargo/x86_64-unknown-linux-musl/release/image
+          RATTLE_SRC: ${{ github.workspace }}/rattle-src/rattle
+        run: |
+          ./rattle/bench-loop.sh "${{ inputs.rounds }}" "${{ inputs.runs }}"
+          ./rattle/bench-diff.sh
+
+      - name: Upload the benchmark history
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-bench-history-${{ github.run_id }}
+          path: rattle/bench-history.md
+          retention-days: 90
