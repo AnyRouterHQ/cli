@@ -23,6 +23,7 @@ functions pass through Rattle's test harness. No proofs were checked. See
 | `bench/` | The same benchmark in Rattle and Rust |
 | `bench.sh` | Builds both sides, runs each N times, appends to the history |
 | `bench-history.md` | Every benchmark run, so builds can be compared over time |
+| `bench-history-ci.md` | The GitHub Actions runs, kept apart because the runner's specs differ |
 | `toolchain-ci.yml` | GitHub Actions workflow that bootstraps the toolchain |
 | `report.html` | Research report: what Rattle can and cannot do for this CLI |
 

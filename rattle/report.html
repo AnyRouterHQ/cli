@@ -382,6 +382,7 @@
       </table>
     </div>
     <p>Startup is in the same range, around 5 to 7 ms. Size is not: the Rattle binary statically links its 58 MB runtime image, so it is 14.7 times larger. The Rattle CLI is a smoke binary that parses one argv and prints it, so this compares startup cost, not command behavior. The Rust release build took 3 m 31 s.</p>
+    <p>On the GitHub Actions runner (16 GB, 4 cores), a 20-run round of the same benchmark gave Rattle O3 81 ms against Rust O3 90 ms. The runner's specs differ from this host, so its history is kept separately in <code>rattle/bench-history-ci.md</code>. The whole CI pipeline passes there: toolchain build, the 21 port tests and the benchmark.</p>
 
     <h3>Measured here, Rattle side</h3>
     <p>The same workload, 5,000,000 iterations over the ported civil functions, whole-process wall time, three runs each:</p>
