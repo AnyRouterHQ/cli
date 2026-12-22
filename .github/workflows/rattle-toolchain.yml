@@ -135,7 +135,7 @@ jobs:
           RATTLE: ${{ github.workspace }}/toolchain/rattle
           LIB: ${{ github.workspace }}/rattle-src/build/stage2
           IMAGE: ${{ github.workspace }}/rattle-src/build/cargo/x86_64-unknown-linux-musl/release/image
-          RATTLE_SRC: ${{ github.workspace }}/rattle-src
+          RATTLE_SRC: ${{ github.workspace }}/rattle-src/rattle
         run: |
           chmod +x "$RATTLE"
           cli/rattle/check.sh
@@ -145,7 +145,7 @@ jobs:
           RATTLE: ${{ github.workspace }}/toolchain/rattle
           LIB: ${{ github.workspace }}/rattle-src/build/stage2
           IMAGE: ${{ github.workspace }}/rattle-src/build/cargo/x86_64-unknown-linux-musl/release/image
-          RATTLE_SRC: ${{ github.workspace }}/rattle-src
+          RATTLE_SRC: ${{ github.workspace }}/rattle-src/rattle
         run: |
           cd cli
           ./rattle/bench.sh 20
