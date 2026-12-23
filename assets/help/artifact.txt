@@ -11,11 +11,12 @@ Usage:
   {bin} artifact connection tools <mcpconn_…> <tool>...
                                                 Choose the MCP tools a connection lets artifacts call
 
-A file (html or md) is sent inline. A folder is uploaded file by file;
-dotfiles, node_modules and .git are skipped. Limits: 5 MB for a single
-file; a folder takes 200 files and 100 MB per publish. The per-file cap
-depends on your plan: 10 MB Free, 25 MB Go, 50 MB Pro, and 5 MB for a
-page or source file on every plan.
+A text file (html, md, json) is sent inline, up to 5 MB. A video (.mp4 or
+.webm) uploads on its own, up to 100 MB. A folder is uploaded file by file;
+dotfiles, node_modules and .git are skipped. A folder takes 200 files and
+100 MB per publish. The per-file cap depends on your plan: 10 MB Free,
+25 MB Go, 50 MB Pro. On every plan it is 5 MB for a page or source file
+and 100 MB for a video.
 
 Options:
   --title <text>       Page title
