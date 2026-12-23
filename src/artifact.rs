@@ -82,6 +82,8 @@ const MAX_INLINE_BYTES: u64 = 5 * 1024 * 1024;
 /// plan's own cap (Free 10 MB, Go 25 MB, Pro 50 MB) and the 5 MB page/source
 /// cap, so the client only rejects what no plan can take.
 const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+/// An MP4 or WebM has one cap on every plan.
+const MAX_VIDEO_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_FILES: usize = 200;
 const MAX_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
 
@@ -172,13 +174,15 @@ fn publish(ctx: &Ctx, parsed: &ParsedArgs, path: &str) -> Res<()> {
     let meta = fs::metadata(src).map_err(|e| usage(format!("Cannot read {path}: {e}")))?;
     let entries = if meta.is_dir() {
         Some(scan_dir(src)?)
+    } else if is_video(src) {
+        Some(vec![video_entry(src, meta.len())?])
     } else {
         None
     };
     // Local checks first, so a bad path never costs a network call.
     if source.is_some() && entries.is_some() {
         return Err(usage(
-            "--connection and --tool rewrite one dashboard JSON file; pass the file, not a folder.",
+            "--connection and --tool rewrite one dashboard JSON file; pass that file.",
         ));
     }
     let inline_files = match &entries {
@@ -254,10 +258,7 @@ fn inline_file(src: &Path, size: u64) -> Res<Value> {
             size
         )));
     }
-    let name = src
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| usage(format!("{} has no usable file name.", src.display())))?;
+    let name = usable_name(src)?;
     let content = fs::read_to_string(src).map_err(|e| {
         usage(format!(
             "Cannot read {} as UTF-8 text ({e}). Put binary files in a folder and publish the folder.",
@@ -265,6 +266,45 @@ fn inline_file(src: &Path, size: u64) -> Res<Value> {
         ))
     })?;
     Ok(json!({ name: { "content": content, "encoding": "utf8" } }))
+}
+
+fn usable_name(src: &Path) -> Res<&str> {
+    src.file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| usage(format!("{} has no usable file name.", src.display())))
+}
+
+fn is_video(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("webm"))
+}
+
+/// One video is binary and too big to send inline, so it uploads the way a
+/// folder with that one file does.
+fn video_entry(src: &Path, size: u64) -> Res<Entry> {
+    check_file_size(src, size)?;
+    Ok(Entry {
+        rel: usable_name(src)?.to_string(),
+        abs: src.to_path_buf(),
+        size,
+        sha256: hash_file(src)?,
+    })
+}
+
+fn check_file_size(path: &Path, size: u64) -> Res<()> {
+    let limit = if is_video(path) {
+        MAX_VIDEO_BYTES
+    } else {
+        MAX_FILE_BYTES
+    };
+    if size <= limit {
+        return Ok(());
+    }
+    Err(usage(format!(
+        "{} is {size} bytes; the limit is {limit} per file.",
+        path.display()
+    )))
 }
 
 fn manifest(entries: &[Entry]) -> Value {
@@ -1018,12 +1058,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>) -> Res<()> {
                 .metadata()
                 .map_err(|e| usage(format!("Cannot stat {name}: {e}")))?
                 .len();
-            if size > MAX_FILE_BYTES {
-                return Err(usage(format!(
-                    "{} is {size} bytes; the limit is {MAX_FILE_BYTES} per file.",
-                    abs.display()
-                )));
-            }
+            check_file_size(&abs, size)?;
             let rel = abs
                 .strip_prefix(root)
                 .unwrap_or(&abs)

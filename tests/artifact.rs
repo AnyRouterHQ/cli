@@ -235,6 +235,57 @@ fn dir_publish_uploads_only_missing_blobs_and_skips_dotfiles() {
 }
 
 #[test]
+fn one_video_file_uploads_as_a_blob_not_inline() {
+    // WHY: a video is not UTF-8 and is far over the inline cap.
+    let dir = tmp("video");
+    let clip = dir.join("clip.MP4");
+    let bytes = [0u8, 0, 0, 24, b'f', b't', b'y', b'p', 0xff, 0xfe];
+    std::fs::write(&clip, bytes).unwrap();
+    let started = r#"{"upload_id":"up1","missing":[]}"#.to_string();
+    let (base, seen) = serve(vec![(200, started), (201, OK.into())]);
+    let (code, out, err) = anyr(
+        &dir,
+        &[
+            "artifact",
+            "publish",
+            clip.to_str().unwrap(),
+            "--base-url",
+            &base,
+            "--key",
+            "sk-ar-test",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "https://anyrouter.dev/a/abc123");
+    let seen = seen.lock().unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(seen[0].splitn(5, ' ').nth(4).unwrap()).unwrap();
+    assert!(body.get("files").is_none(), "{body}");
+    assert_eq!(body["manifest"][0]["path"], "clip.MP4");
+    assert_eq!(body["manifest"][0]["size"], 10);
+}
+
+#[test]
+fn a_video_over_100_mb_is_refused_before_any_request() {
+    let dir = tmp("bigvideo");
+    let clip = dir.join("big.webm");
+    let file = std::fs::File::create(&clip).unwrap();
+    file.set_len(100 * 1024 * 1024 + 1).unwrap();
+    let (code, _, err) = anyr(
+        &dir,
+        &[
+            "artifact",
+            "publish",
+            clip.to_str().unwrap(),
+            "--key",
+            "sk-ar-test",
+        ],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("104857600 per file"), "{err}");
+}
+
+#[test]
 fn republish_reads_current_version_then_sends_base_version() {
     let dir = tmp("republish");
     std::fs::write(dir.join("a.html"), "<p>2</p>").unwrap();
