@@ -148,6 +148,14 @@ fn no_key(ctx: &Ctx) -> Ctx {
     }
 }
 
+/// A stranger wrote the prompt: keep its lines and tabs, drop codes a terminal would obey.
+fn printable(body: &str) -> String {
+    term::strip_ansi(body)
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}
+
 /// Only the prompt text on stdout, so it can be piped into an agent.
 fn show(ctx: &Ctx, slug: &str) -> Result<i32, String> {
     let prompt = data(get(&no_key(ctx), &path(slug, ""), false)?);
@@ -159,7 +167,7 @@ fn show(ctx: &Ctx, slug: &str) -> Result<i32, String> {
         .get("body")
         .and_then(Value::as_str)
         .ok_or("The server sent a prompt with no text.")?;
-    println!("{}", body.trim_end_matches('\n'));
+    println!("{}", printable(body).trim_end_matches('\n'));
     Ok(0)
 }
 

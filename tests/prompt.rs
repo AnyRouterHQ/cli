@@ -37,6 +37,15 @@ fn get_prints_only_the_prompt_text_and_sends_no_key() {
 }
 
 #[test]
+fn get_drops_terminal_codes_and_keeps_lines_and_tabs() {
+    let body = r#"{"data":{"id":"a","body":"One\u001b[31m\n\ttwo\u0007\r"}}"#;
+    let (base, _rx) = serve(vec![(200, body.into())]);
+    let (code, out, err) = run(&base, &["prompt", "get", "a"], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "One\n\ttwo\n");
+}
+
+#[test]
 fn an_unknown_slug_is_not_found() {
     let body = r#"{"error":{"message":"Prompt not found"}}"#;
     let (base, _rx) = serve(vec![(404, body.into())]);
