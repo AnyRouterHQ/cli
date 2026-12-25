@@ -69,7 +69,7 @@ const KEYS_HELP: &str =
     "launcher.agent, launcher.<agent>.model, launcher.<agent>.effort, launcher.<agent>.args, \
 launcher.<agent>.yolo, launcher.<agent>.account, launcher.<agent>.exacto, \
 launcher.<agent>.tools, launcher.<agent>.context_1m, launcher.claude.{haiku,sonnet,opus,fable}, \
-launcher.team.{think,code,fast}, launcher.claude.{think,code,fast}, launcher.skills, \
+launcher.team.{think,code,fast}, launcher.<agent>.{think,code,fast}, launcher.skills, \
 launcher.mcp_auto, launcher.show_uninstalled, update.auto, update.channel";
 
 impl Setting {
@@ -140,7 +140,7 @@ pub(crate) fn parse_key(key: &str) -> Result<Setting, String> {
                 "tools" => Setting::Tools(id),
                 "context_1m" => Setting::Context1m(id),
                 // Only an agent that can run a team has roles to set.
-                name => match Role::named(name).filter(|_| team::supports(&id)) {
+                name => match Role::named(name).filter(|r| team::roles(&id).contains(r)) {
                     Some(role) => Setting::AgentRole(id, role),
                     None => return Err(unknown()),
                 },
@@ -606,7 +606,7 @@ mod tests {
             "launcher.claude.colour",
             "launcher.team.main",
             // WHY: codex runs no team yet; saving a role would do nothing.
-            "launcher.codex.think",
+            "launcher.crush.think",
             "mcp.auto",
         ] {
             let err = parse_key(bad).unwrap_err();

@@ -26,9 +26,25 @@ fn settings_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
 
 /// The `/model` rows the user keeps in their own settings file.
 pub(crate) fn own_picker(env: &BTreeMap<String, String>) -> Option<Value> {
+    user_setting(env, "modelPicker")
+}
+
+/// Whether the user turned on the `anyrouter` plugin of some marketplace.
+pub(crate) fn has_anyrouter_plugin(env: &BTreeMap<String, String>) -> bool {
+    let plugins = user_setting(env, "enabledPlugins");
+    plugins
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|p| {
+            p.iter()
+                .any(|(id, on)| id.starts_with("anyrouter@") && *on == true)
+        })
+}
+
+fn user_setting(env: &BTreeMap<String, String>, key: &str) -> Option<Value> {
     let text = std::fs::read_to_string(settings_path(env)?).ok()?;
     let mut settings: Value = serde_json::from_str(text.trim_start_matches(BOM)).ok()?;
-    settings.as_object_mut()?.remove("modelPicker")
+    settings.as_object_mut()?.remove(key)
 }
 
 /// Gateway ids are `vendor/model` or `@preset/slug`. Claude's own names have no

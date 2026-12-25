@@ -681,7 +681,7 @@ chat-agent launchers refuse known Decisions models; use `anyr decision` for
 `typesafe/jev`, `fastino/gliner2.5-multi-v1`, and `anyrouter/decision`.
 
 Release size is tracked on every PR (`benches/bench.rs`, run with `cargo bench`): stripped
-`anyr-linux-x86_64` must stay ≤ 4,240,000 bytes,
+`anyr-linux-x86_64` must stay ≤ 4,060,000 bytes,
 and `--version`, `--help`, `account --json` and `claude --dry-run --json` must
 each start in ≤ 5 ms median. Locally:
 
@@ -804,9 +804,9 @@ a file. `--dry-run` prints the command and environment (key masked), and
 | Codex | `anyr codex` | `-c model_providers.anyrouter.*`, key in `OPENAI_API_KEY` | yes |
 | Grok Build | `anyr grok` | private `GROK_HOME` plus an auth provider command | yes |
 | OpenCode | `anyr opencode` | inline `OPENCODE_CONFIG_CONTENT` | yes |
-| Pi | `anyr pi` | private `PI_CODING_AGENT_DIR` with `models.json` | no (Pi has no MCP) |
+| Pi | `anyr pi` | private `PI_CODING_AGENT_DIR` with `models.json` | yes (a Pi with `/mcp`) |
 | Poolside | `anyr pool` | `POOLSIDE_STANDALONE_*` | no |
-| Qwen Code | `anyr qwen` | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `-m <model>` | no (settings.json only) |
+| Qwen Code | `anyr qwen` | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `-m <model>` | yes |
 | Goose | `anyr goose` | `GOOSE_PROVIDER=openai`, `OPENAI_HOST`, `OPENAI_BASE_PATH`, `GOOSE_MODEL` | no (config.yaml only) |
 | Aider | `anyr aider` | `AIDER_OPENAI_API_BASE`, `AIDER_OPENAI_API_KEY`, `AIDER_MODEL=openai/<model>` | no (Aider has no MCP) |
 | Crush | `anyr crush` | private `CRUSH_GLOBAL_CONFIG` with your `crush.json` and `crushrc` copied in | yes |
@@ -876,20 +876,21 @@ keeps it in sync:
 | `--cwd <path>` | no | `--cd <path>` | no | no | no | `--cwd <path>` | `--directory <path>` * | no | no | no | `--cwd <path>` | no |
 | `--max-turns <n>` | `--max-turns <n>` † | no | no | no | no | `--max-turns <n>` | no | `--max-session-turns <n>` | `--max-turns <n>` | no | no | no |
 | `--no-tools, --tools-off` | `--tools=` | no | no | `--no-tools` | no | no | no | no | no | no | no | no |
-| `--no-skills, --skills-off` | `--disable-slash-commands` | no | no | `--no-skills` | no | no | no | no | no | no | no | no |
+| `--no-skills, --skills-off` | `--disable-slash-commands` | no | AnyRouter's only | `--no-skills` | no | AnyRouter's only | no | no | no | no | AnyRouter's only | AnyRouter's only |
 
 Checked against each agent's `--help`: claude 2.1.310, codex 0.133.0, grok 1.0.97, opencode 2.0.24, pi 0.73.1, qwen 0.26.1, goose 1.56.0, aider 0.86.2, crush 0.98.2, kilo 7.8.17, fx 0.0.14. † hidden from `--help`; the agent's parser accepts it. * from docs.poolside.ai (v1.0.16), not run. "no": the agent has no such flag, so anyr drops it with a one-line note. Goose takes these flags only on `goose session` or `goose run`, and its `--system` adds to the default prompt. Crush `-y` works on the interactive command only. Qwen's `-p` is deprecated but listed. fx takes `--add-dir` only on the interactive command and `--system` only on `fx ask`.
 <!-- portable-flags:end -->
 
 ## Model team
 
-`anyr claude` can run with a model per role beside the main one (other agents
-ignore the team for now):
+Claude Code, Codex, Grok, OpenCode and Kilo can run with a model per role beside
+the main one, and Crush with a `fast` one (other agents ignore the team):
 
 ```bash
 anyr config set launcher.team.think moonshotai/kimi-k3
 anyr config set launcher.team.fast anyrouter/free
 anyr claude --code z-ai/glm-5.3     # a role for this launch only
+anyr config set launcher.codex.think z-ai/glm-5.3      # for one agent
 ```
 
 | Role | Used for | Claude Code slot |
@@ -899,19 +900,47 @@ anyr claude --code z-ai/glm-5.3     # a role for this launch only
 | `code` | implementation | sonnet |
 | `fast` | search, summaries, background work | haiku |
 
-A role you do not set changes nothing, and there is no default team. A set role
-becomes a subagent for the session (`anyr-think`, `anyr-code`, `anyr-fast`), a
-row in `/model` (which then lists the team and your own `modelPicker` rows),
+A role you do not set changes nothing, and there is no default team. In Claude
+Code a set role becomes a subagent for the session (`anyr-think`, `anyr-code`,
+`anyr-fast`), a row in `/model` (which then lists the team and your own `modelPicker` rows),
 and the model of its slot, before `--model` and the saved tier. For each role
 anyr reads `--think`, then the slot flag (`--opus`) when the role is saved,
 then `launcher.claude.think`, then `launcher.team.think`. Your own `--agents`,
 `--settings` and `--append-system-prompt` are merged in, and your entries win.
-Paid models spend credits. In the launcher, `s` on the Claude Code screen
+Paid models spend credits. In the launcher, `s` on the agent's screen
 suggests a team and saves it only after you say yes.
 
-`launcher.skills` names a local Claude Code plugin directory. Its skills load
-on every `anyr claude`, without the plugin's own MCP servers. `--skills-off`
-skips it once.
+In OpenCode and Kilo a set role becomes a subagent with the same name, and
+`fast` is also the small model they use for titles. Both list every chat model
+your account can use in `/models`, with or without a team.
+
+In Codex and Grok a set role becomes a subagent with the same name. Codex starts
+one only when you ask for it ("use the anyr-think agent"). Crush has no subagents
+with their own model: `fast` is its small model, and it has no place for `think`
+and `code`.
+
+## Skills
+
+A launched agent gets AnyRouter's six skills, for that launch only and beside
+your own: how to connect an app, use `anyr`, publish an artifact, bring your
+own keys, move from another gateway, and use the Decisions API.
+
+| Agent | Skills |
+|-------|--------|
+| Claude Code, OpenCode, Kilo, Pi, Grok, Crush | yes |
+| Codex, Qwen Code | no: they read skills only from their own folders and settings files |
+| fx, Goose, Aider, Pool | no |
+
+```bash
+anyr claude --no-skills                    # none for this launch
+anyr config set launcher.skills off        # none at all
+anyr config set launcher.skills ~/my-plugin  # skills/<name>/SKILL.md of yours instead
+```
+
+Claude Code reads the whole directory as a plugin, without the plugin's own MCP
+servers. AnyRouter's skills stay out when you use its Claude Code plugin, which
+has them, and when you set `OPENCODE_CONFIG_DIR` (OpenCode 1) or
+`KILO_CONFIG_DIR` yourself.
 
 ## Launcher settings: `anyr config`
 
@@ -935,9 +964,9 @@ anyr config get launcher.agent --json             # {"key":"launcher.agent","val
 | `launcher.<agent>.account` | Account that agent signs in with; unset follows the active account |
 | `launcher.<agent>.exacto`, `.tools`, `.context_1m` | `true`: route that agent only to providers that follow tool calls exactly, support tools, or serve a 1M-token context |
 | `launcher.claude.{haiku,sonnet,opus,fable}` | Claude Code's model for each tier |
-| `launcher.team.{think,code,fast}` | The shared [model team](#model-team). Only Claude Code uses it so far |
-| `launcher.claude.{think,code,fast}` | Claude Code's own team model, before the shared one |
-| `launcher.skills` | A local plugin directory whose skills load into Claude Code, or `off` |
+| `launcher.team.{think,code,fast}` | The shared [model team](#model-team) |
+| `launcher.<agent>.{think,code,fast}` | That agent's own team model, before the shared one |
+| `launcher.skills` | Unset: launched agents get [AnyRouter's skills](#skills). A plugin directory: its skills instead. `off`: none |
 | `launcher.mcp_auto` | `false`: never wire the MCP gateway into a launched agent |
 | `update.auto`, `update.channel` | Auto-update on or off; `stable` or `beta` |
 

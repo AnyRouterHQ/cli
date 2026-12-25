@@ -66,6 +66,7 @@ fn set_get_unset_round_trip_with_scriptable_exit_codes() {
 #[test]
 fn per_agent_args_and_model_shape_the_launch() {
     let h = home("launch");
+    anyr(&h, &["config", "set", "launcher.skills", "off"]);
     anyr(
         &h,
         &[
@@ -132,6 +133,7 @@ fn per_agent_args_and_model_shape_the_launch() {
 #[test]
 fn saved_args_come_before_a_delegated_task() {
     let h = home("delegate");
+    anyr(&h, &["config", "set", "launcher.skills", "off"]);
     anyr(
         &h,
         &["config", "set", "launcher.claude.args", "--", "--verbose"],

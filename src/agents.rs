@@ -128,7 +128,7 @@ pub const AGENTS: &[Agent] = &[
             model_env: None,
             ..OPENAI
         },
-        mcp: Strategy::Unsupported("Pi has no MCP support"),
+        mcp: Strategy::PiPrivate,
         help_example: "--tools read,grep",
         tint: Tint::Teal,
     },
@@ -202,9 +202,7 @@ pub const AGENTS: &[Agent] = &[
         install: "npm install -g @qwen-code/qwen-code",
         docs: "https://github.com/QwenLM/qwen-code",
         wire: OPENAI,
-        mcp: Strategy::Unsupported(
-            "Qwen Code only reads MCP servers from its settings.json; add one with `qwen mcp add`",
-        ),
+        mcp: Strategy::QwenDefaults,
         help_example: "--debug",
         tint: Tint::Blue,
     },

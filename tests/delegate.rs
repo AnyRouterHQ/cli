@@ -22,6 +22,8 @@ const GW: [&str; 4] = ["--base-url", "http://127.0.0.1:9/api", "--key", KEY];
 fn home(tag: &str) -> common::TempDir {
     let d = common::unique_temp_dir(&format!("anyr-delegate-{tag}"));
     std::fs::create_dir_all(&d).unwrap();
+    // AnyRouter's skills would add their path to the argv under test.
+    std::fs::write(d.join("config.yaml"), "skills: off\n").unwrap();
     d
 }
 

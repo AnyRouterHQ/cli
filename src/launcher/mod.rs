@@ -446,8 +446,9 @@ fn agent_row(
     } else {
         Vec::new()
     };
-    let roles = Role::ALL.into_iter().filter(|_| team::supports(agent.id));
-    let team = roles
+    let team = team::roles(agent.id)
+        .iter()
+        .copied()
         .map(|role| {
             let mine = settings::get(cfg, &Setting::AgentRole(id.clone(), role)).map(Value::Own);
             let shared = || settings::get(cfg, &Setting::TeamRole(role)).map(Value::Inherited);
@@ -507,9 +508,7 @@ pub enum Field {
 impl Field {
     pub fn for_agent(agent: &Agent, installed: bool) -> Vec<Field> {
         let mut fields = vec![Field::Model];
-        if team::supports(agent.id) {
-            fields.extend(Role::ALL.map(Field::Role));
-        }
+        fields.extend(team::roles(agent.id).iter().copied().map(Field::Role));
         fields.extend([
             Field::Account,
             Field::Args,

@@ -52,6 +52,13 @@ pub(crate) enum Strategy {
     /// in the launch's private `$GROK_HOME/config.toml` that reads the key from
     /// `bearer_token_env_var`. Only `anyr mcp add grok` uses a token file.
     GrokManaged,
+    /// An entry in `mcp.json` in the launch's private `PI_CODING_AGENT_DIR`.
+    /// A Pi that predates MCP does not read the file.
+    PiPrivate,
+    /// A settings file of anyr's own in the place of Qwen Code's system
+    /// defaults, which rank below the user's settings. Qwen Code 0.31.1 does not
+    /// expand `${VAR}` in `--mcp-config`, so that would need the key itself.
+    QwenDefaults,
     /// The agent has no MCP config anyr can set; the reason is shown in `--dry-run`.
     Unsupported(&'static str),
 }
@@ -508,6 +515,11 @@ pub(crate) fn apply(
     if strategy == Strategy::GrokManaged {
         return apply_grok(input, url, child_env);
     }
+    if strategy == Strategy::PiPrivate && !input.dry_run {
+        if let Err(e) = sync_pi(&pi_mcp_file(child_env), url) {
+            return not_written(tool, &e);
+        }
+    }
     let Some(url) = url else {
         return Wiring {
             summary: not_connected(input.decision),
@@ -534,10 +546,37 @@ pub(crate) fn apply(
             }
         }
         Strategy::CrushPrivate => "anyr's private crush.json mcp",
+        Strategy::PiPrivate => "anyr's private Pi mcp.json",
+        Strategy::QwenDefaults => {
+            let dir = input.config_path.parent().unwrap_or(Path::new("."));
+            let ours = dir.join("qwen").join("system-defaults.json");
+            let theirs = input
+                .env
+                .get(QWEN_DEFAULTS_ENV)
+                .map_or_else(|| PathBuf::from(QWEN_DEFAULTS), PathBuf::from);
+            if !input.dry_run {
+                if let Err(e) = write_qwen_defaults(&ours, &theirs, url) {
+                    return not_written(tool, &e);
+                }
+            }
+            child_env.insert(
+                QWEN_DEFAULTS_ENV.into(),
+                ours.to_string_lossy().into_owned(),
+            );
+            QWEN_DEFAULTS_ENV
+        }
         Strategy::GrokManaged | Strategy::Unsupported(_) => unreachable!(),
     };
     Wiring {
         summary: format!("mcp: {SERVER_NAME} {url} via {how} (key from ${KEY_ENV})"),
+    }
+}
+
+/// A launch goes ahead without MCP when its config cannot be written.
+fn not_written(tool: &str, why: &str) -> Wiring {
+    eprintln!("anyr: launching {tool} without MCP: {why}");
+    Wiring {
+        summary: format!("mcp: off ({why})"),
     }
 }
 
@@ -623,6 +662,71 @@ pub(crate) fn codex_args(url: &str) -> Vec<String> {
     ]
 }
 
+fn pi_mcp_file(child_env: &BTreeMap<String, String>) -> PathBuf {
+    let dir = child_env.get("PI_CODING_AGENT_DIR").map(String::as_str);
+    Path::new(dir.unwrap_or_default()).join("mcp.json")
+}
+
+/// The JSON object in `path`, or an empty one when there is no such file.
+fn read_object(path: &Path) -> Result<serde_json::Value, String> {
+    let text = match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        text => text.map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+    };
+    serde_json::from_str(&text)
+        .ok()
+        .filter(serde_json::Value::is_object)
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))
+}
+
+/// Set the gateway in `config.mcpServers`, with its URL under `url_key`. What
+/// else the entry holds stays: Pi's `/mcp` screen saves its choices there.
+fn set_server(config: &mut serde_json::Value, url_key: &str, url: &str) {
+    if !config["mcpServers"].is_object() {
+        config["mcpServers"] = json!({});
+    }
+    let server = &mut config["mcpServers"][SERVER_NAME];
+    if !server.is_object() {
+        *server = json!({});
+    }
+    server[url_key] = url.into();
+    server["headers"] = json!({ "Authorization": format!("Bearer ${{{KEY_ENV}}}") });
+}
+
+/// Pi's private directory outlives the launch, so a launch without MCP takes
+/// the entry out again.
+fn sync_pi(path: &Path, url: Option<&str>) -> Result<(), String> {
+    let mut config = read_object(path)?;
+    match url {
+        Some(url) => set_server(&mut config, "url", url),
+        None => {
+            let servers = config["mcpServers"].as_object_mut();
+            if servers.and_then(|s| s.remove(SERVER_NAME)).is_none() {
+                return Ok(());
+            }
+        }
+    }
+    write_file(path, &config.to_string())
+}
+
+const QWEN_DEFAULTS_ENV: &str = "QWEN_CODE_SYSTEM_DEFAULTS_PATH";
+/// Where Qwen Code reads its system defaults without the variable.
+const QWEN_DEFAULTS: &str = if cfg!(windows) {
+    r"C:\ProgramData\qwen-code\system-defaults.json"
+} else if cfg!(target_os = "macos") {
+    "/Library/Application Support/QwenCode/system-defaults.json"
+} else {
+    "/etc/qwen-code/system-defaults.json"
+};
+
+/// Write `ours`: the machine's own defaults in `theirs`, and the gateway.
+fn write_qwen_defaults(ours: &Path, theirs: &Path, url: &str) -> Result<(), String> {
+    let mut config = read_object(theirs)?;
+    // `url` would be the legacy SSE transport.
+    set_server(&mut config, "httpUrl", url);
+    write_file(ours, &config.to_string())
+}
+
 /// Add `mcp.anyrouter` to opencode's inline config, keeping what is there.
 pub(crate) fn opencode_config(current: &str, url: &str) -> String {
     let mut config = serde_json::from_str::<serde_json::Value>(current)
@@ -673,7 +777,7 @@ mod tests {
     #[test]
     fn strategy_follows_agent_aliases() {
         assert_eq!(strategy("cc"), Strategy::ClaudeInline);
-        assert!(matches!(strategy("pi"), Strategy::Unsupported(_)));
+        assert!(matches!(strategy("aider"), Strategy::Unsupported(_)));
     }
 
     #[test]
@@ -692,7 +796,7 @@ mod tests {
             Decision::Off(_)
         ));
         assert!(matches!(
-            decide_with(&input("pi", None), &never),
+            decide_with(&input("aider", None), &never),
             Decision::Off(_)
         ));
     }
@@ -809,14 +913,14 @@ mod tests {
     #[test]
     fn only_an_agent_without_mcp_gets_the_hint_and_only_without_an_opt_out() {
         let never = |_: &str, _: &str| -> Lookup { panic!("fetched") };
-        for tool in ["pi", "aider", "qwen", "goose", "pool"] {
+        for tool in ["aider", "goose", "pool"] {
             let d = decide_with(&input(tool, None), &never);
             let hint = unsupported_hint(tool, &d).expect(tool);
             assert!(hint.contains(tool) && hint.contains("artifact"), "{hint}");
         }
-        let mut i = input("pi", None);
+        let mut i = input("aider", None);
         i.no_mcp_flag = true;
-        assert_eq!(unsupported_hint("pi", &decide_with(&i, &never)), None);
+        assert_eq!(unsupported_hint("aider", &decide_with(&i, &never)), None);
         let cfg = Config {
             mcp_auto: Some(false),
             ..Config::default()

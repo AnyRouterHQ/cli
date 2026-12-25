@@ -213,9 +213,11 @@ fn ok_agent(home: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// `anyr pi` without the MCP lookup, so the server sees only catalog requests.
 fn pi(home: &std::path::Path, base: &str, extra: &[&str]) -> std::process::Output {
     anyr(home)
         .args(["pi", "--model", "owner/m", "--key", KEY, "--base-url", base])
+        .arg("--no-mcp")
         .args(extra)
         .stdin(Stdio::null())
         .output()

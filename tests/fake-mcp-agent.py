@@ -86,6 +86,18 @@ def grok():
     return url, "Bearer " + open(token_file, encoding="utf-8").read().strip()
 
 
+def json_file(path, url_key):
+    """Pi's mcp.json and Qwen Code's settings; both expand ${VAR} in headers."""
+    if not os.path.exists(path):
+        return None
+    s = json.load(open(path, encoding="utf-8")).get("mcpServers", {}).get(NAME)
+    if not s:
+        return None
+    auth = re.sub(r"\$\{(\w+)\}", lambda m: os.environ.get(m.group(1), ""),
+                  s["headers"]["Authorization"])
+    return s[url_key], auth
+
+
 def rpc(url, auth, method, rid):
     req = urllib.request.Request(
         url,
@@ -107,6 +119,8 @@ def main() -> int:
         "kilo": lambda: opencode("KILO_CONFIG_CONTENT"),
         "crush": crush,
         "grok": grok,
+        "pi": lambda: json_file(os.path.join(os.environ["PI_CODING_AGENT_DIR"], "mcp.json"), "url"),
+        "qwen": lambda: json_file(os.environ.get("QWEN_CODE_SYSTEM_DEFAULTS_PATH", ""), "httpUrl"),
     }.get(agent, lambda: None)()
     if server is None:
         print("NO_MCP")
