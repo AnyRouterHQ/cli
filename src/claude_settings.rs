@@ -3,11 +3,15 @@
 //! `/model` inside Claude Code saves its pick to the user `settings.json`, and
 //! no flag or variable turns that off. After `anyr claude`, a plain `claude`
 //! would then start on an AnyRouter id that Anthropic does not serve. The
-//! launcher notes the saved model before the run and puts it back after.
+//! launcher notes the saved model before the run and puts it back after. The
+//! note is also kept on disk, for overlapping and killed sessions.
 
-use serde_json::Value;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+const BOM: char = '\u{feff}';
 
 /// The user settings file Claude Code reads.
 fn settings_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
@@ -20,6 +24,25 @@ fn settings_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     Some(dir.join("settings.json"))
 }
 
+/// Gateway ids are `vendor/model` or `@preset/slug`. Claude's own names have no
+/// `/`, and a Bedrock ARN, which has one, works natively.
+fn is_gateway(model: &Value) -> bool {
+    model
+        .as_str()
+        .is_some_and(|m| m.contains('/') && !m.starts_with("arn:"))
+}
+
+/// The top-level `model` of settings `text`. None when `text` cannot be parsed;
+/// an empty file has no model.
+fn model_in(text: &str) -> Option<Option<Value>> {
+    let text = text.trim_start_matches(BOM).trim();
+    if text.is_empty() {
+        return Some(None);
+    }
+    let settings: Value = serde_json::from_str(text).ok()?;
+    Some(settings.get("model").cloned())
+}
+
 /// `text` with its top-level `model` put back to `before` (None removes it).
 ///
 /// None when there is nothing to undo: the model did not change, or the new one
@@ -27,11 +50,13 @@ fn settings_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
 /// another `claude` meanwhile. Only the `model` text changes, so key order and
 /// everything else the session saved stay as they are.
 fn restored(text: &str, before: Option<&Value>) -> Option<String> {
+    if let Some(body) = text.strip_prefix(BOM) {
+        return restored(body, before).map(|next| format!("{BOM}{next}"));
+    }
     let mut want: Value = serde_json::from_str(text).ok()?;
     let root = want.as_object_mut()?;
     let now = root.get("model")?;
-    // Gateway ids are `vendor/model` or `@preset/slug`; Claude's own have no `/`.
-    if Some(now) == before || !now.as_str()?.contains('/') {
+    if Some(now) == before || !is_gateway(now) {
         return None;
     }
     match before {
@@ -80,6 +105,60 @@ fn replace(path: &Path, body: &str) -> std::io::Result<()> {
     done
 }
 
+/// The user's model from before the running `anyr claude` sessions, on disk so
+/// overlapping sessions agree on it and the next run can repair after a kill.
+///
+/// A session writes it when the settings hold no gateway id, or when there is
+/// none yet. The last session to exit cleanly removes it. Each holds a shared
+/// lock on the `.lock` file while it runs, which the OS drops for a killed one.
+/// That file is never deleted.
+struct Record {
+    lock: std::fs::File,
+    file: PathBuf,
+}
+
+impl Record {
+    fn open(env: &BTreeMap<String, String>, settings: &Path) -> Option<Self> {
+        let dir = crate::autoupdate::state_dir(env).join("claude-model");
+        crate::config::ensure_private_dir(&dir).ok()?;
+        let key = Sha256::digest(settings.as_os_str().as_encoded_bytes());
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(format!("{key:x}.lock")))
+            .ok()?;
+        lock.lock_shared().ok()?;
+        let file = dir.join(format!("{key:x}.json"));
+        Some(Self { lock, file })
+    }
+
+    /// None when there is no record; `Some(None)` when there was no model.
+    fn read(&self) -> Option<Option<Value>> {
+        model_in(&std::fs::read_to_string(&self.file).ok()?)
+    }
+
+    fn write(&self, model: Option<&Value>) {
+        let body = model.map_or_else(|| json!({}), |m| json!({ "model": m }));
+        let tmp = self
+            .file
+            .with_extension(format!("tmp-{}", std::process::id()));
+        let done = crate::config::write_private(&tmp, body.to_string().as_bytes())
+            .and_then(|()| std::fs::rename(&tmp, &self.file));
+        if done.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    /// Remove the record unless another session still needs it.
+    fn close(self) {
+        if self.lock.unlock().is_ok() && self.lock.try_lock().is_ok() {
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
+}
+
 /// Outlive a closed terminal: SIGHUP reaches anyr and the agent together, and
 /// the model still has to be put back. A handler, unlike SIG_IGN, is not
 /// inherited by the agent. A SIGHUP that was already ignored stays ignored.
@@ -101,28 +180,46 @@ pub fn guard(env: &BTreeMap<String, String>, run: impl FnOnce() -> i32) -> i32 {
     let Some(path) = settings_path(env) else {
         return run();
     };
-    let before = match std::fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(v) => v.get("model").cloned(),
-            // Unknown state before the run: there is nothing safe to put back.
-            Err(_) => return run(),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+    // Locked before the settings are read, so no exit can slip in between.
+    let record = Record::open(env, &path);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(_) => return run(),
     };
+    // Unknown state before the run: there is nothing safe to put back.
+    let Some(now) = model_in(&text) else {
+        return run();
+    };
+    if let Some(record) = &record {
+        // A gateway id here may be another session's pick, so a record wins.
+        if !now.as_ref().is_some_and(is_gateway) || record.read().is_none() {
+            record.write(now.as_ref());
+        }
+    }
     #[cfg(unix)]
     survive_hangup();
     let code = run();
+    // The record can be newer than `now`: a later session saw a plain pick.
+    let before = record.as_ref().and_then(Record::read).unwrap_or(now);
     let next = std::fs::read_to_string(&path)
         .ok()
         .and_then(|text| restored(&text, before.as_ref()));
     if let Some(next) = next {
         if let Err(e) = replace(&path, &next) {
-            eprintln!(
+            // Not `eprintln!`, which panics on a closed terminal. The record
+            // stays, so the next run can try again.
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
                 "anyr: could not restore your default Claude model in {}: {e}",
                 path.display()
             );
+            return code;
         }
+    }
+    if let Some(record) = record {
+        record.close();
     }
     code
 }
@@ -155,6 +252,25 @@ mod tests {
         assert_eq!(
             restored(r#"{"z":1,"model":"@preset/x","a":2}"#, Some(&json!("opus"))).as_deref(),
             Some(r#"{"z":1,"model":"opus","a":2}"#)
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_stays() {
+        assert_eq!(
+            restored("\u{feff}{\"model\":\"a/b\"}", Some(&json!("opus"))).as_deref(),
+            Some("\u{feff}{\"model\":\"opus\"}")
+        );
+    }
+
+    #[test]
+    fn a_bedrock_arn_is_not_a_gateway_model() {
+        let arn = "arn:aws:bedrock:us-east-1:1:inference-profile/x";
+        let text = format!(r#"{{"model":"{arn}"}}"#);
+        assert_eq!(restored(&text, Some(&json!("opus"))), None);
+        assert_eq!(
+            restored(r#"{"model":"a/b"}"#, Some(&json!(arn))),
+            Some(format!(r#"{{"model":"{arn}"}}"#))
         );
     }
 
