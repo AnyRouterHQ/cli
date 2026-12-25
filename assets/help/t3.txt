@@ -2,7 +2,7 @@
 
 Usage:
   {bin} t3                      Set up T3 Code, then start it
-  {bin} t3 --model z-ai/glm-5.2 Choose the model it lists first
+  {bin} t3 --model z-ai/glm-5.2 Use this model
   {bin} t3 --no-launch          Set up only (for the T3 Code desktop app)
   {bin} t3 --remove             Undo the setup
   {bin} t3 -- --port 4000       Pass arguments to T3 Code
@@ -11,6 +11,9 @@ Adds a provider named AnyRouter (Claude Code) to T3 Code, one named AnyRouter
 Codex when Codex is installed, and makes AnyRouter write titles and commit
 messages. Then it starts `t3`, or `npx t3@latest` when t3 is not installed. A
 T3 Code that is already running picks the change up by itself.
+
+T3 Code opens a provider on its first built-in model. Open the model menu and
+pick the one this command names, anyrouter/auto unless you chose another.
 
 Your key stays in the anyr config. T3 Code gets the path of a small script,
 ~/.anyrouter/bin/anyr-claude, that starts Claude Code on your account. You can
@@ -21,8 +24,9 @@ the old file next to it. Your other providers are not touched, a file it cannot
 read is left alone, and --remove brings your old text generation model back.
 
 Options:
-  --model <id>        Model to list first (default: the one `{bin} claude` uses)
-  --profile <name>    Use another account
+  --model <id>        Model to add and use for titles (default: the one
+                      `{bin} claude` uses). Kept until you pass another
+  --profile <name>    Use another account. Kept until you pass another
   --no-launch         Set up without starting T3 Code
   --remove            Remove what this command added
   --dry-run           Show the change, write nothing

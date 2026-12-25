@@ -17,7 +17,7 @@ use crate::config::{ensure_private_dir, load_config, write_private};
 use crate::hosted;
 use crate::install::{agent_available, find_on_path};
 use crate::key::{profile_for_agent, resolve_base_url, resolve_launch_key};
-use crate::parse::{get_string_flag, ParsedArgs};
+use crate::parse::{get_string_flag, FlagValue, ParsedArgs};
 use crate::spawn::display_model_id;
 use crate::term;
 
@@ -296,6 +296,22 @@ fn ensure_saved_login(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Re
     persist_login(parsed, &saved_only, &acquired.api_key, &acquired.source).map(|_| ())
 }
 
+/// `parsed` with the `--profile` and `--model` of the last setup where this run
+/// names none: a plain `anyr t3` must not move T3 Code to another account.
+fn with_saved_flags(parsed: &ParsedArgs, wrapper: &Path) -> ParsedArgs {
+    let mut parsed = parsed.clone();
+    let text = std::fs::read_to_string(wrapper).unwrap_or_default();
+    for name in ["profile", "model"] {
+        if let Some(value) = hosted::wrapper_flag(&text, name) {
+            parsed
+                .flags
+                .entry(name.into())
+                .or_insert(FlagValue::Value(value));
+        }
+    }
+    parsed
+}
+
 /// `instance, model` of a selection, for people.
 fn selection(value: Option<&Value>) -> String {
     match value.filter(|v| v.is_object()) {
@@ -328,6 +344,9 @@ pub(crate) fn run_t3(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Res
     if parsed.flag_true("remove") {
         return remove(parsed, &settings, &all);
     }
+    let model_given = get_string_flag(&parsed.flags, "model").is_some();
+    let kept = with_saved_flags(parsed, &all[0].binary);
+    let parsed = &kept;
     let before = read_settings(&settings)?;
     ensure_saved_login(parsed, env)?;
 
@@ -356,12 +375,8 @@ pub(crate) fn run_t3(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Res
         added.push((instance, display_model_id(&session.model)));
     }
     let old = before.clone().unwrap_or_else(|| Value::Object(Map::new()));
-    let new = with_instances(
-        &old,
-        &added,
-        get_string_flag(&parsed.flags, "model").is_some(),
-    )
-    .map_err(|why| unchanged(&settings, &why))?;
+    let new =
+        with_instances(&old, &added, model_given).map_err(|why| unchanged(&settings, &why))?;
     let changed = new != old;
     let backup = backup_path(&settings);
     if !dry_run {
@@ -421,17 +436,24 @@ pub(crate) fn run_t3(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Res
             selection(was)
         );
     }
+    if let Some(profile) = get_string_flag(&parsed.flags, "profile") {
+        println!("  {:<16} {profile}", "Account");
+    }
     println!("  {:<16} {}", "Settings", settings.display());
     if dry_run {
         return Ok(0);
     }
     println!("Undo with `{} t3 --remove`.", crate::help::invoked_bin());
+    // T3 Code starts a provider on its first built-in model, not on ours.
+    println!(
+        "In T3 Code, open the model menu and pick {} under AnyRouter.",
+        added[0].1
+    );
     if let Some(origin) = live {
         println!("T3 Code is running at {origin} and picks this up by itself.");
         return Ok(0);
     }
     if parsed.flag_true("no-launch") {
-        println!("Open T3 Code and pick AnyRouter in the model menu.");
         return Ok(0);
     }
     start(t3_args)
@@ -450,7 +472,7 @@ fn start(args: &[String]) -> Result<i32, String> {
         }
     };
     all.extend_from_slice(args);
-    println!("Starting T3 Code: pick AnyRouter in the model menu.");
+    println!("Starting T3 Code…");
     Ok(hosted::exec(&command, &all, &BTreeMap::new()))
 }
 

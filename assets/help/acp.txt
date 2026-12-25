@@ -19,9 +19,13 @@ What it starts:
               npx @agentclientprotocol/codex-acp@2.18.0
   opencode    opencode acp
 
+The model menu in the app may start on "default" or a Claude name, which are
+aliases from your anyr config; pick anyrouter/auto or your own model there.
+Sign in with `{bin} login`, not with the sign-in button of the app.
+
 The first npx run downloads the adapter. Install it with npm -g to skip that.
 The app brings its own MCP servers and permissions, so the ones from your anyr
-config are not added. Not signed in: it exits 3; run `{bin} login` first.
+config are not added. Not signed in: it exits 3.
 
 Options:
   --model <id>          Model to start with (not saved)

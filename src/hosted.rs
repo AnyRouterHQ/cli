@@ -169,6 +169,13 @@ pub(crate) fn wrapper(tool: &str, anyr: &str, dirs: &[String], flags: &[(&str, S
     )
 }
 
+/// The value `wrapper` wrote for `--name`. Account names and model ids hold no
+/// quotes, so the value ends at the next one.
+pub(crate) fn wrapper_flag(text: &str, name: &str) -> Option<String> {
+    let (_, rest) = text.split_once(&format!(" --{name} '"))?;
+    Some(rest.split_once('\'')?.0.to_string())
+}
+
 fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }

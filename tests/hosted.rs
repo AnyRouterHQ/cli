@@ -257,6 +257,34 @@ fn t3_setup_is_repeatable_keeps_the_users_entries_and_can_be_undone() {
 }
 
 #[test]
+fn a_plain_rerun_keeps_the_account_and_model_of_the_last_setup() {
+    let h = Home::new("rerun", &["claude"]);
+    let config = std::fs::read_to_string(h.path("config.yaml")).unwrap();
+    std::fs::write(
+        h.path("config.yaml"),
+        format!("{config}  work:\n    api_key: sk-ar-v1-work0123456789abcdef\n    base_url: \"http://127.0.0.1:9/api\"\n"),
+    )
+    .unwrap();
+    let (code, out, err) = h.anyr(&[
+        "t3",
+        "--no-launch",
+        "--profile",
+        "work",
+        "--model",
+        "anyrouter/free",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (_, out, _) = h.anyr(&["t3", "--no-launch"]);
+    assert!(out.contains("pick anyrouter/free under AnyRouter"), "{out}");
+    let run = h.command(h.path("bin/anyr-claude")).output().unwrap();
+    let (_, out, _) = text(&run);
+    assert!(
+        out.contains("model=anyrouter/free token=sk-ar-v1-work"),
+        "billing moved to another account: {out}"
+    );
+}
+
+#[test]
 fn t3_never_overwrites_a_settings_file_it_cannot_read() {
     let h = Home::new("broken", &["claude"]);
     let body = "{ // T3 Code reads comments\n \"theme\": \"dark\", }";
