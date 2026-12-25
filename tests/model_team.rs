@@ -30,7 +30,7 @@ fn launch(dir: &Path, agent: &str, config: &str, args: &[&str]) -> Output {
         .env("HOME", dir)
         .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
         .env("ANYROUTER_CLAUDE_PATH", &bin)
-        .env("ANYROUTER_CODEX_PATH", &bin)
+        .env("ANYROUTER_QWEN_PATH", &bin)
         .env("ANYROUTER_BASE_URL", "http://127.0.0.1:9/api")
         .stdin(Stdio::null())
         .output()
@@ -176,8 +176,8 @@ fn a_skills_directory_loads_without_its_mcp_servers() {
 
 #[test]
 fn a_shared_team_does_not_change_an_agent_that_cannot_run_one() {
-    let dir = unique_temp_dir("anyr-team-codex");
-    let with = stdout(&launch(&dir, "codex", TEAM, &["--no-mcp", "--dry-run"]));
-    let without = stdout(&launch(&dir, "codex", "", &["--no-mcp", "--dry-run"]));
+    let dir = unique_temp_dir("anyr-team-qwen");
+    let with = stdout(&launch(&dir, "qwen", TEAM, &["--no-mcp", "--dry-run"]));
+    let without = stdout(&launch(&dir, "qwen", "", &["--no-mcp", "--dry-run"]));
     assert_eq!(with, without);
 }

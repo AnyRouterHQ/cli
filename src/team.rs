@@ -1,9 +1,11 @@
 //! The model team: one model per role beside the main one. A launch resolves
 //! it once into a [`Team`], and each agent that can run a team renders that
-//! value its own way (`claude`). A role nobody set stays None and follows the
+//! value its own way (`claude`, `codex`, `grok`; Crush in `spawn`). A role nobody set stays None and follows the
 //! main model, so a launch with no team is unchanged.
 
 pub(crate) mod claude;
+pub(crate) mod codex;
+pub(crate) mod grok;
 pub(crate) mod skills;
 
 use std::collections::HashMap;
@@ -98,16 +100,26 @@ impl Team {
     }
 }
 
+/// The roles `agent` has a place for. Crush has a small model and no way to
+/// give a subagent one of its own.
+pub fn roles(agent: &str) -> &'static [Role] {
+    match agent {
+        "claude" | "codex" | "grok" => &Role::ALL,
+        "crush" => &[Role::Fast],
+        _ => &[],
+    }
+}
+
 /// The agents anyr can hand a team to.
 pub fn supports(agent: &str) -> bool {
-    agent == "claude"
+    !roles(agent).is_empty()
 }
 
 /// The saved team of `agent`: its own roles, then the shared ones.
 pub(crate) fn saved(cfg: &Config, agent: &str) -> Team {
     let own = cfg.agent_binding(agent).map(|b| &b.team);
     let mut team = Team::default();
-    for role in Role::ALL {
+    for &role in roles(agent) {
         let id = own
             .and_then(|t| t.get(role))
             .or_else(|| cfg.team.get(role))
@@ -119,19 +131,20 @@ pub(crate) fn saved(cfg: &Config, agent: &str) -> Team {
 
 /// The team of one launch, as the ids the agent sends: `--think`, `--code` and
 /// `--fast`, then what is saved. A `/model` slot flag (`--opus`) replaces a
-/// saved role for this launch, but alone it sets no role.
+/// saved role for this launch, but alone it sets no role. Only Claude Code has
+/// slots.
 pub(crate) fn resolve(
     flags: &HashMap<String, FlagValue>,
     cfg: Option<&Config>,
     agent: &str,
 ) -> Team {
     let mut team = Team::default();
-    if !supports(agent) {
-        return team;
-    }
     let saved = cfg.map(|c| saved(c, agent)).unwrap_or_default();
-    for role in Role::ALL {
-        let slot = || get_string_flag(flags, claude::slot(role));
+    for &role in roles(agent) {
+        let slot = || {
+            let flag = (agent == "claude").then(|| claude::slot(role));
+            flag.and_then(|flag| get_string_flag(flags, flag))
+        };
         let id = get_string_flag(flags, role.name())
             .or_else(|| saved.get(role).map(|id| slot().unwrap_or(id.to_string())));
         team.set(
@@ -159,10 +172,13 @@ pub(crate) fn banner(team: &Team, main: &str, mcp: bool, skills: usize) -> [Stri
     [who, has]
 }
 
-/// A team from the gateway's model recommendations, for the user to review.
-/// Err when it recommends nothing for any role.
-pub(crate) fn suggest(base: &str, key: Option<&str>) -> Result<Team, String> {
-    let ask = |role: Role| recommend(base, key, role);
+/// A team for `agent` from the gateway's model recommendations, for the user to
+/// review. Err when it recommends nothing for any role.
+pub(crate) fn suggest(agent: &str, base: &str, key: Option<&str>) -> Result<Team, String> {
+    let ask = |role: Role| match roles(agent).contains(&role) {
+        true => recommend(base, key, role),
+        false => Ok(None),
+    };
     let (think, (code, fast)) = crate::cmd::launch::both(
         || ask(Role::Think),
         || crate::cmd::launch::both(|| ask(Role::Code), || ask(Role::Fast)),
@@ -265,7 +281,9 @@ mod tests {
     #[test]
     fn an_agent_that_cannot_run_a_team_gets_none() {
         let cfg = config("team:\n  think: t/shared\n");
-        assert!(resolve(&HashMap::new(), Some(&cfg), "codex").is_empty());
+        assert!(resolve(&HashMap::new(), Some(&cfg), "aider").is_empty());
+        // Crush has one place for a second model, its small one.
+        assert!(resolve(&flags(&["--think", "t/flag"]), Some(&cfg), "crush").is_empty());
     }
 
     #[test]

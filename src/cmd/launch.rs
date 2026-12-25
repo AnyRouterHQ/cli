@@ -627,6 +627,18 @@ pub(crate) fn launch(
             ));
         }
     }
+    if !term::machine_output(parsed, env) && team::supports(tool_name) {
+        let known = team::roles(tool_name);
+        for role in team::Role::ALL.iter().filter(|r| !known.contains(r)) {
+            if get_string_flag(&parsed.flags, role.name()).is_some() {
+                eprintln!(
+                    "{} {tool_name} has no place for a {role} model; ignoring --{role}",
+                    term::dim("note:"),
+                    role = role.name()
+                );
+            }
+        }
+    }
     // Keys from `--key` or ANYROUTER_API_KEY must never reach config.yaml:
     // they stay in the process env only. `anyr login` is the only path that
     // writes a key to disk (and it does so through `persist_login` below).
@@ -788,11 +800,9 @@ pub(crate) fn launch(
         min_context: routing.min_context,
         model_map: None,
     });
+    let is_preset = |(_, id): (_, &str)| is_virtual_preset(id) || is_user_preset(id);
     // Discovery remaps a preset id onto a catalog model, a role's included.
-    if team
-        .members()
-        .any(|(_, id)| is_virtual_preset(id) || is_user_preset(id))
-    {
+    if tool_name == "claude" && team.members().any(is_preset) {
         env_map.insert(
             "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY".into(),
             "0".into(),
@@ -824,6 +834,10 @@ pub(crate) fn launch(
             context_window,
         ));
     }
+    if tool_name == "grok" {
+        let home = crate::spawn::grok_home_dir(&path);
+        team::grok::configure(&home, &team, &tool_base_url(&profile, &tool))?;
+    }
     // Wire the AnyRouter MCP gateway in when the workspace asks for it.
     let mcp = crate::mcp_wiring::apply(
         &crate::mcp_wiring::ApplyInput {
@@ -854,6 +868,7 @@ pub(crate) fn launch(
             &profile,
             &tool,
             &model,
+            team.get(team::Role::Fast),
             &catalog,
             user_dir.as_deref(),
             mcp_url,
@@ -950,13 +965,22 @@ pub(crate) fn launch(
     let own_picker = crate::claude_settings::own_picker(env);
     #[cfg(not(feature = "native"))]
     let own_picker = None;
+    let no_team = team::Team::default();
     let rendered = team::claude::render(team::claude::Input {
-        team: &team,
+        team: if tool_name == "claude" {
+            &team
+        } else {
+            &no_team
+        },
         main: &main,
         args,
         own_picker,
         run_dir: &run_dir,
     });
+    let rendered = match tool_name {
+        "codex" => team::codex::render(&team, &run_dir, rendered.args),
+        _ => rendered,
+    };
     let mut args = rendered.args;
     if !quiet {
         for notice in &rendered.notices {

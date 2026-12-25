@@ -1029,13 +1029,15 @@ pub fn crush_user_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
 }
 
 /// The user's `crush.json` with an `anyrouter` provider listing the catalog,
-/// both model slots on `model`, and the MCP gateway when `mcp_url` is set.
+/// the large model slot on `model` and the small one on `small` (or `model`
+/// too), and the MCP gateway when `mcp_url` is set.
 /// Crush expands `$VAR` in `api_key` and headers, so no key is written.
 pub fn crush_config(
     user: Option<serde_json::Value>,
     base_url: &str,
     key_env: &str,
     model: &str,
+    small: Option<&str>,
     catalog: &[crate::http::CatalogModel],
     mcp_url: Option<&str>,
 ) -> serde_json::Value {
@@ -1043,7 +1045,12 @@ pub fn crush_config(
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
     let selected = catalog_model_id(model);
-    let models: Vec<serde_json::Value> = pi_catalog_models(&selected, catalog)
+    let small = small.map_or_else(|| selected.clone(), catalog_model_id);
+    let mut listed = pi_catalog_models(&selected, catalog);
+    if !listed.iter().any(|m| m.id == small) {
+        listed.extend(pi_catalog_models(&small, &[]));
+    }
+    let models: Vec<serde_json::Value> = listed
         .into_iter()
         .map(|m| {
             let mut entry = serde_json::json!({ "id": m.id, "name": m.id });
@@ -1057,7 +1064,7 @@ pub fn crush_config(
         })
         .collect();
     let key_ref = format!("${key_env}");
-    let slot = serde_json::json!({ "provider": "anyrouter", "model": selected });
+    let slot = |id: &str| serde_json::json!({ "provider": "anyrouter", "model": id });
     let set = |config: &mut serde_json::Value, table: &str, name: &str, v: serde_json::Value| {
         if !config[table].is_object() {
             config[table] = serde_json::json!({});
@@ -1080,8 +1087,8 @@ pub fn crush_config(
             "models": models,
         }),
     );
-    set(&mut config, "models", "large", slot.clone());
-    set(&mut config, "models", "small", slot);
+    set(&mut config, "models", "large", slot(&selected));
+    set(&mut config, "models", "small", slot(&small));
     if let Some(url) = mcp_url {
         set(
             &mut config,
@@ -1126,6 +1133,7 @@ pub fn prepare_crush_config(
     profile: &Profile,
     tool: &ToolConfig,
     model: &str,
+    small: Option<&str>,
     catalog: &[crate::http::CatalogModel],
     user_dir: Option<&Path>,
     mcp_url: Option<&str>,
@@ -1140,6 +1148,7 @@ pub fn prepare_crush_config(
         &tool_base_url(profile, tool),
         &tool.auth_env,
         model,
+        small,
         catalog,
         mcp_url,
     );
@@ -2831,6 +2840,7 @@ mod tests {
             "https://anyrouter.dev/api/v1",
             "ANYROUTER_API_KEY",
             "m",
+            None,
             &[],
             None,
         );
