@@ -26,6 +26,10 @@ update:
 mcp:
   auto: true
   ts_mcp_note: kept
+team:
+  think: t/shared
+  ts_team_note: kept too
+skills: /srv/plugin
 profiles:
   default:
     api_key: sk-ar-v1-oldoldoldoldold0123456789
@@ -35,6 +39,7 @@ profiles:
 agents:
   claude:
     default_model: z-ai/glm-4.7
+    code: c/own
     ts_agent_field: agent-extra
     provider:
       sort: exacto
@@ -53,6 +58,10 @@ const KEPT: &[&str] = &[
     "    depth: 2",
     "  ts_interval: 7",
     "  ts_mcp_note: kept",
+    "  think: t/shared",
+    "  ts_team_note: kept too",
+    "skills: /srv/plugin",
+    "    code: c/own",
     "    ts_profile_field: still-here",
     "    ts_profile_map:",
     "      a: 1",

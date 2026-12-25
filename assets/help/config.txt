@@ -22,6 +22,9 @@ Settings:
   launcher.<agent>.tools       true: only providers that support tools
   launcher.<agent>.context_1m  true: only models with a 1M-token context
   launcher.claude.<tier>       Claude haiku / sonnet / opus / fable model
+  launcher.team.<role>         Shared team: think / code / fast model (Claude Code so far)
+  launcher.claude.<role>       Claude Code's own think / code / fast model
+  launcher.skills              Local plugin directory to load into Claude Code, or off
   launcher.mcp_auto            false: never wire the MCP gateway in
   update.auto, update.channel  Auto-update on/off; stable or beta
 

@@ -1,6 +1,9 @@
 ‹ claude · Claude Code                   ~/.local/bin/claude
 
-❯ model        anyrouter/auto                    shared
+❯ model        anyrouter/auto                    default
+  think        anyrouter/auto                  same as model
+  code         anyrouter/auto                  same as model
+  fast         anyrouter/auto                  same as model
   account      work                              set here
   args         --verbose                         set here
   yolo         off                               default
@@ -13,8 +16,5 @@
     opus       anyrouter/free                account default
     fable      anyrouter/free                account default
 
-
-
-
-↵ edit   esc back   ? keys
+↵ edit   s suggest a team   esc back   ? keys
 $ anyr config set launcher.claude.model <id>

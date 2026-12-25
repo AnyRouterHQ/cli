@@ -720,6 +720,7 @@ missing file with mode 0600, and prints `Saved <path>` when the editor exits.
 | Agent account | `anyr config set launcher.<agent>.account <name>`, or `anyr account use <name> --agent <agent>` |
 | Exacto, tools, 1M context | `anyr config set launcher.<agent>.exacto\|tools\|context_1m on\|off` |
 | Claude tiers | `anyr config set launcher.claude.<tier>` |
+| Model team | `anyr config set launcher.claude.<role>`, or the shared `launcher.team.<role>` |
 | Default model, default agent | `anyr models use <id>`, `anyr config set launcher.agent <agent>` |
 | Updates, MCP gateway | `anyr config set update.auto\|update.channel\|launcher.mcp_auto` |
 | Sign in | `anyr login` (browser), `anyr login --device` (headless), `anyr login --paste`, `echo $KEY \| anyr login --key -` |
@@ -842,6 +843,38 @@ keeps it in sync:
 Checked against each agent's `--help`: claude 2.1.310, codex 0.133.0, grok 1.0.97, opencode 2.0.24, pi 0.73.1, qwen 0.26.1, goose 1.56.0, aider 0.86.2, crush 0.98.2, kilo 7.8.17, fx 0.0.14. † hidden from `--help`; the agent's parser accepts it. * from docs.poolside.ai (v1.0.16), not run. "no": the agent has no such flag, so anyr drops it with a one-line note. Goose takes these flags only on `goose session` or `goose run`, and its `--system` adds to the default prompt. Crush `-y` works on the interactive command only. Qwen's `-p` is deprecated but listed. fx takes `--add-dir` only on the interactive command and `--system` only on `fx ask`.
 <!-- portable-flags:end -->
 
+## Model team
+
+`anyr claude` can run with a model per role beside the main one (other agents
+ignore the team for now):
+
+```bash
+anyr config set launcher.team.think moonshotai/kimi-k3
+anyr config set launcher.team.fast anyrouter/free
+anyr claude --code z-ai/glm-5.3     # a role for this launch only
+```
+
+| Role | Used for | Claude Code slot |
+|------|----------|------------------|
+| main (`--model`) | the conversation | |
+| `think` | planning, review, hard bugs | opus |
+| `code` | implementation | sonnet |
+| `fast` | search, summaries, background work | haiku |
+
+A role you do not set changes nothing, and there is no default team. A set role
+becomes a subagent for the session (`anyr-think`, `anyr-code`, `anyr-fast`), a
+row in `/model` (which then lists the team and your own `modelPicker` rows),
+and the model of its slot, before `--model` and the saved tier. For each role
+anyr reads `--think`, then the slot flag (`--opus`) when the role is saved,
+then `launcher.claude.think`, then `launcher.team.think`. Your own `--agents`,
+`--settings` and `--append-system-prompt` are merged in, and your entries win.
+Paid models spend credits. In the launcher, `s` on the Claude Code screen
+suggests a team and saves it only after you say yes.
+
+`launcher.skills` names a local Claude Code plugin directory. Its skills load
+on every `anyr claude`, without the plugin's own MCP servers. `--skills-off`
+skips it once.
+
 ## Launcher settings: `anyr config`
 
 `anyr config` prints your settings, including the model each agent launches
@@ -864,6 +897,9 @@ anyr config get launcher.agent --json             # {"key":"launcher.agent","val
 | `launcher.<agent>.account` | Account that agent signs in with; unset follows the active account |
 | `launcher.<agent>.exacto`, `.tools`, `.context_1m` | `true`: route that agent only to providers that follow tool calls exactly, support tools, or serve a 1M-token context |
 | `launcher.claude.{haiku,sonnet,opus,fable}` | Claude Code's model for each tier |
+| `launcher.team.{think,code,fast}` | The shared [model team](#model-team). Only Claude Code uses it so far |
+| `launcher.claude.{think,code,fast}` | Claude Code's own team model, before the shared one |
+| `launcher.skills` | A local plugin directory whose skills load into Claude Code, or `off` |
 | `launcher.mcp_auto` | `false`: never wire the MCP gateway into a launched agent |
 | `update.auto`, `update.channel` | Auto-update on or off; `stable` or `beta` |
 
@@ -872,8 +908,9 @@ live in the same `~/.anyrouter/config.yaml` fields as before. The one new field
 is `agents.<id>.args`.
 
 `anyr config --json` has a `launcher` object: `agent`, `last_agent`,
-`mcp_auto`, `claude.{haiku,sonnet,opus,fable}`, and per agent `model`,
-`model_source` (`agent`, `account` or `default`), `args` and `yolo`.
+`mcp_auto`, `team`, `skills`, `claude.{haiku,sonnet,opus,fable}`, and per agent
+`model`, `model_source` (`agent`, `account` or `default`), `args` and `yolo`,
+plus the resolved `team` for an agent that can run one.
 
 A `config.yaml` that does not parse is never read as empty. Every command that
 needs it stops with the line to fix, the launcher shows it, and nothing is

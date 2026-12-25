@@ -13,11 +13,13 @@ use crate::spawn::{
     apply_model_id_routing, apply_routing_env, build_tool_env, catalog_context_window,
     catalog_model_id, crush_user_dir, default_profile_for_env, display_model_id, env_command_path,
     fx_connection, fx_settings_path, grok_user_home, is_auto_model, is_user_preset,
-    is_virtual_preset, model_args_for, normalize_effort, opencode_standalone_args,
-    prepare_crush_config, prepare_grok_home, prepare_pi_wrapper, provider_args_for, render_dry_run,
-    resolve_tool, spawn_child, tool_base_url, BuildToolEnvInput, GROK_UNSET_ENV,
+    is_virtual_preset, model_args_for, model_id_for_tool, normalize_effort,
+    opencode_standalone_args, prepare_crush_config, prepare_grok_home, prepare_pi_wrapper,
+    provider_args_for, render_dry_run, resolve_tool, spawn_child, tool_base_url, BuildToolEnvInput,
+    GROK_UNSET_ENV,
 };
 use crate::spawn::{check_fx_version, fx_version, prepare_fx_settings};
+use crate::team::{self, skills};
 use crate::term;
 
 use crate::cmd::decision::{chat_model_error, is_systemone_model};
@@ -352,6 +354,7 @@ pub(crate) struct LaunchPlan {
     mcp_summary: String,
     fx_preview: Option<String>,
     notice: Option<String>,
+    banner: Vec<String>,
     dry_run: bool,
     has_key: bool,
     auth_failed: bool,
@@ -376,6 +379,7 @@ pub(crate) struct PlanInput<'a> {
     pub(crate) mcp_summary: &'a str,
     pub(crate) fx_preview: Option<&'a str>,
     pub(crate) notice: Option<&'a str>,
+    pub(crate) banner: &'a [String],
     pub(crate) agent_mode: bool,
     pub(crate) dry_run: bool,
     pub(crate) auth_failed: bool,
@@ -401,6 +405,7 @@ pub(crate) fn plan(input: PlanInput<'_>) -> LaunchPlan {
         mcp_summary: input.mcp_summary.to_string(),
         fx_preview: input.fx_preview.map(str::to_string),
         notice: input.notice.map(str::to_string),
+        banner: input.banner.to_vec(),
         dry_run: input.dry_run,
         has_key: !input.key.trim().is_empty(),
         auth_failed: input.auth_failed,
@@ -457,6 +462,9 @@ impl LaunchPlan {
         if let Some(notice) = &self.notice {
             obj["notice"] = serde_json::Value::String(notice.clone());
         }
+        if !self.banner.is_empty() {
+            obj["banner"] = serde_json::json!(self.banner);
+        }
         if let Some(preview) = &self.fx_preview {
             obj["fx_settings"] = serde_json::Value::String(mask_secrets(preview));
         }
@@ -509,6 +517,7 @@ fn check_ready(
         mcp_summary,
         fx_preview: None,
         notice: None,
+        banner: &[],
         agent_mode,
         dry_run: false,
         auth_failed: false,
@@ -520,6 +529,44 @@ fn check_ready(
             format!("cannot launch {tool_name}: {need:?}"),
         )),
     }
+}
+
+/// Files that live only as long as one launch: merged copies of files the user
+/// passed, and the skills plugin. They can hold keys, so the directory is
+/// private, and it goes away with this value.
+struct RunDir(std::path::PathBuf);
+
+impl Drop for RunDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_run_dir(
+    dir: &std::path::Path,
+    files: &[(std::path::PathBuf, String)],
+    plugin: Option<&skills::Plugin>,
+) -> Result<Option<RunDir>, String> {
+    if files.is_empty() && plugin.is_none() {
+        return Ok(None);
+    }
+    let guard = RunDir(dir.to_path_buf());
+    // A killed run that had this process id may have left its own.
+    let _ = std::fs::remove_dir_all(dir);
+    crate::config::ensure_private_dir(dir)
+        .and_then(|()| {
+            for (path, body) in files {
+                crate::config::write_private(path, body.as_bytes())?;
+            }
+            plugin.map_or(Ok(()), |p| p.copy_to(dir))
+        })
+        .map_err(|e| {
+            format!(
+                "Could not prepare the launch files in {}: {e}",
+                dir.display()
+            )
+        })?;
+    Ok(Some(guard))
 }
 
 fn apple_chat_only(agent: &str) -> String {
@@ -556,6 +603,21 @@ pub(crate) fn launch(
     // swapped for auto below.
     if guard_model == APPLE_MODEL_ID && get_string_flag(&parsed.flags, "model").is_some() {
         return Err(crate::exit::tag(2, apple_chat_only(tool_name)));
+    }
+    let team = team::resolve(&parsed.flags, existing.as_ref(), tool_name);
+    for (role, id) in team.members() {
+        if is_systemone_model(id) {
+            return Err(chat_model_error(id, tool_name));
+        }
+        if id == APPLE_MODEL_ID {
+            return Err(crate::exit::tag(
+                2,
+                format!(
+                    "{APPLE_MODEL_ID} runs only in anyr chat; choose another {} model",
+                    role.name()
+                ),
+            ));
+        }
     }
     // Keys from `--key` or ANYROUTER_API_KEY must never reach config.yaml:
     // they stay in the process env only. `anyr login` is the only path that
@@ -704,10 +766,13 @@ pub(crate) fn launch(
     } else {
         "concrete"
     };
+    // A copy: the team is this launch's, and `profile` can be saved below.
+    let mut team_profile = profile.clone();
+    team::claude::fill_slots(&mut team_profile, &team);
     let mut env_map = build_tool_env(BuildToolEnvInput {
         tool_name,
         tool: &tool,
-        profile: &profile,
+        profile: &team_profile,
         api_key: &key,
         model: &model,
         effort: effort.as_deref(),
@@ -715,6 +780,16 @@ pub(crate) fn launch(
         min_context: routing.min_context,
         model_map: None,
     });
+    // Discovery remaps a preset id onto a catalog model, a role's included.
+    if team
+        .members()
+        .any(|(_, id)| is_virtual_preset(id) || is_user_preset(id))
+    {
+        env_map.insert(
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY".into(),
+            "0".into(),
+        );
+    }
     apply_routing_env(&mut env_map, &routing, tool_name);
     // An `anyr` the agent runs itself must not update or print mid-session.
     env_map.insert(crate::autoupdate::ENV_LAUNCHER_CHILD.into(), "1".into());
@@ -852,6 +927,50 @@ pub(crate) fn launch(
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string())),
     );
+    // A process id panics in a wasm build, which never launches anything.
+    #[cfg(feature = "native")]
+    let run_id = std::process::id();
+    #[cfg(not(feature = "native"))]
+    let run_id = 0;
+    let run_dir = path
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .join("run")
+        .join(run_id.to_string());
+    let main = model_id_for_tool(tool_name, &model, routing.min_context);
+    #[cfg(feature = "native")]
+    let own_picker = crate::claude_settings::own_picker(env);
+    #[cfg(not(feature = "native"))]
+    let own_picker = None;
+    let rendered = team::claude::render(team::claude::Input {
+        team: &team,
+        main: &main,
+        args,
+        own_picker,
+        run_dir: &run_dir,
+    });
+    let mut args = rendered.args;
+    if !quiet {
+        for notice in &rendered.notices {
+            eprintln!("{} {notice}", term::dim("note:"));
+        }
+    }
+    let plugin = existing
+        .as_ref()
+        .filter(|_| tool_name == "claude" && !parsed.flag_true("skills-off"))
+        .and_then(|c| skills::find(c.skills.as_deref()));
+    if let Some(plugin) = &plugin {
+        let dir = plugin.copy_path(&run_dir);
+        args.insert(0, format!("--plugin-dir={}", dir.display()));
+    }
+    let banner = (!team.is_empty() || plugin.is_some()).then(|| {
+        team::banner(
+            &team,
+            &main,
+            matches!(mcp_decision, crate::mcp_wiring::Decision::On { .. }),
+            plugin.as_ref().map_or(0, |p| p.skills),
+        )
+    });
     let unset: &[&str] = if tool_name == "grok" {
         GROK_UNSET_ENV
     } else {
@@ -891,6 +1010,7 @@ pub(crate) fn launch(
                 mcp_summary: &mcp.summary,
                 fx_preview: fx_preview.as_deref(),
                 notice: notice.as_deref(),
+                banner: banner.as_ref().map_or(&[], |lines| lines),
                 agent_mode: term::agent_mode(parsed, env),
                 dry_run: true,
                 auth_failed: false,
@@ -904,6 +1024,9 @@ pub(crate) fn launch(
         println!("{}", mcp.summary);
         if let Some((settings, connection)) = &fx_settings {
             println!("{}", prepare_fx_settings(settings, connection, true)?);
+        }
+        for line in banner.iter().flatten() {
+            println!("{line}");
         }
         return Ok(0);
     }
@@ -929,6 +1052,7 @@ pub(crate) fn launch(
         )?;
         let resolved = ensure_tool_installed(tool_name, &command, install)?;
         fx_ready(&resolved)?;
+        let _run_dir = write_run_dir(&run_dir, &rendered.files, plugin.as_ref())?;
         if tool_name == "opencode" {
             args = opencode_standalone_args(
                 &args,
@@ -1028,6 +1152,12 @@ pub(crate) fn launch(
         &mcp.summary,
         term::agent_mode(parsed, env),
     )?;
+    let _run_dir = write_run_dir(&run_dir, &rendered.files, plugin.as_ref())?;
+    if !scripted {
+        for line in banner.iter().flatten() {
+            eprintln!("{}", term::dim(line));
+        }
+    }
     // Stage a new build while the agent runs; it applies on the next start,
     // so the running agent is never disturbed. Headless runs skip this: they
     // are short and non-interactive.
@@ -1082,6 +1212,7 @@ mod tests {
             mcp_summary: "MCP gateway: on",
             fx_preview: None,
             notice: None,
+            banner: &[],
             agent_mode,
             dry_run,
             auth_failed: false,

@@ -774,7 +774,7 @@ fn the_source_of_an_inherited_value_is_not_called_default_next_to_a_default_name
         row.contains("default") && row.trim_end().ends_with("shared"),
         "{row}"
     );
-    assert!(row_with(&t, "model").trim_end().ends_with("shared"), "{t}");
+    assert!(row_with(&t, "model").trim_end().ends_with("default"), "{t}");
 }
 
 #[test]

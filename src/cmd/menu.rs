@@ -247,15 +247,21 @@ fn model_title(setting: Option<&Setting>) -> String {
         Some(tier @ Setting::ClaudeTier(_)) => {
             let key = tier.key();
             let name = key.rsplit('.').next().unwrap_or_default();
-            let mut chars = name.chars();
-            let name: String = chars
-                .next()
-                .map(|c| c.to_uppercase().chain(chars).collect())
-                .unwrap_or_default();
-            format!("{name} model for {}", agent("claude"))
+            format!("{} model for {}", capitalized(name), agent("claude"))
+        }
+        Some(Setting::AgentRole(id, role)) => {
+            format!("{} model for {}", capitalized(role.name()), agent(id))
         }
         _ => "Default model".into(),
     }
+}
+
+fn capitalized(name: &str) -> String {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 fn quoted(value: &str) -> String {
@@ -441,6 +447,28 @@ impl LauncherHost<'_> {
                 Ok(Vec::new())
             }
         }
+    }
+
+    /// Ask the gateway on a worker, so the screen stays live meanwhile. A
+    /// driver that no worker can wake (typed lines) waits for the answer.
+    fn suggest_team(&mut self, agent: &'static Agent) -> Result<Vec<Msg>, String> {
+        let (key, base) = self.key_and_base(&self.config()?);
+        let ask = move || match crate::team::suggest(&base, key.as_deref()) {
+            Ok(team) => Msg::Suggested(agent, team),
+            Err(why) => Msg::Notice(why),
+        };
+        if !self.wake.is_armed() {
+            return Ok(vec![ask()]);
+        }
+        let (inbox, wake, id) = (self.inbox.clone(), self.wake.clone(), self.login_id);
+        std::thread::spawn(move || {
+            let msg = ask();
+            if let Ok(mut queue) = inbox.lock() {
+                queue.push((id, msg));
+            }
+            wake.ring();
+        });
+        Ok(Vec::new())
     }
 
     fn pick_account(&mut self, agent: &Agent) -> Result<Vec<Msg>, String> {
@@ -710,6 +738,10 @@ impl Host for LauncherHost<'_> {
             Effect::Install(agent) => self.install(agent),
             Effect::PickModel(setting) => self.pick_model(setting),
             Effect::PickAccount(agent) => self.pick_account(agent),
+            Effect::SuggestTeam(agent) => self.suggest_team(agent),
+            Effect::SetTeam(agent, team) => team.members().try_fold(Vec::new(), |_, (role, id)| {
+                self.set(&Setting::AgentRole(agent.id.into(), role), Some(id))
+            }),
             Effect::Set(setting, value) => self.set(&setting, value.as_deref()),
             Effect::SwitchAccount(name) => self.switch_account(&name),
             Effect::StartLogin { account, agent } => self.start_login(account, agent),
