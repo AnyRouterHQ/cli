@@ -1,0 +1,30 @@
+{bin} acp — a coding agent over ACP, for editors and apps
+
+Usage:
+  {bin} acp [claude|codex|opencode] [--model <id>] [-- <adapter args>]
+
+Speaks the Agent Client Protocol on stdin and stdout with your AnyRouter key,
+endpoint and model. An app starts it; there is nothing to type. With no agent
+it uses the one you launched last, else claude.
+
+In the app, set the command to `{bin}` and the arguments to `acp` and `claude`:
+  T3 Code   Settings, Providers, Add, Local ACP command
+  Zed       "agent_servers": { "AnyRouter": { "type": "custom",
+              "command": "{bin}", "args": ["acp", "claude"] } }
+
+What it starts:
+  claude      claude-agent-acp if installed, else
+              npx @agentclientprotocol/claude-agent-acp@0.119.2
+  codex       codex-acp if installed, else
+              npx @agentclientprotocol/codex-acp@2.18.0
+  opencode    opencode acp
+
+The first npx run downloads the adapter. Install it with npm -g to skip that.
+The app brings its own MCP servers and permissions, so the ones from your anyr
+config are not added. Not signed in: it exits 3; run `{bin} login` first.
+
+Options:
+  --model <id>          Model to start with (not saved)
+  --profile <name>      Use another account
+  --command-path <path> Run this adapter instead
+  --dry-run             Print the command and environment (key redacted)

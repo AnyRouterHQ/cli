@@ -1,6 +1,8 @@
 //! Per-command implementations. New commands land in their own file here.
 
 pub(crate) mod account;
+#[cfg(feature = "native")]
+pub(crate) mod acp;
 pub(crate) mod agents;
 pub(crate) mod auth;
 pub(crate) mod byok;

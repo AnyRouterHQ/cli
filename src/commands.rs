@@ -413,6 +413,16 @@ fn dispatch(
                 stub("delegate")
             }
         }
+        "acp" => {
+            #[cfg(feature = "native")]
+            {
+                crate::cmd::acp::run_acp(parsed, env)
+            }
+            #[cfg(not(feature = "native"))]
+            {
+                stub("acp")
+            }
+        }
         "t3" => {
             #[cfg(feature = "native")]
             {

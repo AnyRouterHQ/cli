@@ -30,6 +30,7 @@ pub(crate) struct Session {
     /// Provider and model switches the agent takes before its own arguments.
     pub(crate) args: Vec<String>,
     pub(crate) model: String,
+    pub(crate) context_window: Option<i64>,
     /// The agent's command from the config: a name or a path.
     pub(crate) command: String,
 }
@@ -100,6 +101,7 @@ pub(crate) fn session(
         env: agent_env,
         args,
         model,
+        context_window,
         command: tool.command,
     })
 }

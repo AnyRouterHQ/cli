@@ -132,7 +132,7 @@ pub(crate) fn cmd_kind(command: &str) -> Option<CmdKind> {
         | "completion" | "byok" | "publish" | "apps" | "artifact" | "chat" | "logs"
         | "transactions" | "credits" | "stats" | "embed" | "extract" | "generation" | "presets"
         | "mcp" | "eval" | "task" | "delegate" | "schema" | "telemetry" | "report" | "sandbox"
-        | "t3" => CmdKind::Implemented,
+        | "acp" | "t3" => CmdKind::Implemented,
         c if crate::agents::IDS.contains(&c) => CmdKind::Implemented,
         "cursor" | "cline" | "windsurf" => CmdKind::HelpOnly,
         "audit" | "skills" | "prompt" => CmdKind::Stub,
@@ -181,6 +181,10 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("aider", "Launch Aider"),
     ("crush", "Launch Crush"),
     ("kilo", "Launch Kilo Code"),
+    (
+        "acp",
+        "Run an agent over ACP for T3 Code, Zed and other apps",
+    ),
     ("t3", "Set up T3 Code with AnyRouter and start it"),
     ("api", "Dashboard from the terminal; raw calls like gh api"),
     ("publish", "Publish a JSON document or a page to an app"),
@@ -476,6 +480,15 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
             "config",
             "key",
             "yes",
+            "dry-run",
+            "command-path",
+        ],
+        "acp" => &[
+            "model",
+            "profile",
+            "base-url",
+            "config",
+            "key",
             "dry-run",
             "command-path",
         ],

@@ -86,10 +86,75 @@ fn json_file(path: &Path) -> Value {
 }
 
 #[test]
+fn acp_runs_the_adapter_with_a_clean_stdout_and_leaves_the_config_alone() {
+    let h = Home::new("acp", &["claude", "codex", "claude-agent-acp", "codex-acp"]);
+    let config = std::fs::read(h.path("config.yaml")).unwrap();
+    let (code, out, err) = h.anyr(&["acp", "claude", "--model", "anyrouter/free", "--", "--x"]);
+    // The exit code is the adapter's, and stdout holds only what it wrote.
+    assert_eq!(code, 5, "{out}{err}");
+    assert_eq!(err, "");
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.contains("args=--x model=anyrouter/free"), "{out}");
+    assert!(out.contains(&format!("token={KEY}")), "{out}");
+    let claude = h.path("bin/claude");
+    assert!(
+        out.contains(&format!("claude={}", claude.display())),
+        "{out}"
+    );
+
+    let (_, out, _) = h.anyr(&["acp", "codex"]);
+    let sent = out
+        .split("codex=")
+        .nth(1)
+        .unwrap()
+        .split(" omit=")
+        .next()
+        .unwrap();
+    let sent: Value = serde_json::from_str(sent).unwrap();
+    assert_eq!(sent["model"], "anyrouter/auto");
+    assert_eq!(
+        sent["model_providers"]["anyrouter"]["base_url"],
+        "http://127.0.0.1:9/api/v1"
+    );
+    assert!(!sent.to_string().contains(KEY), "{sent}");
+    assert_eq!(std::fs::read(h.path("config.yaml")).unwrap(), config);
+}
+
+#[test]
+fn acp_falls_back_to_a_pinned_npx_package_and_defaults_to_the_last_agent() {
+    let h = Home::new("npx", &["codex", "npx", "opencode"]);
+    let (_, out, err) = h.anyr(&["acp"]);
+    assert!(
+        out.contains("args=-y @agentclientprotocol/claude-agent-acp@"),
+        "{out}{err}"
+    );
+    // Claude Code is missing here, so the adapter must bring its own.
+    assert!(out.trim_end().ends_with("omit="), "{out}");
+    let (_, out, _) = h.anyr(&["acp", "codex"]);
+    assert!(
+        out.contains("args=-y @agentclientprotocol/codex-acp@"),
+        "{out}"
+    );
+    assert!(out.trim_end().ends_with("omit=optional"), "{out}");
+
+    let config = std::fs::read_to_string(h.path("config.yaml")).unwrap();
+    std::fs::write(
+        h.path("config.yaml"),
+        format!("last_tool: opencode\n{config}"),
+    )
+    .unwrap();
+    let (_, out, _) = h.anyr(&["acp"]);
+    assert!(out.contains(" args=acp "), "{out}");
+    let (code, _, err) = h.anyr(&["acp", "goose"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("claude|codex|opencode"), "{err}");
+}
+
+#[test]
 fn a_hosted_agent_without_a_login_exits_3_instead_of_asking() {
     let h = Home::new("nokey", &["claude", "claude-agent-acp"]);
     std::fs::remove_file(h.path("config.yaml")).unwrap();
-    for args in [["__agent", "claude", "--", "-p"]] {
+    for args in [&["acp", "claude"][..], &["__agent", "claude", "--", "-p"]] {
         // stdin stays open, as an app holds it: a read would hang here.
         let mut child = h
             .command(env!("CARGO_BIN_EXE_anyr"))
