@@ -363,6 +363,8 @@ anyr claude --preset coding                    # launch with model @preset/codin
 ### MCP gateway: `anyr mcp`
 
 ```sh
+anyr mcp tools "search the web"        # find a tool your key may use
+anyr mcp call models_recommend '{"task":"coding"}'   # run it (--yes if it can change data)
 anyr mcp url                 # https://anyrouter.dev/api/v1/mcp
 anyr mcp add claude          # runs: claude mcp add --transport http anyrouter <url> --header ...
 anyr mcp add codex           # edits ~/.codex/config.toml
@@ -643,7 +645,7 @@ chat-agent launchers refuse known Decisions models; use `anyr decision` for
 `typesafe/jev`, `fastino/gliner2.5-multi-v1`, and `anyrouter/decision`.
 
 Release size is tracked on every PR (`benches/bench.rs`, run with `cargo bench`): stripped
-`anyr-linux-x86_64` must stay ≤ 4,600,000 bytes,
+`anyr-linux-x86_64` must stay ≤ 4,240,000 bytes,
 and `--version`, `--help`, `account --json` and `claude --dry-run --json` must
 each start in ≤ 5 ms median. Locally:
 

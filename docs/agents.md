@@ -40,7 +40,6 @@ Exit codes
                    when the model, key, id or resource does not exist
   2  bad_usage     bad flag, argument or subcommand, or --no-input needed a
                    value; error.code confirm_required when it asks first
-                   (rerun with --yes; the hint is the command)
   3  not_signed_in no key, a rejected key, or a key without the scope
   4  credits_exhausted  HTTP 402; add credits or change plan
   5  byok_required HTTP 403; the model needs your own provider key
@@ -86,6 +85,16 @@ Account
   anyr keys list --json         API keys
   anyr api <resource> [verb]    Any dashboard resource; anyr api METHOD /path
                                 for raw calls (like gh api)
+
+Call MCP tools (the AnyRouter gateway, plus your connected servers)
+  anyr mcp tools                 The listed tools, one line each
+  anyr mcp tools "search the web" --json
+                                 Find others; each with input_schema and hints
+  anyr mcp call <tool> ['{json}' | - | @file] --json
+      anyr mcp call models_recommend '{"task":"coding","limit":1}'
+  A tool that does not say it only reads or destroys nothing needs --yes
+  (search results say neither, so every unlisted tool does). The tool's own
+  error exits 1; an unknown tool is not_found (hub tools need an ak_ key).
 
 Publish
   anyr artifact publish page.html --json      A page or folder to a URL

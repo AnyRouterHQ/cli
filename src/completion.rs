@@ -111,6 +111,8 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
             ("providers", "Providers that accept BYOK, with your badge"),
         ],
         "mcp" => &[
+            ("tools", "List or search the MCP tools your key may use"),
+            ("call", "Run one MCP tool"),
             ("url", "Print the MCP endpoint URL"),
             ("add", "Wire it into claude, codex, opencode or cursor"),
             ("connections", "List upstream MCP connections"),
