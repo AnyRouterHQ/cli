@@ -25,6 +25,11 @@ struct Req {
     auth: String,
 }
 
+/// Every agent anyr connects.
+const AUTO: [&str; 8] = [
+    "claude", "codex", "opencode", "grok", "kilo", "crush", "pi", "qwen",
+];
+
 /// How the gateway answers `GET /api/v1/mcp/config`.
 #[derive(Clone, Copy)]
 enum Mode {
@@ -182,6 +187,7 @@ fn anyr(home: &Path) -> Command {
         .env_remove("ANYROUTER_MANAGEMENT_KEY")
         .env_remove("ANYROUTER_PROFILE")
         .env_remove("OPENCODE_CONFIG_CONTENT")
+        .env_remove("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
         .stdin(Stdio::null());
     cmd
 }
@@ -235,7 +241,7 @@ fn launch(gw: &Gateway, home: &Path, agent: &str, extra: &[&str]) -> String {
 
 #[test]
 fn every_auto_agent_lists_the_gateway_tools_with_the_launch_key() {
-    for agent in ["claude", "codex", "opencode", "grok", "kilo", "crush"] {
+    for agent in AUTO {
         let gw = Gateway::start(true);
         let home = temp_home(agent);
         login(&home, &gw.base);
@@ -252,7 +258,7 @@ fn every_auto_agent_lists_the_gateway_tools_with_the_launch_key() {
 
 #[test]
 fn a_workspace_with_auto_connect_off_gets_nothing() {
-    for agent in ["claude", "codex", "opencode", "grok", "kilo", "crush"] {
+    for agent in AUTO {
         let gw = Gateway::start(false);
         let home = temp_home(&format!("{agent}-off"));
         login(&home, &gw.base);
@@ -361,8 +367,8 @@ fn dry_run_never_asks_the_gateway_and_shows_the_wiring_from_a_warm_cache() {
     assert!(!out.contains(KEY), "dry-run printed the key:\n{out}");
     assert_eq!(gw.hits("GET", "/api/v1/mcp/config").len(), 1);
 
-    let (_, out, _) = run(anyr(&home).args(["pi", "--yes", "--dry-run"]));
-    assert!(out.contains("mcp: off (Pi has no MCP support)"), "{out}");
+    let (_, out, _) = run(anyr(&home).args(["aider", "--yes", "--dry-run"]));
+    assert!(out.contains("mcp: off (Aider has no MCP support)"), "{out}");
 
     let (_, out, _) = run(anyr(&home).args(["grok", "--yes", "--dry-run"]));
     assert!(out.contains("no key file"), "{out}");
@@ -398,7 +404,7 @@ fn a_slow_failing_or_absent_gateway_is_asked_once_not_on_every_launch() {
 
 #[test]
 fn every_auto_agent_gets_the_artifact_tools_with_zero_setup() {
-    for agent in ["claude", "codex", "opencode", "grok", "kilo", "crush"] {
+    for agent in AUTO {
         let gw = Gateway::start_mode(Mode::ArtifactsOnly);
         let home = temp_home(&format!("{agent}-artifacts"));
         login(&home, &gw.base);
@@ -425,6 +431,8 @@ fn every_auto_agent_gets_the_artifact_tools_with_zero_setup() {
                 "{}\n",
             ),
             (home.join(".config").join("kilo").join("kilo.json"), "{}\n"),
+            (home.join(".pi").join("agent").join("mcp.json"), "{}\n"),
+            (home.join(".qwen").join("settings.json"), "{}\n"),
         ];
         for (path, text) in &user_files {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -451,6 +459,58 @@ fn every_auto_agent_gets_the_artifact_tools_with_zero_setup() {
             );
         }
     }
+}
+
+#[test]
+fn pi_loses_the_gateway_with_no_mcp_and_keeps_what_was_set_in_its_home() {
+    let gw = Gateway::start(true);
+    let home = temp_home("pi-sync");
+    login(&home, &gw.base);
+    let file = home.join("pi").join("mcp.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let saved = json!({ "mcpServers": {
+        "mine": { "url": "https://x.test" },
+        "anyrouter": { "exposure": "direct" },
+    }});
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let read =
+        || -> Value { serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap() };
+    assert!(launch(&gw, &home, "pi", &[]).contains("TOOLS"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains(KEY), "the key reached a file");
+    assert_eq!(read()["mcpServers"]["anyrouter"]["exposure"], "direct");
+    // WHY: Pi's private home outlives the launch that wrote it.
+    assert_eq!(launch(&gw, &home, "pi", &["--no-mcp"]).trim(), "NO_MCP");
+    assert_eq!(
+        read(),
+        json!({ "mcpServers": { "mine": { "url": "https://x.test" } } })
+    );
+}
+
+#[test]
+fn qwen_keeps_the_machines_own_defaults_and_launches_when_they_cannot_be_read() {
+    let gw = Gateway::start(true);
+    let home = temp_home("qwen-defaults");
+    login(&home, &gw.base);
+    let theirs = home.join("admin.json");
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-mcp-agent.py");
+    let start = |text: &str| {
+        std::fs::write(&theirs, text).unwrap();
+        let out = run(anyr(&home)
+            .args(["qwen", "--yes", "--model", "z-ai/glm-4.7"])
+            .env("ANYROUTER_QWEN_PATH", &fake)
+            .env("QWEN_CODE_SYSTEM_DEFAULTS_PATH", &theirs)
+            .env("FAKE_AGENT", "qwen"));
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), text);
+        out
+    };
+    let (code, out, err) = start(r#"{"ui":{"theme":"Admin"}}"#);
+    assert!(code == 0 && out.contains("TOOLS"), "{out}{err}");
+    let ours = std::fs::read_to_string(home.join("qwen/system-defaults.json")).unwrap();
+    assert!(ours.contains("Admin") && !ours.contains(KEY), "{ours}");
+    // The fake reads the machine's file itself then, so it finds no JSON.
+    let (_, _, err) = start("// not JSON");
+    assert!(err.contains("launching qwen without MCP"), "{err}");
 }
 
 #[test]

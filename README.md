@@ -804,9 +804,9 @@ a file. `--dry-run` prints the command and environment (key masked), and
 | Codex | `anyr codex` | `-c model_providers.anyrouter.*`, key in `OPENAI_API_KEY` | yes |
 | Grok Build | `anyr grok` | private `GROK_HOME` plus an auth provider command | yes |
 | OpenCode | `anyr opencode` | inline `OPENCODE_CONFIG_CONTENT` | yes |
-| Pi | `anyr pi` | private `PI_CODING_AGENT_DIR` with `models.json` | no (Pi has no MCP) |
+| Pi | `anyr pi` | private `PI_CODING_AGENT_DIR` with `models.json` | yes (a Pi with `/mcp`) |
 | Poolside | `anyr pool` | `POOLSIDE_STANDALONE_*` | no |
-| Qwen Code | `anyr qwen` | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `-m <model>` | no (settings.json only) |
+| Qwen Code | `anyr qwen` | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `-m <model>` | yes |
 | Goose | `anyr goose` | `GOOSE_PROVIDER=openai`, `OPENAI_HOST`, `OPENAI_BASE_PATH`, `GOOSE_MODEL` | no (config.yaml only) |
 | Aider | `anyr aider` | `AIDER_OPENAI_API_BASE`, `AIDER_OPENAI_API_KEY`, `AIDER_MODEL=openai/<model>` | no (Aider has no MCP) |
 | Crush | `anyr crush` | private `CRUSH_GLOBAL_CONFIG` with your `crush.json` and `crushrc` copied in | yes |
