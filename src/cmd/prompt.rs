@@ -198,8 +198,9 @@ fn writer(ctx: Ctx) -> Ctx {
 
 fn post(ctx: &Ctx, path: &str, sent: &Value) -> Result<Value, String> {
     send(ctx, "POST", path, Some(&sent.to_string()), true).map_err(|e| {
-        // The 403 hint is about key scopes; your own prompt is not that.
-        match e.contains("your own prompt") {
+        // The server says why it refused. The generic 403 hint names a key
+        // scope after the URL path, which is wrong here.
+        match crate::exit::classify(&e).0 == crate::exit::AUTH && e.contains("HTTP 403") {
             true => e.lines().next().unwrap_or_default().to_string(),
             false => e,
         }

@@ -26,4 +26,4 @@ Examples:
   {bin} prompt review wire-anyrouter --rating 5 "Worked on the first try"
 
 Exit codes: 0 ok, 1 error (an unknown slug is code not_found), 2 usage,
-3 not signed in or a limited key, 6 rate limited, 8 gateway unreachable.
+3 not signed in or not allowed, 6 rate limited, 8 gateway unreachable.

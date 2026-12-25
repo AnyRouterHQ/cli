@@ -92,15 +92,21 @@ fn a_management_key_alone_is_enough_to_vote() {
 }
 
 #[test]
-fn a_write_on_your_own_prompt_does_not_blame_the_key() {
-    let body = r#"{"error":{"message":"You cannot vote on your own prompt."}}"#;
-    let (base, _rx) = serve(vec![(403, body.into())]);
-    let (code, _, err) = run(&base, &["prompt", "vote", "p1", "up"], None);
-    assert_ne!(code, 0);
-    assert!(
-        err.contains("your own prompt") && !err.contains("login"),
-        "{err}"
-    );
+fn a_refused_write_shows_the_servers_reason_and_blames_no_scope() {
+    for reason in [
+        "You cannot vote on your own prompt.",
+        "This account is suspended.",
+        "API key missing required scope: write:prompts",
+    ] {
+        let body = format!(r#"{{"error":{{"message":"{reason}"}}}}"#);
+        let (base, _rx) = serve(vec![(403, body)]);
+        let (code, _, err) = run(&base, &["prompt", "vote", "p1", "up"], None);
+        assert_eq!(code, 3, "{err}");
+        assert!(
+            err.contains(reason) && !err.contains("community-prompts"),
+            "{err}"
+        );
+    }
 }
 
 #[test]
