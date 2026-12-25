@@ -237,10 +237,13 @@ const LAUNCH_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_sec
 
 /// Spawn the agent. When it fails right away, name a forwarded flag its
 /// `--help` does not list: the usual cause is a flag from another agent.
+#[cfg_attr(not(feature = "native"), allow(unused_variables))]
+#[allow(clippy::too_many_arguments)]
 fn run_agent(
     tool_name: &str,
     resolved: &str,
     args: &[String],
+    env: &BTreeMap<String, String>,
     env_map: &BTreeMap<String, String>,
     unset: &[&str],
     forwarded: &[String],
@@ -249,7 +252,15 @@ fn run_agent(
     let started = std::time::Instant::now();
     #[cfg(feature = "native")]
     crate::counters::spawning(tool_name);
-    let code = spawn_child(resolved, args, env_map, unset);
+    let spawn = || spawn_child(resolved, args, env_map, unset);
+    #[cfg(feature = "native")]
+    let code = if tool_name == "claude" {
+        crate::claude_settings::guard(env, spawn)
+    } else {
+        spawn()
+    };
+    #[cfg(not(feature = "native"))]
+    let code = spawn();
     let forwarded_flags = forwarded.iter().any(|a| a.starts_with("--"));
     if code != 0 && forwarded_flags && started.elapsed() < LAUNCH_FAILURE_WINDOW {
         let hint = crate::spawn::help_text(resolved).and_then(|help| {
@@ -944,6 +955,7 @@ pub(crate) fn launch(
             tool_name,
             &resolved,
             &args,
+            env,
             &env_map,
             unset,
             &parsed.passthrough,
@@ -1025,6 +1037,7 @@ pub(crate) fn launch(
         tool_name,
         &resolved,
         &args,
+        env,
         &env_map,
         unset,
         &parsed.passthrough,
