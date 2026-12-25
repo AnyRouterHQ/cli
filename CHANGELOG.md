@@ -10,6 +10,29 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.57](https://github.com/AnyRouterHQ/cli/compare/v0.1.56...v0.1.57) (2026-12-25)
+
+
+### Features
+
+* **artifact:** publish one MP4 or WebM file, up to 100 MB ([#567](https://github.com/AnyRouterHQ/cli/issues/567)) ([2afb391](https://github.com/AnyRouterHQ/cli/commit/2afb3912d8d18ab0062c886b914673ef22eebef2))
+* **launch:** run anyr claude with a team of models ([#570](https://github.com/AnyRouterHQ/cli/issues/570)) ([e9dfa00](https://github.com/AnyRouterHQ/cli/commit/e9dfa004a09ae47cf45f05e0f480437e62b92b48))
+* **mcp:** call MCP tools from the shell, and a smaller binary ([#571](https://github.com/AnyRouterHQ/cli/issues/571)) ([5fd849c](https://github.com/AnyRouterHQ/cli/commit/5fd849c5a0d22842059e02555e02e40a51b8fc82))
+* **prompt:** search, read, vote on, comment on and review prompts ([#574](https://github.com/AnyRouterHQ/cli/issues/574)) ([835fda2](https://github.com/AnyRouterHQ/cli/commit/835fda245d8a7a2a6b07f04c5f2eba193ecddc86))
+* **rattle:** add bench-diff.sh and record 100-run medians ([3696247](https://github.com/AnyRouterHQ/cli/commit/3696247e89bb8fc8fe01e415d3c8bb77ab9a02ea))
+* **rattle:** generate a shareable benchmark page from the history ([0d03252](https://github.com/AnyRouterHQ/cli/commit/0d03252d793272d410f73eb3d6c3ed68008c784d))
+* **rattle:** match Rust at opt-level 3 and add the round loop driver ([358f120](https://github.com/AnyRouterHQ/cli/commit/358f1208c6c59d70eae821643e768935a533c78f))
+* **rattle:** port the argument parser from parse.rs ([ac789da](https://github.com/AnyRouterHQ/cli/commit/ac789dadbe377bdd7501a0f32a1279e86134d3fe))
+* **rattle:** port the secret masking from key.rs ([7354d4e](https://github.com/AnyRouterHQ/cli/commit/7354d4e903e94b06dc16f953a06db048b4821129))
+* **rattle:** repeatable benchmark harness with a history log ([a7a0c78](https://github.com/AnyRouterHQ/cli/commit/a7a0c787b4eea534906fb8c68452d91b2e20c536))
+* **t3:** set up T3 Code in one command, and add anyr acp ([#573](https://github.com/AnyRouterHQ/cli/issues/573)) ([d7eb9c1](https://github.com/AnyRouterHQ/cli/commit/d7eb9c16c6f069e0b4f6c7ff3a94c3c7c3d1e2a6))
+
+
+### Bug Fixes
+
+* **claude:** keep a gateway model out of the plain claude default ([#569](https://github.com/AnyRouterHQ/cli/issues/569)) ([6ff02f7](https://github.com/AnyRouterHQ/cli/commit/6ff02f78b0ce5aa688332119c25bdacffba5554b))
+* **http:** do not cut off a model call after 30 seconds ([#572](https://github.com/AnyRouterHQ/cli/issues/572)) ([22828fb](https://github.com/AnyRouterHQ/cli/commit/22828fbd8bc77e3f63385a70187d603be465bf3f)), closes [#562](https://github.com/AnyRouterHQ/cli/issues/562)
+
 ## [0.1.56](https://github.com/AnyRouterHQ/cli/compare/v0.1.55...v0.1.56) (2026-12-20)
 
 
