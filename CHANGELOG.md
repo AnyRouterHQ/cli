@@ -10,6 +10,16 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.58](https://github.com/AnyRouterHQ/cli/compare/v0.1.57...v0.1.58) (2026-12-25)
+
+
+### Features
+
+* **launch:** give launched agents AnyRouter's skills ([0c36392](https://github.com/AnyRouterHQ/cli/commit/0c3639250466ac7add2b2c0e971d5aa7238f00c7))
+* **launch:** list every model and run a model team in OpenCode and Kilo ([0c36392](https://github.com/AnyRouterHQ/cli/commit/0c3639250466ac7add2b2c0e971d5aa7238f00c7))
+* **launch:** run a model team in Codex, Grok and Crush ([0c36392](https://github.com/AnyRouterHQ/cli/commit/0c3639250466ac7add2b2c0e971d5aa7238f00c7))
+* **mcp:** connect Pi and Qwen Code to the AnyRouter MCP server ([0c36392](https://github.com/AnyRouterHQ/cli/commit/0c3639250466ac7add2b2c0e971d5aa7238f00c7))
+
 ## [0.1.57](https://github.com/AnyRouterHQ/cli/compare/v0.1.56...v0.1.57) (2026-12-25)
 
 
