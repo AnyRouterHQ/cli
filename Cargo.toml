@@ -36,7 +36,9 @@ sha2 = "0.10"
 unicode-width = "0.2"
 # Inflates the packed help pages (build.rs); already linked through ureq gzip.
 miniz_oxide = "0.9"
-ureq = { version = "2.12", optional = true }
+# No `tls` feature: it links ureq's own ring provider next to aws-lc-rs.
+# src/tls.rs hands ureq a connector instead.
+ureq = { version = "2.12", default-features = false, features = ["gzip"], optional = true }
 ratatui = { version = "=0.29.0", default-features = false, features = ["crossterm"], optional = true }
 crossterm = { version = "=0.28.1", optional = true }
 tungstenite = { version = "0.24", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"], optional = true }

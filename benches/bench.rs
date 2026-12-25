@@ -18,8 +18,9 @@ use serde_json::{json, Value};
 /// Ratchet for the stripped linux x86_64 release binary. Lower it after each
 /// size cut; raise it only on purpose. Raised from 3,579,931 for the aws-lc-rs
 /// TLS provider (hybrid post-quantum key exchange). Raised from 4,530,000 for
-/// the design A launcher strings (branch measured 4,541,656).
-const LINUX_X86_64_BUDGET_BYTES: u64 = 4_600_000;
+/// the design A launcher strings (branch measured 4,541,656). Lowered to
+/// 4,240,000 once ureq's unused ring provider went (measured 4,138,472).
+const LINUX_X86_64_BUDGET_BYTES: u64 = 4_240_000;
 const BUDGET_ASSET: &str = "anyr-linux-x86_64";
 /// Median wall time each local command must stay under on the budget asset.
 const STARTUP_BUDGET_MS: f64 = 5.0;

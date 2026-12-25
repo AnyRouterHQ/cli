@@ -280,3 +280,99 @@ fn connections_auth_error_goes_to_stderr_with_exit_3() {
     assert!(out.is_empty());
     assert!(err.contains("Unauthorized"), "{err}");
 }
+
+fn rpc(result: serde_json::Value) -> (u16, String) {
+    let reply = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": result });
+    (200, reply.to_string())
+}
+
+fn said(text: &str, is_error: bool) -> (u16, String) {
+    rpc(serde_json::json!({ "content": [{ "type": "text", "text": text }], "isError": is_error }))
+}
+
+/// `tools/list` with one read-only tool and one destructive one.
+fn list() -> (u16, String) {
+    rpc(serde_json::json!({ "tools": [
+        { "name": "look", "annotations": { "readOnlyHint": true } },
+        { "name": "wipe", "annotations": { "readOnlyHint": false, "destructiveHint": true } },
+    ]}))
+}
+
+/// `tools_search` finding `name`, with no hints, as the gateway answers.
+fn found(name: &str) -> (u16, String) {
+    let rows = serde_json::json!({ "tools": [{ "name": name, "input_schema": {} }] });
+    said(&rows.to_string(), false)
+}
+
+fn sent(seen: &std::sync::mpsc::Receiver<common::Seen>) -> Vec<serde_json::Value> {
+    seen.try_iter()
+        .map(|r| {
+            assert_eq!(r.path, "/api/v1/mcp?tools=search");
+            serde_json::from_str(&r.body).unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn a_listed_tool_is_called_directly_and_an_unlisted_one_through_tools_call() {
+    let (base, seen) = serve(vec![list(), said("seen", false)]);
+    let (code, out, err) = common::run(&base, &["mcp", "call", "look"], None);
+    assert_eq!((code, out.trim()), (0, "seen"), "{err}");
+    assert_eq!(sent(&seen)[1]["params"]["name"], "look");
+
+    let (base, seen) = serve(vec![list(), found("far__away"), said("done", false)]);
+    let args = ["mcp", "call", "far__away", "-", "--yes", "--json"];
+    let (code, out, err) = common::run(&base, &args, Some(r#"{"q":1}"#));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(common::data(&out)["content"][0]["text"], "done");
+    let call = sent(&seen).remove(2);
+    assert_eq!(call["params"]["name"], "tools_call");
+    assert_eq!(
+        call["params"]["arguments"],
+        serde_json::json!({ "name": "far__away", "arguments": { "q": 1 } })
+    );
+}
+
+#[test]
+fn a_destructive_or_unhinted_tool_is_not_run_without_yes() {
+    for (name, replies) in [
+        ("wipe", vec![list()]),
+        ("far__away", vec![list(), found("far__away")]),
+    ] {
+        let lookups = replies.len();
+        let (base, seen) = serve(replies);
+        let (code, out, _) = common::run(&base, &["mcp", "call", name, "--json"], None);
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(common::failure(&out)["error"]["code"], "confirm_required");
+        assert_eq!(sent(&seen).len(), lookups, "{name} was called");
+    }
+}
+
+#[test]
+fn call_failures_have_their_own_exit_codes() {
+    // The tool's own error is exit 1, whatever its words say.
+    let (base, _seen) = serve(vec![list(), said("Could not reach the site", true)]);
+    let (code, out, _) = common::run(&base, &["mcp", "call", "look", "--json"], None);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(
+        common::failure(&out)["error"]["message"],
+        "Could not reach the site"
+    );
+
+    let (base, _seen) = serve(vec![list(), found("other")]);
+    let (code, out, _) = common::run(&base, &["mcp", "call", "nope", "--json"], None);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(common::failure(&out)["error"]["code"], "not_found");
+
+    for bad in ["{oops", "[1]"] {
+        let (base, seen) = serve(vec![]);
+        let (code, _, err) = common::run(&base, &["mcp", "call", "look", bad], None);
+        assert_eq!(code, 2, "{bad}: {err}");
+        assert!(err.contains("Arguments for look"), "{err}");
+        assert!(sent(&seen).is_empty());
+    }
+    let (base, seen) = serve(vec![]);
+    let (code, _, _) = common::run(&base, &["mcp", "call", "tools_call"], None);
+    assert_eq!(code, 2);
+    assert!(sent(&seen).is_empty());
+}

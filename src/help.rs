@@ -324,6 +324,8 @@ pub fn command_help(command: &str) -> Option<String> {
         "implement" => "impl",
         "decisions" | "systemone" => "decision",
         "gen" => "generation",
+        "artifacts" => "artifact",
+        "profile" => "account",
         other => crate::spawn::canonical_tool(other),
     };
     Some(match canonical {
