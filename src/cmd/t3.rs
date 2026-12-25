@@ -561,7 +561,7 @@ mod tests {
         );
         assert_eq!(
             after["providerInstances"][CLAUDE_ID]["config"],
-            json!({ "binaryPath": "/a/bin/anyr-claude", "customModels": ["anyrouter/auto"] })
+            json!({ "binaryPath": Path::new("/a/bin").join("anyr-claude"), "customModels": ["anyrouter/auto"] })
         );
         assert_eq!(after[TEXT_MODEL]["instanceId"], CLAUDE_ID);
         assert_eq!(without_instances(&after, &all(), Some(&before)), before);
