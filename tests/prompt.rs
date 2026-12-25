@@ -103,7 +103,7 @@ fn a_refused_write_shows_the_servers_reason_and_blames_no_scope() {
         let (code, _, err) = run(&base, &["prompt", "vote", "p1", "up"], None);
         assert_eq!(code, 3, "{err}");
         assert!(
-            err.contains(reason) && !err.contains("community-prompts"),
+            err.contains(reason) && !err.contains("community-prompts") && !err.contains("login"),
             "{err}"
         );
     }
