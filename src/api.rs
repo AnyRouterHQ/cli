@@ -12,7 +12,7 @@ use std::io::{IsTerminal, Read};
 use serde_json::{Map, Value};
 
 use crate::config::Profile;
-use crate::http::{http_delete, http_get, http_patch, http_post, http_send, join_api};
+use crate::http::{http_delete, http_get, http_patch, http_post_model, http_send, join_api};
 use crate::key::{load_config_if_present, no_key_error, resolve_api_key, resolve_base_url};
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::term;
@@ -597,17 +597,17 @@ pub(crate) fn request_with(
     headers: &[(String, String)],
 ) -> Result<(u16, String), String> {
     let url = join_api(&ctx.base, path);
+    if method == "POST" {
+        return http_post_model(&url, key, headers, body);
+    }
     if !headers.is_empty() {
         return match method {
-            "GET" | "POST" | "PUT" | "PATCH" | "DELETE" => {
-                http_send(method, &url, key, headers, body)
-            }
+            "GET" | "PUT" | "PATCH" | "DELETE" => http_send(method, &url, key, headers, body),
             other => Err(format!("unsupported method {other}")),
         };
     }
     match method {
         "GET" => http_get(&url, key),
-        "POST" => http_post(&url, key, body),
         "PUT" => http_send("PUT", &url, key, &[], body),
         "PATCH" => http_patch(&url, key, body),
         "DELETE" => http_delete(&url, key),

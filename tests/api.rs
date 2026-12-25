@@ -563,3 +563,43 @@ fn chat_server_error_prints_the_message_and_fails() {
     assert!(out.is_empty(), "{out:?}");
     assert!(err.contains("error: HTTP 402: no credits"), "{err}");
 }
+
+/// A completion can take longer than any lookup: a POST must not be cut off
+/// at the 30 s limit that reads use.
+#[test]
+fn api_post_waits_for_a_reply_slower_than_thirty_seconds() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/api", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut len = 0usize;
+        loop {
+            let mut h = String::new();
+            reader.read_line(&mut h).unwrap();
+            if h.trim().is_empty() {
+                break;
+            }
+            if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap_or(0);
+            }
+        }
+        reader.read_exact(&mut vec![0u8; len]).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(32));
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+        );
+    });
+    let out = anyr()
+        .env("ANYROUTER_API_KEY", common::KEY)
+        .args(["api", "POST", "/chat/completions", "--data", "{}"])
+        .args(["--base-url", &base])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains(r#"{"ok":true}"#));
+}
