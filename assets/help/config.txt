@@ -24,7 +24,7 @@ Settings:
   launcher.claude.<tier>       Claude haiku / sonnet / opus / fable model
   launcher.team.<role>         Shared team: think / code / fast model (Claude Code so far)
   launcher.claude.<role>       Claude Code's own think / code / fast model
-  launcher.skills              Local plugin directory to load into Claude Code, or off
+  launcher.skills              Plugin directory to load instead of AnyRouter's skills, or off
   launcher.mcp_auto            false: never wire the MCP gateway in
   update.auto, update.channel  Auto-update on/off; stable or beta
 

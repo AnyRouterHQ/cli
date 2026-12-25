@@ -553,8 +553,10 @@ impl Drop for RunDir {
 fn write_run_dir(
     dir: &std::path::Path,
     files: &[(std::path::PathBuf, String)],
+    agent: &str,
     plugin: Option<&skills::Plugin>,
 ) -> Result<Option<RunDir>, String> {
+    let plugin = plugin.and_then(|p| p.to_copy(agent));
     if files.is_empty() && plugin.is_none() {
         return Ok(None);
     }
@@ -566,7 +568,7 @@ fn write_run_dir(
             for (path, body) in files {
                 crate::config::write_private(path, body.as_bytes())?;
             }
-            plugin.map_or(Ok(()), |p| p.copy_to(dir))
+            plugin.map_or(Ok(()), |p| p.copy_to(agent, dir))
         })
         .map_err(|e| {
             format!(
@@ -575,6 +577,36 @@ fn write_run_dir(
             )
         })?;
     Ok(Some(guard))
+}
+
+/// The skills `agent` gets: none with `--no-skills`, and not AnyRouter's own
+/// for a Claude Code user who has the AnyRouter plugin, which holds them.
+fn session_skills(
+    agent: &str,
+    parsed: &ParsedArgs,
+    env: &BTreeMap<String, String>,
+    cfg: Option<&crate::config::Config>,
+    home: Option<&std::path::Path>,
+) -> Option<skills::Plugin> {
+    let saved = cfg.and_then(|c| c.agent_binding(agent)).map(|b| &b.args);
+    let raw_from = parsed.raw_from.unwrap_or(parsed.passthrough.len());
+    let typed = parsed.passthrough.iter().take(raw_from);
+    let off = parsed.flag_true("skills-off")
+        || typed
+            .chain(saved.into_iter().flatten())
+            .any(|a| matches!(a.as_str(), "--no-skills" | "--skills-off" | "-ns"));
+    if off || !skills::supports(agent) {
+        return None;
+    }
+    let plugin = skills::find(cfg.and_then(|c| c.skills.as_deref()), home?)?;
+    #[cfg(feature = "native")]
+    if agent == "claude" && plugin.is_bundled() && crate::claude_settings::has_anyrouter_plugin(env)
+    {
+        return None;
+    }
+    #[cfg(not(feature = "native"))]
+    let _ = env;
+    Some(plugin)
 }
 
 fn apple_chat_only(agent: &str) -> String {
@@ -801,13 +833,38 @@ pub(crate) fn launch(
     apply_routing_env(&mut env_map, &routing, tool_name);
     // An `anyr` the agent runs itself must not update or print mid-session.
     env_map.insert(crate::autoupdate::ENV_LAUNCHER_CHILD.into(), "1".into());
+    let command = get_string_flag(&parsed.flags, "command-path")
+        .or_else(|| env_command_path(tool_name, env))
+        .unwrap_or_else(|| tool.command.clone());
+    let mut plugin = session_skills(tool_name, parsed, env, existing.as_ref(), spot.dir);
+    if let Some(Err(e)) = plugin
+        .as_ref()
+        .filter(|_| !spot.dry_run)
+        .map(|p| p.unpack())
+    {
+        if !quiet {
+            eprintln!(
+                "{} could not unpack AnyRouter's skills: {e}",
+                term::dim("note:")
+            );
+        }
+        plugin = None;
+    }
     if tool_name == "pi" {
         let catalog = catalog_or_selected(&mut resolved, &spot, &base, &key, quiet, "pi");
         prepare_pi_wrapper(&mut env_map, &path, &profile, &tool, &model, &catalog)?;
     }
     if tool_name == "grok" {
         let user_home = grok_user_home(&|k| env.get(k).cloned());
-        prepare_grok_home(&mut env_map, &path, &key, user_home.as_deref(), &model)?;
+        let skills = plugin.as_ref().map(|p| p.skills_dir());
+        prepare_grok_home(
+            &mut env_map,
+            &path,
+            &key,
+            user_home.as_deref(),
+            &model,
+            skills.as_deref(),
+        )?;
     }
     let mut args = Vec::new();
     args.extend(provider_args_for(tool_name, &profile));
@@ -857,6 +914,7 @@ pub(crate) fn launch(
             &catalog,
             user_dir.as_deref(),
             mcp_url,
+            plugin.as_ref().map(|p| p.skills_dir()).as_deref(),
         )?;
     }
     let mut agent_args = Vec::new();
@@ -963,16 +1021,21 @@ pub(crate) fn launch(
             eprintln!("{} {notice}", term::dim("note:"));
         }
     }
-    let plugin = existing
-        .as_ref()
-        .filter(|_| tool_name == "claude" && !parsed.flag_true("skills-off"))
-        .and_then(|c| skills::find(c.skills.as_deref()));
-    if let Some(plugin) = &plugin {
-        let dir = plugin.copy_path(&run_dir);
-        args.insert(0, format!("--plugin-dir={}", dir.display()));
+    if let Some(ours) = &plugin {
+        let major = (tool_name == "opencode")
+            .then(|| crate::install::resolve_executable(&command))
+            .flatten()
+            .and_then(|path| crate::launch_cache::opencode_major(spot.dir, &path));
+        if let Err(why) = ours.attach(tool_name, &run_dir, major, env, &mut args, &mut env_map) {
+            if !quiet {
+                eprintln!("{} {why}", term::dim("note:"));
+            }
+            plugin = None;
+        }
     }
     let banner = (!team.is_empty() || plugin.is_some()).then(|| {
         team::banner(
+            tool_name,
             &team,
             &main,
             matches!(mcp_decision, crate::mcp_wiring::Decision::On { .. }),
@@ -984,9 +1047,6 @@ pub(crate) fn launch(
     } else {
         &[]
     };
-    let command = get_string_flag(&parsed.flags, "command-path")
-        .or_else(|| env_command_path(tool_name, env))
-        .unwrap_or_else(|| tool.command.clone());
     if parsed.flag_true("dry-run") {
         if tool_name == "opencode" {
             if let Some(path) = crate::install::resolve_executable(&command) {
@@ -1060,7 +1120,7 @@ pub(crate) fn launch(
         )?;
         let resolved = ensure_tool_installed(tool_name, &command, install)?;
         fx_ready(&resolved)?;
-        let _run_dir = write_run_dir(&run_dir, &rendered.files, plugin.as_ref())?;
+        let _run_dir = write_run_dir(&run_dir, &rendered.files, tool_name, plugin.as_ref())?;
         if tool_name == "opencode" {
             args = opencode_standalone_args(
                 &args,
@@ -1160,7 +1220,7 @@ pub(crate) fn launch(
         &mcp.summary,
         term::agent_mode(parsed, env),
     )?;
-    let _run_dir = write_run_dir(&run_dir, &rendered.files, plugin.as_ref())?;
+    let _run_dir = write_run_dir(&run_dir, &rendered.files, tool_name, plugin.as_ref())?;
     if !scripted {
         for line in banner.iter().flatten() {
             eprintln!("{}", term::dim(line));

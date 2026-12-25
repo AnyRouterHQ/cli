@@ -142,21 +142,35 @@ pub(crate) fn resolve(
     team
 }
 
-/// The two launch lines: who does what, and what the session has.
-pub(crate) fn banner(team: &Team, main: &str, mcp: bool, skills: usize) -> [String; 2] {
+/// The command that switches the main model to another AnyRouter model.
+fn switch_command(agent: &str) -> Option<&'static str> {
+    matches!(agent, "claude" | "pi").then_some("/model")
+}
+
+/// The launch lines: who does what, and what the session has.
+pub(crate) fn banner(
+    agent: &str,
+    team: &Team,
+    main: &str,
+    mcp: bool,
+    skills: usize,
+) -> Vec<String> {
     let mut who = format!("anyr: main {main}");
     for (role, id) in team.members() {
         who.push_str(&format!(" · {} {id}", role.name()));
     }
-    let mut has = String::from("anyr: /model switches");
-    if mcp {
-        has.push_str(" · MCP on");
-    }
+    let mut has = Vec::new();
+    has.extend(switch_command(agent).map(|command| format!("{command} switches")));
+    has.extend(mcp.then(|| "MCP on".to_string()));
     if skills > 0 {
         let s = if skills == 1 { "" } else { "s" };
-        has.push_str(&format!(" · {skills} skill{s}"));
+        has.push(format!("{skills} skill{s}"));
     }
-    [who, has]
+    let mut lines = vec![who];
+    if !has.is_empty() {
+        lines.push(format!("anyr: {}", has.join(" · ")));
+    }
+    lines
 }
 
 /// A team from the gateway's model recommendations, for the user to review.

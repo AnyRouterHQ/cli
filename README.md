@@ -681,7 +681,7 @@ chat-agent launchers refuse known Decisions models; use `anyr decision` for
 `typesafe/jev`, `fastino/gliner2.5-multi-v1`, and `anyrouter/decision`.
 
 Release size is tracked on every PR (`benches/bench.rs`, run with `cargo bench`): stripped
-`anyr-linux-x86_64` must stay ≤ 4,240,000 bytes,
+`anyr-linux-x86_64` must stay ≤ 4,060,000 bytes,
 and `--version`, `--help`, `account --json` and `claude --dry-run --json` must
 each start in ≤ 5 ms median. Locally:
 
@@ -876,7 +876,7 @@ keeps it in sync:
 | `--cwd <path>` | no | `--cd <path>` | no | no | no | `--cwd <path>` | `--directory <path>` * | no | no | no | `--cwd <path>` | no |
 | `--max-turns <n>` | `--max-turns <n>` † | no | no | no | no | `--max-turns <n>` | no | `--max-session-turns <n>` | `--max-turns <n>` | no | no | no |
 | `--no-tools, --tools-off` | `--tools=` | no | no | `--no-tools` | no | no | no | no | no | no | no | no |
-| `--no-skills, --skills-off` | `--disable-slash-commands` | no | no | `--no-skills` | no | no | no | no | no | no | no | no |
+| `--no-skills, --skills-off` | `--disable-slash-commands` | no | AnyRouter's only | `--no-skills` | no | AnyRouter's only | no | no | no | no | AnyRouter's only | AnyRouter's only |
 
 Checked against each agent's `--help`: claude 2.1.310, codex 0.133.0, grok 1.0.97, opencode 2.0.24, pi 0.73.1, qwen 0.26.1, goose 1.56.0, aider 0.86.2, crush 0.98.2, kilo 7.8.17, fx 0.0.14. † hidden from `--help`; the agent's parser accepts it. * from docs.poolside.ai (v1.0.16), not run. "no": the agent has no such flag, so anyr drops it with a one-line note. Goose takes these flags only on `goose session` or `goose run`, and its `--system` adds to the default prompt. Crush `-y` works on the interactive command only. Qwen's `-p` is deprecated but listed. fx takes `--add-dir` only on the interactive command and `--system` only on `fx ask`.
 <!-- portable-flags:end -->
@@ -909,9 +909,28 @@ then `launcher.claude.think`, then `launcher.team.think`. Your own `--agents`,
 Paid models spend credits. In the launcher, `s` on the Claude Code screen
 suggests a team and saves it only after you say yes.
 
-`launcher.skills` names a local Claude Code plugin directory. Its skills load
-on every `anyr claude`, without the plugin's own MCP servers. `--skills-off`
-skips it once.
+## Skills
+
+A launched agent gets AnyRouter's six skills, for that launch only and beside
+your own: how to connect an app, use `anyr`, publish an artifact, bring your
+own keys, move from another gateway, and use the Decisions API.
+
+| Agent | Skills |
+|-------|--------|
+| Claude Code, OpenCode, Kilo, Pi, Grok, Crush | yes |
+| Codex, Qwen Code | no: they read skills only from their own folders and settings files |
+| fx, Goose, Aider, Pool | no |
+
+```bash
+anyr claude --no-skills                    # none for this launch
+anyr config set launcher.skills off        # none at all
+anyr config set launcher.skills ~/my-plugin  # skills/<name>/SKILL.md of yours instead
+```
+
+Claude Code reads the whole directory as a plugin, without the plugin's own MCP
+servers. AnyRouter's skills stay out when you use its Claude Code plugin, which
+has them, and when you set `OPENCODE_CONFIG_DIR` (OpenCode 1) or
+`KILO_CONFIG_DIR` yourself.
 
 ## Launcher settings: `anyr config`
 
@@ -937,7 +956,7 @@ anyr config get launcher.agent --json             # {"key":"launcher.agent","val
 | `launcher.claude.{haiku,sonnet,opus,fable}` | Claude Code's model for each tier |
 | `launcher.team.{think,code,fast}` | The shared [model team](#model-team). Only Claude Code uses it so far |
 | `launcher.claude.{think,code,fast}` | Claude Code's own team model, before the shared one |
-| `launcher.skills` | A local plugin directory whose skills load into Claude Code, or `off` |
+| `launcher.skills` | Unset: launched agents get [AnyRouter's skills](#skills). A plugin directory: its skills instead. `off`: none |
 | `launcher.mcp_auto` | `false`: never wire the MCP gateway into a launched agent |
 | `update.auto`, `update.channel` | Auto-update on or off; `stable` or `beta` |
 

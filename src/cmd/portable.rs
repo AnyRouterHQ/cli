@@ -79,6 +79,9 @@ pub(crate) enum Native {
     Env(&'static str),
     /// anyr sets `NAME=value` on the child; the agent has no flag for it.
     EnvSet(&'static str, &'static str),
+    /// The launch leaves out AnyRouter's skills; the agent has no switch for
+    /// the rest.
+    OurSkills,
     /// Completes "<agent> has ...": dropped with a one-line note.
     Unsupported(&'static str),
 }
@@ -710,19 +713,19 @@ pub(crate) const ALIASES: &[Alias] = &[
                 argv(&["--disable-slash-commands"], &["--disable-slash-commands"]).native(),
             ),
             ("codex", Native::Unsupported("no skills switch")),
-            ("opencode", Native::Unsupported("no skills switch")),
+            ("opencode", Native::OurSkills),
             (
                 "pi",
                 argv(&["--no-skills"], &["--no-skills", "-ns"]).native(),
             ),
             ("fx", Native::Unsupported("no skills switch")),
-            ("grok", Native::Unsupported("no skills switch")),
+            ("grok", Native::OurSkills),
             ("pool", Native::Unsupported("no skills switch")),
             ("qwen", Native::Unsupported("no skills switch")),
             ("goose", Native::Unsupported("no skills switch")),
             ("aider", Native::Unsupported("no skills switch")),
-            ("crush", Native::Unsupported("no skills switch")),
-            ("kilo", Native::Unsupported("no skills switch")),
+            ("crush", Native::OurSkills),
+            ("kilo", Native::OurSkills),
         ],
     },
 ];
@@ -851,7 +854,7 @@ pub(crate) fn apply(
             continue;
         };
         let a = match native {
-            Native::Env(_) => continue,
+            Native::Env(_) | Native::OurSkills => continue,
             Native::EnvSet(name, value) => {
                 env.push((*name, *value));
                 continue;
@@ -1185,6 +1188,7 @@ pub(crate) fn help_lines(agent: &str, label: &str) -> String {
             Some(Native::EnvSet(name, value)) => {
                 format!("{}; sets {name}={value}", alias.about)
             }
+            Some(Native::OurSkills) => "Leave out AnyRouter's skills".into(),
             Some(Native::Unsupported(reason)) => format!("No effect: {label} has {reason}"),
             None => continue,
         };
@@ -1213,6 +1217,7 @@ pub(crate) fn readme_table() -> String {
                 }
                 Some(Native::Env(var)) => format!("env `{var}`"),
                 Some(Native::EnvSet(name, value)) => format!("env `{name}={value}`"),
+                Some(Native::OurSkills) => "AnyRouter's only".into(),
                 Some(Native::Unsupported(_)) | None => "no".into(),
             })
             .collect();

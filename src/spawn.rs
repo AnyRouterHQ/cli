@@ -939,6 +939,7 @@ pub fn prepare_grok_home(
     api_key: &str,
     user_home: Option<&Path>,
     model: &str,
+    skills: Option<&Path>,
 ) -> Result<(), String> {
     let dir = grok_home_dir(config_path);
     #[cfg(feature = "native")]
@@ -959,6 +960,7 @@ pub fn prepare_grok_home(
         let text = std::fs::read_to_string(&cfg_path).unwrap_or_default();
         let summary = grok_session_summary_model(model);
         let mut next = grok_config_with_session_summary(&text, &summary);
+        next = crate::team::skills::grok_config(&next, skills);
         let catalog = catalog_model_id(model);
         let base = env
             .get("GROK_MODELS_BASE_URL")
@@ -974,7 +976,7 @@ pub fn prepare_grok_home(
             .map_err(|e| format!("Could not write {}: {e}", cfg_path.display()))?;
     }
     #[cfg(not(feature = "native"))]
-    let _ = user_home;
+    let _ = (user_home, skills);
     env.insert("GROK_HOME".into(), dir.to_string_lossy().into_owned());
     env.insert(
         "GROK_AUTH_PROVIDER_COMMAND".into(),
@@ -1129,13 +1131,14 @@ pub fn prepare_crush_config(
     catalog: &[crate::http::CatalogModel],
     user_dir: Option<&Path>,
     mcp_url: Option<&str>,
+    skills: Option<&Path>,
 ) -> Result<(), String> {
     let dir = crush_config_dir(config_path);
     let user_dir = user_dir.filter(|d| *d != dir.as_path());
     let user_json = user_dir
         .and_then(|d| std::fs::read_to_string(d.join("crush.json")).ok())
         .and_then(|s| serde_json::from_str(&s).ok());
-    let config = crush_config(
+    let mut config = crush_config(
         user_json,
         &tool_base_url(profile, tool),
         &tool.auth_env,
@@ -1143,6 +1146,16 @@ pub fn prepare_crush_config(
         catalog,
         mcp_url,
     );
+    if let Some(skills) = skills {
+        if !config["options"].is_object() {
+            config["options"] = serde_json::json!({});
+        }
+        let paths = &mut config["options"]["skills_paths"];
+        match paths.as_array_mut() {
+            Some(theirs) => theirs.push(serde_json::json!(skills)),
+            None => *paths = serde_json::json!([skills]),
+        }
+    }
     write_crush_files(&dir, &config, user_dir)?;
     let data = crush_data_dir(config_path);
     #[cfg(feature = "native")]

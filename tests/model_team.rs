@@ -52,12 +52,7 @@ fn without_a_team_nothing_is_added_and_tier_keys_only_fill_their_slot() {
     let config = "active_profile: default\nprofiles:\n  default:\n    claude_opus: o/tier\n";
     stdout(&launch(&dir, "claude", config, &["--no-mcp", "-p", "hi"]));
     let argv = read(&dir, "argv");
-    for flag in [
-        "--agents",
-        "--settings",
-        "--append-system-prompt",
-        "--plugin-dir",
-    ] {
+    for flag in ["--agents", "--settings", "--append-system-prompt"] {
         assert!(!argv.contains(flag), "{argv}");
     }
     assert!(read(&dir, "slots").starts_with("o/tier m/main"));
@@ -95,7 +90,7 @@ fn a_dry_run_shows_the_team_and_writes_nothing() {
     let out = stdout(&launch(&dir, "claude", TEAM, &args));
     assert!(
         out.ends_with(
-            "anyr: main m/main · think t/think · fast anyrouter/free\nanyr: /model switches\n"
+            "anyr: main m/main · think t/think · fast anyrouter/free\nanyr: /model switches · 6 skills\n"
         ),
         "{out}"
     );
@@ -106,7 +101,10 @@ fn a_dry_run_shows_the_team_and_writes_nothing() {
     assert!(!dir.join("run").exists());
     let args = ["--no-mcp", "--dry-run", "--json"];
     let plan = common::data(&stdout(&launch(&dir, "claude", TEAM, &args)));
-    assert_eq!(plan["banner"][1], "anyr: /model switches", "{plan}");
+    assert_eq!(
+        plan["banner"][1], "anyr: /model switches · 6 skills",
+        "{plan}"
+    );
 }
 
 #[test]
