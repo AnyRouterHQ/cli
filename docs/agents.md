@@ -97,7 +97,7 @@ Call MCP tools (the AnyRouter gateway, plus your connected servers)
   anyr mcp tools "search the web" --json
                                  Find others; each with input_schema and hints
   anyr mcp call <tool> ['{json}' | - | @file] --json
-      anyr mcp call models_recommend '{"task":"coding","limit":1}'
+      anyr mcp call models_list '{"task":"coding","rank":true,"limit":1}'
   A tool that does not say it only reads or destroys nothing needs --yes
   (search results say neither, so every unlisted tool does). The tool's own
   error exits 1; an unknown tool is not_found (hub tools need an ak_ key).

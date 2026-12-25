@@ -11,7 +11,7 @@ An artifact is a hosted page at `https://anyrouter.dev/a/<id>`. Publishing again
 
 | Where you are | Use |
 | --- | --- |
-| An agent with the AnyRouter MCP server (`https://anyrouter.dev/api/v1/mcp`) connected | `artifacts_publish` (text files, up to 1 MB), then `artifacts_list`, `artifacts_get`, `artifacts_visibility_set`, `artifacts_delete`. An OAuth Read-only sign-in can only list and read; publishing and changes need Standard. `artifacts_delete` may not be listed; `anyr artifact rm <id>` (it asks first) also deletes |
+| An agent with the AnyRouter MCP server (`https://anyrouter.dev/api/v1/mcp`) connected | `artifacts_publish` (text files, up to 1 MB) to create, or to edit with `id` and `base_version`. `artifacts_get` lists and reads. `artifacts_update` changes who can see it. `resources_delete` with `kind: "artifact"` deletes; confirm with the user first. `info_get` with `topic: "artifact_guide"` explains each kind of page. An OAuth Read-only sign-in can only list and read; publishing and changes need Standard |
 | A terminal | `anyr artifact publish <file-or-dir>` |
 | Code, a large file, or a folder | the REST API in the agent guide |
 

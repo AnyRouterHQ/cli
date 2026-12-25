@@ -192,9 +192,12 @@ fn fetch_one(ctx: &Ctx, id: &str) -> Result<Value, String> {
     )
     .map_err(|e| {
         if e.contains("HTTP 404") {
-            format!(
-                "unknown model \"{id}\"; list ids with `{} models`",
-                crate::help::invoked_bin()
+            crate::exit::tag(
+                crate::exit::NOT_FOUND,
+                format!(
+                    "unknown model \"{id}\"; list ids with `{} models`",
+                    crate::help::invoked_bin()
+                ),
             )
         } else {
             e

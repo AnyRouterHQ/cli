@@ -376,7 +376,7 @@ anyr prompt review wire-anyrouter --rating 5 - < review.txt
 
 ```sh
 anyr mcp tools "search the web"        # find a tool your key may use
-anyr mcp call models_recommend '{"task":"coding"}'   # run it (--yes if it can change data)
+anyr mcp call models_list '{"task":"coding","rank":true}'   # run it (--yes if it can change data)
 anyr mcp url                 # https://anyrouter.dev/api/v1/mcp
 anyr mcp add claude          # runs: claude mcp add --transport http anyrouter <url> --header ...
 anyr mcp add codex           # edits ~/.codex/config.toml

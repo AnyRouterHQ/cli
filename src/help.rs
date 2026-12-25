@@ -448,6 +448,10 @@ mod tests {
         for alias in ["cc", "poolside"] {
             assert!(map.contains(&format!("  {alias}:")), "{alias}:\n{map}");
         }
+        assert!(
+            map.contains("Sign in to AnyRouter (alias: setup)"),
+            "setup missing from help --all:\n{map}"
+        );
         for (_, title) in crate::registry::GROUPS {
             let heading = title.to_uppercase();
             assert!(

@@ -25,7 +25,7 @@ Inference endpoints under the base URL: `/chat/completions`, `/messages`, `/resp
 
 ## Rules
 
-- Never invent a model id. Look it up with the connector's `models_list` or `models_recommend` tool, `anyr models --json`, `GET https://anyrouter.dev/api/v1/models`, or https://anyrouter.dev/models.
+- Never invent a model id. Look it up with the connector's `models_list` tool, `anyr models --json`, `GET https://anyrouter.dev/api/v1/models`, or https://anyrouter.dev/models.
 - Keep keys in env vars. Never write a key into source, a commit, or a chat reply.
 - `sk-ar-v1-` and `ak_` keys are separate families. Never send one where the other is expected.
 - For prices, plans, and free-model access, link https://anyrouter.dev/docs/features/pricing.md and https://anyrouter.dev/docs/features/free-tier.md instead of quoting numbers.
@@ -38,21 +38,25 @@ The `anyrouter` MCP server is at `https://anyrouter.dev/api/v1/mcp`. In Claude C
 
 Which tools appear depends on the credential:
 
+- No sign-in: `models_list` and `info_get` only.
 - OAuth: the permission level the user granted at consent. Read-only is the default. It can still send requests, so it can spend credits. Creating or revoking keys and publishing or changing artifacts need Standard.
-- An `sk-ar-v1-` API key: model, status, and knowledge-base tools, the two request tools, and the artifact tools. Everything else is out of reach.
+- An `sk-ar-v1-` API key: models, status, docs, the two request tools, and the artifact tools. Account, key, hub, and connection tools are out of reach.
 - An `ak_` management key: the tools its scopes allow, without the two request tools.
 
-The tool list may leave out `images_generate` and `artifacts_delete`. `tools_search` finds tools the credential may use, but not every client can run a tool that is not listed. In that case call the images API, or delete with `anyr artifact rm <id>` (it asks first).
+The tool list leaves out `images_generate`. `tools_search` finds it, but not every client can run a tool that is not listed. In that case call the images API.
 
 | Need | Tool |
 | --- | --- |
-| Find or rank models | `models_list`, `models_recommend` |
+| Find or rank models | `models_list` (20 at a time unless you pass `limit`; `rank: true` with a `task` ranks them) |
 | Call a model (billed) | `chat_message_send`, `images_generate` |
-| Balance and spend | `credits_get`, `usage_get` |
-| API keys | `keys_list`, `keys_create`, `keys_revoke` |
-| Provider key health | `byok_keys_list` (never returns the secret) |
-| Pages to share | `artifacts_publish`, `artifacts_list`, `artifacts_get`, `artifacts_visibility_set`, `artifacts_delete` |
-| Service health | `status_get` |
+| Balance and spend | `account_get` |
+| API keys | `account_get` with `include: ["keys"]`, `keys_create`, `resources_delete` with `kind: "key"` |
+| Provider key health | `account_get` with `include: ["byok"]` (never returns the secret) |
+| Pages to share | `artifacts_get`, `artifacts_publish`, `artifacts_update`, `resources_delete` with `kind: "artifact"` |
+| Service health and docs | `info_get` with `topic: "status"` or `"docs"` |
+| Prompt library | `prompts_get`, `prompts_save` |
+
+Before `resources_delete`, confirm the exact item with the user. Older tool names still work.
 
 Full list and scopes: https://anyrouter.dev/docs/mcp.md and https://anyrouter.dev/docs/api-reference/mcp.md. If the connector is not signed in, tell the user to connect it (Claude Code: `/mcp`; other clients: their connector or MCP settings).
 
