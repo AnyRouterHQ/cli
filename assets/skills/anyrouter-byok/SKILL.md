@@ -32,7 +32,7 @@ anyr byok rm <provider>               # asks first; --yes only when the user ask
 3. Other BYOK keys go next, by the provider's load-balancing setting.
 4. Otherwise managed capacity serves the request and bills credits.
 
-The request log's `byok_key_alias` shows which path served a request. Use it to answer "did my key get used?". The `byok_keys_list` tool of the AnyRouter MCP server shows whether a saved key is enabled and working, not which requests used it.
+The request log's `byok_key_alias` shows which path served a request. Use it to answer "did my key get used?". `account_get` with `include: ["byok"]` on the AnyRouter MCP server shows whether a saved key is enabled and working, not which requests used it.
 
 ## Donating to the pool
 
