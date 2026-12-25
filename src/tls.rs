@@ -55,7 +55,11 @@ impl ureq::TlsConnector for Connector {
             rustls::pki_types::ServerName::try_from(host.to_string()).map_err(io::Error::other)?;
         let mut session =
             rustls::ClientConnection::new(self.0.clone(), name).map_err(io::Error::other)?;
-        session.complete_io(&mut io)?;
+        // A socket timeout reads "Resource temporarily unavailable" on Unix.
+        session.complete_io(&mut io).map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock => io::Error::new(io::ErrorKind::TimedOut, "timed out"),
+            _ => e,
+        })?;
         Ok(Box::new(TlsStream(rustls::StreamOwned::new(session, io))))
     }
 }
@@ -131,6 +135,20 @@ mod tests {
             at += 4 + len;
         }
         panic!("ClientHello has no supported_groups extension");
+    }
+
+    #[test]
+    fn a_silent_server_reads_timed_out() {
+        use ureq::TlsConnector;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_millis(100)))
+            .unwrap();
+        let error = connector()
+            .connect("localhost", Box::new(socket))
+            .expect_err("no handshake");
+        assert!(error.to_string().contains("timed out"), "{error}");
     }
 
     #[test]
