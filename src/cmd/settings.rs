@@ -69,7 +69,7 @@ const KEYS_HELP: &str =
     "launcher.agent, launcher.<agent>.model, launcher.<agent>.effort, launcher.<agent>.args, \
 launcher.<agent>.yolo, launcher.<agent>.account, launcher.<agent>.exacto, \
 launcher.<agent>.tools, launcher.<agent>.context_1m, launcher.claude.{haiku,sonnet,opus,fable}, \
-launcher.team.{think,code,fast}, launcher.claude.{think,code,fast}, launcher.skills, \
+launcher.team.{think,code,fast}, launcher.<agent>.{think,code,fast}, launcher.skills, \
 launcher.mcp_auto, launcher.show_uninstalled, update.auto, update.channel";
 
 impl Setting {

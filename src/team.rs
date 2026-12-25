@@ -1,9 +1,10 @@
 //! The model team: one model per role beside the main one. A launch resolves
 //! it once into a [`Team`], and each agent that can run a team renders that
-//! value its own way (`claude`). A role nobody set stays None and follows the
+//! value its own way (`claude`, `opencode`). A role nobody set stays None and follows the
 //! main model, so a launch with no team is unchanged.
 
 pub(crate) mod claude;
+pub(crate) mod opencode;
 pub(crate) mod skills;
 
 use std::collections::HashMap;
@@ -100,7 +101,7 @@ impl Team {
 
 /// The agents anyr can hand a team to.
 pub fn supports(agent: &str) -> bool {
-    agent == "claude"
+    matches!(agent, "claude" | "opencode" | "kilo")
 }
 
 /// The saved team of `agent`: its own roles, then the shared ones.
@@ -119,7 +120,8 @@ pub(crate) fn saved(cfg: &Config, agent: &str) -> Team {
 
 /// The team of one launch, as the ids the agent sends: `--think`, `--code` and
 /// `--fast`, then what is saved. A `/model` slot flag (`--opus`) replaces a
-/// saved role for this launch, but alone it sets no role.
+/// saved role for this launch, but alone it sets no role. Only Claude Code has
+/// slots.
 pub(crate) fn resolve(
     flags: &HashMap<String, FlagValue>,
     cfg: Option<&Config>,
@@ -131,7 +133,10 @@ pub(crate) fn resolve(
     }
     let saved = cfg.map(|c| saved(c, agent)).unwrap_or_default();
     for role in Role::ALL {
-        let slot = || get_string_flag(flags, claude::slot(role));
+        let slot = || {
+            let flag = (agent == "claude").then(|| claude::slot(role));
+            flag.and_then(|flag| get_string_flag(flags, flag))
+        };
         let id = get_string_flag(flags, role.name())
             .or_else(|| saved.get(role).map(|id| slot().unwrap_or(id.to_string())));
         team.set(

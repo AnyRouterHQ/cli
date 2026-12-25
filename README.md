@@ -883,13 +883,14 @@ Checked against each agent's `--help`: claude 2.1.310, codex 0.133.0, grok 1.0.9
 
 ## Model team
 
-`anyr claude` can run with a model per role beside the main one (other agents
-ignore the team for now):
+`anyr claude`, `anyr opencode` and `anyr kilo` can run with a model per role
+beside the main one (other agents ignore the team for now):
 
 ```bash
 anyr config set launcher.team.think moonshotai/kimi-k3
 anyr config set launcher.team.fast anyrouter/free
 anyr claude --code z-ai/glm-5.3     # a role for this launch only
+anyr config set launcher.opencode.think z-ai/glm-5.3   # for one agent
 ```
 
 | Role | Used for | Claude Code slot |
@@ -899,15 +900,19 @@ anyr claude --code z-ai/glm-5.3     # a role for this launch only
 | `code` | implementation | sonnet |
 | `fast` | search, summaries, background work | haiku |
 
-A role you do not set changes nothing, and there is no default team. A set role
-becomes a subagent for the session (`anyr-think`, `anyr-code`, `anyr-fast`), a
-row in `/model` (which then lists the team and your own `modelPicker` rows),
+A role you do not set changes nothing, and there is no default team. In Claude
+Code a set role becomes a subagent for the session (`anyr-think`, `anyr-code`,
+`anyr-fast`), a row in `/model` (which then lists the team and your own `modelPicker` rows),
 and the model of its slot, before `--model` and the saved tier. For each role
 anyr reads `--think`, then the slot flag (`--opus`) when the role is saved,
 then `launcher.claude.think`, then `launcher.team.think`. Your own `--agents`,
 `--settings` and `--append-system-prompt` are merged in, and your entries win.
-Paid models spend credits. In the launcher, `s` on the Claude Code screen
+Paid models spend credits. In the launcher, `s` on the agent's screen
 suggests a team and saves it only after you say yes.
+
+In OpenCode and Kilo a set role becomes a subagent with the same name, and
+`fast` is also the small model they use for titles. Both list every chat model
+your account can use in `/models`, with or without a team.
 
 `launcher.skills` names a local Claude Code plugin directory. Its skills load
 on every `anyr claude`, without the plugin's own MCP servers. `--skills-off`
@@ -935,8 +940,8 @@ anyr config get launcher.agent --json             # {"key":"launcher.agent","val
 | `launcher.<agent>.account` | Account that agent signs in with; unset follows the active account |
 | `launcher.<agent>.exacto`, `.tools`, `.context_1m` | `true`: route that agent only to providers that follow tool calls exactly, support tools, or serve a 1M-token context |
 | `launcher.claude.{haiku,sonnet,opus,fable}` | Claude Code's model for each tier |
-| `launcher.team.{think,code,fast}` | The shared [model team](#model-team). Only Claude Code uses it so far |
-| `launcher.claude.{think,code,fast}` | Claude Code's own team model, before the shared one |
+| `launcher.team.{think,code,fast}` | The shared [model team](#model-team) |
+| `launcher.<agent>.{think,code,fast}` | That agent's own team model, before the shared one |
 | `launcher.skills` | A local plugin directory whose skills load into Claude Code, or `off` |
 | `launcher.mcp_auto` | `false`: never wire the MCP gateway into a launched agent |
 | `update.auto`, `update.channel` | Auto-update on or off; `stable` or `beta` |

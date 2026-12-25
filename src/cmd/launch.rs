@@ -85,6 +85,11 @@ fn take_catalog(
     models.filter(|m| !m.is_empty())
 }
 
+/// The agents a launch hands the whole model list.
+fn lists_models(agent: &str) -> bool {
+    matches!(agent, "pi" | "crush" | "fx" | "opencode" | "kilo")
+}
+
 /// `take_catalog` for an agent that rebuilds its list on every launch: a
 /// failed load leaves only the selected model, and the launch says so.
 fn catalog_or_selected(
@@ -720,7 +725,7 @@ pub(crate) fn launch(
                                 Some(&key),
                                 env,
                                 &spot,
-                                matches!(tool_name, "pi" | "crush" | "fx"),
+                                lists_models(tool_name),
                             )
                         },
                         || {
@@ -743,8 +748,8 @@ pub(crate) fn launch(
     verified?;
     let model = std::mem::take(&mut resolved.id);
     if !quiet {
-        // pi, crush and fx wait longer for the list and say so themselves.
-        if resolved.lookup_failed && !matches!(tool_name, "pi" | "crush" | "fx") {
+        // These wait longer for the list and say so themselves.
+        if resolved.lookup_failed && !lists_models(tool_name) {
             eprintln!(
                 "{} the model lookup for {model} did not answer in time, so its context window is unknown; {tool_name} will use its default.",
                 term::dim("anyr:")
@@ -788,11 +793,9 @@ pub(crate) fn launch(
         min_context: routing.min_context,
         model_map: None,
     });
+    let is_preset = |(_, id): (_, &str)| is_virtual_preset(id) || is_user_preset(id);
     // Discovery remaps a preset id onto a catalog model, a role's included.
-    if team
-        .members()
-        .any(|(_, id)| is_virtual_preset(id) || is_user_preset(id))
-    {
+    if tool_name == "claude" && team.members().any(is_preset) {
         env_map.insert(
             "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY".into(),
             "0".into(),
@@ -804,6 +807,16 @@ pub(crate) fn launch(
     if tool_name == "pi" {
         let catalog = catalog_or_selected(&mut resolved, &spot, &base, &key, quiet, "pi");
         prepare_pi_wrapper(&mut env_map, &path, &profile, &tool, &model, &catalog)?;
+    }
+    if let Some(var) = crate::spawn::inline_config_env(tool_name) {
+        let catalog = if catalog_lookup_enabled(env) {
+            catalog_or_selected(&mut resolved, &spot, &base, &key, quiet, tool_name)
+        } else {
+            Vec::new()
+        };
+        if let Some(text) = env_map.get_mut(var) {
+            *text = team::opencode::configure(text, &team, &catalog);
+        }
     }
     if tool_name == "grok" {
         let user_home = grok_user_home(&|k| env.get(k).cloned());
@@ -950,8 +963,13 @@ pub(crate) fn launch(
     let own_picker = crate::claude_settings::own_picker(env);
     #[cfg(not(feature = "native"))]
     let own_picker = None;
+    let no_team = team::Team::default();
     let rendered = team::claude::render(team::claude::Input {
-        team: &team,
+        team: if tool_name == "claude" {
+            &team
+        } else {
+            &no_team
+        },
         main: &main,
         args,
         own_picker,

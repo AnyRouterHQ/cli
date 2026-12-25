@@ -45,6 +45,18 @@ pub(crate) const LAUNCH_FLAGS: &[&str] = &[
     "no-mcp",
 ];
 
+/// `LAUNCH_FLAGS` and the team roles, for an agent that can run a team.
+const TEAM_LAUNCH_FLAGS: &[&str] = &{
+    let mut all = [""; LAUNCH_FLAGS.len() + 3];
+    (all[0], all[1], all[2]) = ("think", "code", "fast");
+    let mut i = 0;
+    while i < LAUNCH_FLAGS.len() {
+        all[i + 3] = LAUNCH_FLAGS[i];
+        i += 1;
+    }
+    all
+};
+
 /// Claude Code also takes the `/model` alias flags and hubs.
 const CLAUDE_LAUNCH_FLAGS: &[&str] = &[
     "model",
@@ -111,6 +123,7 @@ pub(crate) fn launch_flags(command: &str) -> Option<&'static [&'static str]> {
     Some(match canonical_command(command) {
         "claude" => CLAUDE_LAUNCH_FLAGS,
         "pool" => POOL_FLAGS,
+        c if crate::team::supports(c) => TEAM_LAUNCH_FLAGS,
         c if crate::agents::IDS.contains(&c) => LAUNCH_FLAGS,
         _ => return None,
     })

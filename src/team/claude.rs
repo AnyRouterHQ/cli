@@ -83,11 +83,11 @@ pub(crate) fn render(input: Input<'_>) -> Rendered {
     out
 }
 
-fn agent_name(role: Role) -> String {
+pub(super) fn agent_name(role: Role) -> String {
     format!("anyr-{}", role.name())
 }
 
-fn subagent(role: Role, id: &str) -> Value {
+pub(super) fn subagent(role: Role, id: &str) -> Value {
     json!({
         "description": format!("Use for {}. Runs on {id} through AnyRouter.", role.job()),
         "prompt": format!(
