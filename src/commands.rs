@@ -97,6 +97,16 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
         crate::telemetry::send_from_stdin(env);
         return 0;
     }
+    // An app starts its agent through this: nothing but the agent may write to
+    // the terminal or touch the saved config, so no startup hook runs.
+    #[cfg(feature = "native")]
+    if raw.first().map(String::as_str) == Some(crate::hosted::COMMAND) {
+        let ran = parse_cli_args(&raw[1..]).and_then(|mut parsed| {
+            apply_env_base_url(&mut parsed, env);
+            crate::hosted::run(&parsed, env)
+        });
+        return ran.unwrap_or_else(|err| fail(&err));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let argv0 = std::env::args().next();
     #[cfg(target_arch = "wasm32")]
@@ -124,21 +134,7 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
             .insert("json".into(), crate::parse::FlagValue::Bool(true));
     }
 
-    // `ANYROUTER_BASE_URL` points anyr at another gateway (staging, a local
-    // one) the way the TypeScript CLI reads it. `--base-url` wins over it, and
-    // it wins over the account's `base_url`. anyr itself exports it to some
-    // agents with `/v1` on the end, so that suffix is not part of the base.
-    let from_env = env
-        .get("ANYROUTER_BASE_URL")
-        .map(|u| u.trim().trim_end_matches('/'))
-        .map(|u| u.strip_suffix("/v1").unwrap_or(u).trim_end_matches('/'))
-        .filter(|u| !u.is_empty());
-    if let Some(url) = from_env {
-        parsed.flags.insert(
-            crate::key::ENV_BASE_URL_FLAG.into(),
-            crate::parse::FlagValue::Value(url.into()),
-        );
-    }
+    apply_env_base_url(&mut parsed, env);
 
     let command = parsed.command.as_str();
     if matches!(command, "--version" | "-v" | "-V" | "version") {
@@ -292,6 +288,24 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
     }
 }
 
+/// `ANYROUTER_BASE_URL` points anyr at another gateway (staging, a local one)
+/// the way the TypeScript CLI reads it. `--base-url` wins over it, and it wins
+/// over the account's `base_url`. anyr itself exports it to some agents with
+/// `/v1` on the end, so that suffix is not part of the base.
+fn apply_env_base_url(parsed: &mut ParsedArgs, env: &BTreeMap<String, String>) {
+    let from_env = env
+        .get("ANYROUTER_BASE_URL")
+        .map(|u| u.trim().trim_end_matches('/'))
+        .map(|u| u.strip_suffix("/v1").unwrap_or(u).trim_end_matches('/'))
+        .filter(|u| !u.is_empty());
+    if let Some(url) = from_env {
+        parsed.flags.insert(
+            crate::key::ENV_BASE_URL_FLAG.into(),
+            crate::parse::FlagValue::Value(url.into()),
+        );
+    }
+}
+
 /// `ANYR_OUTPUT=json` turns on `--json` for every command.
 fn env_says_json(env: &BTreeMap<String, String>) -> bool {
     env.get("ANYR_OUTPUT")
@@ -397,6 +411,26 @@ fn dispatch(
             #[cfg(not(feature = "native"))]
             {
                 stub("delegate")
+            }
+        }
+        "acp" => {
+            #[cfg(feature = "native")]
+            {
+                crate::cmd::acp::run_acp(parsed, env)
+            }
+            #[cfg(not(feature = "native"))]
+            {
+                stub("acp")
+            }
+        }
+        "t3" => {
+            #[cfg(feature = "native")]
+            {
+                crate::cmd::t3::run_t3(parsed, env)
+            }
+            #[cfg(not(feature = "native"))]
+            {
+                stub("t3")
             }
         }
         "transactions" => run_transactions(parsed, env),

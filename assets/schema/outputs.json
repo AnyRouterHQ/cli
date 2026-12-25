@@ -31,6 +31,7 @@
 "agents unset": {"$ref": "#/$defs/agent"},
 "agents install": {"$ref": "#/$defs/agent"},
 "upgrade": {"type": "object", "required": ["last_check", "channel", "bad_versions", "current", "auto_update"], "properties": {"last_check": {"type": "integer"}, "channel": {"enum": ["stable", "beta"]}, "bad_versions": {"$ref": "#/$defs/strs"}, "current": {"type": "string"}, "auto_update": {"type": "boolean"}}},
+"t3": {"type": "object", "required": ["settings", "changed", "dry_run", "running", "instances", "text_generation"], "properties": {"settings": {"type": "string"}, "changed": {"type": "boolean"}, "dry_run": {"type": "boolean"}, "running": {"$ref": "#/$defs/ns"}, "instances": {"type": "array", "items": {"type": "object", "required": ["id", "name", "agent", "binary_path", "model"], "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "agent": {"type": "string"}, "binary_path": {"type": "string"}, "model": {"type": "string"}}}}, "text_generation": {"type": "object", "required": ["before", "now"]}}},
 "telemetry": {"$ref": "#/$defs/telemetry"},
 "telemetry status": {"$ref": "#/$defs/telemetry"},
 "config get": {"anyOf": [{"$ref": "#/$defs/kv"}, {"type": "object", "required": ["path", "active_profile", "launcher"]}]},
