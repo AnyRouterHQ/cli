@@ -177,6 +177,7 @@ pub(crate) fn canonical_command(command: &str) -> &str {
 /// agent table at run time, which cost 3 KB of binary.
 pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("login", "Sign in to AnyRouter"),
+    ("setup", "Alias of login"),
     ("logout", "Remove the stored key"),
     ("whoami", "Show the signed-in account"),
     ("status", "Alias of whoami"),

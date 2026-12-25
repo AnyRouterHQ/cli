@@ -10,10 +10,11 @@ use serde_json::{json, Value};
 
 use crate::cmd::dispatch::{allowed_flags, COMMANDS};
 
-/// `canonical_command` plus the aliases only dispatch knows (`status`).
+/// `canonical_command` plus the aliases only this map folds in (`status`, `setup`).
 fn canonical_command(name: &str) -> &str {
     match name {
         "status" => "whoami",
+        "setup" => "login",
         other => crate::cmd::dispatch::canonical_command(other),
     }
 }
