@@ -10,6 +10,8 @@ pub mod channel;
 #[cfg(feature = "native")]
 pub mod chat;
 pub mod civil;
+#[cfg(feature = "native")]
+pub mod claude_settings;
 pub mod cmd;
 pub mod commands;
 pub mod completion;

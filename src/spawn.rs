@@ -1350,7 +1350,8 @@ pub fn fx_settings_with(
 
 /// Make sure `~/.fx/settings.json` holds the AnyRouter connection.
 ///
-/// This is the one launcher that writes into the agent's own config: fx reads
+/// This is the one launcher that adds to the agent's own config (for Claude,
+/// `claude_settings` only undoes a saved model): fx reads
 /// custom connections only from that file and has no variable to move it.
 /// Only `providers.anyrouter` changes, the file never holds the key, and an
 /// unchanged entry is not rewritten. fx ignores the file unless the directory
