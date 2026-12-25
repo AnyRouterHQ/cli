@@ -674,6 +674,33 @@ pub fn http_post(
     into_status_body(req.send_string(json_body.unwrap_or("{}")))
 }
 
+/// Connect and per-read limits for a call that may run a model. There is no
+/// overall timeout: a long answer must not be cut off at 30s.
+#[cfg(feature = "native")]
+fn model_agent(url: &str) -> ureq::Agent {
+    builder_for(url)
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(300))
+        .build()
+}
+
+/// POST for a path that may run a model (`anyr api`, decisions), with any
+/// extra headers.
+#[cfg(feature = "native")]
+pub fn http_post_model(
+    url: &str,
+    api_key: Option<&str>,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    let mut req = with_auth(model_agent(url).post(url), api_key);
+    for (k, v) in headers {
+        req = req.set(k, v);
+    }
+    let req = req.set("Content-Type", "application/json");
+    into_status_body(req.send_string(body.unwrap_or("{}")))
+}
+
 /// POST JSON and hand back the status plus the unread body, for SSE streams.
 /// No overall timeout: a long answer must not be cut off at 30s.
 #[cfg(feature = "native")]
@@ -692,12 +719,8 @@ pub fn http_post_stream_headers(
     api_key: &str,
     json_body: &str,
 ) -> Result<StreamReply, String> {
-    let stream_agent = builder_for(url)
-        .timeout_connect(std::time::Duration::from_secs(15))
-        // Per read, so a reader thread left behind by a cancel gives up.
-        .timeout_read(std::time::Duration::from_secs(300))
-        .build();
-    let req = with_auth(stream_agent.post(url), Some(api_key))
+    // The read limit also makes a reader thread left behind by a cancel give up.
+    let req = with_auth(model_agent(url).post(url), Some(api_key))
         .set("Content-Type", "application/json")
         .set("Accept", "text/event-stream");
     let resp = match req.send_string(json_body) {
@@ -890,7 +913,7 @@ pub fn create_decision(
     let url = join_api(base_url, "/v1/decisions");
     let json = serde_json::to_string(body)
         .map_err(|err| format!("Could not encode decision request: {err}"))?;
-    let (status, response) = http_post(&url, Some(api_key), Some(&json))?;
+    let (status, response) = http_post_model(&url, Some(api_key), &[], Some(&json))?;
     if !(200..300).contains(&status) {
         return Err(decision_error(status, &response));
     }
@@ -951,6 +974,16 @@ pub fn http_post(
     _url: &str,
     _api_key: Option<&str>,
     _json_body: Option<&str>,
+) -> Result<(u16, String), String> {
+    no_network()
+}
+
+#[cfg(not(feature = "native"))]
+pub fn http_post_model(
+    _url: &str,
+    _api_key: Option<&str>,
+    _headers: &[(String, String)],
+    _body: Option<&str>,
 ) -> Result<(u16, String), String> {
     no_network()
 }

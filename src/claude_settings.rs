@@ -96,7 +96,7 @@ fn restored(text: &str, before: Option<&Value>) -> Option<String> {
 }
 
 /// Replace `path` in one step, keeping its mode and a dotfiles symlink.
-fn replace(path: &Path, body: &str) -> std::io::Result<()> {
+pub(crate) fn replace(path: &Path, body: &str) -> std::io::Result<()> {
     use std::io::Write;
     let target = std::fs::canonicalize(path)?;
     let tmp = target.with_extension(format!("json.anyr-{}", std::process::id()));

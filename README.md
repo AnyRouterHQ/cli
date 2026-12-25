@@ -176,7 +176,7 @@ for one command.
 |-------|----------|
 | Sign in | `login`, `logout`, `whoami`, `account`, `auth` |
 | Chat and models | `chat`, `models`, `embed`, `extract`, `eval`, `task`, `delegate`, `decision`, `prompt` |
-| Launch | `claude`, `opencode`, `pi`, `fx`, `grok`, `pool`, and more ([Launchers](#launchers)); `agents` |
+| Launch | `claude`, `opencode`, `pi`, `fx`, `grok`, `pool`, and more ([Launchers](#launchers)); `agents`, `t3`, `acp` |
 | Relay | `relay` |
 | Publish | `publish`, `apps`, `artifact` |
 | Account | `api`, `credits`, `stats`, `usage`, `logs`, `generation`, `presets`, `mcp`, `transactions`, `keys`, `byok` |
@@ -424,6 +424,30 @@ Runs the agent's non-interactive mode (`claude -p`, `codex exec`, `opencode run`
 with your AnyRouter key, base URL and model, streams its output and exits with
 its exit code. You confirm first; scripts pass `--yes`. `--dry-run` prints the
 command with the key redacted. One hop only: a delegated agent cannot delegate.
+
+### T3 Code: `anyr t3`
+
+```bash
+anyr t3                              # set up T3 Code, then start it
+anyr t3 --no-launch                  # set up only, for the desktop app
+anyr t3 --remove                     # undo
+```
+
+Adds an AnyRouter provider (Claude Code, and Codex when it is installed) to
+[T3 Code](https://t3.codes) and uses AnyRouter for titles and commit messages.
+T3 Code gets the path of a small script, `~/.anyrouter/bin/anyr-claude`, so your
+key stays in the anyr config. macOS and Linux.
+
+### Agents in other apps: `anyr acp`
+
+```bash
+anyr acp claude                      # or codex, opencode
+```
+
+Runs an agent over the [Agent Client Protocol](https://agentclientprotocol.com)
+with your key, endpoint and model. In T3 Code, Zed or another client, set the
+command to `anyr` and the arguments to `acp` and `claude`. It starts the
+installed adapter, or a pinned one through npx.
 
 ### Compare models: `anyr eval`
 

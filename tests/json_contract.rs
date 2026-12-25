@@ -45,6 +45,8 @@ const SKIP: &[&str] = &[
     "relay pair",
     "relay logs",
     "delegate",
+    "acp",
+    "t3",
     "task",
     // Hands the config file to the system opener; on Windows that is `start`,
     // which would open a real app or dialog. `config open --json` is checked
