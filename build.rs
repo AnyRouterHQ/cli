@@ -4,9 +4,11 @@ fn main() {
     println!("cargo:rerun-if-changed=src/foundation_relay.swift");
     compile_foundation_helper();
     pack_help();
-    discard_unwind_tables();
+    shrink_linux_release();
 }
 
+/// Two linker settings that only change the size of anyr-linux-x86_64.
+///
 /// Drop `.eh_frame` and `.eh_frame_hdr` (431 KB, 11.7% of the stripped
 /// anyr-linux-x86_64) from the binary. `[profile.release]` sets
 /// `panic = "abort"`, so nothing ever unwinds, and the binary is stripped, so
@@ -14,7 +16,11 @@ fn main() {
 /// builds unwind, and their panics must keep reporting. Cargo does not pass
 /// the profile's panic strategy to build scripts, hence `PROFILE`; keep
 /// `panic = "abort"` in `[profile.release]` or drop this.
-fn discard_unwind_tables() {
+///
+/// Pack the relative relocations: a bitmap instead of 24 bytes for each of
+/// 10,000 pointers (239 KB). The loader needs glibc 2.36 for that; the build
+/// already needs 2.39 (setup.sh GLIBC_BASELINE).
+fn shrink_linux_release() {
     let cfg = |key: &str| std::env::var(key).unwrap_or_default();
     if cfg("PROFILE") != "release"
         || cfg("CARGO_CFG_TARGET_OS") != "linux"
@@ -31,13 +37,15 @@ fn discard_unwind_tables() {
     )
     .expect("write discard-eh-frame.ld");
     println!("cargo:rustc-link-arg-bins=-Wl,-T,{}", script.display());
+    println!("cargo:rustc-link-arg-bins=-Wl,-z,pack-relative-relocs");
 }
 
 /// Deflate the long text pages (`assets/help/*.txt`: help, onboard prompts)
-/// and the agents guide into `$OUT_DIR/help.bin` as `name\0text\0` pairs;
+/// the agents guide and the skills into `$OUT_DIR/help.bin` as `name\0text\0` pairs;
 /// `help::doc` inflates them on demand.
 fn pack_help() {
     println!("cargo:rerun-if-changed=assets/help");
+    println!("cargo:rerun-if-changed=assets/skills");
     println!("cargo:rerun-if-changed=docs/agents.md");
     println!("cargo:rerun-if-changed=assets/schema/outputs.json");
     let mut pages: Vec<(String, String)> = std::fs::read_dir("assets/help")
@@ -55,6 +63,16 @@ fn pack_help() {
             (name, text.replace("\r\n", "\n"))
         })
         .collect();
+    pages.extend(
+        std::fs::read_dir("assets/skills")
+            .expect("assets/skills")
+            .map(|entry| {
+                let dir = entry.expect("assets/skills entry").path();
+                let name = dir.file_name().expect("skill name").to_string_lossy();
+                let text = std::fs::read_to_string(dir.join("SKILL.md")).expect("SKILL.md");
+                (format!("skill/{name}"), text.replace("\r\n", "\n"))
+            }),
+    );
     pages.sort();
     pages.push((
         "agents".into(),

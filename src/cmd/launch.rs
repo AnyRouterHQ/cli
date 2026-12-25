@@ -85,6 +85,11 @@ fn take_catalog(
     models.filter(|m| !m.is_empty())
 }
 
+/// The agents a launch hands the whole model list.
+fn lists_models(agent: &str) -> bool {
+    matches!(agent, "pi" | "crush" | "fx" | "opencode" | "kilo")
+}
+
 /// `take_catalog` for an agent that rebuilds its list on every launch: a
 /// failed load leaves only the selected model, and the launch says so.
 fn catalog_or_selected(
@@ -553,8 +558,10 @@ impl Drop for RunDir {
 fn write_run_dir(
     dir: &std::path::Path,
     files: &[(std::path::PathBuf, String)],
+    agent: &str,
     plugin: Option<&skills::Plugin>,
 ) -> Result<Option<RunDir>, String> {
+    let plugin = plugin.and_then(|p| p.to_copy(agent));
     if files.is_empty() && plugin.is_none() {
         return Ok(None);
     }
@@ -566,7 +573,7 @@ fn write_run_dir(
             for (path, body) in files {
                 crate::config::write_private(path, body.as_bytes())?;
             }
-            plugin.map_or(Ok(()), |p| p.copy_to(dir))
+            plugin.map_or(Ok(()), |p| p.copy_to(agent, dir))
         })
         .map_err(|e| {
             format!(
@@ -575,6 +582,36 @@ fn write_run_dir(
             )
         })?;
     Ok(Some(guard))
+}
+
+/// The skills `agent` gets: none with `--no-skills`, and not AnyRouter's own
+/// for a Claude Code user who has the AnyRouter plugin, which holds them.
+fn session_skills(
+    agent: &str,
+    parsed: &ParsedArgs,
+    env: &BTreeMap<String, String>,
+    cfg: Option<&crate::config::Config>,
+    home: Option<&std::path::Path>,
+) -> Option<skills::Plugin> {
+    let saved = cfg.and_then(|c| c.agent_binding(agent)).map(|b| &b.args);
+    let raw_from = parsed.raw_from.unwrap_or(parsed.passthrough.len());
+    let typed = parsed.passthrough.iter().take(raw_from);
+    let off = parsed.flag_true("skills-off")
+        || typed
+            .chain(saved.into_iter().flatten())
+            .any(|a| matches!(a.as_str(), "--no-skills" | "--skills-off" | "-ns"));
+    if off || !skills::supports(agent) {
+        return None;
+    }
+    let plugin = skills::find(cfg.and_then(|c| c.skills.as_deref()), home?)?;
+    #[cfg(feature = "native")]
+    if agent == "claude" && plugin.is_bundled() && crate::claude_settings::has_anyrouter_plugin(env)
+    {
+        return None;
+    }
+    #[cfg(not(feature = "native"))]
+    let _ = env;
+    Some(plugin)
 }
 
 fn apple_chat_only(agent: &str) -> String {
@@ -625,6 +662,18 @@ pub(crate) fn launch(
                     role.name()
                 ),
             ));
+        }
+    }
+    if !term::machine_output(parsed, env) && team::supports(tool_name) {
+        let known = team::roles(tool_name);
+        for role in team::Role::ALL.iter().filter(|r| !known.contains(r)) {
+            if get_string_flag(&parsed.flags, role.name()).is_some() {
+                eprintln!(
+                    "{} {tool_name} has no place for a {role} model; ignoring --{role}",
+                    term::dim("note:"),
+                    role = role.name()
+                );
+            }
         }
     }
     // Keys from `--key` or ANYROUTER_API_KEY must never reach config.yaml:
@@ -720,7 +769,7 @@ pub(crate) fn launch(
                                 Some(&key),
                                 env,
                                 &spot,
-                                matches!(tool_name, "pi" | "crush" | "fx"),
+                                lists_models(tool_name),
                             )
                         },
                         || {
@@ -743,8 +792,8 @@ pub(crate) fn launch(
     verified?;
     let model = std::mem::take(&mut resolved.id);
     if !quiet {
-        // pi, crush and fx wait longer for the list and say so themselves.
-        if resolved.lookup_failed && !matches!(tool_name, "pi" | "crush" | "fx") {
+        // These wait longer for the list and say so themselves.
+        if resolved.lookup_failed && !lists_models(tool_name) {
             eprintln!(
                 "{} the model lookup for {model} did not answer in time, so its context window is unknown; {tool_name} will use its default.",
                 term::dim("anyr:")
@@ -788,11 +837,9 @@ pub(crate) fn launch(
         min_context: routing.min_context,
         model_map: None,
     });
+    let is_preset = |(_, id): (_, &str)| is_virtual_preset(id) || is_user_preset(id);
     // Discovery remaps a preset id onto a catalog model, a role's included.
-    if team
-        .members()
-        .any(|(_, id)| is_virtual_preset(id) || is_user_preset(id))
-    {
+    if tool_name == "claude" && team.members().any(is_preset) {
         env_map.insert(
             "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY".into(),
             "0".into(),
@@ -801,13 +848,48 @@ pub(crate) fn launch(
     apply_routing_env(&mut env_map, &routing, tool_name);
     // An `anyr` the agent runs itself must not update or print mid-session.
     env_map.insert(crate::autoupdate::ENV_LAUNCHER_CHILD.into(), "1".into());
+    let command = get_string_flag(&parsed.flags, "command-path")
+        .or_else(|| env_command_path(tool_name, env))
+        .unwrap_or_else(|| tool.command.clone());
+    let mut plugin = session_skills(tool_name, parsed, env, existing.as_ref(), spot.dir);
+    if let Some(Err(e)) = plugin
+        .as_ref()
+        .filter(|_| !spot.dry_run)
+        .map(|p| p.unpack())
+    {
+        if !quiet {
+            eprintln!(
+                "{} could not unpack AnyRouter's skills: {e}",
+                term::dim("note:")
+            );
+        }
+        plugin = None;
+    }
     if tool_name == "pi" {
         let catalog = catalog_or_selected(&mut resolved, &spot, &base, &key, quiet, "pi");
         prepare_pi_wrapper(&mut env_map, &path, &profile, &tool, &model, &catalog)?;
     }
+    if let Some(var) = crate::spawn::inline_config_env(tool_name) {
+        let catalog = if catalog_lookup_enabled(env) {
+            catalog_or_selected(&mut resolved, &spot, &base, &key, quiet, tool_name)
+        } else {
+            Vec::new()
+        };
+        if let Some(text) = env_map.get_mut(var) {
+            *text = team::opencode::configure(text, &team, &catalog);
+        }
+    }
     if tool_name == "grok" {
         let user_home = grok_user_home(&|k| env.get(k).cloned());
-        prepare_grok_home(&mut env_map, &path, &key, user_home.as_deref(), &model)?;
+        let skills = plugin.as_ref().map(|p| p.skills_dir());
+        prepare_grok_home(
+            &mut env_map,
+            &path,
+            &key,
+            user_home.as_deref(),
+            &model,
+            skills.as_deref(),
+        )?;
     }
     let mut args = Vec::new();
     args.extend(provider_args_for(tool_name, &profile));
@@ -823,6 +905,10 @@ pub(crate) fn launch(
             model_mode,
             context_window,
         ));
+    }
+    if tool_name == "grok" {
+        let home = crate::spawn::grok_home_dir(&path);
+        team::grok::configure(&home, &team, &tool_base_url(&profile, &tool))?;
     }
     // Wire the AnyRouter MCP gateway in when the workspace asks for it.
     let mcp = crate::mcp_wiring::apply(
@@ -854,9 +940,11 @@ pub(crate) fn launch(
             &profile,
             &tool,
             &model,
+            team.get(team::Role::Fast),
             &catalog,
             user_dir.as_deref(),
             mcp_url,
+            plugin.as_ref().map(|p| p.skills_dir()).as_deref(),
         )?;
     }
     let mut agent_args = Vec::new();
@@ -950,29 +1038,43 @@ pub(crate) fn launch(
     let own_picker = crate::claude_settings::own_picker(env);
     #[cfg(not(feature = "native"))]
     let own_picker = None;
+    let no_team = team::Team::default();
     let rendered = team::claude::render(team::claude::Input {
-        team: &team,
+        team: if tool_name == "claude" {
+            &team
+        } else {
+            &no_team
+        },
         main: &main,
         args,
         own_picker,
         run_dir: &run_dir,
     });
+    let rendered = match tool_name {
+        "codex" => team::codex::render(&team, &run_dir, rendered.args),
+        _ => rendered,
+    };
     let mut args = rendered.args;
     if !quiet {
         for notice in &rendered.notices {
             eprintln!("{} {notice}", term::dim("note:"));
         }
     }
-    let plugin = existing
-        .as_ref()
-        .filter(|_| tool_name == "claude" && !parsed.flag_true("skills-off"))
-        .and_then(|c| skills::find(c.skills.as_deref()));
-    if let Some(plugin) = &plugin {
-        let dir = plugin.copy_path(&run_dir);
-        args.insert(0, format!("--plugin-dir={}", dir.display()));
+    if let Some(ours) = &plugin {
+        let major = (tool_name == "opencode")
+            .then(|| crate::install::resolve_executable(&command))
+            .flatten()
+            .and_then(|path| crate::launch_cache::opencode_major(spot.dir, &path));
+        if let Err(why) = ours.attach(tool_name, &run_dir, major, env, &mut args, &mut env_map) {
+            if !quiet {
+                eprintln!("{} {why}", term::dim("note:"));
+            }
+            plugin = None;
+        }
     }
     let banner = (!team.is_empty() || plugin.is_some()).then(|| {
         team::banner(
+            tool_name,
             &team,
             &main,
             matches!(mcp_decision, crate::mcp_wiring::Decision::On { .. }),
@@ -984,9 +1086,6 @@ pub(crate) fn launch(
     } else {
         &[]
     };
-    let command = get_string_flag(&parsed.flags, "command-path")
-        .or_else(|| env_command_path(tool_name, env))
-        .unwrap_or_else(|| tool.command.clone());
     if parsed.flag_true("dry-run") {
         if tool_name == "opencode" {
             if let Some(path) = crate::install::resolve_executable(&command) {
@@ -1060,7 +1159,7 @@ pub(crate) fn launch(
         )?;
         let resolved = ensure_tool_installed(tool_name, &command, install)?;
         fx_ready(&resolved)?;
-        let _run_dir = write_run_dir(&run_dir, &rendered.files, plugin.as_ref())?;
+        let _run_dir = write_run_dir(&run_dir, &rendered.files, tool_name, plugin.as_ref())?;
         if tool_name == "opencode" {
             args = opencode_standalone_args(
                 &args,
@@ -1160,7 +1259,7 @@ pub(crate) fn launch(
         &mcp.summary,
         term::agent_mode(parsed, env),
     )?;
-    let _run_dir = write_run_dir(&run_dir, &rendered.files, plugin.as_ref())?;
+    let _run_dir = write_run_dir(&run_dir, &rendered.files, tool_name, plugin.as_ref())?;
     if !scripted {
         for line in banner.iter().flatten() {
             eprintln!("{}", term::dim(line));

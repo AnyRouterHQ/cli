@@ -939,6 +939,7 @@ pub fn prepare_grok_home(
     api_key: &str,
     user_home: Option<&Path>,
     model: &str,
+    skills: Option<&Path>,
 ) -> Result<(), String> {
     let dir = grok_home_dir(config_path);
     #[cfg(feature = "native")]
@@ -959,6 +960,7 @@ pub fn prepare_grok_home(
         let text = std::fs::read_to_string(&cfg_path).unwrap_or_default();
         let summary = grok_session_summary_model(model);
         let mut next = grok_config_with_session_summary(&text, &summary);
+        next = crate::team::skills::grok_config(&next, skills);
         let catalog = catalog_model_id(model);
         let base = env
             .get("GROK_MODELS_BASE_URL")
@@ -974,7 +976,7 @@ pub fn prepare_grok_home(
             .map_err(|e| format!("Could not write {}: {e}", cfg_path.display()))?;
     }
     #[cfg(not(feature = "native"))]
-    let _ = user_home;
+    let _ = (user_home, skills);
     env.insert("GROK_HOME".into(), dir.to_string_lossy().into_owned());
     env.insert(
         "GROK_AUTH_PROVIDER_COMMAND".into(),
@@ -1029,13 +1031,15 @@ pub fn crush_user_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
 }
 
 /// The user's `crush.json` with an `anyrouter` provider listing the catalog,
-/// both model slots on `model`, and the MCP gateway when `mcp_url` is set.
+/// the large model slot on `model` and the small one on `small` (or `model`
+/// too), and the MCP gateway when `mcp_url` is set.
 /// Crush expands `$VAR` in `api_key` and headers, so no key is written.
 pub fn crush_config(
     user: Option<serde_json::Value>,
     base_url: &str,
     key_env: &str,
     model: &str,
+    small: Option<&str>,
     catalog: &[crate::http::CatalogModel],
     mcp_url: Option<&str>,
 ) -> serde_json::Value {
@@ -1043,7 +1047,12 @@ pub fn crush_config(
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
     let selected = catalog_model_id(model);
-    let models: Vec<serde_json::Value> = pi_catalog_models(&selected, catalog)
+    let small = small.map_or_else(|| selected.clone(), catalog_model_id);
+    let mut listed = pi_catalog_models(&selected, catalog);
+    if !listed.iter().any(|m| m.id == small) {
+        listed.extend(pi_catalog_models(&small, &[]));
+    }
+    let models: Vec<serde_json::Value> = listed
         .into_iter()
         .map(|m| {
             let mut entry = serde_json::json!({ "id": m.id, "name": m.id });
@@ -1057,7 +1066,7 @@ pub fn crush_config(
         })
         .collect();
     let key_ref = format!("${key_env}");
-    let slot = serde_json::json!({ "provider": "anyrouter", "model": selected });
+    let slot = |id: &str| serde_json::json!({ "provider": "anyrouter", "model": id });
     let set = |config: &mut serde_json::Value, table: &str, name: &str, v: serde_json::Value| {
         if !config[table].is_object() {
             config[table] = serde_json::json!({});
@@ -1080,8 +1089,8 @@ pub fn crush_config(
             "models": models,
         }),
     );
-    set(&mut config, "models", "large", slot.clone());
-    set(&mut config, "models", "small", slot);
+    set(&mut config, "models", "large", slot(&selected));
+    set(&mut config, "models", "small", slot(&small));
     if let Some(url) = mcp_url {
         set(
             &mut config,
@@ -1126,23 +1135,36 @@ pub fn prepare_crush_config(
     profile: &Profile,
     tool: &ToolConfig,
     model: &str,
+    small: Option<&str>,
     catalog: &[crate::http::CatalogModel],
     user_dir: Option<&Path>,
     mcp_url: Option<&str>,
+    skills: Option<&Path>,
 ) -> Result<(), String> {
     let dir = crush_config_dir(config_path);
     let user_dir = user_dir.filter(|d| *d != dir.as_path());
     let user_json = user_dir
         .and_then(|d| std::fs::read_to_string(d.join("crush.json")).ok())
         .and_then(|s| serde_json::from_str(&s).ok());
-    let config = crush_config(
+    let mut config = crush_config(
         user_json,
         &tool_base_url(profile, tool),
         &tool.auth_env,
         model,
+        small,
         catalog,
         mcp_url,
     );
+    if let Some(skills) = skills {
+        if !config["options"].is_object() {
+            config["options"] = serde_json::json!({});
+        }
+        let paths = &mut config["options"]["skills_paths"];
+        match paths.as_array_mut() {
+            Some(theirs) => theirs.push(serde_json::json!(skills)),
+            None => *paths = serde_json::json!([skills]),
+        }
+    }
     write_crush_files(&dir, &config, user_dir)?;
     let data = crush_data_dir(config_path);
     #[cfg(feature = "native")]
@@ -2831,6 +2853,7 @@ mod tests {
             "https://anyrouter.dev/api/v1",
             "ANYROUTER_API_KEY",
             "m",
+            None,
             &[],
             None,
         );

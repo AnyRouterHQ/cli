@@ -453,7 +453,7 @@ impl LauncherHost<'_> {
     /// driver that no worker can wake (typed lines) waits for the answer.
     fn suggest_team(&mut self, agent: &'static Agent) -> Result<Vec<Msg>, String> {
         let (key, base) = self.key_and_base(&self.config()?);
-        let ask = move || match crate::team::suggest(&base, key.as_deref()) {
+        let ask = move || match crate::team::suggest(agent.id, &base, key.as_deref()) {
             Ok(team) => Msg::Suggested(agent, team),
             Err(why) => Msg::Notice(why),
         };

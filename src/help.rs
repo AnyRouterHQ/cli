@@ -225,17 +225,21 @@ pub fn commands_help() -> String {
     out
 }
 
-/// Lines tagged `@claude ` in the body only apply to Claude Code; other agents
-/// do not get them.
+/// Lines tagged `@claude ` in the body only apply to Claude Code, and `@team `
+/// to the agents that have a place for that role; other agents do not get them.
 fn launch_help(bin: &str, agent: &crate::agents::Agent) -> String {
     let id = agent.id;
     // The opencode page has always named the agent in lower case.
     let label = if id == "opencode" { id } else { agent.name };
     let body: String = doc("launch_help_body")
         .lines()
-        .filter_map(|line| match line.strip_prefix("@claude ") {
-            Some(rest) => (id == "claude").then_some(rest),
-            None => Some(line),
+        .filter_map(|line| match line.split_once(' ') {
+            Some(("@claude", rest)) => (id == "claude").then_some(rest),
+            Some(("@team", rest)) => crate::team::roles(id)
+                .iter()
+                .any(|r| rest.contains(&format!("--{} ", r.name())))
+                .then_some(rest),
+            _ => Some(line),
         })
         .map(|line| format!("{line}\n"))
         .collect();

@@ -35,6 +35,8 @@ struct DryRun {
 /// agent path so OpenCode's version probe cannot add `--standalone`.
 fn dry_run(agent: &str, extra: &[&str]) -> DryRun {
     let home = common::unique_temp_dir("anyr-passthrough");
+    // The path of AnyRouter's skills would differ in every run's argv.
+    std::fs::write(home.join("config.yaml"), "skills: off\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
         .args([
             agent,
@@ -551,8 +553,9 @@ const MATRIX: &[Row] = &[
         [
             ("claude", Some(&["--disable-slash-commands"])),
             ("codex", None),
-            ("grok", None),
-            ("opencode", None),
+            // No switch of their own: anyr only leaves its skills out.
+            ("grok", Some(&[])),
+            ("opencode", Some(&[])),
             ("pi", Some(&["--no-skills"])),
             ("pool", None),
         ],

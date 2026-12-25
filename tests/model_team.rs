@@ -30,7 +30,7 @@ fn launch(dir: &Path, agent: &str, config: &str, args: &[&str]) -> Output {
         .env("HOME", dir)
         .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
         .env("ANYROUTER_CLAUDE_PATH", &bin)
-        .env("ANYROUTER_CODEX_PATH", &bin)
+        .env("ANYROUTER_QWEN_PATH", &bin)
         .env("ANYROUTER_BASE_URL", "http://127.0.0.1:9/api")
         .stdin(Stdio::null())
         .output()
@@ -52,12 +52,7 @@ fn without_a_team_nothing_is_added_and_tier_keys_only_fill_their_slot() {
     let config = "active_profile: default\nprofiles:\n  default:\n    claude_opus: o/tier\n";
     stdout(&launch(&dir, "claude", config, &["--no-mcp", "-p", "hi"]));
     let argv = read(&dir, "argv");
-    for flag in [
-        "--agents",
-        "--settings",
-        "--append-system-prompt",
-        "--plugin-dir",
-    ] {
+    for flag in ["--agents", "--settings", "--append-system-prompt"] {
         assert!(!argv.contains(flag), "{argv}");
     }
     assert!(read(&dir, "slots").starts_with("o/tier m/main"));
@@ -95,7 +90,7 @@ fn a_dry_run_shows_the_team_and_writes_nothing() {
     let out = stdout(&launch(&dir, "claude", TEAM, &args));
     assert!(
         out.ends_with(
-            "anyr: main m/main · think t/think · fast anyrouter/free\nanyr: /model switches\n"
+            "anyr: main m/main · think t/think · fast anyrouter/free\nanyr: /model switches · 6 skills\n"
         ),
         "{out}"
     );
@@ -106,7 +101,10 @@ fn a_dry_run_shows_the_team_and_writes_nothing() {
     assert!(!dir.join("run").exists());
     let args = ["--no-mcp", "--dry-run", "--json"];
     let plan = common::data(&stdout(&launch(&dir, "claude", TEAM, &args)));
-    assert_eq!(plan["banner"][1], "anyr: /model switches", "{plan}");
+    assert_eq!(
+        plan["banner"][1], "anyr: /model switches · 6 skills",
+        "{plan}"
+    );
 }
 
 #[test]
@@ -176,8 +174,8 @@ fn a_skills_directory_loads_without_its_mcp_servers() {
 
 #[test]
 fn a_shared_team_does_not_change_an_agent_that_cannot_run_one() {
-    let dir = unique_temp_dir("anyr-team-codex");
-    let with = stdout(&launch(&dir, "codex", TEAM, &["--no-mcp", "--dry-run"]));
-    let without = stdout(&launch(&dir, "codex", "", &["--no-mcp", "--dry-run"]));
+    let dir = unique_temp_dir("anyr-team-qwen");
+    let with = stdout(&launch(&dir, "qwen", TEAM, &["--no-mcp", "--dry-run"]));
+    let without = stdout(&launch(&dir, "qwen", "", &["--no-mcp", "--dry-run"]));
     assert_eq!(with, without);
 }
