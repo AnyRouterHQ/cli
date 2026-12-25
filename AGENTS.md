@@ -17,7 +17,7 @@ Version lock is also enforced in `tests/release_lock.rs`.
 ## Invariants (do not break)
 
 - Keep `Cargo.toml`, `package.json`, and `.release-please-manifest.json` on 0.1.x. `release-please-config.json` uses `"versioning": "always-bump-patch"`, so `feat!` still bumps patch only.
-- Never auto-merge release-please PRs. A human merges them.
+- Releases: an agent merges the release-please PR when a batch of fixes is worth a new build, and at least once a day when there is something new. CI on `main` must be green for the released commit. Never use `--auto`. After the merge, wait for `release-binaries.yml`, then install the release in a clean HOME and try what changed.
 - Do not rename fields in `~/.anyrouter/config.yaml`. The TypeScript CLI reads the same file (`relay_token`, `relay_device_id`, and the rest).
 - Never print full API keys (`sk-ar-v1-…`) or relay tokens (`rk_…`). Mask with `mask_api_key`. Tests such as `upgrade_does_not_print_full_sk_ar_key` assert redaction.
 - Keep wasm building with `--no-default-features`. New deps on the non-native path must compile there.
