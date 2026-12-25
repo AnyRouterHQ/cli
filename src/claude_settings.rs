@@ -24,6 +24,13 @@ fn settings_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     Some(dir.join("settings.json"))
 }
 
+/// The `/model` rows the user keeps in their own settings file.
+pub(crate) fn own_picker(env: &BTreeMap<String, String>) -> Option<Value> {
+    let text = std::fs::read_to_string(settings_path(env)?).ok()?;
+    let mut settings: Value = serde_json::from_str(text.trim_start_matches(BOM)).ok()?;
+    settings.as_object_mut()?.remove("modelPicker")
+}
+
 /// Gateway ids are `vendor/model` or `@preset/slug`. Claude's own names have no
 /// `/`, and a Bedrock ARN, which has one, works natively.
 fn is_gateway(model: &Value) -> bool {

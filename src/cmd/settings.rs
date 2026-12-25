@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::config::{load_config, Config, YamlValue};
 use crate::parse::ParsedArgs;
+use crate::team::{self, Role};
 
 use crate::cmd::dispatch::{config_path, hint};
 
@@ -48,6 +49,12 @@ pub(crate) enum Setting {
     Context1m(String),
     /// `launcher.claude.<tier>` → `profiles.<active>.claude_<tier>`
     ClaudeTier(Tier),
+    /// `launcher.team.<role>` → `team.<role>`
+    TeamRole(Role),
+    /// `launcher.<agent>.<role>` → `agents.<id>.<role>`
+    AgentRole(String, Role),
+    /// `launcher.skills` → `skills`
+    Skills,
     /// `launcher.mcp_auto` → `mcp.auto`
     McpAuto,
     /// `launcher.show_uninstalled` → `show_uninstalled`
@@ -62,6 +69,7 @@ const KEYS_HELP: &str =
     "launcher.agent, launcher.<agent>.model, launcher.<agent>.effort, launcher.<agent>.args, \
 launcher.<agent>.yolo, launcher.<agent>.account, launcher.<agent>.exacto, \
 launcher.<agent>.tools, launcher.<agent>.context_1m, launcher.claude.{haiku,sonnet,opus,fable}, \
+launcher.team.{think,code,fast}, launcher.claude.{think,code,fast}, launcher.skills, \
 launcher.mcp_auto, launcher.show_uninstalled, update.auto, update.channel";
 
 impl Setting {
@@ -82,6 +90,9 @@ impl Setting {
                 let name = TIERS.iter().find(|(_, t)| t == tier).map_or("", |(n, _)| n);
                 field("claude", name)
             }
+            Setting::TeamRole(role) => field("team", role.name()),
+            Setting::AgentRole(id, role) => field(id, role.name()),
+            Setting::Skills => "launcher.skills".into(),
             Setting::McpAuto => "launcher.mcp_auto".into(),
             Setting::ShowUninstalled => "launcher.show_uninstalled".into(),
             Setting::UpdateAuto => "update.auto".into(),
@@ -103,6 +114,8 @@ pub(crate) fn parse_key(key: &str) -> Result<Setting, String> {
     let parts: Vec<&str> = key.split('.').collect();
     Ok(match parts.as_slice() {
         ["launcher", "agent"] => Setting::DefaultAgent,
+        ["launcher", "skills"] => Setting::Skills,
+        ["launcher", "team", role] => Setting::TeamRole(Role::named(role).ok_or_else(unknown)?),
         ["launcher", "mcp_auto"] => Setting::McpAuto,
         ["launcher", "show_uninstalled"] => Setting::ShowUninstalled,
         ["update", "auto"] => Setting::UpdateAuto,
@@ -126,7 +139,11 @@ pub(crate) fn parse_key(key: &str) -> Result<Setting, String> {
                 "exacto" => Setting::Exacto(id),
                 "tools" => Setting::Tools(id),
                 "context_1m" => Setting::Context1m(id),
-                _ => return Err(unknown()),
+                // Only an agent that can run a team has roles to set.
+                name => match Role::named(name).filter(|_| team::supports(&id)) {
+                    Some(role) => Setting::AgentRole(id, role),
+                    None => return Err(unknown()),
+                },
             }
         }
         _ => return Err(unknown()),
@@ -188,6 +205,11 @@ pub(crate) fn get(cfg: &Config, setting: &Setting) -> Option<String> {
                 .clone()
                 .and_then(|v| nonempty(Some(&v)))
         }
+        Setting::TeamRole(role) => nonempty(cfg.team.get(*role)),
+        Setting::AgentRole(id, role) => {
+            nonempty(cfg.agent_binding(id).and_then(|b| b.team.get(*role)))
+        }
+        Setting::Skills => nonempty(cfg.skills.as_deref()),
         Setting::McpAuto => cfg.mcp_auto.map(|on| on.to_string()),
         Setting::ShowUninstalled => cfg.show_uninstalled.map(|on| on.to_string()),
         Setting::UpdateAuto => cfg.auto_update.map(|on| on.to_string()),
@@ -235,10 +257,7 @@ pub(crate) fn set(
         Setting::Model(id) => {
             // WHY: `set` pins what the user typed, auto included, so an agent can
             // opt out of a shared default. Only `unset` returns to inheriting.
-            let model = value
-                .filter(|m| !crate::spawn::catalog_model_id(m).is_empty())
-                .map(crate::spawn::display_model_id);
-            cfg.agent_binding_mut(id).default_model = model;
+            cfg.agent_binding_mut(id).default_model = saved_model(value);
         }
         Setting::Effort(id) => {
             let effort = crate::spawn::normalize_effort(value.filter(|v| !v.is_empty()))
@@ -309,6 +328,20 @@ pub(crate) fn set(
             let profile = cfg.profiles.entry(account).or_default();
             *tier_slot(profile, *tier) = value.filter(|v| !v.is_empty()).map(str::to_string);
         }
+        Setting::TeamRole(role) => cfg.team.set(*role, saved_model(value)),
+        Setting::AgentRole(id, role) => {
+            let model = saved_model(value);
+            cfg.agent_binding_mut(id).team.set(*role, model);
+        }
+        Setting::Skills => {
+            cfg.skills = value
+                .filter(|v| !v.is_empty())
+                .map(|v| match v {
+                    "off" => Ok(v.to_string()),
+                    dir => team::skills::absolute_dir(dir).map_err(|e| hint(&e)),
+                })
+                .transpose()?;
+        }
         Setting::McpAuto => cfg.mcp_auto = value.map(|v| parse_bool(key, v)).transpose()?,
         Setting::ShowUninstalled => {
             cfg.show_uninstalled = value.map(|v| parse_bool(key, v)).transpose()?
@@ -328,6 +361,13 @@ pub(crate) fn set(
     }
     cfg.prune_empty_agents();
     Ok(())
+}
+
+/// A model as it is saved: its catalog id, with `auto` spelled out.
+fn saved_model(value: Option<&str>) -> Option<String> {
+    value
+        .filter(|m| !crate::spawn::catalog_model_id(m).is_empty())
+        .map(crate::spawn::display_model_id)
 }
 
 /// Where the model an agent launches with comes from.
@@ -353,10 +393,11 @@ pub(crate) fn launcher_json(cfg: &Config) -> Value {
             .map(|b| b.args.clone())
             .unwrap_or_default();
         let yolo = get(cfg, &Setting::Yolo(id.to_string())).as_deref() == Some("true");
-        (
-            id.to_string(),
-            json!({ "model": model, "model_source": source, "args": args, "yolo": yolo }),
-        )
+        let mut row = json!({ "model": model, "model_source": source, "args": args, "yolo": yolo });
+        if team::supports(id) {
+            row["team"] = team::saved(cfg, id).to_json();
+        }
+        (id.to_string(), row)
     }));
     let profile = cfg
         .profiles
@@ -367,6 +408,8 @@ pub(crate) fn launcher_json(cfg: &Config) -> Value {
         "agent": get(cfg, &Setting::DefaultAgent),
         "last_agent": cfg.last_tool,
         "mcp_auto": cfg.mcp_auto,
+        "team": cfg.team.to_json(),
+        "skills": cfg.skills,
         "agents": agents,
         "claude": {
             "haiku": profile.claude_haiku(),
@@ -495,6 +538,13 @@ mod tests {
             Setting::UpdateAuto,
             Setting::UpdateChannel,
         ];
+        all.push(Setting::Skills);
+        for role in Role::ALL {
+            all.extend([
+                Setting::TeamRole(role),
+                Setting::AgentRole("claude".into(), role),
+            ]);
+        }
         all.extend(TIERS.iter().map(|(_, t)| Setting::ClaudeTier(*t)));
         for id in crate::agents::IDS {
             let id = id.to_string();
@@ -554,6 +604,9 @@ mod tests {
             "launcher",
             "launcher.vim.model",
             "launcher.claude.colour",
+            "launcher.team.main",
+            // WHY: codex runs no team yet; saving a role would do nothing.
+            "launcher.codex.think",
             "mcp.auto",
         ] {
             let err = parse_key(bad).unwrap_err();

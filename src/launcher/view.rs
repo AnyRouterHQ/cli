@@ -7,6 +7,8 @@ use super::{
     Pref, Remote, Screen, ScreenKind, Shortcut, Show, Update, Value, NO_KEY, PREFS,
 };
 use crate::agents::Agent;
+use crate::cmd::settings::Tier;
+use crate::team::Role;
 use crate::term::{text_width, Caps, GlyphSet, Glyphs, Layout, Styled, Tone};
 
 mod header;
@@ -958,21 +960,26 @@ fn detail(r: &AgentRow, room: Option<usize>, ellipsis: &str) -> Styled {
     out
 }
 
+fn tier_name(tier: Tier) -> &'static str {
+    match tier {
+        Tier::Haiku => "haiku",
+        Tier::Sonnet => "sonnet",
+        Tier::Opus => "opus",
+        Tier::Fable => "fable",
+    }
+}
+
 fn field_label(field: Field) -> &'static str {
     match field {
         Field::Model => "model",
+        Field::Role(role) => role.name(),
         Field::Account => "account",
         Field::Args => "args",
         Field::Yolo => "yolo",
         Field::Exacto => "exacto",
         Field::Tools => "tools",
         Field::Context1m => "1M ctx",
-        Field::Tier(t) => match t {
-            crate::cmd::settings::Tier::Haiku => "haiku",
-            crate::cmd::settings::Tier::Sonnet => "sonnet",
-            crate::cmd::settings::Tier::Opus => "opus",
-            crate::cmd::settings::Tier::Fable => "fable",
-        },
+        Field::Tier(t) => tier_name(t),
         Field::Install => "install",
     }
 }
@@ -982,6 +989,10 @@ fn field_value(r: &AgentRow, field: Field) -> (String, Option<bool>) {
     let of = |v: &Value| (v.text().to_string(), Some(v.is_own()));
     match field {
         Field::Model => of(&r.model),
+        Field::Role(role) => match r.team.iter().find(|(x, _)| *x == role) {
+            Some((_, Some(v))) => of(v),
+            _ => (r.model.text().to_string(), Some(false)),
+        },
         Field::Account => of(&r.account),
         Field::Args => of(&r.args),
         Field::Yolo => of(&r.yolo),
@@ -996,6 +1007,18 @@ fn field_value(r: &AgentRow, field: Field) -> (String, Option<bool>) {
             .map_or((String::new(), None), |(_, v)| of(v)),
         Field::Install => (r.agent.install.to_string(), None),
     }
+}
+
+/// The team role that fills a Claude tier, and its model: it wins over the
+/// tier's own setting.
+fn tier_role(r: &AgentRow, field: Field) -> Option<(Role, &str)> {
+    let Field::Tier(tier) = field else {
+        return None;
+    };
+    r.team.iter().find_map(|(role, v)| {
+        let fills = crate::team::claude::slot(*role) == tier_name(tier);
+        v.as_ref().filter(|_| fills).map(|v| (*role, v.text()))
+    })
 }
 
 fn agent_page(
@@ -1048,11 +1071,15 @@ fn agent_page(
             at = body.len();
         }
         let (mut value, own) = field_value(row, field);
+        let from_role = tier_role(row, field);
+        if let Some((_, id)) = from_role {
+            value = id.to_string();
+        }
         if field == Field::Account {
             value = account_named(f, &value);
         }
         let tone = match field {
-            Field::Model | Field::Tier(_) => Tone::Model,
+            Field::Model | Field::Role(_) | Field::Tier(_) => Tone::Model,
             Field::Install => Tone::Muted,
             _ => Tone::Normal,
         };
@@ -1073,11 +1100,21 @@ fn agent_page(
             (Layout::Full, Some(own)) => {
                 // The marker is what says where a value comes from, so the
                 // value gives way to it.
-                let marker = if own {
+                let unset = |role| row.team.iter().any(|(r, v)| *r == role && v.is_none());
+                let marker = if let Some((role, _)) = from_role {
+                    match role {
+                        Role::Think => "same as think",
+                        Role::Code => "same as code",
+                        Role::Fast => "same as fast",
+                    }
+                } else if own {
                     "set here"
+                } else if matches!(field, Field::Role(role) if unset(role)) {
+                    "same as model"
                 } else if matches!(field, Field::Tier(_)) {
                     "account default"
-                } else if matches!(field, Field::Model | Field::Account) {
+                } else if field == Field::Account {
+                    // An account is often named "default".
                     "shared"
                 } else {
                     "default"
@@ -1100,7 +1137,7 @@ fn agent_page(
         None => format!("$ {} agents install {}", f.bin, agent.id),
         Some(s) => {
             let arg = match field {
-                Field::Model | Field::Tier(_) => "<id>",
+                Field::Model | Field::Role(_) | Field::Tier(_) => "<id>",
                 Field::Account => "<name>",
                 Field::Args => "<args>",
                 _ => "on|off",

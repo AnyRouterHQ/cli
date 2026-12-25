@@ -18,6 +18,7 @@ use crate::cmd::settings::{self, Setting, Tier};
 use crate::config::Config;
 use crate::http::MeInfo;
 use crate::identity::Identity;
+use crate::team::{self, Role, Team};
 
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,6 +242,9 @@ pub struct AgentRow {
     pub context_1m: bool,
     /// The saved reasoning effort (`agents.<id>.effort`); None when unset.
     pub effort: Option<String>,
+    /// The model of each team role, None while it follows the main one. Empty
+    /// for an agent that runs no team.
+    pub team: Vec<(Role, Option<Value>)>,
     /// Claude only: the model each tier maps to.
     pub tiers: Vec<(Tier, Value)>,
 }
@@ -442,9 +446,18 @@ fn agent_row(
     } else {
         Vec::new()
     };
+    let roles = Role::ALL.into_iter().filter(|_| team::supports(agent.id));
+    let team = roles
+        .map(|role| {
+            let mine = settings::get(cfg, &Setting::AgentRole(id.clone(), role)).map(Value::Own);
+            let shared = || settings::get(cfg, &Setting::TeamRole(role)).map(Value::Inherited);
+            (role, mine.or_else(shared))
+        })
+        .collect();
     AgentRow {
         agent,
         path,
+        team,
         model: own(
             nonempty(binding.and_then(|b| b.default_model.as_deref()))
                 .map(|m| crate::spawn::display_model_id(&m)),
@@ -480,6 +493,7 @@ pub fn on_off(on: bool) -> &'static str {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Field {
     Model,
+    Role(Role),
     Account,
     Args,
     Yolo,
@@ -492,15 +506,18 @@ pub enum Field {
 
 impl Field {
     pub fn for_agent(agent: &Agent, installed: bool) -> Vec<Field> {
-        let mut fields = vec![
-            Field::Model,
+        let mut fields = vec![Field::Model];
+        if team::supports(agent.id) {
+            fields.extend(Role::ALL.map(Field::Role));
+        }
+        fields.extend([
             Field::Account,
             Field::Args,
             Field::Yolo,
             Field::Exacto,
             Field::Tools,
             Field::Context1m,
-        ];
+        ]);
         if agent.id == "claude" {
             fields.extend([Tier::Haiku, Tier::Sonnet, Tier::Opus, Tier::Fable].map(Field::Tier));
         }
@@ -515,6 +532,7 @@ impl Field {
         let id = agent.id.to_string();
         Some(match self {
             Field::Model => Setting::Model(id),
+            Field::Role(role) => Setting::AgentRole(id, role),
             Field::Account => Setting::Account(id),
             Field::Args => Setting::Args(id),
             Field::Yolo => Setting::Yolo(id),
@@ -576,6 +594,8 @@ pub enum Msg {
     DeviceStarted(Device),
     /// The account a login saved, or why it failed.
     DeviceDone(Result<String, String>),
+    /// The gateway's idea of a team for an agent, to review.
+    Suggested(&'static Agent, Team),
     /// The updater's outcome, from the host.
     Update(Update),
 }
@@ -589,6 +609,10 @@ pub enum Effect {
     /// Pick a model and store it in the setting; None is the shared default.
     PickModel(Option<Setting>),
     PickAccount(&'static Agent),
+    /// Ask the gateway for a team; the answer comes as `Msg::Suggested`.
+    SuggestTeam(&'static Agent),
+    /// Save every role of a reviewed team as the agent's own.
+    SetTeam(&'static Agent, Team),
     Set(Setting, Option<String>),
     SwitchAccount(String),
     /// Start a device login on a worker; None signs in the active account.
@@ -919,7 +943,7 @@ fn edit_field(m: &mut Launcher) -> Effect {
     };
     let flip = |on: bool| Effect::Set(field.setting(agent).unwrap(), Some(on_off(!on).into()));
     match field {
-        Field::Model | Field::Tier(_) => Effect::PickModel(field.setting(agent)),
+        Field::Model | Field::Role(_) | Field::Tier(_) => Effect::PickModel(field.setting(agent)),
         Field::Account => Effect::PickAccount(agent),
         Field::Args => {
             let text = if row.args.is_own() {
@@ -950,6 +974,10 @@ fn reset_field_when(m: &Launcher) -> bool {
     };
     match field {
         Field::Model => row.model.is_own(),
+        Field::Role(role) => row
+            .team
+            .iter()
+            .any(|(r, v)| *r == role && v.as_ref().is_some_and(Value::is_own)),
         Field::Account => row.account.is_own(),
         Field::Args => row.args.is_own(),
         Field::Yolo => row.yolo.is_own(),
@@ -969,6 +997,18 @@ fn reset_field(m: &mut Launcher) -> Effect {
         Some(setting) => Effect::Set(setting, None),
         None => Effect::None,
     }
+}
+
+fn runs_a_team(m: &Launcher) -> bool {
+    matches!(m.screen, Screen::Agent(agent) if team::supports(agent.id))
+}
+
+fn suggest_team(m: &mut Launcher) -> Effect {
+    let Screen::Agent(agent) = m.screen else {
+        return Effect::None;
+    };
+    m.notice = Some("Asking the gateway for a team…".into());
+    Effect::SuggestTeam(agent)
 }
 
 fn edit_pref(m: &mut Launcher) -> Effect {
@@ -1356,6 +1396,16 @@ pub static KEYS: &[Binding] = &[
         reset_field,
     ),
     bind(
+        S::Agent,
+        &[Char('s')],
+        "s",
+        "suggest a team",
+        Show::Full,
+        false,
+        runs_a_team,
+        suggest_team,
+    ),
+    bind(
         S::Account,
         ENTER,
         "↵",
@@ -1725,6 +1775,23 @@ pub fn update(m: &mut Launcher, msg: Msg) -> Effect {
         Msg::Tick(now) => {
             m.now = now;
             Effect::None
+        }
+        Msg::Suggested(agent, team) => {
+            // The answer can come after the user has moved on.
+            if m.screen != Screen::Agent(agent) || m.modal.is_some() {
+                return Effect::None;
+            }
+            m.notice = None;
+            let picks: Vec<String> = team
+                .members()
+                .map(|(role, id)| format!("{} {id}", role.name()))
+                .collect();
+            let question = format!(
+                "Use this team for {}? {}. Paid models spend credits. y/n",
+                agent.name,
+                picks.join(" · ")
+            );
+            m.ask(question, Effect::SetTeam(agent, team))
         }
         Msg::Update(update) => {
             m.update = update;

@@ -1,14 +1,14 @@
 < claude - Claude Code
 
 > model    anyrouter/auto
+  think    anyrouter/auto
+  code     anyrouter/auto
+  fast     anyrouter/auto
   account  work *
   args     --verbose *
   yolo     off
   exacto   off
   tools    off
-  1M ctx   off
-  -- Claude tiers - work
-    haiku  anyrouter/free
-  v 3 more
+  v 6 more
 
 enter edit   esc back   ? keys

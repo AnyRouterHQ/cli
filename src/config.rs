@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::spawn::{create_default_tools, ToolConfig};
+use crate::team::Team;
 
 pub const DEFAULT_BASE_URL: &str = "https://anyrouter.dev/api";
 pub const DEFAULT_TIMEOUT_MS: i64 = 3_000_000;
@@ -127,6 +128,9 @@ pub struct AgentBinding {
     /// Flags passed to the agent on every launch, before the user's own
     /// (`agents.<id>.args`, space separated).
     pub args: Vec<String>,
+    /// This agent's own team models (`agents.<id>.{think,code,fast}`), before
+    /// the shared `team`.
+    pub team: Team,
     /// Request-level routing controls. Field names match AnyRouter presets
     /// (`provider.sort`, `require_params`, `min_context`).
     pub routing: RoutingConstraints,
@@ -169,6 +173,7 @@ impl AgentBinding {
                 .unwrap_or("")
                 .is_empty()
             && self.args.is_empty()
+            && self.team.is_empty()
             && self.routing.is_empty()
     }
 }
@@ -342,12 +347,17 @@ pub struct Config {
     /// `show_uninstalled`: Home lists the agents that are not installed too.
     /// `None` hides them behind one row.
     pub show_uninstalled: Option<bool>,
+    /// `team.{think,code,fast}`: the models every agent's team runs on.
+    pub team: Team,
+    /// `skills`: a local plugin directory to load into Claude Code, or `off`.
+    pub skills: Option<String>,
     /// Top-level keys this build does not read (the TypeScript CLI or a newer
     /// build may write them). They round-trip through every write.
     pub extra: BTreeMap<String, YamlValue>,
-    /// Unread keys under `update:` and `mcp:`, kept for the same reason.
+    /// Unread keys under `update:`, `mcp:` and `team:`, kept for the same reason.
     pub update_extra: BTreeMap<String, YamlValue>,
     pub mcp_extra: BTreeMap<String, YamlValue>,
+    pub team_extra: BTreeMap<String, YamlValue>,
     pub profiles: BTreeMap<String, Profile>,
     /// Per-agent model / account / key. Keys are canonical tool ids (`claude`, …).
     pub agents: BTreeMap<String, AgentBinding>,
@@ -365,9 +375,12 @@ impl Default for Config {
             channel: None,
             mcp_auto: None,
             show_uninstalled: None,
+            team: Team::default(),
+            skills: None,
             extra: BTreeMap::new(),
             update_extra: BTreeMap::new(),
             mcp_extra: BTreeMap::new(),
+            team_extra: BTreeMap::new(),
             profiles: BTreeMap::new(),
             agents: BTreeMap::new(),
             tools: create_default_tools(),
@@ -783,6 +796,7 @@ fn agent_binding_from_map(map: &BTreeMap<String, YamlValue>) -> AgentBinding {
                     _ => v.as_string_lossy().parse().ok(),
                 }
             }
+            _ if b.team.read(k, v) => {}
             _ => {
                 b.extra.insert(k.clone(), v.clone());
             }
@@ -838,6 +852,8 @@ const ROOT_KEYS: &[&str] = &[
     "telemetry_endpoint",
     "mcp",
     "show_uninstalled",
+    "team",
+    "skills",
     "channel",
     "update_channel",
     "profiles",
@@ -891,6 +907,18 @@ pub fn parse_config(source: &str) -> Config {
     if let Some(v) = root.get("show_uninstalled") {
         config.show_uninstalled = yaml_bool(v);
     }
+    if let Some(map) = root.get("team").and_then(|v| v.as_map()) {
+        for (k, v) in map {
+            if !config.team.read(k, v) {
+                config.team_extra.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    config.skills = match root.get("skills") {
+        Some(YamlValue::Bool(false)) => Some("off".into()),
+        Some(v) => Some(v.as_string_lossy()).filter(|s| !s.is_empty()),
+        None => None,
+    };
     if let Some(s) = root
         .get("channel")
         .or_else(|| root.get("update_channel"))
@@ -967,6 +995,16 @@ pub fn serialize_config(config: &Config) -> String {
     }
     if let Some(v) = config.show_uninstalled {
         lines.push(format!("show_uninstalled: {v}"));
+    }
+    if !config.team.is_empty() || !config.team_extra.is_empty() {
+        lines.push("team:".into());
+        for (role, id) in config.team.members() {
+            lines.push(format!("  {}: {}", role.name(), yaml_scalar(id)));
+        }
+        lines.extend(yaml_map_lines(&config.team_extra, 2));
+    }
+    if let Some(skills) = &config.skills {
+        lines.push(format!("skills: {}", yaml_scalar(skills)));
     }
     lines.push("profiles:".into());
     for (name, profile) in &config.profiles {
@@ -1045,6 +1083,9 @@ pub fn serialize_config(config: &Config) -> String {
                     "    args: {}",
                     serde_json::to_string(&joined).unwrap_or_default()
                 ));
+            }
+            for (role, id) in binding.team.members() {
+                lines.push(format!("    {}: {}", role.name(), yaml_scalar(id)));
             }
             let sort = binding
                 .routing

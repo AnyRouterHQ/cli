@@ -55,9 +55,12 @@ impl ureq::TlsConnector for Connector {
             rustls::pki_types::ServerName::try_from(host.to_string()).map_err(io::Error::other)?;
         let mut session =
             rustls::ClientConnection::new(self.0.clone(), name).map_err(io::Error::other)?;
-        // A socket timeout reads "Resource temporarily unavailable" on Unix.
+        // A socket timeout reads "Resource temporarily unavailable" on Unix and
+        // "A connection attempt failed" on Windows.
         session.complete_io(&mut io).map_err(|e| match e.kind() {
-            io::ErrorKind::WouldBlock => io::Error::new(io::ErrorKind::TimedOut, "timed out"),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                io::Error::new(io::ErrorKind::TimedOut, "timed out")
+            }
             _ => e,
         })?;
         Ok(Box::new(TlsStream(rustls::StreamOwned::new(session, io))))

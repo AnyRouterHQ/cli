@@ -42,6 +42,7 @@ pub mod schema;
 pub mod sort;
 pub mod spawn;
 pub mod spinner;
+pub mod team;
 pub mod telemetry;
 pub mod term;
 #[cfg(test)]

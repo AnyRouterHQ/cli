@@ -9,6 +9,9 @@ Options:
 @claude   --fable <id>          Claude /model fable (also the auto-fallback target)
   --preset <slug>       Launch with your saved preset (model @preset/<slug>); fails
                         if it does not exist. Cannot be combined with --model
+@claude   --think <id>          Model team, this launch: planning, review, hard bugs
+@claude   --code <id>           Model team, this launch: implementation
+@claude   --fast <id>           Model team, this launch: search, summaries
 @claude   --hub <slug>          Load a hub: sync ~/.anyrouter/hubs + claude --plugin-dir
   --profile <name>      Use a named profile
   --command-path <path> Explicit path to the agent executable

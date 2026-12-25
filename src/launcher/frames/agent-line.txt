@@ -1,16 +1,19 @@
 < claude - Claude Code
 
   1   model    anyrouter/auto
-  2   account  work *
-  3   args     --verbose *
-  4   yolo     off
-  5   exacto   off
-  6   tools    off
-  7   1M ctx   off
+  2   think    anyrouter/auto
+  3   code     anyrouter/auto
+  4   fast     anyrouter/auto
+  5   account  work *
+  6   args     --verbose *
+  7   yolo     off
+  8   exacto   off
+  9   tools    off
+  10  1M ctx   off
   -- Claude tiers - work
-  8     haiku  anyrouter/free
-  9     sonnet anyrouter/free
-  10    opus   anyrouter/free
-  11    fable  anyrouter/free
+  11    haiku  anyrouter/free
+  12    sonnet anyrouter/free
+  13    opus   anyrouter/free
+  14    fable  anyrouter/free
 
-number edit, x<n> reset, esc back, ? keys
+number edit, x<n> reset, s suggest a team, esc back, ? keys
