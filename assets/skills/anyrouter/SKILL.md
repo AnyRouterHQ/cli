@@ -25,7 +25,7 @@ Inference endpoints under the base URL: `/chat/completions`, `/messages`, `/resp
 
 ## Rules
 
-- Never invent a model id. Look it up with the connector's `models_list` or `models_recommend` tool, `anyr models --json`, `GET https://anyrouter.dev/api/v1/models`, or https://anyrouter.dev/models.
+- Never invent a model id. Look it up with the connector's `models_list` tool (`rank: true` and a `task` ranks them), `anyr models --json`, `GET https://anyrouter.dev/api/v1/models`, or https://anyrouter.dev/models.
 - Keep keys in env vars. Never write a key into source, a commit, or a chat reply.
 - `sk-ar-v1-` and `ak_` keys are separate families. Never send one where the other is expected.
 - For prices, plans, and free-model access, link https://anyrouter.dev/docs/features/pricing.md and https://anyrouter.dev/docs/features/free-tier.md instead of quoting numbers.
@@ -46,7 +46,7 @@ The tool list may leave out `images_generate` and `artifacts_delete`. `tools_sea
 
 | Need | Tool |
 | --- | --- |
-| Find or rank models | `models_list`, `models_recommend` |
+| Find or rank models | `models_list` (`rank: true` to rank) |
 | Call a model (billed) | `chat_message_send`, `images_generate` |
 | Balance and spend | `credits_get`, `usage_get` |
 | API keys | `keys_list`, `keys_create`, `keys_revoke` |

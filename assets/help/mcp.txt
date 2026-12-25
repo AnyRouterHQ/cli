@@ -35,7 +35,7 @@ Options:
 
 Examples:
   {bin} mcp tools "search the web"
-  {bin} mcp call models_recommend '{"task":"coding"}'
+  {bin} mcp call models_list '{"task":"coding","rank":true}'
   {bin} mcp add claude --print
   {bin} mcp add opencode
   {bin} mcp connections --json

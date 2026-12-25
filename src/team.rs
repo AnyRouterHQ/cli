@@ -224,7 +224,10 @@ fn recommend(base: &str, key: Option<&str>, role: Role) -> Result<Option<String>
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": { "name": "models_recommend", "arguments": { "task": task, "limit": 1 } },
+        "params": {
+            "name": "models_list",
+            "arguments": { "task": task, "rank": true, "limit": 1 },
+        },
     });
     let accept = (
         "Accept".to_string(),
@@ -244,7 +247,7 @@ fn recommend(base: &str, key: Option<&str>, role: Role) -> Result<Option<String>
         .ok_or_else(|| "Could not read the gateway's model recommendations.".to_string())
 }
 
-/// The best id in a `models_recommend` reply; `Some(None)` when it lists none.
+/// The best id in a `models_list` reply with `rank` set; `Some(None)` when it lists none.
 /// The tool's own JSON is a string inside the JSON-RPC result.
 fn first_recommended(reply: &str) -> Option<Option<String>> {
     let reply: serde_json::Value = serde_json::from_str(reply).ok()?;
