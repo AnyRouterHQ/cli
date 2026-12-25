@@ -54,9 +54,8 @@ pub const ENV: &[(&str, &str)] = &[
 pub fn group(canonical: &str) -> &'static str {
     match canonical {
         "login" | "logout" | "auth" | "whoami" | "account" => "auth",
-        "chat" | "models" | "embed" | "extract" | "eval" | "decision" | "task" | "delegate" => {
-            "chat"
-        }
+        "chat" | "models" | "embed" | "extract" | "eval" | "decision" | "task" | "delegate"
+        | "prompt" => "chat",
         "agents" => "launch",
         c if crate::agents::IDS.contains(&c) => "launch",
         "relay" => "relay",
@@ -93,6 +92,7 @@ pub fn subcommands(canonical: &str) -> &'static [&'static str] {
         ],
         "byok" => &["list", "add", "rm", "test", "providers"],
         "presets" => &["list", "show", "create", "edit", "rm"],
+        "prompt" => crate::cmd::prompt::SUBCOMMANDS,
         "mcp" => &["tools", "call", "url", "add", "connections"],
         "logs" => &["sessions"],
         "credits" => &["balance", "history"],
@@ -180,7 +180,7 @@ pub fn is_shortcut(canonical: &str) -> bool {
 
 /// Commands that print their help when run with no subcommand.
 pub fn bare_is_help(canonical: &str) -> bool {
-    matches!(canonical, "api" | "apps" | "auth")
+    matches!(canonical, "api" | "apps" | "auth" | "prompt")
 }
 
 /// One command's entry, as in `commands --json` (`--help --json` prints it).
@@ -326,6 +326,12 @@ pub const SPECS: &[Spec] = &[
     write("presets create", Ak, &["<slug>"]),
     write("presets edit", Ak, &["<slug>"]),
     guarded("presets rm", Ak, &["<slug>"]),
+    read("prompt", Auth::None, &["<subcommand>"]),
+    read("prompt search", Auth::None, &["<words>"]),
+    read("prompt get", Auth::None, &["<slug>"]),
+    write("prompt vote", Sk, &["<slug>", "up|down"]),
+    write("prompt comment", Sk, &["<slug>", "[text|-]"]),
+    write("prompt review", Sk, &["<slug>", "[text|-]"]),
     read("mcp", Sk, &[]),
     read("mcp tools", Sk, &["[query]"]),
     guarded("mcp call", Sk, &["<tool>", "[json|-|@file]"]),
@@ -452,6 +458,8 @@ const LAUNCH: Spec = Spec {
 /// Value flags whose value is a whole number.
 const INT_FLAGS: &[&str] = &[
     "limit",
+    "page",
+    "rating",
     "days",
     "timeout",
     "lines",

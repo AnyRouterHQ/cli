@@ -31,6 +31,7 @@ pub(crate) mod models;
 pub(crate) mod pool;
 pub(crate) mod portable;
 pub(crate) mod presets;
+pub(crate) mod prompt;
 #[cfg(feature = "native")]
 pub(crate) mod report;
 pub(crate) mod settings;

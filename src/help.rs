@@ -290,6 +290,7 @@ fn is_page(topic: &str) -> bool {
             | "logs"
             | "generation"
             | "presets"
+            | "prompt"
             | "mcp"
             | "models"
             | "config"
@@ -348,10 +349,6 @@ pub fn command_help(command: &str) -> Option<String> {
         "api" => crate::api::help(),
         "publish" => crate::publish::publish_help(),
         "apps" => crate::publish::apps_help(),
-        "prompt" => fill(
-            &bin,
-            "{bin} prompt — hub prompts not yet in the native CLI. Use {bin} onboard for agent paste prompts.\n",
-        ),
         "onboard" | "impl" | "plan" | "fix" | "deploy" | "cp" => {
             crate::onboard::usage_hint(&bin)
         }

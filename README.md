@@ -175,7 +175,7 @@ for one command.
 | Group | Commands |
 |-------|----------|
 | Sign in | `login`, `logout`, `whoami`, `account`, `auth` |
-| Chat and models | `chat`, `models`, `embed`, `extract`, `eval`, `task`, `delegate`, `decision` |
+| Chat and models | `chat`, `models`, `embed`, `extract`, `eval`, `task`, `delegate`, `decision`, `prompt` |
 | Launch | `claude`, `opencode`, `pi`, `fx`, `grok`, `pool`, and more ([Launchers](#launchers)); `agents` |
 | Relay | `relay` |
 | Publish | `publish`, `apps`, `artifact` |
@@ -359,6 +359,18 @@ anyr claude --preset coding                    # launch with model @preset/codin
 ```
 
 `--model` lists models in order (first is primary, the rest are the fallback chain); `--fallback` also allows paid fallback; `--sort` is `price`, `throughput`, `latency` or `exacto`. Presets need a management key (`ak_…`, scopes `read:presets` and `write:presets`) from <https://anyrouter.dev/settings/management-keys>: set `ANYROUTER_MANAGEMENT_KEY` or pass `--key ak_…`. `--preset` on a launch command checks the preset exists first and starts nothing if it does not; it cannot be combined with `--model`.
+
+### Shared prompts: `anyr prompt`
+
+```sh
+anyr prompt search code review                 # slug, title, category, votes
+anyr prompt get wire-anyrouter | anyr chat   # only the prompt text on stdout
+anyr prompt vote wire-anyrouter up
+anyr prompt comment wire-anyrouter "Add a step for CI"
+anyr prompt review wire-anyrouter --rating 5 - < review.txt
+```
+
+`search` and `get` need no key. `vote`, `comment` and `review` use your login or API key, or a management key with `write:prompts`. You have one vote and one review per prompt; a second one replaces the first. You cannot vote on or review your own prompt. Text can also come from `--file <path>`.
 
 ### MCP gateway: `anyr mcp`
 

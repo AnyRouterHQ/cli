@@ -131,12 +131,11 @@ pub(crate) fn cmd_kind(command: &str) -> Option<CmdKind> {
         | "plan" | "fix" | "deploy" | "cp" | "relay" | "decision" | "commands" | "api"
         | "completion" | "byok" | "publish" | "apps" | "artifact" | "chat" | "logs"
         | "transactions" | "credits" | "stats" | "embed" | "extract" | "generation" | "presets"
-        | "mcp" | "eval" | "task" | "delegate" | "schema" | "telemetry" | "report" | "sandbox" => {
-            CmdKind::Implemented
-        }
+        | "mcp" | "eval" | "task" | "delegate" | "schema" | "telemetry" | "report" | "sandbox"
+        | "prompt" => CmdKind::Implemented,
         c if crate::agents::IDS.contains(&c) => CmdKind::Implemented,
         "cursor" | "cline" | "windsurf" => CmdKind::HelpOnly,
-        "audit" | "skills" | "prompt" => CmdKind::Stub,
+        "audit" | "skills" => CmdKind::Stub,
         _ => return None,
     })
 }
@@ -196,6 +195,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("generation", "Cost, provider and timing of one call"),
     ("gen", "Alias of generation"),
     ("presets", "Saved routing presets"),
+    ("prompt", "Find, read, vote on and review shared prompts"),
     ("mcp", "Call MCP tools, or wire the gateway into an agent"),
     ("transactions", "Credit ledger (purchases, usage, refunds)"),
     (
@@ -529,7 +529,9 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
             "verbose",
             "local",
         ],
-        "prompt" => &["base-url", "json"],
+        "prompt" => &[
+            "rating", "file", "limit", "page", "key", "profile", "base-url", "config", "json",
+        ],
         "menu" => &["dump-tui", "config", "profile", "key", "base-url"],
         "api" => crate::api::FLAGS,
         "publish" => crate::publish::PUBLISH_FLAGS,

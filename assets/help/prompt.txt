@@ -1,0 +1,29 @@
+{bin} prompt — the prompt library at anyrouter.dev/prompts
+
+Usage:
+  {bin} prompt search <words>            Slug, title, category, votes
+  {bin} prompt get <slug>                Print the prompt text, nothing else
+  {bin} prompt vote <slug> up|down       One vote per account; a new one replaces it
+  {bin} prompt comment <slug> <text|->   Add a comment
+  {bin} prompt review <slug> --rating <1-5> <text|->
+                                       Your one review; a second one edits it
+
+search and get need no key. vote, comment and review use your login or API key
+(or a management key with write:prompts). You cannot vote on or review your own
+prompt.
+
+Options:
+  --rating <1-5>    Rating for review
+  --file <path>     Read the comment or review from a file (- reads stdin)
+  --limit <n>       Results per page, 1 to 100 (default 20)
+  --page <n>        Page of results
+  --json            Print all the details as JSON
+  --profile <name>  Use another account
+
+Examples:
+  {bin} prompt get wire-anyrouter | {bin} chat
+  {bin} prompt search code review
+  {bin} prompt review wire-anyrouter --rating 5 "Worked on the first try"
+
+Exit codes: 0 ok, 1 error (an unknown slug is code not_found), 2 usage,
+3 not signed in or a limited key, 6 rate limited, 8 gateway unreachable.

@@ -36,6 +36,11 @@
 "config get": {"anyOf": [{"$ref": "#/$defs/kv"}, {"type": "object", "required": ["path", "active_profile", "launcher"]}]},
 "mcp tools": {"type": "object", "required": ["tools"], "properties": {"tools": {"type": "array", "items": {"type": "object", "required": ["name", "description", "input_schema", "hints"], "properties": {"name": {"type": "string"}, "description": {"type": "string"}, "input_schema": {}, "hints": {"type": ["object", "null"]}}}}}},
 "mcp url": {"type": "object", "required": ["url"], "properties": {"url": {"type": "string"}}},
+"prompt search": {"type": "object", "required": ["data", "total", "page", "limit"], "properties": {"data": {"type": "array", "items": {"type": "object", "required": ["id", "title", "body"]}}, "total": {"type": "integer"}, "page": {"type": "integer"}, "limit": {"type": "integer"}}},
+"prompt get": {"type": "object", "required": ["id", "title", "body"], "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"}}},
+"prompt vote": {"type": "object", "required": ["upvotes", "downvotes", "user_vote", "counted"], "properties": {"counted": {"type": "boolean"}}},
+"prompt comment": {"type": "object", "required": ["id", "kind", "body"]},
+"prompt review": {"type": "object", "required": ["id", "kind", "rating", "body"]},
 "pool stats": {"type": "object", "required": ["stats", "providers", "free_coverage"]}
 },
 "passthrough": ["mcp call", "models show", "keys show", "keys update", "credits", "credits balance", "credits history", "usage", "logs", "logs sessions", "generation", "artifact", "artifact publish", "artifact ls", "stats", "transactions", "embed", "decision", "presets", "mcp connections", "api"]
