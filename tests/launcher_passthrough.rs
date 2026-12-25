@@ -553,8 +553,9 @@ const MATRIX: &[Row] = &[
         [
             ("claude", Some(&["--disable-slash-commands"])),
             ("codex", None),
-            ("grok", None),
-            ("opencode", None),
+            // No switch of their own: anyr only leaves its skills out.
+            ("grok", Some(&[])),
+            ("opencode", Some(&[])),
             ("pi", Some(&["--no-skills"])),
             ("pool", None),
         ],
