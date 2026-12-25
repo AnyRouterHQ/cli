@@ -5,10 +5,13 @@
 //! server without it picks the X25519 key share the client already sent, with
 //! no HelloRetryRequest, and the handshake still completes.
 //!
-//! ureq builds its own ring config unless it is handed one, and tungstenite's
-//! fallback needs a process default provider, so callers pass this config
-//! explicitly and nothing is installed globally.
+//! ureq is built without its `tls` feature (that one brings a second provider,
+//! ring), so it gets [`connector`] instead, and tungstenite's fallback needs a
+//! process default provider: callers pass this config explicitly and nothing is
+//! installed globally.
 
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
 use std::sync::{Arc, OnceLock};
 
 use rustls::crypto::aws_lc_rs;
@@ -31,6 +34,60 @@ pub(crate) fn client_config() -> Arc<ClientConfig> {
             Arc::new(config)
         })
         .clone()
+}
+
+/// HTTPS for ureq over [`client_config`].
+pub(crate) fn connector() -> Arc<impl ureq::TlsConnector> {
+    Arc::new(Connector(client_config()))
+}
+
+struct Connector(Arc<ClientConfig>);
+
+impl ureq::TlsConnector for Connector {
+    fn connect(
+        &self,
+        dns_name: &str,
+        mut io: Box<dyn ureq::ReadWrite>,
+    ) -> Result<Box<dyn ureq::ReadWrite>, ureq::Error> {
+        // A URL's IPv6 host keeps its brackets; a server name has none.
+        let host = dns_name.trim_start_matches('[').trim_end_matches(']');
+        let name =
+            rustls::pki_types::ServerName::try_from(host.to_string()).map_err(io::Error::other)?;
+        let mut session =
+            rustls::ClientConnection::new(self.0.clone(), name).map_err(io::Error::other)?;
+        session.complete_io(&mut io)?;
+        Ok(Box::new(TlsStream(rustls::StreamOwned::new(session, io))))
+    }
+}
+
+struct TlsStream(rustls::StreamOwned<rustls::ClientConnection, Box<dyn ureq::ReadWrite>>);
+
+impl ureq::ReadWrite for TlsStream {
+    fn socket(&self) -> Option<&TcpStream> {
+        self.0.get_ref().socket()
+    }
+}
+
+impl Read for TlsStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for TlsStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl std::fmt::Debug for TlsStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TlsStream")
+    }
 }
 
 #[cfg(test)]
