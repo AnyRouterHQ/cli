@@ -37,6 +37,8 @@ pub(crate) mod settings;
 pub(crate) mod stats;
 pub(crate) mod status;
 #[cfg(feature = "native")]
+pub(crate) mod t3;
+#[cfg(feature = "native")]
 pub(crate) mod task;
 #[cfg(feature = "native")]
 pub(crate) mod telemetry;

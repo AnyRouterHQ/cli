@@ -21,6 +21,8 @@ pub mod crash;
 pub mod demo;
 pub mod exit;
 pub mod help;
+#[cfg(feature = "native")]
+pub mod hosted;
 pub mod http;
 pub mod identity;
 pub mod install;

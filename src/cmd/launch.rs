@@ -37,6 +37,14 @@ pub(crate) struct ResolvedModel {
     lookup_failed: bool,
 }
 
+impl ResolvedModel {
+    /// The model id and its context window.
+    #[cfg(feature = "native")]
+    pub(crate) fn into_parts(self) -> (String, Option<i64>) {
+        (self.id, self.context_window)
+    }
+}
+
 /// Where the launch caches live: next to the config file.
 pub(crate) struct CacheSpot<'a> {
     pub(crate) dir: Option<&'a std::path::Path>,

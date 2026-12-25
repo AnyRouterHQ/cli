@@ -60,7 +60,7 @@ pub fn group(canonical: &str) -> &'static str {
         "agents" => "launch",
         c if crate::agents::IDS.contains(&c) => "launch",
         "relay" => "relay",
-        "sandbox" => "launch",
+        "sandbox" | "t3" => "launch",
         "artifact" | "publish" | "apps" => "publish",
         "usage" | "credits" | "stats" | "keys" | "byok" | "presets" | "logs" | "generation"
         | "transactions" | "mcp" | "api" => "account",
@@ -342,6 +342,7 @@ pub const SPECS: &[Spec] = &[
     read("eval", Sk, &["[prompt]"]),
     guarded("task", Sk, &["<request>"]),
     write("delegate", Sk, &["<task>"]),
+    write("t3", Sk, &[]),
     read("keys", Sk, &[]),
     write("keys create", Sk, &["[name]"]),
     write("keys set", Sk, &["<agent>"]),
@@ -542,7 +543,10 @@ fn exits(command: &str, s: &Spec) -> Vec<i32> {
         codes.push(CONFIRM_REQUIRED);
     }
     if crate::agents::IDS.contains(&command) {
-        codes.extend([BYOK_REQUIRED, AGENT_NOT_INSTALLED]);
+        codes.push(BYOK_REQUIRED);
+    }
+    if crate::agents::IDS.contains(&command) || command == "t3" {
+        codes.push(AGENT_NOT_INSTALLED);
     }
     let mut codes: Vec<i32> = codes.into_iter().map(number).collect();
     crate::sort::sort(&mut codes);
@@ -578,6 +582,7 @@ const IDEMPOTENT: &[&str] = &[
     "agents set",
     "agents unset",
     "agents install",
+    "t3",
     "telemetry on",
     "telemetry off",
     "relay stop",

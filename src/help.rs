@@ -299,6 +299,7 @@ fn is_page(topic: &str) -> bool {
             | "artifact"
             | "task"
             | "delegate"
+            | "t3"
             | "keys"
             | "logout"
             | "upgrade"
