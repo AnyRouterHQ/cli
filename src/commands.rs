@@ -389,6 +389,7 @@ fn dispatch(
         "logs" => run_logs(parsed, env),
         "generation" => run_generation(parsed, env),
         "presets" => run_presets(parsed, env),
+        "prompt" => crate::cmd::prompt::run_prompt(parsed, env),
         "mcp" => run_mcp(parsed, env),
         "embed" => run_embed(parsed, env),
         "extract" => run_extract(parsed, env),

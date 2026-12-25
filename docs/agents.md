@@ -65,6 +65,12 @@ Ask a model
   anyr extract doc.txt --fields a,b   Structured JSON from a text file
   anyr decision --model <id> --state … --questions '{…}' --json
 
+Shared prompts
+  anyr prompt search code review --json   Find prompts; no key needed
+  anyr prompt get <slug>        The prompt text alone, ready to pipe
+  anyr prompt vote <slug> up    One vote per account
+  anyr prompt review <slug> --rating 4 "…"   Your one review; a rerun edits it
+
 Safe to rerun
   anyr keys create --name ci --if-missing --json
                                 The newest active key named ci if one exists

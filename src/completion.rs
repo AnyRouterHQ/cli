@@ -124,6 +124,13 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
             ("edit", "Change models, fallback, sort or name"),
             ("rm", "Delete a preset"),
         ],
+        "prompt" => &[
+            ("search", "Find prompts by words"),
+            ("get", "Print a prompt's text"),
+            ("vote", "Vote up or down"),
+            ("comment", "Add a comment"),
+            ("review", "Rate a prompt, 1 to 5"),
+        ],
         "pool" => &[
             ("stats", "Providers, keys, donors, free coverage"),
             ("providers", "Per provider: keys and donors"),
