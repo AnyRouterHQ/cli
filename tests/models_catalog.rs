@@ -56,6 +56,7 @@ fn show_prints_detail_and_unknown_id_exits_1() {
         (200, detail.into()),
         (200, detail.into()),
         (404, r#"{"error":{"message":"not found"}}"#.into()),
+        (404, r#"{"error":{"message":"not found"}}"#.into()),
     ]);
     let (code, out, err) = run(&base, &["models", "show", "z-ai/glm-4.7"], None);
     assert_eq!(code, 0, "{err}");
@@ -72,5 +73,16 @@ fn show_prints_detail_and_unknown_id_exits_1() {
     assert!(
         err.starts_with("error:") && err.contains("unknown model"),
         "{err}"
+    );
+    let (code, out, err) = run(&base, &["models", "show", "no/such", "--json"], None);
+    assert_eq!(code, 1, "{err}");
+    let v = common::failure(&out);
+    assert_eq!(v["error"]["code"], "not_found", "{out}");
+    assert_eq!(v["error"]["exit"], 1, "{out}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("unknown model")),
+        "{out}"
     );
 }
