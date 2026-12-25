@@ -1,5 +1,6 @@
 //! `anyr mcp url | add <agent> | connections`: wire the AnyRouter MCP endpoint
 //! into an agent, and list the upstream MCP connections behind the gateway.
+//! `tools` and `call` live in `mcp_tools`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -46,8 +47,11 @@ pub(crate) fn run_mcp(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Re
         ["auto"] => auto(parsed, env, None),
         ["auto", v] => auto(parsed, env, Some(v)),
         ["connections"] => connections(parsed, env),
+        ["tools", query @ ..] => crate::cmd::mcp_tools::tools(parsed, env, query),
+        ["call", tool] => crate::cmd::mcp_tools::call(parsed, env, tool, None),
+        ["call", tool, raw] => crate::cmd::mcp_tools::call(parsed, env, tool, Some(raw)),
         _ => Err(crate::cmd::dispatch::hint(&format!(
-            "Usage: {{bin}} mcp url | add <{}> [--print] [--show-key] | remove grok | auto [on|off] | connections",
+            "Usage: {{bin}} mcp tools [query] | call <tool> [json|-|@file] | url | add <{}> [--print] [--show-key] | remove grok | auto [on|off] | connections",
             AGENTS.join("|")
         ))),
     }

@@ -1,10 +1,18 @@
-{bin} mcp — wire the AnyRouter MCP gateway into an agent
+{bin} mcp — call AnyRouter MCP tools, or wire the gateway into an agent
 
 Usage:
+  {bin} mcp tools [query] [--limit N]
+                                     One line per tool; a query searches (max 20)
+  {bin} mcp call <tool> ['{json}' | - | @file] [--yes]
+                                     Run one tool; - reads stdin, @file a file
   {bin} mcp url                      Print the endpoint (https://anyrouter.dev/api/v1/mcp)
   {bin} mcp add <agent> [--print] [--show-key]
                                      agent: claude, codex, opencode, cursor
   {bin} mcp connections              Upstream MCP connections behind the gateway
+
+call asks first (--yes off a terminal) unless the tool says it only reads or
+destroys nothing. Search results carry no such hint, so a tool that is not
+listed always asks. A tool's own error exits 1.
 
 add claude runs `claude mcp add --transport http anyrouter <url> --header ...`.
 add codex edits ~/.codex/config.toml, add opencode edits
@@ -21,10 +29,13 @@ in Claude Code's own config, because that is where the header lives. An API key
 Options:
   --print           Show the snippet, change nothing
   --show-key        Put the real key in the snippet or file
-  --json            Raw API body (connections) or a result object
+  --json            Tools with input_schema and hints, the tool result, the
+                    connections body or a result object
   --profile <name>  Use another account
 
 Examples:
+  {bin} mcp tools "search the web"
+  {bin} mcp call models_recommend '{"task":"coding"}'
   {bin} mcp add claude --print
   {bin} mcp add opencode
   {bin} mcp connections --json

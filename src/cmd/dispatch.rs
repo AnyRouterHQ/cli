@@ -150,6 +150,8 @@ pub(crate) fn canonical_command(command: &str) -> &str {
         "model" => "models",
         "agent" => "agents",
         "gen" => "generation",
+        "artifacts" => "artifact",
+        "profile" => "account",
         other => canonical_tool(other),
     }
 }
@@ -191,7 +193,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("generation", "Cost, provider and timing of one call"),
     ("gen", "Alias of generation"),
     ("presets", "Saved routing presets"),
-    ("mcp", "Wire the MCP gateway into an agent"),
+    ("mcp", "Call MCP tools, or wire the gateway into an agent"),
     ("transactions", "Credit ledger (purchases, usage, refunds)"),
     (
         "chat",
@@ -208,8 +210,10 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "Provider keys (BYOK); --donate shares one with the pool",
     ),
     ("artifact", "Publish a file or folder to a shareable URL"),
+    ("artifacts", "Alias of artifact"),
     ("agents", "Per-agent model, account, key and args"),
     ("account", "Manage multiple accounts"),
+    ("profile", "Alias of account"),
     ("auth", "Authenticate with AnyRouter"),
     ("config", "Print current settings"),
     ("menu", "Launcher (default with no command on a terminal)"),
@@ -362,7 +366,7 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
         ],
         "generation" => &["profile", "base-url", "config", "json", "key"],
         "mcp" => &[
-            "profile", "base-url", "config", "json", "key", "print", "show-key",
+            "profile", "base-url", "config", "json", "key", "print", "show-key", "limit", "yes",
         ],
         "presets" => &[
             "profile",
@@ -606,6 +610,8 @@ pub(crate) fn help_topic(parsed: &ParsedArgs) -> String {
         "model" => "models".into(),
         "agent" => "agents".into(),
         "gen" => "generation".into(),
+        "artifacts" => "artifact".into(),
+        "profile" => "account".into(),
         other => other.to_string(),
     }
 }

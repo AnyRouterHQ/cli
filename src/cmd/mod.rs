@@ -23,6 +23,7 @@ pub(crate) mod launch;
 pub(crate) mod login;
 pub(crate) mod logs;
 pub(crate) mod mcp;
+pub(crate) mod mcp_tools;
 pub(crate) mod menu;
 #[cfg(feature = "native")]
 pub(crate) mod model_picker;

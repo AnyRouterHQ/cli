@@ -764,10 +764,40 @@ pub fn http_post_json_headers(
     api_key: &str,
     json_body: &str,
 ) -> Result<HttpReply, String> {
+    post_json(url, api_key, json_body, None)
+}
+
+/// A JSON-RPC POST to the MCP gateway, which refuses a request that does not
+/// accept both reply forms. Sent once: a tool call may not be repeatable.
+#[cfg(feature = "native")]
+pub fn http_post_mcp(url: &str, api_key: &str, json_body: &str) -> Result<(u16, String), String> {
+    let accept = Some("application/json, text/event-stream");
+    post_json(url, api_key, json_body, accept).map(|(status, _, body)| (status, body))
+}
+
+#[cfg(not(feature = "native"))]
+pub fn http_post_mcp(
+    _url: &str,
+    _api_key: &str,
+    _json_body: &str,
+) -> Result<(u16, String), String> {
+    no_network()
+}
+
+#[cfg(feature = "native")]
+fn post_json(
+    url: &str,
+    api_key: &str,
+    json_body: &str,
+    accept: Option<&str>,
+) -> Result<HttpReply, String> {
     let agent = builder_for(url)
         .timeout(std::time::Duration::from_secs(120))
         .build();
-    let req = with_auth(agent.post(url), Some(api_key)).set("Content-Type", "application/json");
+    let mut req = with_auth(agent.post(url), Some(api_key)).set("Content-Type", "application/json");
+    if let Some(accept) = accept {
+        req = req.set("Accept", accept);
+    }
     let resp = match req.send_string(json_body) {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,

@@ -34,8 +34,9 @@
 "telemetry": {"$ref": "#/$defs/telemetry"},
 "telemetry status": {"$ref": "#/$defs/telemetry"},
 "config get": {"anyOf": [{"$ref": "#/$defs/kv"}, {"type": "object", "required": ["path", "active_profile", "launcher"]}]},
+"mcp tools": {"type": "object", "required": ["tools"], "properties": {"tools": {"type": "array", "items": {"type": "object", "required": ["name", "description", "input_schema", "hints"], "properties": {"name": {"type": "string"}, "description": {"type": "string"}, "input_schema": {}, "hints": {"type": ["object", "null"]}}}}}},
 "mcp url": {"type": "object", "required": ["url"], "properties": {"url": {"type": "string"}}},
 "pool stats": {"type": "object", "required": ["stats", "providers", "free_coverage"]}
 },
-"passthrough": ["models show", "keys show", "keys update", "credits", "credits balance", "credits history", "usage", "logs", "logs sessions", "generation", "artifact", "artifact publish", "artifact ls", "stats", "transactions", "embed", "decision", "presets", "mcp connections", "api"]
+"passthrough": ["mcp call", "models show", "keys show", "keys update", "credits", "credits balance", "credits history", "usage", "logs", "logs sessions", "generation", "artifact", "artifact publish", "artifact ls", "stats", "transactions", "embed", "decision", "presets", "mcp connections", "api"]
 }
