@@ -9,7 +9,7 @@ use std::path::Path;
 
 use super::claude::{agent_name, subagent};
 use super::{Role, Team};
-use crate::spawn::{grok_config_with_model_table, grok_config_with_session_summary};
+use crate::spawn::grok_config_with_model_table;
 
 /// `home` already holds the config of a launch without a team.
 pub(crate) fn configure(home: &Path, team: &Team, base_url: &str) -> Result<(), String> {
@@ -37,10 +37,7 @@ pub(crate) fn configure(home: &Path, team: &Team, base_url: &str) -> Result<(), 
                     field("prompt")
                 ),
             )?;
-            let mut text = std::fs::read_to_string(&config)?;
-            if role == Role::Fast {
-                text = grok_config_with_session_summary(&text, id);
-            }
+            let text = std::fs::read_to_string(&config)?;
             std::fs::write(&config, grok_config_with_model_table(&text, id, base_url))?;
         }
         Ok(())

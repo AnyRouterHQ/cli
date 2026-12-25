@@ -911,9 +911,9 @@ Paid models spend credits. In the launcher, `s` on the agent's screen
 suggests a team and saves it only after you say yes.
 
 In Codex and Grok a set role becomes a subagent with the same name. Codex starts
-one only when you ask for it ("use the anyr-think agent"). Grok also uses `fast`
-for session titles. Crush has no subagents with their own model: `fast` is its
-small model, and it has no place for `think` and `code`.
+one only when you ask for it ("use the anyr-think agent"). Crush has no subagents
+with their own model: `fast` is its small model, and it has no place for `think`
+and `code`.
 
 `launcher.skills` names a local Claude Code plugin directory. Its skills load
 on every `anyr claude`, without the plugin's own MCP servers. `--skills-off`

@@ -95,7 +95,6 @@ fn grok_gets_the_team_and_loses_a_role_that_is_no_longer_set() {
     for id in ["m/main", "t/think", "f/fast"] {
         assert!(seen.contains(&format!("[model.\"{id}\"]")), "{seen}");
     }
-    assert!(seen.contains("session_summary = \"f/fast\""), "{seen}");
     // WHY: Grok takes quotes around the id as part of it and finds no model.
     assert!(seen.contains("name: anyr-think\n") && seen.contains("model: t/think\n"));
     assert!(seen.contains("theme = \"own\""), "{seen}");
