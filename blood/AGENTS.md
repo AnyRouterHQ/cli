@@ -79,6 +79,9 @@ integration tests faster, build them once and reuse them:
 
 ## Traps
 
+- `git stash` is shared by every worktree: after a `git stash -q` with nothing to save, `git stash pop` pops someone else's. Commit first, then `git pull --rebase`.
+- `try` around a call that fails with two types is rejected: catch both in a `try {…} catch` block.
+
 - `blood build -o <dir>` fails with errno 21: give a file path.
 - `try { f() } catch` only catches a failure raised with `?`: write `f()?` inside the block, or `f() ?? fallback`.
 - `if try f() is .Ok(x)` leaves `x` unbound: `let r: std.Result<T, E> = try f()` first, then `if r is .Ok(x)`.

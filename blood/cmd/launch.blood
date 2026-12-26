@@ -528,7 +528,7 @@ pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Hea
         .None => {
             let base = anyr.key.resolve_base_url(parsed.flags, stored_profile(existing, parsed.flags, tool_name))
             let acquired = anyr.auth.acquire_api_key(parsed, base, .Some(tool_name.clone()))?
-            anyr.cmd.launch.persist_login(parsed, acquired)?
+            let _saved = anyr.cmd.login.persist_login(parsed, acquired.api_key, acquired.source)?
             key = acquired.api_key.clone()
         }
     }
@@ -929,9 +929,4 @@ fn ready_fx(settings: Option<(str, std.json.Value)>, found: str) needs { anyr.Cl
         }
         .None => {}
     }
-}
-
-/// Save a key this launch had to ask for, and say so (src/cmd/login.rs).
-pub fn persist_login(parsed: anyr.parse.ParsedArgs, acquired: anyr.auth.AcquiredKey) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("login")
 }

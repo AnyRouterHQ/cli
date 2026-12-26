@@ -254,6 +254,20 @@ fn write_record(r: Record, model: Option<std.json.Value>) needs { anyr.Cli } {
 /// Run Claude Code through `anyr.proc`, then undo a gateway model it saved as
 /// the default. A problem here never changes the agent's exit code.
 pub fn run(env: std.BTreeMap<str, str>, spec: anyr.proc.Spec) -> std.Result<u8, str> needs { anyr.Cli } {
+    // Outlive a closed terminal: SIGHUP reaches anyr and the agent together,
+    // and the model still has to be put back.
+    try {
+        let watcher = std.sys.Signals.open([std.sys.Signal.Hup])?
+        let code = run_noted(env, spec)
+        watcher.close()?
+        return code
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+    run_noted(env, spec)
+}
+
+fn run_noted(env: std.BTreeMap<str, str>, spec: anyr.proc.Spec) -> std.Result<u8, str> needs { anyr.Cli } {
     let path = match settings_path(env) {
         .Some(p) => p
         .None => return anyr.proc.run(spec)
