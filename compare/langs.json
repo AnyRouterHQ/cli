@@ -146,15 +146,6 @@
         "asset": "anyr-blood-linux-x86_64-musl"
       },
       {
-        "target": "darwin-x86_64",
-        "triple": "x86_64-apple-darwin",
-        "runner": "macos-latest",
-        "blocking": false,
-        "run": false,
-        "cross": true,
-        "asset": "anyr-blood-darwin-x86_64"
-      },
-      {
         "target": "windows-x86_64",
         "triple": "x86_64-pc-windows-msvc",
         "runner": "windows-latest",
@@ -171,7 +162,7 @@
       "blood/**/*_tests.blood",
       "blood/assets_gen.blood"
     ],
-    "notes": "Experimental. Release build, opt-level z like Rust, BLOOD_CPU=generic. TLS and crypto are unaudited.",
+    "notes": "Experimental. Release build, opt-level z like Rust, BLOOD_CPU=generic. No Intel Mac build: Blood supports macOS on Apple silicon only. TLS and crypto are unaudited.",
     "touch": "blood/main.blood",
     "fetch": "blood pkg fetch",
     "scratch_env": {
