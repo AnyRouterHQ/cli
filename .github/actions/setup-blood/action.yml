@@ -1,0 +1,59 @@
+name: setup-blood
+description: Install the Blood toolchain pinned in blood/package.blood, checked against its SHA256SUMS.
+
+runs:
+  using: composite
+  steps:
+    - name: read the pinned version
+      id: pin
+      shell: bash
+      run: |
+        set -euo pipefail
+        version="$(sed -n 's/^ *toolchain: *"\([0-9][0-9.]*\)".*/\1/p' blood/package.blood)"
+        [ -n "$version" ] || { echo "no toolchain version in blood/package.blood" >&2; exit 1; }
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.blood
+          ~/.cache/blood
+        key: blood-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.version }}
+
+    # install.sh verifies the SHA-256 of the archive before it unpacks it. It is
+    # fetched from the release tag, not from HEAD.
+    - name: install (linux, macos)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        VERSION: ${{ steps.pin.outputs.version }}
+      run: |
+        set -euo pipefail
+        curl -fsSL --proto '=https' -o "$RUNNER_TEMP/install-blood.sh" \
+          "https://raw.githubusercontent.com/anomalyco/blood/v${VERSION}/tools/install/install.sh"
+        sh "$RUNNER_TEMP/install-blood.sh" --version "$VERSION"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+    # install.sh has no Windows support: same check, by hand.
+    - name: install (windows)
+      if: runner.os == 'Windows'
+      shell: bash
+      env:
+        VERSION: ${{ steps.pin.outputs.version }}
+      run: |
+        set -euo pipefail
+        zip="blood-${VERSION}-windows-x86_64.zip"
+        base="https://github.com/anomalyco/blood/releases/download/v${VERSION}"
+        cd "$RUNNER_TEMP"
+        curl -fsSL --proto '=https' -o "$zip" "$base/$zip"
+        curl -fsSL --proto '=https' -o SHA256SUMS.txt "$base/SHA256SUMS.txt"
+        grep " [ *]\?${zip}\$" SHA256SUMS.txt | sha256sum -c -
+        rm -rf blood-toolchain
+        unzip -q "$zip" -d blood-toolchain
+        exe="$(find blood-toolchain -name blood.exe | head -n 1)"
+        [ -n "$exe" ] || { echo "no blood.exe in $zip" >&2; exit 1; }
+        cygpath -w "$(cd "$(dirname "$exe")" && pwd)" >> "$GITHUB_PATH"
+
+    - name: blood version
+      shell: bash
+      run: blood --version

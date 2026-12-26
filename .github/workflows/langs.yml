@@ -1,0 +1,235 @@
+name: langs
+
+# Builds, tests and compares every implementation in compare/langs.json.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "blood/**"
+      - "compare/**"
+      - "src/**"
+      - "tests/**"
+      - ".github/workflows/langs.yml"
+      - ".github/actions/setup-blood/**"
+  pull_request:
+    paths:
+      - "blood/**"
+      - "compare/**"
+      - "src/**"
+      - "tests/**"
+      - ".github/workflows/langs.yml"
+      - ".github/actions/setup-blood/**"
+  schedule:
+    - cron: "43 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: langs-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.matrix.outputs.build }}
+      langs: ${{ steps.matrix.outputs.langs }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: matrix
+        run: python3 compare/run.py matrix >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build ${{ matrix.lang }} ${{ matrix.target }}
+    needs: matrix
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.matrix.outputs.build) }}
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ !matrix.blocking }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - if: matrix.lang == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+
+      - if: matrix.lang == 'blood'
+        uses: ./.github/actions/setup-blood
+
+      - name: install musl-tools
+        if: contains(matrix.triple, 'musl')
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+
+      - name: clean and warm build
+        shell: bash
+        env:
+          LANG_ID: ${{ matrix.lang }}
+          TARGET: ${{ matrix.target }}
+        run: python compare/run.py build "$LANG_ID" --target "$TARGET" --dist dist --out "results/build-$LANG_ID-$TARGET.json"
+
+      # An unfinished port fails parts of the contract: report it, do not block.
+      - name: smoke
+        if: matrix.run
+        continue-on-error: ${{ matrix.experimental }}
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: bash scripts/smoke.sh "dist/$ASSET" ${{ runner.os != 'Windows' && '--mock' || '' }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ matrix.asset }}
+          path: |
+            results/
+            dist/
+
+  conformance:
+    name: conformance ${{ matrix.lang }}
+    needs: matrix
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: ${{ fromJSON(needs.matrix.outputs.langs) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LANG_ID: ${{ matrix.lang }}
+      ANYR_PTY_REQUIRE_SHELLS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - if: matrix.lang == 'blood'
+        uses: ./.github/actions/setup-blood
+
+      # tests/tty_render.rs drives anyr in a pseudo-terminal under each shell.
+      - name: install shells
+        run: sudo apt-get update -q && sudo apt-get install -y -q zsh fish
+
+      - name: prepare the test executables
+        run: python compare/run.py prepare --out target/conformance-exes
+
+      # Tests that pass against a stub do not exercise the binary: not scored.
+      - name: control run
+        run: python compare/run.py test --control --exes target/conformance-exes --timeout 20
+
+      - name: build
+        if: matrix.lang != 'rust'
+        run: python compare/run.py build "$LANG_ID"
+
+      - name: integration tests
+        run: >
+          python compare/run.py test "$LANG_ID" --exes target/conformance-exes
+          --timeout 30 --check-parity --out "results/test-$LANG_ID.json"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-test-${{ matrix.lang }}
+          path: results/
+
+  # Both binaries on one runner, interleaved: the only fair comparison.
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: ./.github/actions/setup-blood
+
+      - name: build both
+        run: |
+          python compare/run.py build rust
+          python compare/run.py build blood
+
+      - name: bench rust against blood
+        run: python compare/run.py bench rust blood --out results/bench.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results-bench
+          path: results/
+
+  report:
+    needs: [build, conformance, bench]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: results-*
+          path: artifacts
+
+      - name: merge
+        run: |
+          python3 compare/run.py report --in artifacts --out report
+          cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: langs-report
+          path: report/
+
+  # History lives on its own branch: every push to main may cut a beta.
+  history:
+    needs: report
+    if: ${{ !cancelled() && needs.report.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: langs-data
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: langs-report
+          path: ${{ runner.temp }}/report
+
+      - name: append to history.jsonl on langs-data
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          data="$RUNNER_TEMP/langs-data"
+          if git ls-remote --exit-code --heads origin langs-data >/dev/null; then
+            git fetch --depth 1 origin langs-data
+            git worktree add --detach "$data" FETCH_HEAD
+          else
+            git worktree add --detach "$data"
+            git -C "$data" checkout --orphan langs-data
+            git -C "$data" rm -rfq .
+          fi
+          jq -c . "$RUNNER_TEMP/report/record.json" >> "$data/history.jsonl"
+          git -C "$data" add history.jsonl
+          git -C "$data" commit -qm "data(langs): ${GITHUB_SHA}"
+          git -C "$data" push origin HEAD:refs/heads/langs-data

@@ -1,0 +1,151 @@
+name: langs-release
+
+# Adds anyr-<lang>-<os>-<arch> binaries to a stable release, next to the Rust
+# assets. It never uploads a name the installers or `anyr upgrade` look for.
+
+on:
+  # release-please starts release-binaries with GITHUB_TOKEN, which does not fire
+  # `release: published`; this follows that workflow instead.
+  workflow_run:
+    workflows: [release-binaries]
+    types: [completed]
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable release tag to build from (e.g. v0.1.59)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      build: ${{ steps.matrix.outputs.build }}
+    steps:
+      - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          # With no input (workflow_run): the latest stable release.
+          tag="${TAG_INPUT:-$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)}"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "not a stable release tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - id: matrix
+        run: |
+          if [ -f compare/langs.json ]; then
+            python3 compare/run.py matrix --released >> "$GITHUB_OUTPUT"
+          else
+            echo "this tag predates compare/langs.json; nothing to build"
+            echo "build=[]" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: build ${{ matrix.lang }} ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.build != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.build) }}
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ !matrix.blocking }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - if: matrix.lang == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+
+      - if: matrix.lang == 'blood'
+        uses: ./.github/actions/setup-blood
+
+      - name: install musl-tools
+        if: contains(matrix.triple, 'musl')
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+
+      - name: build
+        shell: bash
+        env:
+          LANG_ID: ${{ matrix.lang }}
+          TARGET: ${{ matrix.target }}
+        run: python compare/run.py build "$LANG_ID" --target "$TARGET" --dist dist --out "results/build.json"
+
+      - name: the binary starts
+        if: matrix.run
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: ANYR_NO_UPDATE=1 ANYR_TELEMETRY=0 ANYROUTER_HOME="$RUNNER_TEMP/anyr" "dist/$ASSET" --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lang-${{ matrix.asset }}
+          path: dist/
+
+  upload:
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.outputs.build != '[]' && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lang-*
+          path: dist
+          merge-multiple: true
+
+      - name: checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          # Only per-language names: never anyr-<os>-<arch> or checksums.txt.
+          for file in *; do
+            case "$file" in
+              anyr-rust-* | anyr-blood-*) ;;
+              *) echo "refusing to upload $file" >&2; exit 1 ;;
+            esac
+          done
+          sha256sum anyr-* > anyr-langs-checksums.txt
+          cat anyr-langs-checksums.txt
+
+      # Verify with: gh attestation verify <file> -R AnyRouterHQ/cli
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: gh release upload "$TAG" dist/* --clobber -R "$GITHUB_REPOSITORY"
