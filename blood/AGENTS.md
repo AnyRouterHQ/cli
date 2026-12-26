@@ -113,7 +113,6 @@ integration tests faster, build them once and reuse them:
 - `std.sys.IoChild.detach` returns a `Result` holding the linear child: abort it in the `.Err` arm.
 - A telemetry-capable build in `target/blood/` must count as a dev run, or test runs ping PostHog.
 - `std.os.Fd` is linear: do the fallible work before opening it, or `defer { std.sys.Fs.close_quiet(fd) }` right after.
-- A linear type (`http.Streamed`) can be taken apart only in its namespace: use `anyr.http.split_streamed`.
 - `std.tasks.run_workers` refuses `http.Tls` (not Shareable): `fork` inside `scope` takes it, and a worker cannot use `anyr.Cli`.
 - `blood check` can pass while `blood build` fails (`bad_callback` on a recursive function that forks): build before trusting it.
 
