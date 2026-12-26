@@ -1,6 +1,396 @@
-/// `anyr eval` (src/cmd/eval.rs). Not in the Blood build yet.
+/// `anyr eval` (src/cmd/eval.rs): one prompt (or a JSONL file of prompts) across
+/// several models, then a summary table. One non-streaming
+/// `POST /v1/chat/completions` per (prompt, model); a failing model is reported,
+/// never swallowed.
 namespace anyr.cmd.eval
 
+const USAGE_LINE: str = "Usage: {bin} eval \"<prompt>\" --model a,b,c [--file prompt.md | --prompts cases.jsonl] [--max-tokens N] [--concurrency N] [--full] [--json]"
+const DEFAULT_CONCURRENCY: u64 = 4
+const MAX_CONCURRENCY: u64 = 32
+/// Characters of an answer shown in table mode without `--full`.
+const PREVIEW_CHARS: u64 = 600
+
+/// One finished request for a (prompt, model) pair.
+pub struct Outcome {
+    prompt_index: u64
+    prompt: str
+    model: str
+    latency_ms: u64
+    answer: Option<str> = .None
+    provider: Option<str> = .None
+    tokens_in: Option<u64> = .None
+    tokens_out: Option<u64> = .None
+    cost: Option<f64> = .None
+    error: Option<str> = .None
+}
+
+/// A request on the wire: what came back, or why nothing did.
+struct Sent {
+    ms: u64
+    reply: Option<anyr.http.Reply> = .None
+    failed: Option<http.ClientError> = .None
+    why: str = ""
+}
+
+/// `a, b,,c` -> `["a","b","c"]`; repeats keep their first position.
+pub fn parse_models(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(",") {
+        let m = anyr.spawn.catalog_model_id(part)
+        if !m.is_empty() && !out.contains(m) { out.push(move m) }
+    }
+    out
+}
+
+/// One prompt per non-blank line: `{"prompt": "..."}`. Errors name the line.
+pub fn parse_prompts_jsonl(text: str) -> Vec<str> fails { anyr.exit.Fail } {
+    let out: Vec<str> = []
+    let n: u64 = 0
+    for line in text.lines() {
+        n += 1
+        if line.trim().is_empty() { continue }
+        let parsed: Option<std.json.Value> = (try anyr.json.parse(line)).ok()
+        let v: std.json.Value = match move parsed {
+            .Some(x) => x
+            .None => {
+                let why = anyr.cmd.serde_error.message(line)
+                fail anyr.exit.err("prompts line $n: invalid JSON ($why)")
+            }
+        }
+        let prompt: str = anyr.json.str_at(v, "/prompt") ?? ""
+        let trimmed = "${prompt.trim()}"
+        if trimmed.is_empty() { fail anyr.exit.err("prompts line $n: needs a non-empty \"prompt\" string") }
+        out.push(move trimmed)
+    }
+    if out.is_empty() { fail anyr.exit.err("prompts file has no prompts") }
+    out
+}
+
+fn header(reply: anyr.http.Reply, name: str) -> Option<str> {
+    match reply.header(name) {
+        .Some(v) => if v.is_empty() { .None } else { .Some(v.clone()) }
+        .None => .None
+    }
+}
+
+fn count_at(v: std.json.Value, pointer: str) -> Option<u64> {
+    match anyr.json.at(v, pointer) {
+        .Some(x) => x.as_u64()
+        .None => .None
+    }
+}
+
+/// Turn one HTTP reply into an `Outcome`.
+fn outcome_from_reply(index: u64, prompt: str, model: str, ms: u64, reply: anyr.http.Reply) -> Outcome {
+    let o = Outcome { prompt_index: index, prompt: prompt.clone(), model: model.clone(), latency_ms: ms }
+    if !reply.is_success() {
+        o.error = .Some(anyr.http.error_message(reply.status, reply.body))
+        return o
+    }
+    let parsed: Option<std.json.Value> = (try anyr.json.parse(reply.body)).ok()
+    let v: std.json.Value = match move parsed {
+        .Some(x) => x
+        .None => {
+            o.error = .Some("response was not JSON")
+            return o
+        }
+    }
+    o.provider = header(reply, "x-anyrouter-provider")
+    o.tokens_in = count_at(v, "/usage/prompt_tokens")
+    o.tokens_out = count_at(v, "/usage/completion_tokens")
+    let charged: Option<f64> = match header(reply, "x-anyrouter-credits-charged") {
+        .Some(c) => (try std.num.parse_f64(c)).ok()
+        .None => .None
+    }
+    o.cost = if charged.is_some() {
+        charged
+    } else {
+        match anyr.json.at(v, "/usage/cost") {
+            .Some(c) => c.as_f64()
+            .None => .None
+        }
+    }
+    match anyr.json.str_at(v, "/choices/0/message/content") {
+        .Some(a) => { o.answer = .Some(a.clone()) }
+        .None => { o.error = .Some("response had no answer text") }
+    }
+    o
+}
+
+fn request_call(url: str, key: str, prompt: str, model: str, max_tokens: Option<u64>) -> anyr.http.Call {
+    let turn = anyr.json.object()
+    turn.push("role", anyr.json.s("user"))
+    turn.push("content", anyr.json.s(prompt))
+    let body = anyr.json.object()
+    body.push("model", anyr.json.s(model))
+    body.push("messages", anyr.json.array([(move turn).finish()]))
+    body.push("stream", anyr.json.b(false))
+    if max_tokens is .Some(n) { body.push("max_tokens", anyr.json.n(n)) }
+    let text = anyr.json.compact((move body).finish())
+    anyr.http.json_post_call(url, key, text)
+}
+
+fn since(start: u64) -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() - start) / 1_000_000
+}
+
+fn send_on_worker(c: anyr.http.Call) -> Sent needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+    let start = std.sys.Clock.now()
+    try {
+        let reply = anyr.http.worker_send(c)?
+        Sent { ms: since(start), reply: .Some(move reply) }
+    } catch {
+        anyr.http.NoAnswer { message, .. } => Sent { ms: since(start), why: message }
+        e => Sent { ms: since(start), failed: .Some(move e) }
+    }
+}
+
+/// Take calls off the shared counter until none are left.
+fn drain(calls: Vec<anyr.http.Call>, next: std.sync.Atomic<u64>) -> Vec<(u64, Sent)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+    let done: Vec<(u64, Sent)> = []
+    while true {
+        let n = next.fetch_add(1, .SeqCst)
+        if n >= calls.len() { break }
+        done.push((n, send_on_worker(calls[n])))
+    }
+    done
+}
+
+/// `workers` threads draining one queue: this one and the rest forked.
+fn pool(calls: Vec<anyr.http.Call>, next: std.sync.Atomic<u64>, workers: u64) -> Vec<(u64, Sent)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
+    let done: Vec<(u64, Sent)> = []
+    scope {
+        let rest = Vec.new_linear<std.tasks.Task<Vec<(u64, Sent)>, std.tasks.NoError>>()
+        for _ in 1..workers { rest.push_linear(fork { drain(calls, next) }) }
+        done = drain(calls, next)
+        rest.drain_with({ move task => for item in task.join_ok() { done.push((item.0, item.1.clone())) } })
+    }
+    done
+}
+
+/// Every call on `concurrency` threads; the replies come back in call order,
+/// whatever finishes first.
+fn run_all(calls: Vec<anyr.http.Call>, concurrency: u64) -> Vec<Sent> needs { anyr.Cli } {
+    let next = std.sync.Atomic.new(0u64)
+    let done = pool(calls, next, std.num.min(concurrency, calls.len()))
+    let slots: Vec<Option<Sent>> = []
+    for _ in 0..calls.len() { slots.push(Option.None) }
+    for item in done { slots[item.0] = .Some(item.1.clone()) }
+    let out: Vec<Sent> = []
+    for slot in slots {
+        if slot is .Some(s) { out.push(s.clone()) }
+    }
+    out
+}
+
+/// The same calls one by one on this thread, through the proxy.
+fn run_in_turn(calls: Vec<anyr.http.Call>) -> Vec<Sent> needs { anyr.Cli } {
+    let out: Vec<Sent> = []
+    for c in calls {
+        let start = std.sys.Clock.now()
+        try {
+            let reply = anyr.http.send_once(c.clone())?
+            out.push(Sent { ms: since(start), reply: .Some(move reply) })
+        } catch {
+            anyr.http.NoAnswer { message, .. } => out.push(Sent { ms: since(start), why: message })
+        }
+    }
+    out
+}
+
+fn number_or_dash(n: Option<u64>) -> str {
+    match n {
+        .Some(v) => "$v"
+        .None => "-"
+    }
+}
+
+/// Rows for the summary table: model, provider, latency, tokens in/out, cost, status.
+pub fn summary_rows(group: Vec<Outcome>) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for o in group {
+        let cost: str = match o.cost {
+            .Some(c) => anyr.http.format_usd(c)
+            .None => "-"
+        }
+        out.push([
+            o.model.clone(),
+            o.provider.clone() ?? "-",
+            "${o.latency_ms}ms",
+            number_or_dash(o.tokens_in),
+            number_or_dash(o.tokens_out),
+            move cost,
+            if o.error.is_none() { "ok" } else { "error" },
+        ])
+    }
+    out
+}
+
+fn truncate(answer: str, full: bool) -> str {
+    let text = "${answer.trim()}"
+    let count = std.text.char_count(text)
+    if full || count <= PREVIEW_CHARS { return text }
+    let cut = ""
+    let taken: u64 = 0
+    for c in std.text.chars(text) {
+        if taken == PREVIEW_CHARS { break }
+        cut.push_char(c)
+        taken += 1
+    }
+    let more = count - PREVIEW_CHARS
+    "${cut.trim_end()}…\n[$more more characters, use --full]"
+}
+
+fn opt_u(v: Option<u64>) -> std.json.Value {
+    match v {
+        .Some(n) => anyr.json.n(n)
+        .None => anyr.json.null()
+    }
+}
+
+fn json_line(o: Outcome) -> std.json.Value {
+    let row = anyr.json.object()
+    row.push("prompt_index", anyr.json.n(o.prompt_index))
+    row.push("prompt", anyr.json.s(o.prompt))
+    row.push("model", anyr.json.s(o.model))
+    row.push("status", anyr.json.s(if o.error.is_none() { "ok" } else { "error" }))
+    row.push("answer", anyr.json.opt_s(o.answer))
+    row.push("provider", anyr.json.opt_s(o.provider))
+    row.push("latency_ms", anyr.json.n(o.latency_ms))
+    row.push("tokens_in", opt_u(o.tokens_in))
+    row.push("tokens_out", opt_u(o.tokens_out))
+    let cost: std.json.Value = match o.cost {
+        .Some(c) => anyr.json.f(c)
+        .None => anyr.json.null()
+    }
+    row.push("cost", cost)
+    row.push("error", anyr.json.opt_s(o.error))
+    (move row).finish()
+}
+
+fn render(outcomes: Vec<Outcome>, prompts: Vec<str>, full: bool, tty: bool) -> str needs { anyr.Cli } {
+    let out = ""
+    for i in 0..prompts.len() {
+        let group: Vec<Outcome> = []
+        for o in outcomes {
+            if o.prompt_index == i { group.push(o.clone()) }
+        }
+        if prompts.len() > 1 {
+            let first: str = prompts[i].lines().get_cloned(0) ?? ""
+            let line = ""
+            let taken: u64 = 0
+            for c in std.text.chars(first) {
+                if taken == 70 { break }
+                line.push_char(c)
+                taken += 1
+            }
+            let number = i + 1
+            let title = anyr.term.bold("Prompt $number: $line")
+            out.push("$title\n\n")
+        }
+        for o in group {
+            let via: str = match o.provider {
+                .Some(p) => " via $p"
+                .None => ""
+            }
+            let head = anyr.term.bold("${o.model}$via")
+            out.push("$head\n")
+            if o.error is .Some(e) {
+                let mark = anyr.term.err("error:")
+                out.push("$mark $e\n\n")
+            } else if o.answer is .Some(a) {
+                let shown = truncate(a, full)
+                out.push("$shown\n\n")
+            } else {
+                out.push("\n")
+            }
+        }
+        out.push(anyr.cmd.view.render_table(["model", "provider", "latency", "in", "out", "cost", "status"], summary_rows(group), tty))
+        if i + 1 < prompts.len() { out.push("\n") }
+    }
+    out
+}
+
+fn positive(raw: Option<str>, flag: str, max: u64) -> Option<u64> fails { anyr.exit.Fail } {
+    let text: str = match raw {
+        .Some(t) => t.clone()
+        .None => return .None
+    }
+    let n = std.num.parse_u64(text) ?? 0
+    if n >= 1 && n <= max { return .Some(n) }
+    fail anyr.exit.usage("--$flag must be a number from 1 to $max.")
+}
+
+fn load_prompts(parsed: anyr.parse.ParsedArgs) -> Vec<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let joined = std.text.join(parsed.passthrough, " ")
+    let positional = "${joined.trim()}"
+    let file = parsed.flag("file")
+    let jsonl = parsed.flag("prompts")
+    let sources: u64 = 0
+    if !positional.is_empty() { sources += 1 }
+    if file.is_some() { sources += 1 }
+    if jsonl.is_some() { sources += 1 }
+    if sources != 1 { fail anyr.cmd.dispatch.hint("${USAGE_LINE}\nGive exactly one of: a prompt, --file, --prompts.") }
+    if jsonl is .Some(path) { return parse_prompts_jsonl(anyr.api.read_file_capped(path)?)? }
+    if file is .Some(path) {
+        let text = anyr.api.read_file_capped(path)?
+        let trimmed = "${text.trim()}"
+        if trimmed.is_empty() { fail anyr.exit.err("$path is empty") }
+        return [move trimmed]
+    }
+    [move positional]
+}
+
 pub fn run_eval(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("eval")
+    let models: Vec<str> = match parsed.flag("model") {
+        .Some(m) => parse_models(m)
+        .None => []
+    }
+    if models.is_empty() { fail anyr.cmd.dispatch.hint("${USAGE_LINE}\n--model needs at least one model id.") }
+    let max_tokens = positive(parsed.flag("max-tokens"), "max-tokens", 4_294_967_295)?
+    let concurrency = positive(parsed.flag("concurrency"), "concurrency", MAX_CONCURRENCY)? ?? DEFAULT_CONCURRENCY
+    let prompts = load_prompts(parsed)?
+    let ctx = anyr.api.context(parsed)
+    let key = ctx.need_key()?
+    let url = anyr.http.join_api(ctx.base, "/v1/chat/completions")
+
+    let calls: Vec<anyr.http.Call> = []
+    for p in prompts {
+        for m in models { calls.push(request_call(url, key, p, m, max_tokens)) }
+    }
+    let proxied = anyr.http.pick_proxy(url, anyr.http.proxy_env()).used.is_some()
+    let sent = if proxied { run_in_turn(calls) } else { run_all(calls, concurrency) }
+
+    let outcomes: Vec<Outcome> = []
+    for n in 0..sent.len() {
+        let index = n / models.len()
+        let model = models[n % models.len()].clone()
+        let prompt = prompts[index].clone()
+        match sent[n].reply {
+            .Some(r) => outcomes.push(outcome_from_reply(index, prompt, model, sent[n].ms, r))
+            .None => {
+                let why: str = match sent[n].failed {
+                    .Some(e) => anyr.http.worker_failure(calls[n], e.clone())
+                    .None => sent[n].why.clone()
+                }
+                outcomes.push(Outcome { prompt_index: index, prompt, model, latency_ms: sent[n].ms, error: .Some(move why) })
+            }
+        }
+    }
+
+    if ctx.json {
+        for o in outcomes { anyr.out.line(anyr.json.compact(json_line(o))) }
+    } else {
+        anyr.out.text(render(outcomes, prompts, parsed.flag_true("full"), std.sys.Stdio.is_tty(1)))
+    }
+    let failed: u64 = 0
+    for o in outcomes {
+        if o.error.is_some() { failed += 1 }
+    }
+    if failed > 0 {
+        let mark = anyr.term.err("error:")
+        std.sys.Stdio.eprintln("$mark $failed of ${outcomes.len()} requests failed")
+        return 1
+    }
+    0
 }

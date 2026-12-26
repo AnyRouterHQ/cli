@@ -1,6 +1,299 @@
-/// `anyr task` (src/cmd/task.rs). Not in the Blood build yet.
+/// `anyr task "<request>"` (src/cmd/task.rs): one model writes a numbered plan, a
+/// second carries it out. Two `POST /v1/chat/completions` calls, plan first.
 namespace anyr.cmd.task
 
+const USAGE_LINE: str = "Usage: {bin} task \"<request>\" [--plan-model <id>] [--do-model <id>] [--yes] [--json]"
+
+const PLAN_SYSTEM: str = "You are a planning assistant. Write a numbered, step-by-step plan for the task. Be concrete and brief. Do not carry out the plan."
+const DO_SYSTEM: str = "You are an implementation assistant. Carry out the task by following the given plan exactly, step by step, and give the final result."
+
+/// USD per million tokens, from the catalog.
+struct Price {
+    input: f64
+    output: f64
+}
+
+/// One finished phase.
+struct Phase {
+    text: str
+    prompt_tokens: Option<u64> = .None
+    completion_tokens: Option<u64> = .None
+    cost: Option<f64> = .None
+}
+
+fn cost_of(p: Price, prompt: u64, completion: u64) -> f64 {
+    (p.input * prompt.to_f64() + p.output * completion.to_f64()) / 1_000_000.0
+}
+
+fn price_from(model: std.json.Value) -> Option<Price> {
+    let input: f64 = match anyr.json.at(model, "/pricing/input_per_1m") {
+        .Some(v) => match v.as_f64() {
+            .Some(n) => n
+            .None => return .None
+        }
+        .None => return .None
+    }
+    let output: f64 = match anyr.json.at(model, "/pricing/output_per_1m") {
+        .Some(v) => match v.as_f64() {
+            .Some(n) => n
+            .None => return .None
+        }
+        .None => return .None
+    }
+    .Some(Price { input, output })
+}
+
+fn price_of(ctx: anyr.api.Ctx, model: str) -> Option<Price> needs { anyr.Cli } {
+    let id = anyr.api.encode(model)
+    try { price_from(anyr.api.get(ctx, "/v1/models/$id", false)?) } catch {
+        anyr.exit.Fail { .. } => .None
+    }
+}
+
+fn price_text(model: str, price: Option<Price>) -> str {
+    match price {
+        .Some(p) => {
+            let input = anyr.http.format_usd(p.input)
+            let output = anyr.http.format_usd(p.output)
+            "$model ($input in / $output out per 1M tokens)"
+        }
+        .None => "$model (price unknown)"
+    }
+}
+
+fn turn(role: str, content: str) -> std.json.Value {
+    let m = anyr.json.object()
+    m.push("role", anyr.json.s(role))
+    m.push("content", anyr.json.s(content))
+    (move m).finish()
+}
+
+fn plan_messages(task: str) -> std.json.Value {
+    anyr.json.array([turn("system", PLAN_SYSTEM), turn("user", task)])
+}
+
+fn do_messages(task: str, plan: str) -> std.json.Value {
+    anyr.json.array([turn("system", DO_SYSTEM), turn("user", "Task:\n$task\n\nPlan:\n$plan\n\nCarry out the plan now.")])
+}
+
+fn count_at(v: std.json.Value, pointer: str) -> Option<u64> {
+    match anyr.json.at(v, pointer) {
+        .Some(x) => x.as_u64()
+        .None => .None
+    }
+}
+
+/// Non-streaming call for `--json`.
+fn call_json(url: str, key: str, model: str, messages: std.json.Value, price: Option<Price>) -> Phase needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let body = anyr.json.object()
+    body.push("model", anyr.json.s(model))
+    body.push("messages", messages.clone())
+    body.push("stream", anyr.json.b(false))
+    let sent = anyr.json.compact((move body).finish())
+    let reply = anyr.http.http_post_json_headers(url, key, sent)?
+    if !reply.is_success() { fail reply.status_error() }
+    let parsed: Option<std.json.Value> = (try anyr.json.parse(reply.body)).ok()
+    let v: std.json.Value = match move parsed {
+        .Some(x) => x
+        .None => fail anyr.exit.err("response was not JSON")
+    }
+    let answer: str = match anyr.json.str_at(v, "/choices/0/message/content") {
+        .Some(a) => a.clone()
+        .None => fail anyr.exit.err("response had no answer text")
+    }
+    let prompt_tokens = count_at(v, "/usage/prompt_tokens")
+    let completion_tokens = count_at(v, "/usage/completion_tokens")
+    let cost: Option<f64> = match reply.header("x-anyrouter-credits-charged") {
+        .Some(c) => (try std.num.parse_f64(c)).ok()
+        .None => .None
+    }
+    if cost.is_none() {
+        if price is .Some(p) && prompt_tokens is .Some(i) && completion_tokens is .Some(o) { cost = .Some(cost_of(p, i, o)) }
+    }
+    Phase { text: answer, prompt_tokens, completion_tokens, cost }
+}
+
+/// What the stream has said so far.
+pub struct Heard {
+    text: str = ""
+    usage: Option<(u64, u64)> = .None
+    done: bool = false
+    pending: Vec<u8> = []
+}
+
+/// One server-sent-event line: print its text, keep its usage.
+fn take_line(mut read: Heard, line: str) needs { anyr.Cli } {
+    if !line.starts_with("data:") { return }
+    let data = "${line[5..]}"
+    let trimmed = "${data.trim()}"
+    if trimmed == "[DONE]" {
+        read.done = true
+        return
+    }
+    let parsed: Option<std.json.Value> = (try anyr.json.parse(trimmed)).ok()
+    let v: std.json.Value = match move parsed {
+        .Some(x) => x
+        .None => return
+    }
+    if anyr.json.str_at(v, "/choices/0/delta/content") is .Some(t) {
+        if !t.is_empty() {
+            read.text.push(t)
+            anyr.out.text(t)
+        }
+    }
+    let prompt = count_at(v, "/usage/prompt_tokens")
+    let completion = count_at(v, "/usage/completion_tokens")
+    if prompt is .Some(p) && completion is .Some(c) {
+        read.usage = .Some((p, c))
+    } else {
+        let input = count_at(v, "/anyrouter_metadata/usage/inputTokens")
+        let output = count_at(v, "/anyrouter_metadata/usage/outputTokens")
+        if input is .Some(p) && output is .Some(c) { read.usage = .Some((p, c)) }
+    }
+}
+
+fn emit(mut read: Heard, line: Vec<u8>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let end = line.len()
+    if end > 0 && line[end - 1] == '\r' { end -= 1 }
+    let text: str = try { std.text.from_utf8_slice(line.view_of()[0..end])? } catch {
+        std.Malformed { .. } => fail anyr.exit.err("Stream interrupted: stream did not contain valid UTF-8")
+    }
+    take_line(mut read, text)
+}
+
+/// Cut what arrived into lines and take each whole one.
+pub fn feed(mut read: Heard, chunk: [u8]) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    for byte in chunk {
+        if read.done { return }
+        if byte == '\n' {
+            let line = read.pending.clone()
+            read.pending.clear()
+            emit(mut read, line)?
+        } else {
+            read.pending.push(byte)
+        }
+    }
+}
+
+/// The last line may have no newline.
+pub fn finish(mut read: Heard) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if read.done || read.pending.is_empty() { return }
+    let line = read.pending.clone()
+    emit(mut read, line)?
+}
+
+/// Streaming call: text goes to stdout as it arrives.
+fn call_stream(url: str, key: str, model: str, messages: std.json.Value, price: Option<Price>) -> Phase needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let options = anyr.json.object()
+    options.push("include_usage", anyr.json.b(true))
+    let body = anyr.json.object()
+    body.push("model", anyr.json.s(model))
+    body.push("messages", messages.clone())
+    body.push("stream", anyr.json.b(true))
+    body.push("stream_options", (move options).finish())
+    let sent = anyr.json.compact((move body).finish())
+    let answer = anyr.http.http_post_stream_headers(url, key, sent)?
+    let read = Heard {}
+    anyr.http.read_reply_stream(move answer, mut read)?
+    anyr.out.line("")
+    let prompt_tokens: Option<u64> = .None
+    let completion_tokens: Option<u64> = .None
+    let cost: Option<f64> = .None
+    if read.usage is .Some(u) {
+        prompt_tokens = .Some(u.0)
+        completion_tokens = .Some(u.1)
+        if price is .Some(p) { cost = .Some(cost_of(p, u.0, u.1)) }
+    }
+    Phase { text: read.text.clone(), prompt_tokens, completion_tokens, cost }
+}
+
+fn opt_u(v: Option<u64>) -> std.json.Value {
+    match v {
+        .Some(n) => anyr.json.n(n)
+        .None => anyr.json.null()
+    }
+}
+
+fn usage_json(p: Phase) -> std.json.Value {
+    let out = anyr.json.object()
+    out.push("prompt_tokens", opt_u(p.prompt_tokens))
+    out.push("completion_tokens", opt_u(p.completion_tokens))
+    (move out).finish()
+}
+
+fn token_line(label: str, p: Phase) -> str {
+    if p.prompt_tokens is .Some(i) && p.completion_tokens is .Some(o) { return "$label: $i in / $o out tokens" }
+    "$label: token usage not reported"
+}
+
+/// One phase, streamed or not, with `what` in front of a failure.
+fn phase(url: str, key: str, model: str, messages: std.json.Value, price: Option<Price>, json: bool, what: str) -> Phase needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try {
+        if json { call_json(url, key, model, messages, price)? } else { call_stream(url, key, model, messages, price)? }
+    } catch {
+        anyr.exit.Fail { code, message, request_id } => fail anyr.exit.Fail { code, message: "$what failed: $message", request_id }
+    }
+}
+
 pub fn run_task(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("task")
+    let joined = std.text.join(parsed.passthrough, " ")
+    let task = "${joined.trim()}"
+    if task.is_empty() { fail anyr.cmd.dispatch.hint(USAGE_LINE) }
+    let ctx = anyr.api.context(parsed)
+    let key = ctx.need_key()?
+    let default_model = anyr.config.DEFAULT_MODEL.clone()
+    if anyr.key.load_config_if_present(anyr.config.path_for(parsed)) is .Some(cfg) {
+        if cfg.profiles.get_cloned(cfg.active_profile) is .Some(p) { default_model = p.default_model_or_default() }
+    }
+    let plan_model = anyr.spawn.catalog_model_id(parsed.flag("plan-model") ?? default_model.clone())
+    let do_model = anyr.spawn.catalog_model_id(parsed.flag("do-model") ?? default_model.clone())
+
+    let plan_price = price_of(ctx, plan_model)
+    let do_price = price_of(ctx, do_model)
+    let planner = price_text(plan_model, plan_price)
+    let doer = price_text(do_model, do_price)
+    anyr.api.confirm(parsed, "Plan with $planner, then implement with $doer. This makes two model calls. Run?")?
+
+    let url = anyr.http.join_api(ctx.base, "/v1/chat/completions")
+    let json = parsed.flag_true("json")
+
+    if !json {
+        let title = anyr.term.dim("Plan ($plan_model)")
+        std.sys.Stdio.eprintln(title)
+    }
+    let plan = phase(url, key, plan_model, plan_messages(task), plan_price, json, "planning")?
+    if !json {
+        let title = anyr.term.dim("Implement ($do_model)")
+        std.sys.Stdio.eprintln(title)
+    }
+    let done = phase(url, key, do_model, do_messages(task, plan.text), do_price, json, "implementation")?
+    let cost: Option<f64> = .None
+    if plan.cost is .Some(a) && done.cost is .Some(b) { cost = .Some(a + b) }
+
+    if json {
+        let usage = anyr.json.object()
+        usage.push("plan", usage_json(plan))
+        usage.push("implement", usage_json(done))
+        let out = anyr.json.object()
+        out.push("task", anyr.json.s(task))
+        out.push("plan_model", anyr.json.s(plan_model))
+        out.push("do_model", anyr.json.s(do_model))
+        out.push("plan", anyr.json.s(plan.text))
+        out.push("result", anyr.json.s(done.text))
+        out.push("usage", (move usage).finish())
+        let total: std.json.Value = match cost {
+            .Some(c) => anyr.json.f(c)
+            .None => anyr.json.null()
+        }
+        out.push("cost", total)
+        anyr.cmd.view.print_json((move out).finish())
+    } else {
+        std.sys.Stdio.eprintln(anyr.term.dim(token_line("plan", plan)))
+        std.sys.Stdio.eprintln(anyr.term.dim(token_line("implement", done)))
+        if cost is .Some(c) {
+            let shown = anyr.http.format_usd(c)
+            std.sys.Stdio.eprintln(anyr.term.dim("cost: $shown"))
+        }
+    }
+    0
 }

@@ -645,7 +645,7 @@ fn open_plain_proxy(c: Call, variable: str, proxy: str) -> Streamed from {} need
 
 /// The body, whole: capped at 10 MiB and unzipped. An unreadable or oversized
 /// one is "".
-fn read_body(move body: Body) -> str needs { anyr.Cli } {
+fn read_body(move body: Body) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls } {
     let raw: Vec<u8> = match move body {
         .Read(bytes) => bytes
         .Live(s) => {
@@ -845,6 +845,23 @@ pub fn http_post_model(url: str, key: Option<str>, headers: Vec<(str, str)>, bod
 /// Non-streaming JSON POST with the reply headers, 120 s in all.
 pub fn http_post_json_headers(url: str, key: str, body: str) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
     with_body(.Post, url, .Some(key.clone()), [], body, Limits.within(120_000))?
+}
+
+/// The call `http_post_json_headers` sends.
+pub fn json_post_call(url: str, key: str, body: str) -> Call {
+    Call { method: .Post, url: url.clone(), key: .Some(key.clone()), headers: json_headers([]), body: .Some(std.bytes.of_str(body)), limits: Limits.within(120_000) }
+}
+
+/// `c` sent from a worker thread (`anyr eval`): no session state, so no proxy
+/// and no redirect. The caller words a failure with `worker_failure`.
+pub fn worker_send(c: Call) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } fails { http.ClientError, NoAnswer } {
+    let r = to_client(c)?
+    let Streamed { status, headers, request_id, body } = streamed(http.HttpStream.open(r, stream_config())?)
+    Reply { status, headers, request_id, body: read_body(move body) }
+}
+
+pub fn worker_failure(c: Call, err: http.ClientError) -> str needs { anyr.Cli } {
+    client_failure(c.service, c.url, err).message
 }
 
 /// A JSON-RPC POST to the MCP gateway, which wants both reply forms accepted.
