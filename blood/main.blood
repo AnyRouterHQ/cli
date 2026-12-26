@@ -1,0 +1,27 @@
+namespace anyr
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live } {
+        let a = std.os.args()
+        if a.len() == 0 { return 2 }
+        if a[0] == "spawn" {
+            let argv: Vec<std.bytes.Bytes> = []
+            for i in 1..a.len() { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(a[i]))) }
+            let opts = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+            return match std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), opts) ?? .Unknown {
+                .Code(c) => c
+                .Signal(n) => 128 + n
+                .Unknown => 127
+            }
+        }
+        let proxy: Option<str> = if a.len() > 1 { .Some(a[1].clone()) } else { .None }
+        try {
+            let s = anyr.net.open(anyr.net.Request { method: .Get, url: a[0].clone(), proxy })?
+            defer http.HttpStream.close(move s)
+            let n: u64 = 0
+            while (try s.next_chunk()) is .Ok(.Some(c)) { n += c.len() }
+            std.sys.Stdio.eprintln("${s.status()} $n")
+            0
+        } catch { anyr.net.Unreachable { why } => { std.sys.Stdio.eprintln("no answer: $why"); 1 } }
+    }
+}

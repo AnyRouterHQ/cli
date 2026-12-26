@@ -1,0 +1,74 @@
+/// HTTP transport: one streaming path for plain, TLS and proxied requests.
+namespace anyr.net
+
+/// Why a request got no HTTP answer, as text for a person.
+pub struct Unreachable { why: str }
+
+pub struct Request {
+    method: http.Method
+    url: str
+    headers: Vec<(str, str)> = []
+    body: Option<str> = .None
+    timeout_ms: u64 = 30_000
+    /// `http://host:port` to go through, already picked from the environment.
+    proxy: Option<str> = .None
+}
+
+pub struct Reply { status: u16, headers: http.ClientHeaders, body: str }
+
+fn stream_config() -> http.StreamConfig {
+    // The Rust client also allows http:// and loopback: gateways run on this machine.
+    http.StreamConfig { allow_http: true, allow_private_ips: true }
+}
+
+fn to_client(r: Request) -> http.ClientRequest fails { http.InvalidHeader } {
+    let c = http.ClientRequest.new(r.method, r.url)
+    for h in r.headers { c = (move c).with_header(h.0, h.1)? }
+    if r.body is .Some(b) { c = (move c).with_json_body(b) }
+    (move c).with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: r.timeout_ms, total_ms: r.timeout_ms, idle_ms: r.timeout_ms })
+}
+
+/// Open the request and return the live stream; the caller closes it.
+pub fn open(r: Request) -> http.HttpStream from {} needs { std.sys.Host, http.Tls, http.HostLookup } fails { Unreachable } {
+    try {
+        let c = to_client(r)?
+        match r.proxy {
+            .Some(p) => http.HttpStream.open_tls(tunnel(p, r.url)?, c, stream_config())?
+            .None => http.HttpStream.open(c, stream_config())?
+        }
+    } catch {
+        Unreachable { why } => fail Unreachable { why }
+        http.ClientError.Request { kind, .. } => fail Unreachable { why: std.text.show(kind) }
+        http.ClientError.Response { status, .. } => fail Unreachable { why: "bad response (HTTP $status)" }
+        _ => fail Unreachable { why: "invalid header" }
+    }
+}
+
+/// A connected socket whose `proxy` has agreed to tunnel to `u`.
+fn connect_through(proxy: str, u: http.Url) -> std.os.Fd from {} needs { std.sys.Host, http.HostLookup } fails { Unreachable } {
+    try {
+        let p = http.parse_url(proxy)?
+        let addrs = http.HostLookup.resolve(p.host)?
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.parse_bytes("${addrs[0]}:${p.port}")?, .None)?
+        errdefer std.sys.Net.close(move fd) ?? ()
+        std.sys.Net.send(fd, "CONNECT ${u.host}:${u.port} HTTP/1.1\r\nHost: ${u.host}:${u.port}\r\n\r\n")?
+        let rx = std.bytes.Bytes.new()
+        while std.bytes.find(rx.view_of(), 0, rx.len(), "\r\n\r\n") == rx.len() {
+            if std.sys.Net.recv(fd, mut rx)? == 0 { fail Unreachable { why: "the proxy $proxy closed the connection" } }
+        }
+        let head = http.parse_reply_head(rx.view_of(), false)?
+        if head.status != 200 { fail Unreachable { why: "the proxy $proxy refused the tunnel (HTTP ${head.status})" } }
+        move fd
+    } catch { Unreachable { why } => fail Unreachable { why }, _ => fail Unreachable { why: "could not reach the proxy $proxy" } }
+}
+
+/// TLS to the host in `url`, inside a CONNECT tunnel through `proxy`.
+fn tunnel(proxy: str, url: str) -> http.TlsStream from {} needs { std.sys.Host, http.Tls, http.HostLookup } fails { Unreachable } {
+    let u = try { http.parse_url(url)? } catch { http.BadUrl { .. } => fail Unreachable { why: "bad url $url" } }
+    let fd = connect_through(proxy, u)?
+    try {
+        let opened = http.Tls.connect(std.os.into_raw(move fd).to_u64(), http.TlsConnectConfig { server_name: u.host.clone(), alpn_h2: false })?
+        let http.TlsOpened { stream, .. } = move opened
+        move stream
+    } catch { _ => fail Unreachable { why: "TLS to ${u.host} failed" } }
+}

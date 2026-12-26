@@ -1,0 +1,17 @@
+/// `anyr` in Blood: the experimental second implementation of the AnyRouter CLI.
+/// See README.md. Rust (`../src`) stays the shipping build.
+Package {
+    name: "anyr"
+    version: "0.1.0"
+    entry: "anyr.main"
+    toolchain: "0.0.23"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
