@@ -1056,13 +1056,21 @@ pub(crate) fn enter_raw_mode() -> io::Result<()> {
 fn exit_on_hangup() {
     let mut fd = libc::pollfd {
         fd: libc::STDIN_FILENO,
-        events: 0, // only the hangup, which is always reported
+        // Linux always reports the hangup; macOS only when it is asked for.
+        events: libc::POLLHUP,
         revents: 0,
     };
-    // SAFETY: `fd` is one valid pollfd entry.
-    while unsafe { libc::poll(&mut fd, 1, -1) } < 0 {
-        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            return;
+    // On macOS a hangup can wake only the thread that reads the terminal, and
+    // this poll then sleeps on for good: look again every second.
+    let wait_ms = if cfg!(target_os = "macos") { 1000 } else { -1 };
+    loop {
+        // SAFETY: `fd` is one valid pollfd entry.
+        match unsafe { libc::poll(&mut fd, 1, wait_ms) } {
+            // macOS also returns early for a typed key, with nothing to report.
+            0 => std::thread::sleep(std::time::Duration::from_millis(250)),
+            n if n > 0 => break,
+            _ if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            _ => return,
         }
     }
     let raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
