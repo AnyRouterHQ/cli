@@ -311,8 +311,8 @@ pub fn payload(install_id: str, kind: Kind, version: str, os: str, arch: str, ex
     (move o).finish()
 }
 
-fn exe_path() -> Option<str> needs { std.os.Libc } {
-    try { .Some(std.os.self_path()?) } catch { std.os.Errno { .. } => .None }
+fn exe_path() -> Option<str> needs { std.sys.Process } {
+    try { .Some(std.sys.Process.self_path()?) } catch { std.sys.IoError { .. } => .None }
 }
 
 /// How this binary was installed, from where it lives. Only the word leaves the
@@ -487,7 +487,7 @@ pub fn on_startup(quiet: bool) needs { anyr.Cli } {
     // runs at once never send the same crash or day twice.
     let lock = try { anyr.counters.lock(folder)? } catch { std.sys.IoError { .. } => return }
     let due = prepare(st, folder, quiet, today)
-    lock.release()
+    std.sys.Fs.close_quiet(move lock)
     let work: Due = match move due {
         .Some(d) => move d
         .None => return
@@ -581,7 +581,7 @@ pub fn on_exit(code: u8) needs { anyr.Cli } {
             anyr.report.save_last_error(folder, run, code.to_i64(), t.error_message)
         }
     }
-    lock.release()
+    std.sys.Fs.close_quiet(move lock)
 }
 
 /// Detached sender for the daily ping: payload on stdin (never argv), and only

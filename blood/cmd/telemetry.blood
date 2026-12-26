@@ -98,7 +98,7 @@ fn set(on: bool) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
             try {
                 let lock = anyr.counters.lock(dir)?
                 anyr.counters.remove_quiet(usage)
-                lock.release()
+                std.sys.Fs.close_quiet(move lock)
             } catch { std.sys.IoError { .. } => {} }
         }
     }

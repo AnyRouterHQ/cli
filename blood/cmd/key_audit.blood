@@ -44,7 +44,8 @@ pub fn device_of(name: str) -> Option<str> {
 
 /// This machine's host name, else `device`.
 pub fn machine_host() -> str needs { anyr.Cli } {
-    let kernel: str = (try std.sys.Fs.read_text("/proc/sys/kernel/hostname")).ok() ?? ""
+    // uname's node name: what gethostname answers, on Linux and macOS alike.
+    let kernel: str = (try std.sys.Env.hostname()).ok() ?? ""
     if !kernel.trim().is_empty() { return "${kernel.trim()}" }
     for name in ["HOSTNAME", "COMPUTERNAME", "HOST"] {
         let v = anyr.env(name) ?? ""

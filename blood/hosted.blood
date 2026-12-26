@@ -162,7 +162,7 @@ fn canonical(path: str) -> Option<str> needs { anyr.Cli } { (try std.sys.Fs.reso
 /// that moves the real file, so it wins when it is the same program.
 pub fn own_path() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
     let exe = ""
-    try { exe = std.sys.Fs.read_link("/proc/self/exe")? } catch {
+    try { exe = std.sys.Process.self_path()? } catch {
         std.sys.IoError { kind, .. } => fail anyr.exit.err("Could not find anyr itself: ${anyr.config.io_text(kind)}")
     }
     let real = canonical(exe)

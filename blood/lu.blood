@@ -64,6 +64,16 @@ pub fn position(v: Vec<str>, x: str) -> Option<u64> {
     .None
 }
 
+/// `flock` on the file itself, created 0600 if absent, as the Rust build locks:
+/// std's path lock uses a sibling file, which the two builds would not share.
+/// Close the descriptor to release it; a child never inherits it.
+pub fn lock_file(path: str, mode: std.os.FlockMode) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, mode)?
+    fd
+}
+
 // --- serde_json::Value -------------------------------------------------------
 
 pub fn jget(v: std.json.Value, key: str) -> Option<std.json.Value> {

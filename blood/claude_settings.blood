@@ -277,8 +277,8 @@ fn run_noted(env: std.BTreeMap<str, str>, spec: anyr.proc.Spec) -> std.Result<u8
     if record is .Some(r) {
         let done: Option<Done> = .None
         try {
-            let lock = std.sys.Fs.lock_path(r.lock, .Shared)?
-            defer lock.release()
+            let lock = anyr.lu.lock_file(r.lock, .Shared)?
+            defer std.sys.Fs.close_quiet(move lock)
             done = .Some(guarded(path, .Some(Record { lock: r.lock.clone(), file: r.file.clone() }), spec))
         } catch {
             std.sys.IoError { .. } => {}
@@ -342,13 +342,10 @@ fn guarded(path: str, record: Option<Record>, spec: anyr.proc.Spec) -> Done need
 /// Remove the record unless another session still needs it.
 fn close_record(lock: str, file: str) needs { anyr.Cli } {
     try {
-        match std.sys.Fs.try_lock_path(lock, .Exclusive)? {
-            .Some(held) => {
-                anyr.lu.remove_file(file)
-                held.release()
-            }
-            .None => {}
-        }
+        // Fails while another session holds its shared lock.
+        let held = anyr.lu.lock_file(lock, .ExclusiveNonBlocking)?
+        defer std.sys.Fs.close_quiet(move held)
+        anyr.lu.remove_file(file)
     } catch {
         std.sys.IoError { .. } => {}
     }

@@ -372,8 +372,8 @@ pub fn remove_quiet(file: str) needs { anyr.Cli } {
 }
 
 /// The OS lock on `usage.lock`, so a parallel run never drops counts or resends
-/// a day it read before this one took it. Release it when done.
-pub fn lock(dir: str) -> std.sys.Fs.Lock from {} needs { anyr.Cli } fails { std.sys.IoError } {
+/// a day it read before this one took it. Close it to release.
+pub fn lock(dir: str) -> std.os.Fd needs { anyr.Cli } fails { std.sys.IoError } {
     try {
         anyr.config.ensure_private_dir(dir)?
     } catch {
@@ -381,9 +381,7 @@ pub fn lock(dir: str) -> std.sys.Fs.Lock from {} needs { anyr.Cli } fails { std.
         std.sys.IoError { .. } => {}
     }
     let file = std.path.join(dir, "usage.lock")
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .ReadWriteCreate, 0o600)?
-    std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.lock_path(file)?
+    anyr.lu.lock_file(file, .Exclusive)?
 }
 
 /// Callers hold `lock`.
