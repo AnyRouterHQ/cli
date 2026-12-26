@@ -302,8 +302,3 @@ pub fn run_login(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails {
     let acquired = anyr.auth.acquire_api_key(parsed, base, .Some("cli"))?
     persist_login(parsed, acquired.api_key, acquired.source)?
 }
-
-/// Save a key that was just acquired and say so. Called by launch, auth and t3.
-pub fn persist_login(parsed: anyr.parse.ParsedArgs, key: str, source: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("login")
-}
