@@ -237,9 +237,14 @@ def score(lang_id: str, results: list[dict], not_binary: set) -> dict:
     ran = [r for r in results if r["status"] != "ignored"]
     applicable = [r for r in ran if r["id"] not in not_binary]
     failed = [r for r in applicable if r["status"] != "pass"]
+    suites: dict = {}
+    for r in applicable:
+        suite = suites.setdefault(r["id"].split("::")[0], {"passed": 0, "applicable": 0})
+        suite["applicable"] += 1
+        suite["passed"] += r["status"] == "pass"
     return {"kind": "test", "lang": lang_id, "total": len(results),
             "ignored": len(results) - len(ran), "not_binary": len(ran) - len(applicable),
-            "applicable": len(applicable), "passed": len(applicable) - len(failed),
+            "applicable": len(applicable), "passed": len(applicable) - len(failed), "suites": suites,
             "failed": [{"id": r["id"], "status": r["status"], "output": r["output"]}
                        for r in failed]}
 
