@@ -1,8 +1,8 @@
-/// Which team roles an agent has a place for (src/team.rs). The rest of
-/// team.rs belongs to whoever ports the launcher.
+/// Model teams (src/team.rs): which roles an agent has a place for, and the
+/// ids saved for them. The rest of team.rs belongs to whoever ports the launcher.
 namespace anyr.team
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum Role {
     Think
     Code
@@ -17,10 +17,70 @@ pub fn Role.name(r: Role) -> str {
     }
 }
 
+pub fn all_roles() -> Vec<Role> { [.Think, .Code, .Fast] }
+
 pub fn roles(agent: str) -> Vec<Role> {
-    if anyr.one_of(agent, ["claude", "codex", "grok", "opencode", "kilo"]) { [.Think, .Code, .Fast] }
+    if anyr.one_of(agent, ["claude", "codex", "grok", "opencode", "kilo"]) { all_roles() }
     else if agent == "crush" { [.Fast] }
     else { [] }
 }
 
 pub fn supports(agent: str) -> bool { !roles(agent).is_empty() }
+
+/// `team.{think,code,fast}` in config.yaml.
+pub struct Team {
+    think: Option<str> = .None
+    code: Option<str> = .None
+    fast: Option<str> = .None
+}
+
+pub fn Team.get(t: Team, role: Role) -> Option<str> {
+    match role {
+        .Think => t.think.clone()
+        .Code => t.code.clone()
+        .Fast => t.fast.clone()
+    }
+}
+
+pub fn Team.set(mut t: Team, role: Role, id: Option<str>) {
+    match role {
+        .Think => { t.think = id.clone() }
+        .Code => { t.code = id.clone() }
+        .Fast => { t.fast = id.clone() }
+    }
+}
+
+/// The roles that have a model of their own.
+pub fn Team.members(t: Team) -> Vec<(Role, str)> {
+    let out: Vec<(Role, str)> = []
+    for role in all_roles() {
+        match t.get(role) {
+            .Some(id) => out.push((role, id.clone()))
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn Team.is_empty(t: Team) -> bool { t.members().is_empty() }
+
+/// Take a config entry when its key is a role.
+pub fn Team.read(mut t: Team, key: str, value: anyr.config.YamlValue) -> bool {
+    for role in all_roles() {
+        if role.name() == key {
+            let id = value.as_string_lossy()
+            let set: Option<str> = if id.trim().is_empty() { .None } else { .Some(id.clone()) }
+            t.set(role, set)
+            return true
+        }
+    }
+    false
+}
+
+pub fn Team.to_json(t: Team) -> std.json.Value {
+    let o = anyr.json.object()
+    o.push("think", anyr.json.opt_s(t.think))
+    o.push("code", anyr.json.opt_s(t.code))
+    o.push("fast", anyr.json.opt_s(t.fast))
+    (move o).finish()
+}

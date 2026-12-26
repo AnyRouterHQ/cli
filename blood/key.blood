@@ -38,6 +38,190 @@ pub fn normalize_key_flag(mut parsed: anyr.parse.ParsedArgs, warn: bool) needs {
     }
 }
 
+fn usable_key(raw: Option<str>) -> Option<str> {
+    match raw {
+        .Some(v) => {
+            let t = "${v.trim()}"
+            if t.is_empty() || is_dummy_key(t) { .None } else { .Some(t) }
+        }
+        .None => .None
+    }
+}
+
+/// The key a request sends: `--key`, then `ANYROUTER_API_KEY`, then the
+/// account's.
+pub fn resolve_api_key(flags: Map<str, anyr.parse.FlagValue>, profile: Option<anyr.config.Profile>) -> Option<str> needs { anyr.Cli } {
+    let flag = usable_key(anyr.parse.string_flag(flags, "key"))
+    if flag.is_some() { return flag }
+    let env = usable_key(anyr.env("ANYROUTER_API_KEY"))
+    if env.is_some() { return env }
+    match profile {
+        .Some(p) => usable_key(p.api_key)
+        .None => .None
+    }
+}
+
+/// Which account `tool` launches with, and whether the agent's own binding
+/// chose it: `--profile` / `ANYROUTER_PROFILE`, then the agent's bound account,
+/// then the active one.
+pub fn account_for_agent(config: anyr.config.Config, flags: Map<str, anyr.parse.FlagValue>, tool: str) -> (str, bool) needs { anyr.Cli } {
+    let explicit = anyr.parse.string_flag(flags, "profile") ?? ""
+    if !explicit.trim().is_empty() { return (explicit, false) }
+    let env = anyr.env("ANYROUTER_PROFILE") ?? ""
+    if !env.trim().is_empty() { return ("${env.trim()}", false) }
+    match config.agent_binding(anyr.spawn.canonical_tool(tool)) {
+        .Some(b) => {
+            let name = b.profile.clone() ?? ""
+            if !name.trim().is_empty() { return ("${name.trim()}", true) }
+        }
+        .None => {}
+    }
+    (config.active_profile.clone(), false)
+}
+
+/// The profile used when launching `tool` (see `account_for_agent`).
+pub fn profile_for_agent(config: anyr.config.Config, flags: Map<str, anyr.parse.FlagValue>, tool: str) -> Option<anyr.config.Profile> needs { anyr.Cli } {
+    let account = account_for_agent(config, flags, tool)
+    config.profiles.get_cloned(account.0)
+}
+
+/// Where a launch key came from, in precedence order.
+pub enum KeySource {
+    /// `--key` on the command line.
+    Flag
+    /// `ANYROUTER_API_KEY`.
+    Env
+    /// `agents.<id>.api_key`.
+    AgentKey
+    /// The account bound with `account use <name> --agent <id>`.
+    AgentAccount(str)
+    /// `--profile` / `ANYROUTER_PROFILE`, else the active account.
+    Account(str)
+}
+
+/// Stable id for `--json`.
+pub fn KeySource.code(s: KeySource) -> str {
+    match s {
+        .Flag => "flag"
+        .Env => "env"
+        .AgentKey => "agent_key"
+        .AgentAccount(_) => "agent_account"
+        .Account(_) => "account"
+    }
+}
+
+pub fn KeySource.account(s: KeySource) -> Option<str> {
+    match s {
+        .AgentAccount(name) => .Some(name.clone())
+        .Account(name) => .Some(name.clone())
+        _ => .None
+    }
+}
+
+pub fn KeySource.label(s: KeySource) -> str {
+    match s {
+        .Flag => "--key"
+        .Env => "ANYROUTER_API_KEY"
+        .AgentKey => "agent key"
+        .AgentAccount(name) => "agent account $name"
+        .Account(name) => "account $name"
+    }
+}
+
+/// The launch key for `tool` and its source. An agent's own key beats
+/// `--profile` on purpose, and a stored agent key never falls back to the
+/// default profile's.
+pub fn resolve_launch_key(flags: Map<str, anyr.parse.FlagValue>, config: Option<anyr.config.Config>, tool: str) -> Option<(str, KeySource)> needs { anyr.Cli } {
+    match usable_key(anyr.parse.string_flag(flags, "key")) {
+        .Some(k) => return .Some((k.clone(), KeySource.Flag))
+        .None => {}
+    }
+    match usable_key(anyr.env("ANYROUTER_API_KEY")) {
+        .Some(k) => return .Some((k.clone(), KeySource.Env))
+        .None => {}
+    }
+    let cfg = match config {
+        .Some(c) => c.clone()
+        .None => return .None
+    }
+    let own: Option<str> = match cfg.agent_binding(anyr.spawn.canonical_tool(tool)) {
+        .Some(b) => usable_key(b.api_key)
+        .None => .None
+    }
+    match own {
+        .Some(k) => return .Some((k.clone(), KeySource.AgentKey))
+        .None => {}
+    }
+    let account = account_for_agent(cfg, flags, tool)
+    let profile = match cfg.profiles.get_cloned(account.0) {
+        .Some(p) => p
+        .None => return .None
+    }
+    match usable_key(profile.api_key) {
+        .Some(k) => {
+            let source = if account.1 { KeySource.AgentAccount(account.0.clone()) } else { KeySource.Account(account.0.clone()) }
+            .Some((k.clone(), source))
+        }
+        .None => .None
+    }
+}
+
+/// The gateway: `--base-url`, then `ANYROUTER_BASE_URL`, then the account's
+/// `base_url`, then production.
+pub fn resolve_base_url(flags: Map<str, anyr.parse.FlagValue>, profile: Option<anyr.config.Profile>) -> str {
+    for flag in ["base-url", "env-base-url"] {
+        match anyr.parse.string_flag(flags, flag) {
+            .Some(url) => return url.clone()
+            .None => {}
+        }
+    }
+    match profile {
+        .Some(p) => p.base_url_or_default()
+        .None => anyr.config.DEFAULT_BASE_URL.clone()
+    }
+}
+
+/// Best effort, for completion and background readers. Never decide a gateway,
+/// a write or a sign-in from this: use `anyr.config.load_config`.
+pub fn load_config_if_present(path: str) -> Option<anyr.config.Config> needs { anyr.Cli } {
+    try { anyr.config.load_config(path)? } catch { anyr.exit.Fail { .. } => .None }
+}
+
+/// The config for a command that needs a credential. A missing file is fine
+/// when `--key` or `ANYROUTER_API_KEY` already supplies one.
+pub fn config_for_credential(path: str, flags: Map<str, anyr.parse.FlagValue>) -> anyr.config.Config needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match anyr.config.load_config(path)? {
+        .Some(cfg) => cfg
+        .None => {
+            if resolve_api_key(flags, .None).is_none() { fail no_key_error() }
+            anyr.config.Config.empty()
+        }
+    }
+}
+
+/// Stored profile `name`, or an empty one when there are no profiles at all and
+/// a flag or env key stands in. A missing name in a filled config is an error.
+pub fn profile_or_default(cfg: anyr.config.Config, name: str, flags: Map<str, anyr.parse.FlagValue>) -> anyr.config.Profile needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match cfg.profiles.get_cloned(name) {
+        .Some(p) => p
+        .None => {
+            if !cfg.profiles.is_empty() { fail anyr.exit.err("Profile \"$name\" was not found in AnyRouter config.") }
+            if resolve_api_key(flags, .None).is_none() { fail no_key_error() }
+            anyr.config.Profile.empty()
+        }
+    }
+}
+
+pub fn active_profile(config: anyr.config.Config, flags: Map<str, anyr.parse.FlagValue>) -> anyr.config.Profile needs { anyr.Cli } fails { anyr.exit.Fail } {
+    anyr.config.get_active_profile(config, anyr.parse.string_flag(flags, "profile"))?
+}
+
+pub fn no_key_error() -> anyr.exit.Fail needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    let mark = anyr.term.dim("hint:")
+    anyr.exit.tag(anyr.exit.AUTH, "not signed in, no AnyRouter key found\n$mark run `$bin login` (add --device over SSH), or set ANYROUTER_API_KEY")
+}
+
 pub fn is_dummy_key(value: str) -> bool {
     let t = std.text.ascii_lower_str(value.trim())
     t == "sk-ar-v1-test" || t == "sk-ar-v1-testkey" || t == "sk-ar-v1-test-key"

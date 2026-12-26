@@ -4,6 +4,122 @@ namespace anyr.spawn
 /// Reasoning effort levels, lowest first.
 pub fn reasoning_levels() -> Vec<str> { ["minimal", "low", "medium", "high", "xhigh", "max"] }
 
+/// `tools.<id>` in config.yaml: how an agent is started and told about the
+/// gateway.
+pub struct ToolConfig {
+    command: str = ""
+    base_url_env: str = ""
+    auth_env: str = ""
+    model_env: Option<str> = .None
+    base_suffix: str = ""
+    enable_gateway_model_discovery: bool = false
+    shadow_env: Option<str> = .None
+    extra: std.BTreeMap<str, anyr.config.YamlValue>
+}
+
+pub fn ToolConfig.empty() -> ToolConfig {
+    ToolConfig { extra: std.BTreeMap.new() }
+}
+
+fn from_agent(a: anyr.agents.Agent) -> ToolConfig {
+    ToolConfig {
+        command: a.bin.clone(),
+        base_url_env: a.wire.base_url_env.clone(),
+        auth_env: a.wire.auth_env.clone(),
+        model_env: a.wire.model_env.clone(),
+        base_suffix: a.wire.base_suffix.clone(),
+        enable_gateway_model_discovery: a.wire.gateway_discovery,
+        shadow_env: a.wire.shadow_env.clone(),
+        extra: std.BTreeMap.new(),
+    }
+}
+
+/// The agent table's settings for `id`.
+pub fn builtin(id: str) -> Option<ToolConfig> {
+    for a in anyr.agents.all() {
+        if a.id == id { return .Some(from_agent(a)) }
+    }
+    .None
+}
+
+pub fn create_default_tools() -> std.BTreeMap<str, ToolConfig> {
+    let out: std.BTreeMap<str, ToolConfig> = std.BTreeMap.new()
+    for a in anyr.agents.all() { out.insert(a.id.clone(), from_agent(a)) }
+    out
+}
+
+/// Apply only the keys present in `map`, so a partial `tools.claude.command:`
+/// cannot wipe `/v1` or gateway discovery.
+pub fn ToolConfig.apply_yaml(mut t: ToolConfig, map: std.BTreeMap<str, anyr.config.YamlValue>) {
+    for e in map.entries_cloned() {
+        let key = e.0.clone()
+        let value = e.1.clone()
+        let text = value.as_string_lossy()
+        let set: Option<str> = if text.is_empty() || text == "null" { .None } else { .Some(text.clone()) }
+        if key == "command" { t.command = text.clone() }
+        else if key == "base_url_env" { t.base_url_env = text.clone() }
+        else if key == "auth_env" { t.auth_env = text.clone() }
+        else if key == "model_env" { t.model_env = set }
+        else if key == "base_suffix" { t.base_suffix = text.clone() }
+        else if key == "enable_gateway_model_discovery" { t.enable_gateway_model_discovery = text == "true" }
+        else if key == "shadow_env" { t.shadow_env = set }
+        else { t.extra.insert(move key, move value) }
+    }
+}
+
+/// The `tools.<id>` lines that differ from `base`. A key left out reads back as
+/// `base`, so a default is never frozen into the file.
+pub fn ToolConfig.to_yaml_lines(t: ToolConfig, base: ToolConfig) -> Vec<str> {
+    let lines: Vec<str> = []
+    if t.command != base.command { lines.push("    command: ${t.command}") }
+    if t.base_url_env != base.base_url_env { lines.push("    base_url_env: ${t.base_url_env}") }
+    if t.auth_env != base.auth_env { lines.push("    auth_env: ${t.auth_env}") }
+    if t.model_env != base.model_env {
+        let v = t.model_env.clone() ?? "null"
+        lines.push("    model_env: $v")
+    }
+    if t.base_suffix != base.base_suffix {
+        let v: str = if t.base_suffix.is_empty() { "\"\"" } else { t.base_suffix.clone() }
+        lines.push("    base_suffix: $v")
+    }
+    if t.enable_gateway_model_discovery != base.enable_gateway_model_discovery {
+        lines.push("    enable_gateway_model_discovery: ${t.enable_gateway_model_discovery}")
+    }
+    if t.shadow_env != base.shadow_env {
+        let v = t.shadow_env.clone() ?? "null"
+        lines.push("    shadow_env: $v")
+    }
+    for e in t.extra.entries_cloned() {
+        let same = match base.extra.get_cloned(e.0) {
+            .Some(v) => v == e.1
+            .None => false
+        }
+        if !same {
+            for line in anyr.config.yaml_entry_lines(e.0, e.1, 4) { lines.push(line.clone()) }
+        }
+    }
+    lines
+}
+
+/// The settings for agent `name`: the config's `tools.<id>`, else the table's.
+pub fn resolve_tool(config: Option<anyr.config.Config>, name: str) -> ToolConfig fails { anyr.exit.Fail } {
+    let id = canonical_tool(name)
+    let fallback = match builtin(id) {
+        .Some(t) => t
+        .None => {
+            let known = std.text.join(anyr.agents.ids(), ", ")
+            fail anyr.exit.err("Unknown tool \"$name\". Known tools: $known.")
+        }
+    }
+    match config {
+        .Some(c) => match c.tools.get_cloned(id) {
+            .Some(over) => over
+            .None => fallback
+        }
+        .None => fallback
+    }
+}
+
 /// The registry id for an agent name or alias; `status` reads as `whoami`.
 pub fn canonical_tool(name: str) -> str {
     if name == "status" { return "whoami" }

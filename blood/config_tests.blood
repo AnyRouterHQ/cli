@@ -1,0 +1,69 @@
+namespace anyr.config
+
+fn one_account() -> str { "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-test\n" }
+
+fn profile(c: Config, name: str) -> Profile {
+    c.profiles.get_cloned(name) ?? Profile.empty()
+}
+
+test "a default config writes no tools block" {
+    // A saved default outranks a better one in a later release.
+    let out = serialize_config(parse_config(one_account()))
+    assert out == one_account()
+}
+
+test "a changed tool command writes only that key" {
+    let account = one_account()
+    let tail = "tools:\n  claude:\n    command: /opt/claude/bin/claude\n"
+    let out = serialize_config(parse_config("$account$tail"))
+    assert out == "$account$tail"
+}
+
+test "writing the config again changes nothing" {
+    let account = one_account()
+    let src = "${account}tools:\n  claude:\n    command: c\n    base_suffix: \"\"\n    yolo: true\n  codex:\n    command: /opt/codex/bin/codex\n"
+    let once = serialize_config(parse_config(src))
+    assert serialize_config(parse_config(once)) == once
+}
+
+test "unread keys survive a rewrite, in every section" {
+    let src = "active_profile: default\nts_only: keep-me\nts_version: \"3\"\nts_settings:\n  inner:\n    depth: 2\nupdate:\n  auto: false\n  ts_interval: 7\nteam:\n  think: t/shared\n  ts_team_note: kept too\nprofiles:\n  default:\n    api_key: k\n    ts_profile_map:\n      a: 1\nagents:\n  claude:\n    code: c/own\n    ts_agent_field: agent-extra\n    provider:\n      sort: exacto\n      ts_provider_field: provider-extra\n"
+    let out = serialize_config(parse_config(src))
+    for line in src.split("\n") {
+        if line.is_empty() { continue }
+        let want = "\n$line\n"
+        assert "\n$out".contains(want)
+    }
+}
+
+test "scalars a reader would take for another type are quoted" {
+    assert yaml_scalar("1") == "\"1\""
+    assert yaml_scalar("true") == "\"true\""
+    assert yaml_scalar("@preset/x") == "\"@preset/x\""
+    assert yaml_scalar("") == "\"\""
+    assert yaml_scalar("z-ai/glm") == "z-ai/glm"
+}
+
+test "a file that does not parse names the line" {
+    let account = one_account()
+    let why = check_config("${account}profiles: [\n") ?? ""
+    assert why.starts_with("line 5:")
+    assert check_config("a: 1\nnot a pair\n") == .Some("line 2 is not \"key: value\"")
+    assert check_config(one_account()) == .None
+}
+
+test "profile fields read back" {
+    let c = parse_config("active_profile: work\nlast_tool: claude\nprofiles:\n  work:\n    api_key: sk\n    management_key: ak_mgmt\n    default_tool: codex\n    timeout_ms: 5\n")
+    let p = profile(c, "work")
+    assert c.last_tool == .Some("claude")
+    assert p.management_key == .Some("ak_mgmt")
+    assert p.default_tool == .Some("codex")
+    assert p.timeout_ms == .Some(5)
+}
+
+test "context window suffix" {
+    assert parse_context_window_suffix("auto[1m]") == .Some(1_000_000)
+    assert parse_context_window_suffix("auto[500k]") == .Some(500_000)
+    assert parse_context_window_suffix("auto") == .None
+    assert strip_context_window_suffix("auto [1m]") == "auto"
+}

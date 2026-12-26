@@ -7,6 +7,10 @@ pub struct Run {
     no_input: bool = false
     bin: str = "anyr"
     args: Vec<str> = []
+    /// The "comments are not kept" warning: said once, held by the launcher.
+    comments_told: bool = false
+    comments_held: bool = false
+    comment_notice: Option<str> = .None
 }
 
 pub service Session default Session.Live {
@@ -18,6 +22,10 @@ pub service Session default Session.Live {
     fn set_invoked_bin(name: str);
     fn invoked_args() -> Vec<str>;
     fn set_invoked_args(args: Vec<str>);
+    fn hold_comment_notice();
+    fn take_comment_notice() -> Option<str>;
+    /// Say the comment warning once: the text to print now, or None.
+    fn comment_notice(note: str) -> Option<str>;
 }
 
 pub layer Session.Live: Session {
@@ -30,6 +38,29 @@ pub layer Session.Live: Session {
     fn set_invoked_bin(name: str) { cell.with({ r => { r.bin = name.clone() } }) }
     fn invoked_args() -> Vec<str> { cell.with({ r => r.args.clone() }) }
     fn set_invoked_args(args: Vec<str>) { cell.with({ r => { r.args = args.clone() } }) }
+    fn hold_comment_notice() { cell.with({ r => { r.comments_held = true } }) }
+    fn take_comment_notice() -> Option<str> {
+        cell.with({ r => {
+            let note = r.comment_notice.clone()
+            r.comment_notice = .None
+            note
+        } })
+    }
+    fn comment_notice(note: str) -> Option<str> {
+        cell.with({ r => {
+            if r.comments_told {
+                .None
+            } else {
+                r.comments_told = true
+                if r.comments_held {
+                    r.comment_notice = .Some(note.clone())
+                    .None
+                } else {
+                    .Some(note.clone())
+                }
+            }
+        } })
+    }
 }
 
 namespace anyr
@@ -39,7 +70,7 @@ namespace anyr
 /// Is `x` one of `list`? A literal list has no `.contains` of its own.
 pub fn one_of(x: str, list: Vec<str>) -> bool { list.contains(x) }
 
-pub bundle Cli = { std.sys.Host, anyr.state.Session.Live, http.tls.Live, http.DnsLookup }
+pub bundle Cli = { std.sys.Host, std.os.Libc, anyr.state.Session.Live, http.tls.Live, http.DnsLookup }
 
 /// An environment variable, if it is set and UTF-8.
 pub fn env(name: str) -> Option<str> needs { std.sys.Env } {

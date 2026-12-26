@@ -5,6 +5,9 @@ Package {
     version: "0.1.0"
     entry: "anyr.main"
     toolchain: "0.0.23"
+    /// `std.os.Libc`, for `mkdir -p` and `fchmod`: the config directory is 0700
+    /// and the file 0600, whatever the umask.
+    ffi: Ffi {}
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

@@ -1,4 +1,1210 @@
-/// `~/.anyrouter/config.yaml` (src/config.rs).
+/// `~/.anyrouter/config.yaml` (src/config.rs). The file is shared with two
+/// other CLIs: keys this build does not read survive every write.
 namespace anyr.config
 
-pub fn profile_names() -> Vec<str> needs { anyr.Cli } { [] }
+pub const DEFAULT_BASE_URL: str = "https://anyrouter.dev/api"
+pub const DEFAULT_TIMEOUT_MS: i64 = 3_000_000
+pub const DEFAULT_PROFILE: str = "default"
+pub const DEFAULT_PRESET: str = "@preset/coding-stack"
+/// Documented gateway auto preset. Never invent a catalog SKU for this slot.
+pub const DEFAULT_MODEL: str = "anyrouter/auto"
+pub const DEFAULT_CLAUDE_HAIKU: str = "anyrouter/free"
+pub const DEFAULT_CLAUDE_SONNET: str = "anyrouter/free"
+pub const DEFAULT_CLAUDE_OPUS: str = "anyrouter/free"
+pub const DEFAULT_CLAUDE_FABLE: str = "anyrouter/free"
+
+pub const ROUTING_SORT_EXACTO: str = "exacto"
+pub const ROUTING_PARAM_TOOLS: str = "tools"
+pub const ROUTING_MIN_1M_CONTEXT: i64 = 1_000_000
+
+@derive(Eq)
+pub enum YamlValue {
+    Map(std.BTreeMap<str, YamlValue>)
+    Str(str)
+    Bool(bool)
+    Int(i64)
+    Null
+}
+
+pub fn YamlValue.as_map(v: YamlValue) -> Option<std.BTreeMap<str, YamlValue>> {
+    match v {
+        .Map(m) => .Some(m.clone())
+        _ => .None
+    }
+}
+
+pub fn YamlValue.as_str(v: YamlValue) -> Option<str> {
+    match v {
+        .Str(s) => .Some(s.clone())
+        _ => .None
+    }
+}
+
+pub fn YamlValue.as_string_lossy(v: YamlValue) -> str {
+    match v {
+        .Str(s) => s.clone()
+        .Bool(b) => "$b"
+        .Int(n) => "$n"
+        _ => ""
+    }
+}
+
+pub struct Profile {
+    api_key: Option<str> = .None
+    management_key: Option<str> = .None
+    base_url: Option<str> = .None
+    pinned_preset: Option<str> = .None
+    default_model: Option<str> = .None
+    default_tool: Option<str> = .None
+    claude_haiku: Option<str> = .None
+    claude_sonnet: Option<str> = .None
+    claude_opus: Option<str> = .None
+    claude_fable: Option<str> = .None
+    timeout_ms: Option<i64> = .None
+    /// `rk_` pairing token for `anyr relay` (shared with the TS CLI).
+    relay_token: Option<str> = .None
+    relay_device_id: Option<str> = .None
+    relay_device_name: Option<str> = .None
+    extra: std.BTreeMap<str, YamlValue>
+}
+
+pub fn Profile.empty() -> Profile {
+    Profile { extra: std.BTreeMap.new() }
+}
+
+fn nonempty(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(v) => if v.trim().is_empty() { .None } else { .Some("${v.trim()}") }
+        .None => .None
+    }
+}
+
+pub fn Profile.base_url_or_default(p: Profile) -> str { p.base_url.clone() ?? DEFAULT_BASE_URL.clone() }
+pub fn Profile.pinned_preset_or_default(p: Profile) -> str { p.pinned_preset.clone() ?? DEFAULT_PRESET.clone() }
+pub fn Profile.default_model_or_default(p: Profile) -> str { p.default_model.clone() ?? DEFAULT_MODEL.clone() }
+pub fn Profile.claude_haiku_or_default(p: Profile) -> str { nonempty(p.claude_haiku) ?? DEFAULT_CLAUDE_HAIKU.clone() }
+pub fn Profile.claude_sonnet_or_default(p: Profile) -> str { nonempty(p.claude_sonnet) ?? DEFAULT_CLAUDE_SONNET.clone() }
+pub fn Profile.claude_opus_or_default(p: Profile) -> str { nonempty(p.claude_opus) ?? DEFAULT_CLAUDE_OPUS.clone() }
+pub fn Profile.claude_fable_or_default(p: Profile) -> str { nonempty(p.claude_fable) ?? DEFAULT_CLAUDE_FABLE.clone() }
+pub fn Profile.timeout_ms_or_default(p: Profile) -> i64 { p.timeout_ms ?? DEFAULT_TIMEOUT_MS }
+
+/// Request-level routing controls (`provider.sort`, `require_params`,
+/// `min_context`).
+pub struct RoutingConstraints {
+    sort: Option<str> = .None
+    require_params: Vec<str>
+    min_context: Option<i64> = .None
+}
+
+/// `[1m]` is 1_000_000, `[500k]` is 500_000. None without a floor suffix.
+pub fn parse_context_window_suffix(model: str) -> Option<i64> {
+    let s = model.trim()
+    if !s.ends_with("]") { return .None }
+    let start = match s.len() {
+        0 => return .None
+        _ => {
+            let at: Option<u64> = .None
+            for i in 0..s.len() {
+                if s.byte(i) == '[' { at = .Some(i) }
+            }
+            match at {
+                .Some(i) => i
+                .None => return .None
+            }
+        }
+    }
+    if start + 4 > s.len() { return .None }
+    let unit = s.byte(s.len() - 2)
+    let scale: i64 = if unit == 'k' || unit == 'K' { 1_000 } else if unit == 'm' || unit == 'M' { 1_000_000 } else { return .None }
+    let n: Option<i64> = try std.num.parse_i64(s[start + 1..s.len() - 2])
+    match n {
+        .Some(n) => if n <= 0 { .None } else if n > std.i64.MAX / scale { .Some(std.i64.MAX) } else { .Some(n * scale) }
+        .None => .None
+    }
+}
+
+/// Catalog id without a `[<n>k|m]` floor suffix.
+pub fn strip_context_window_suffix(model: str) -> str {
+    let s = model.trim()
+    if parse_context_window_suffix(model).is_some() {
+        let end: u64 = 0
+        for i in 0..s.len() {
+            if s.byte(i) == '[' { end = i }
+        }
+        return "${s[..end].trim_end()}"
+    }
+    "$s"
+}
+
+fn blank(value: Option<str>) -> bool {
+    match value {
+        .Some(v) => v.trim().is_empty()
+        .None => true
+    }
+}
+
+pub fn RoutingConstraints.is_empty(r: RoutingConstraints) -> bool {
+    blank(r.sort) && r.require_params.is_empty() && r.min_context.is_none()
+}
+
+pub fn RoutingConstraints.wants_exacto(r: RoutingConstraints) -> bool {
+    match r.sort {
+        .Some(s) => std.text.eq_ignore_ascii_case("${s.trim()}", ROUTING_SORT_EXACTO)
+        .None => false
+    }
+}
+
+pub fn RoutingConstraints.requires_tools(r: RoutingConstraints) -> bool {
+    for p in r.require_params {
+        if std.text.eq_ignore_ascii_case("${p.trim()}", ROUTING_PARAM_TOOLS) { return true }
+    }
+    false
+}
+
+pub fn RoutingConstraints.requires_1m_context(r: RoutingConstraints) -> bool {
+    match r.min_context {
+        .Some(n) => n >= ROUTING_MIN_1M_CONTEXT
+        .None => false
+    }
+}
+
+pub fn RoutingConstraints.set_exacto(mut r: RoutingConstraints, on: bool) {
+    r.sort = if on { .Some(ROUTING_SORT_EXACTO.clone()) } else { .None }
+}
+
+pub fn RoutingConstraints.set_require_tools(mut r: RoutingConstraints, on: bool) {
+    let kept: Vec<str> = []
+    for p in r.require_params {
+        if !std.text.eq_ignore_ascii_case("${p.trim()}", ROUTING_PARAM_TOOLS) { kept.push(p.clone()) }
+    }
+    if on { kept.push(ROUTING_PARAM_TOOLS.clone()) }
+    r.require_params = move kept
+}
+
+pub fn RoutingConstraints.set_require_1m(mut r: RoutingConstraints, on: bool) {
+    r.min_context = if on { .Some(ROUTING_MIN_1M_CONTEXT) } else { .None }
+}
+
+/// Raise the token floor. Higher (stricter) wins.
+pub fn RoutingConstraints.merge_min_context(mut r: RoutingConstraints, floor: i64) {
+    if floor <= 0 { return }
+    let next = match r.min_context {
+        .Some(existing) => std.num.max(existing, floor)
+        .None => floor
+    }
+    r.min_context = .Some(next)
+}
+
+pub fn RoutingConstraints.apply_model_id_context_suffix(mut r: RoutingConstraints, model: str) {
+    match parse_context_window_suffix(model) {
+        .Some(n) => r.merge_min_context(n)
+        .None => {}
+    }
+}
+
+/// The JSON object merged into the inference request body.
+pub fn RoutingConstraints.extra_body_json(r: RoutingConstraints) -> Option<str> {
+    if r.is_empty() { return .None }
+    let body = anyr.json.object()
+    let provider = anyr.json.object()
+    let any_provider = false
+    match r.sort {
+        .Some(sort) => if !sort.trim().is_empty() {
+            provider.push("sort", anyr.json.s("${sort.trim()}"))
+            any_provider = true
+        }
+        .None => {}
+    }
+    match r.min_context {
+        .Some(n) => {
+            provider.push("min_context", anyr.json.i(n))
+            any_provider = true
+        }
+        .None => {}
+    }
+    let any = any_provider
+    if any_provider { body.push("provider", (move provider).finish()) }
+    let params: Vec<std.json.Value> = []
+    for p in r.require_params {
+        if !p.trim().is_empty() { params.push(anyr.json.s("${p.trim()}")) }
+    }
+    if !params.is_empty() {
+        body.push("require_params", anyr.json.array(move params))
+        any = true
+    }
+    if !any { return .None }
+    .Some(anyr.json.compact((move body).finish()))
+}
+
+/// Per-coding-agent overrides (`agents.<id>`). A stored `api_key` is used as
+/// is: launch never falls back to the default profile's key.
+pub struct AgentBinding {
+    profile: Option<str> = .None
+    api_key: Option<str> = .None
+    default_model: Option<str> = .None
+    effort: Option<str> = .None
+    args: Vec<str>
+    team: anyr.team.Team
+    routing: RoutingConstraints
+    extra: std.BTreeMap<str, YamlValue>
+    /// Unread keys under `agents.<id>.provider`.
+    provider_extra: std.BTreeMap<str, YamlValue>
+}
+
+pub fn AgentBinding.empty() -> AgentBinding {
+    AgentBinding { args: [], team: anyr.team.Team {}, routing: RoutingConstraints { require_params: [] }, extra: std.BTreeMap.new(), provider_extra: std.BTreeMap.new() }
+}
+
+pub fn AgentBinding.is_empty(b: AgentBinding) -> bool {
+    blank(b.profile) && blank(b.api_key) && blank(b.default_model) && blank(b.effort) && b.args.is_empty() && b.team.is_empty() && b.routing.is_empty()
+}
+
+/// Nothing at all, unread keys included: only then may a writer drop it.
+fn is_unused(b: AgentBinding) -> bool {
+    b.is_empty() && b.extra.is_empty() && b.provider_extra.is_empty()
+}
+
+pub struct Config {
+    active_profile: str
+    last_tool: Option<str> = .None
+    /// None means on.
+    auto_update: Option<bool> = .None
+    telemetry: Option<bool> = .None
+    telemetry_endpoint: Option<str> = .None
+    channel: Option<str> = .None
+    /// `mcp.auto`.
+    mcp_auto: Option<bool> = .None
+    show_uninstalled: Option<bool> = .None
+    team: anyr.team.Team
+    skills: Option<str> = .None
+    extra: std.BTreeMap<str, YamlValue>
+    update_extra: std.BTreeMap<str, YamlValue>
+    mcp_extra: std.BTreeMap<str, YamlValue>
+    team_extra: std.BTreeMap<str, YamlValue>
+    profiles: std.BTreeMap<str, Profile>
+    /// Keys are canonical tool ids (`claude`, …).
+    agents: std.BTreeMap<str, AgentBinding>
+    tools: std.BTreeMap<str, anyr.spawn.ToolConfig>
+}
+
+/// The config of a machine with no file yet (`Config::default`).
+pub fn Config.empty() -> Config {
+    Config {
+        active_profile: DEFAULT_PROFILE.clone(),
+        team: anyr.team.Team {},
+        extra: std.BTreeMap.new(),
+        update_extra: std.BTreeMap.new(),
+        mcp_extra: std.BTreeMap.new(),
+        team_extra: std.BTreeMap.new(),
+        profiles: std.BTreeMap.new(),
+        agents: std.BTreeMap.new(),
+        tools: anyr.spawn.create_default_tools(),
+    }
+}
+
+pub fn Config.auto_update_on(c: Config) -> bool { c.auto_update ?? true }
+
+pub fn Config.channel_name(c: Config) -> str {
+    match nonempty(c.channel) {
+        .Some(ch) => ch.clone()
+        .None => "stable"
+    }
+}
+
+pub fn Config.agent_binding(c: Config, tool: str) -> Option<AgentBinding> {
+    let id = anyr.spawn.canonical_tool(tool)
+    match c.agents.get_cloned(id) {
+        .Some(b) => .Some(b)
+        .None => c.agents.get_cloned(tool)
+    }
+}
+
+/// The agent a bare launch starts: `--tool`, then the pinned one, then the last
+/// one launched. A saved id that is not an agent is no preference.
+pub fn Config.preferred_agent(c: Config, flag: Option<str>) -> Option<str> {
+    match nonempty(flag) {
+        .Some(f) => return .Some(f.clone())
+        .None => {}
+    }
+    let pinned: Option<str> = match c.profiles.get_cloned(c.active_profile) {
+        .Some(p) => p.default_tool.clone()
+        .None => .None
+    }
+    for saved in [pinned, c.last_tool.clone()] {
+        match nonempty(saved) {
+            .Some(s) => if anyr.agents.agent(s).is_some() { return .Some(s.clone()) }
+            .None => {}
+        }
+    }
+    .None
+}
+
+pub fn Config.prune_empty_agents(mut c: Config) {
+    for id in c.agents.keys_cloned() {
+        match c.agents.get_cloned(id) {
+            .Some(b) => if is_unused(b) { let _ = c.agents.remove(id) }
+            .None => {}
+        }
+    }
+}
+
+/// Point every agent bound to account `old` at `new`, or unbind it. Returns the
+/// agents it changed.
+pub fn Config.rebind_agents(mut c: Config, old: str, to: Option<str>) -> Vec<str> {
+    let changed: Vec<str> = []
+    for e in c.agents.entries_cloned() {
+        let binding = e.1.clone()
+        match nonempty(binding.profile) {
+            .Some(p) => if p == old {
+                binding.profile = to.clone()
+                c.agents.insert(e.0.clone(), move binding)
+                changed.push(e.0.clone())
+            }
+            .None => {}
+        }
+    }
+    c.prune_empty_agents()
+    changed
+}
+
+pub fn normalize_preset(input: str) -> str {
+    let value = input.trim()
+    if value.starts_with("@presets/") { return "@preset/${value[9..]}" }
+    if value.starts_with("@preset/") { return "$value" }
+    let slug = !value.is_empty()
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { slug = false }
+    }
+    if slug { return "@preset/$value" }
+    "$value"
+}
+
+pub struct DefaultProfileInput {
+    api_key: Option<str> = .None
+    base_url: Option<str> = .None
+    preset: Option<str> = .None
+    timeout_ms: Option<i64> = .None
+    default_model: Option<str> = .None
+}
+
+pub fn create_default_profile(input: DefaultProfileInput) -> Profile {
+    Profile {
+        api_key: input.api_key.clone(),
+        base_url: .Some(input.base_url.clone() ?? DEFAULT_BASE_URL.clone()),
+        pinned_preset: .Some(normalize_preset(input.preset.clone() ?? DEFAULT_PRESET.clone())),
+        default_model: .Some(input.default_model.clone() ?? DEFAULT_MODEL.clone()),
+        timeout_ms: .Some(input.timeout_ms ?? DEFAULT_TIMEOUT_MS),
+        extra: std.BTreeMap.new(),
+    }
+}
+
+/// `--config`, else `$ANYROUTER_HOME/config.yaml`, else
+/// `~/.anyrouter/config.yaml`.
+pub fn resolve_config_path(flag: Option<str>) -> str needs { anyr.Cli } {
+    match flag {
+        .Some(p) => if !p.is_empty() { return p.clone() }
+        .None => {}
+    }
+    let home = anyr.env("ANYROUTER_HOME") ?? ""
+    if !home.trim().is_empty() { return std.path.join("${home.trim()}", "config.yaml") }
+    let user = anyr.env("HOME") ?? "."
+    std.path.join(std.path.join(user, ".anyrouter"), "config.yaml")
+}
+
+/// The config path for this command (`--config` flag).
+pub fn path_for(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } {
+    resolve_config_path(anyr.parse.string_flag(parsed.flags, "config"))
+}
+
+pub fn get_active_profile(config: Config, profile_name: Option<str>) -> Profile needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let env_name = anyr.env("ANYROUTER_PROFILE") ?? ""
+    let name: str = match profile_name {
+        .Some(n) => if n.is_empty() { "" } else { n.clone() }
+        .None => ""
+    }
+    if name.is_empty() { name = "${env_name.trim()}" }
+    if name.is_empty() { name = config.active_profile.clone() }
+    match config.profiles.get_cloned(name) {
+        .Some(p) => p
+        .None => fail anyr.exit.err("Profile \"$name\" was not found in AnyRouter config.")
+    }
+}
+
+pub fn upsert_profile(mut config: Config, name: str, profile: Profile) {
+    config.profiles.insert(name.clone(), profile.clone())
+    if config.active_profile.is_empty() { config.active_profile = name.clone() }
+}
+
+pub fn set_active_profile(mut config: Config, name: str) fails { anyr.exit.Fail } {
+    if !config.profiles.contains(name) {
+        let existing = std.text.join(config.profiles.keys_cloned(), ", ")
+        if existing.is_empty() { existing = "(none)" }
+        fail anyr.exit.err("Account \"$name\" was not found. Existing: $existing.")
+    }
+    config.active_profile = name.clone()
+}
+
+fn is_alnum(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+pub fn valid_account_name(name: str) -> bool {
+    if name.is_empty() || !is_alnum(name.byte(0)) { return false }
+    for i in 1..name.len() {
+        let c = name.byte(i)
+        if !(is_alnum(c) || c == '.' || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+/// The account names, for completion. Empty when the file cannot be read.
+pub fn profile_names() -> Vec<str> needs { anyr.Cli } {
+    match anyr.key.load_config_if_present(resolve_config_path(.None)) {
+        .Some(c) => c.profiles.keys_cloned()
+        .None => []
+    }
+}
+
+// --- reading ---
+
+fn parse_yaml_scalar(raw: str) -> YamlValue {
+    if raw == "true" { return .Bool(true) }
+    if raw == "false" { return .Bool(false) }
+    if raw == "null" { return .Null }
+    let digits = true
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if !((c >= '0' && c <= '9') || c == '-') { digits = false }
+    }
+    if digits {
+        let n: Option<i64> = try std.num.parse_i64(raw)
+        match n {
+            .Some(n) => return .Int(n)
+            .None => {}
+        }
+    }
+    if raw.starts_with("\"") {
+        let decoded: Option<std.json.Value> = try anyr.json.parse(raw)
+        match decoded {
+            .Some(v) => match v.as_str() {
+                .Some(s) => return .Str("$s")
+                .None => {}
+            }
+            .None => {}
+        }
+        let from: u64 = 0
+        let to = raw.len()
+        while from < to && raw.byte(from) == '"' { from += 1 }
+        while to > from && raw.byte(to - 1) == '"' { to -= 1 }
+        return .Str("${raw[from..to]}")
+    }
+    .Str(raw.clone())
+}
+
+fn yaml_scalar(value: str) -> str {
+    // A string the reader would take for another type (`"1"`, `"true"`) is
+    // quoted so it reads back as the string it is.
+    let quote = value.is_empty() || parse_yaml_scalar(value) != YamlValue.Str(value.clone())
+        || value.contains(":") || value.contains("#") || value.contains("@")
+        || value.starts_with(" ") || value.ends_with(" ")
+    for c in std.text.chars(value) {
+        let n: u32 = c
+        if n < 0x20 || (n >= 0x7f && n <= 0x9f) { quote = true }
+    }
+    if quote { return anyr.json.compact(anyr.json.s(value)) }
+    value.clone()
+}
+
+pub fn yaml_scalar_value(value: YamlValue) -> str {
+    match value {
+        .Bool(b) => "$b"
+        .Int(n) => "$n"
+        .Null => "null"
+        .Str(s) => yaml_scalar(s)
+        .Map(_) => ""
+    }
+}
+
+/// `key: value` for an entry the reader kept but this build does not own,
+/// nested maps included, indented by `indent` spaces.
+pub fn yaml_entry_lines(key: str, value: YamlValue, indent: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    push_entry(mut lines, key, value, indent)
+    lines
+}
+
+fn push_entry(mut lines: Vec<str>, key: str, value: YamlValue, indent: u64) {
+    let pad = ""
+    for _ in 0..indent { pad.push(" ") }
+    match value {
+        .Map(map) => {
+            lines.push("$pad$key:")
+            push_map(mut lines, map, indent + 2)
+        }
+        _ => {
+            let v = yaml_scalar_value(value)
+            lines.push("$pad$key: $v")
+        }
+    }
+}
+
+fn push_map(mut lines: Vec<str>, map: std.BTreeMap<str, YamlValue>, indent: u64) {
+    for e in map.entries_cloned() { push_entry(mut lines, e.0, e.1, indent) }
+}
+
+/// Top-level keys that hold a map; the first three hold one map per entry.
+fn is_section(key: str) -> bool { anyr.one_of(key, ["profiles", "agents", "tools", "update", "mcp"]) }
+fn is_entry_section(key: str) -> bool { anyr.one_of(key, ["profiles", "agents", "tools"]) }
+
+/// Whether the map at `path[depth..]` under `map` already holds `key`.
+fn has_key(map: std.BTreeMap<str, YamlValue>, path: Vec<str>, depth: u64, key: str) -> bool {
+    if depth == path.len() { return map.contains(key) }
+    match map.get_cloned(path[depth]) {
+        .Some(v) => match v {
+            .Map(child) => has_key(child, path, depth + 1, key)
+            _ => false
+        }
+        .None => false
+    }
+}
+
+fn insert_at(mut map: std.BTreeMap<str, YamlValue>, path: Vec<str>, depth: u64, key: str, value: YamlValue) {
+    if depth == path.len() {
+        map.insert(key.clone(), value.clone())
+        return
+    }
+    match map.remove(path[depth]) {
+        .Some(v) => match v {
+            .Map(child) => {
+                let child = child.clone()
+                insert_at(mut child, path, depth + 1, key, value)
+                map.insert(path[depth].clone(), .Map(move child))
+            }
+            _ => {}
+        }
+        .None => {}
+    }
+}
+
+struct Scan {
+    root: std.BTreeMap<str, YamlValue>
+    /// The first line that could not be read, empty for none.
+    problem: str
+}
+
+struct Level { indent: u64, path: Vec<str> }
+
+fn note(mut problem: str, text: str) {
+    if problem.is_empty() { problem = text.clone() }
+}
+
+/// The tree the reader builds, best effort: a bad line is skipped.
+fn scan_yaml(source: str) -> Scan {
+    let root: std.BTreeMap<str, YamlValue> = std.BTreeMap.new()
+    // The root level sits below every indent.
+    let stack: Vec<Level> = [Level { indent: 0, path: [] }]
+    let problem = ""
+    let n: u64 = 0
+    for part in source.split("\n") {
+        n += 1
+        let raw_line = "$part"
+        while raw_line.ends_with("\r") { raw_line = "${raw_line[..raw_line.len() - 1]}" }
+        let line = "${raw_line.trim()}"
+        if line.is_empty() || line.starts_with("#") { continue }
+        let indent = raw_line.len() - raw_line.trim_start().len()
+        // The lines are never echoed: a value may be a key.
+        let found: Option<u64> = try line.find(":")
+        let colon = match found {
+            .Some(c) => c
+            .None => {
+                note(mut problem, "line $n is not \"key: value\"")
+                continue
+            }
+        }
+        let key = "${line[..colon].trim()}"
+        let raw_value = "${line[colon + 1..].trim()}"
+
+        while stack.len() > 1 && indent <= stack[stack.len() - 1].indent {
+            let _ = (try stack.pop()).ok()
+        }
+        let parent_path = stack[stack.len() - 1].path.clone()
+        if !raw_value.is_empty() && raw_value != "{}" {
+            let section: str = if parent_path.len() == 0 && is_section(key) { key.clone() }
+                else if parent_path.len() == 1 && is_entry_section(parent_path[0]) { parent_path[0].clone() }
+                else { "" }
+            if !section.is_empty() {
+                note(mut problem, "line $n: \"$key\" must be a map, with its entries indented below it (in \"$section\")")
+            }
+        }
+        if raw_value.starts_with("\"") && !raw_value[1..].contains("\"") {
+            note(mut problem, "line $n: the quote after \"$key:\" is not closed")
+        }
+        // The second one would replace the first, and every entry it held.
+        if has_key(root, parent_path, 0, key) {
+            note(mut problem, "line $n: \"$key\" appears twice")
+        }
+        if raw_value.is_empty() {
+            insert_at(mut root, parent_path, 0, key, .Map(std.BTreeMap.new()))
+            let child_path = parent_path.clone()
+            child_path.push(key.clone())
+            stack.push(Level { indent, path: move child_path })
+        } else {
+            insert_at(mut root, parent_path, 0, key, parse_yaml_scalar(raw_value))
+        }
+    }
+    Scan { root: move root, problem: move problem }
+}
+
+/// Why `source` is not a config file, or None. The reader skips what it cannot
+/// read, so such a file would load smaller and the next write would drop the rest.
+pub fn check_config(source: str) -> Option<str> {
+    let scan = scan_yaml(source)
+    if scan.problem.is_empty() { .None } else { .Some(scan.problem.clone()) }
+}
+
+fn text_of(v: YamlValue) -> Option<str> {
+    let s = v.as_string_lossy()
+    if s.is_empty() { .None } else { .Some(s.clone()) }
+}
+
+fn int_of(v: YamlValue) -> Option<i64> {
+    match v {
+        .Int(n) => .Some(n)
+        _ => try std.num.parse_i64(v.as_string_lossy())
+    }
+}
+
+fn profile_from_map(map: std.BTreeMap<str, YamlValue>) -> Profile {
+    let p = Profile.empty()
+    for e in map.entries_cloned() {
+        let k = e.0.clone()
+        let v = e.1.clone()
+        if k == "api_key" { p.api_key = text_of(v) }
+        else if k == "management_key" { p.management_key = text_of(v) }
+        else if k == "base_url" { p.base_url = .Some(v.as_string_lossy()) }
+        else if k == "pinned_preset" { p.pinned_preset = .Some(normalize_preset(v.as_string_lossy())) }
+        else if k == "default_model" { p.default_model = .Some(v.as_string_lossy()) }
+        else if k == "default_tool" { p.default_tool = text_of(v) }
+        else if k == "claude_haiku" { p.claude_haiku = text_of(v) }
+        else if k == "claude_sonnet" { p.claude_sonnet = text_of(v) }
+        else if k == "claude_opus" { p.claude_opus = text_of(v) }
+        else if k == "claude_fable" { p.claude_fable = text_of(v) }
+        else if k == "timeout_ms" { p.timeout_ms = int_of(v) }
+        else if k == "relay_token" { p.relay_token = text_of(v) }
+        else if k == "relay_device_id" { p.relay_device_id = text_of(v) }
+        else if k == "relay_device_name" { p.relay_device_name = text_of(v) }
+        else { p.extra.insert(move k, move v) }
+    }
+    p
+}
+
+/// `agents.<id>.args`: flags split on whitespace (no quoting).
+pub fn split_args(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in std.text.chars(raw) {
+        let n: u32 = c
+        if n == 0x20 || (n >= 0x09 && n <= 0x0d) || n == 0x85 || n == 0xa0 {
+            if !word.is_empty() { out.push(word.clone()) }
+            word = ""
+        } else {
+            word.push_char(c)
+        }
+    }
+    if !word.is_empty() { out.push(word.clone()) }
+    out
+}
+
+fn parse_require_params(value: YamlValue) -> Vec<str> {
+    let out: Vec<str> = []
+    match value {
+        .Bool(b) => if b { out.push(ROUTING_PARAM_TOOLS.clone()) }
+        .Null => {}
+        .Map(map) => {
+            for e in map.entries_cloned() {
+                let s = e.1.as_string_lossy()
+                if !s.trim().is_empty() { out.push(s.clone()) }
+            }
+        }
+        _ => {
+            let text = value.as_string_lossy()
+            for part in text.split(",") {
+                if !part.trim().is_empty() { out.push("${part.trim()}") }
+            }
+        }
+    }
+    out
+}
+
+fn yaml_bool(v: YamlValue) -> Option<bool> {
+    match v {
+        .Bool(b) => .Some(b)
+        .Str(s) => {
+            let t = std.text.ascii_lower_str("${s.trim()}")
+            if anyr.one_of(t, ["true", "1", "on", "yes"]) { .Some(true) }
+            else if anyr.one_of(t, ["false", "0", "off", "no"]) { .Some(false) }
+            else { .None }
+        }
+        _ => .None
+    }
+}
+
+fn agent_binding_from_map(map: std.BTreeMap<str, YamlValue>) -> AgentBinding {
+    let b = AgentBinding.empty()
+    for e in map.entries_cloned() {
+        let k = e.0.clone()
+        let v = e.1.clone()
+        if k == "profile" { b.profile = text_of(v) }
+        else if k == "api_key" { b.api_key = text_of(v) }
+        else if k == "default_model" { b.default_model = text_of(v) }
+        else if k == "effort" {
+            let s = v.as_string_lossy()
+            b.effort = if s.trim().is_empty() { .None } else { .Some(s.clone()) }
+        } else if k == "provider" {
+            match v.as_map() {
+                .Some(pm) => {
+                    b.provider_extra = unread(pm, ["sort"])
+                    match pm.get_cloned("sort") {
+                        .Some(sort) => {
+                            let s = sort.as_string_lossy()
+                            if !s.trim().is_empty() { b.routing.sort = .Some(s.clone()) }
+                        }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        } else if k == "sort" {
+            let s = v.as_string_lossy()
+            if !s.trim().is_empty() { b.routing.sort = .Some(s.clone()) }
+        } else if k == "require_params" { b.routing.require_params = parse_require_params(v) }
+        else if k == "args" { b.args = split_args(v.as_string_lossy()) }
+        else if k == "min_context" {
+            b.routing.min_context = match v {
+                .Bool(on) => if on { .Some(ROUTING_MIN_1M_CONTEXT) } else { int_of(v) }
+                _ => int_of(v)
+            }
+        } else if b.team.read(k, v) {
+            // Taken by the team.
+        } else {
+            b.extra.insert(move k, move v)
+        }
+    }
+    b
+}
+
+/// The entries of `map` whose key is not in `read`.
+fn unread(map: std.BTreeMap<str, YamlValue>, read: Vec<str>) -> std.BTreeMap<str, YamlValue> {
+    let out: std.BTreeMap<str, YamlValue> = std.BTreeMap.new()
+    for e in map.entries_cloned() {
+        if !read.contains(e.0) { out.insert(e.0.clone(), e.1.clone()) }
+    }
+    out
+}
+
+/// Every key `parse_config` reads at the top level, aliases included.
+fn root_keys() -> Vec<str> {
+    ["active_profile", "last_tool", "update", "auto_update", "telemetry", "telemetry_endpoint", "mcp", "show_uninstalled", "team", "skills", "channel", "update_channel", "profiles", "agents", "tools"]
+}
+
+fn section(root: std.BTreeMap<str, YamlValue>, key: str) -> Option<std.BTreeMap<str, YamlValue>> {
+    match root.get_cloned(key) {
+        .Some(v) => v.as_map()
+        .None => .None
+    }
+}
+
+fn string_at(root: std.BTreeMap<str, YamlValue>, key: str) -> Option<str> {
+    match root.get_cloned(key) {
+        .Some(v) => v.as_str()
+        .None => .None
+    }
+}
+
+fn bool_at(root: std.BTreeMap<str, YamlValue>, key: str) -> Option<bool> {
+    match root.get_cloned(key) {
+        .Some(v) => yaml_bool(v)
+        .None => .None
+    }
+}
+
+pub fn parse_config(source: str) -> Config {
+    let scan = scan_yaml(source)
+    let root = scan.root.clone()
+    let config = Config.empty()
+    match string_at(root, "active_profile") {
+        .Some(s) => { config.active_profile = s.clone() }
+        .None => {}
+    }
+    config.last_tool = string_at(root, "last_tool")
+    // `update: { auto: false }`; the flat `auto_update:` still reads.
+    let update = section(root, "update")
+    let nested: Option<YamlValue> = match update {
+        .Some(m) => m.get_cloned("auto")
+        .None => .None
+    }
+    let auto: Option<YamlValue> = match nested {
+        .Some(v) => .Some(v.clone())
+        .None => root.get_cloned("auto_update")
+    }
+    match auto {
+        .Some(v) => { config.auto_update = yaml_bool(v) }
+        .None => {}
+    }
+    config.telemetry = bool_at(root, "telemetry")
+    config.telemetry_endpoint = string_at(root, "telemetry_endpoint")
+    match section(root, "mcp") {
+        .Some(map) => {
+            config.mcp_auto = bool_at(map, "auto")
+            config.mcp_extra = unread(map, ["auto"])
+        }
+        .None => {}
+    }
+    match update {
+        .Some(map) => { config.update_extra = unread(map, ["auto"]) }
+        .None => {}
+    }
+    config.extra = unread(root, root_keys())
+    config.show_uninstalled = bool_at(root, "show_uninstalled")
+    match section(root, "team") {
+        .Some(map) => for e in map.entries_cloned() {
+            if !config.team.read(e.0, e.1) { config.team_extra.insert(e.0.clone(), e.1.clone()) }
+        }
+        .None => {}
+    }
+    config.skills = match root.get_cloned("skills") {
+        .Some(v) => match v {
+            .Bool(on) => if on { text_of(v) } else { .Some("off") }
+            _ => text_of(v)
+        }
+        .None => .None
+    }
+    let channel: Option<str> = match root.get_cloned("channel") {
+        .Some(v) => v.as_str()
+        .None => string_at(root, "update_channel")
+    }
+    match nonempty(channel) {
+        .Some(s) => { config.channel = .Some(std.text.ascii_lower_str(s)) }
+        .None => {}
+    }
+    match section(root, "profiles") {
+        .Some(map) => for e in map.entries_cloned() {
+            match e.1.as_map() {
+                .Some(pm) => config.profiles.insert(e.0.clone(), profile_from_map(pm))
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    match section(root, "agents") {
+        .Some(map) => for e in map.entries_cloned() {
+            match e.1.as_map() {
+                .Some(am) => {
+                    let id = anyr.spawn.canonical_tool(e.0)
+                    let binding = agent_binding_from_map(am)
+                    if !is_unused(binding) { config.agents.insert(move id, move binding) }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    match section(root, "tools") {
+        .Some(map) => for e in map.entries_cloned() {
+            match e.1.as_map() {
+                .Some(tm) => {
+                    let tool = config.tools.get_cloned(e.0) ?? anyr.spawn.ToolConfig.empty()
+                    tool.apply_yaml(tm)
+                    config.tools.insert(e.0.clone(), move tool)
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    config
+}
+
+// --- writing ---
+
+fn field(mut lines: Vec<str>, key: str, value: Option<str>) {
+    match value {
+        .Some(v) => {
+            let v = yaml_scalar(v)
+            lines.push("$key: $v")
+        }
+        .None => {}
+    }
+}
+
+pub fn serialize_config(config: Config) -> str {
+    let active = yaml_scalar(config.active_profile)
+    let lines: Vec<str> = ["active_profile: $active"]
+    field(mut lines, "last_tool", config.last_tool)
+    if config.auto_update.is_some() || !config.update_extra.is_empty() {
+        lines.push("update:")
+        match config.auto_update {
+            .Some(v) => lines.push("  auto: $v")
+            .None => {}
+        }
+        push_map(mut lines, config.update_extra, 2)
+    }
+    match config.telemetry {
+        .Some(v) => lines.push("telemetry: $v")
+        .None => {}
+    }
+    field(mut lines, "telemetry_endpoint", config.telemetry_endpoint)
+    field(mut lines, "channel", config.channel)
+    if config.mcp_auto.is_some() || !config.mcp_extra.is_empty() {
+        lines.push("mcp:")
+        match config.mcp_auto {
+            .Some(v) => lines.push("  auto: $v")
+            .None => {}
+        }
+        push_map(mut lines, config.mcp_extra, 2)
+    }
+    match config.show_uninstalled {
+        .Some(v) => lines.push("show_uninstalled: $v")
+        .None => {}
+    }
+    if !config.team.is_empty() || !config.team_extra.is_empty() {
+        lines.push("team:")
+        for m in config.team.members() {
+            let id = yaml_scalar(m.1)
+            lines.push("  ${m.0.name()}: $id")
+        }
+        push_map(mut lines, config.team_extra, 2)
+    }
+    field(mut lines, "skills", config.skills)
+    lines.push("profiles:")
+    for e in config.profiles.entries_cloned() {
+        let p = e.1.clone()
+        lines.push("  ${e.0}:")
+        field(mut lines, "    api_key", p.api_key)
+        field(mut lines, "    management_key", p.management_key)
+        field(mut lines, "    base_url", p.base_url)
+        field(mut lines, "    pinned_preset", p.pinned_preset)
+        field(mut lines, "    default_model", p.default_model)
+        field(mut lines, "    default_tool", p.default_tool)
+        field(mut lines, "    claude_haiku", p.claude_haiku)
+        field(mut lines, "    claude_sonnet", p.claude_sonnet)
+        field(mut lines, "    claude_opus", p.claude_opus)
+        field(mut lines, "    claude_fable", p.claude_fable)
+        match p.timeout_ms {
+            .Some(t) => lines.push("    timeout_ms: $t")
+            .None => {}
+        }
+        field(mut lines, "    relay_token", p.relay_token)
+        field(mut lines, "    relay_device_id", p.relay_device_id)
+        field(mut lines, "    relay_device_name", p.relay_device_name)
+        push_map(mut lines, p.extra, 4)
+    }
+    let agents_header = false
+    for e in config.agents.entries_cloned() {
+        let b = e.1.clone()
+        if is_unused(b) { continue }
+        if !agents_header {
+            lines.push("agents:")
+            agents_header = true
+        }
+        lines.push("  ${e.0}:")
+        field(mut lines, "    profile", b.profile)
+        field(mut lines, "    api_key", b.api_key)
+        field(mut lines, "    default_model", b.default_model)
+        field(mut lines, "    effort", b.effort)
+        if !b.args.is_empty() {
+            // Always quoted: a leading `-` must not read as a YAML list item.
+            let joined = anyr.json.compact(anyr.json.s(std.text.join(b.args, " ")))
+            lines.push("    args: $joined")
+        }
+        for m in b.team.members() {
+            let id = yaml_scalar(m.1)
+            lines.push("    ${m.0.name()}: $id")
+        }
+        let sort = nonempty(b.routing.sort)
+        if sort.is_some() || !b.provider_extra.is_empty() {
+            lines.push("    provider:")
+            field(mut lines, "      sort", sort)
+            push_map(mut lines, b.provider_extra, 6)
+        }
+        if !b.routing.require_params.is_empty() {
+            let v = yaml_scalar(std.text.join(b.routing.require_params, ","))
+            lines.push("    require_params: $v")
+        }
+        match b.routing.min_context {
+            .Some(m) => lines.push("    min_context: $m")
+            .None => {}
+        }
+        push_map(mut lines, b.extra, 4)
+    }
+    let tools_header = false
+    for e in config.tools.entries_cloned() {
+        let base = anyr.spawn.builtin(e.0) ?? anyr.spawn.ToolConfig.empty()
+        let changed = e.1.to_yaml_lines(base)
+        if changed.is_empty() { continue }
+        if !tools_header {
+            lines.push("tools:")
+            tools_header = true
+        }
+        lines.push("  ${e.0}:")
+        for line in changed { lines.push(line.clone()) }
+    }
+    push_map(mut lines, config.extra, 0)
+    let text = std.text.join(lines, "\n")
+    "$text\n"
+}
+
+// --- files ---
+
+/// How Rust prints an I/O error.
+pub fn io_text(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "No such file or directory (os error 2)"
+        .Denied => "Permission denied (os error 13)"
+        .Exists => "File exists (os error 17)"
+        .NotDir => "Not a directory (os error 20)"
+        .IsDir => "Is a directory (os error 21)"
+        .Invalid => "Invalid argument (os error 22)"
+        _ => std.sys.IoKind.message(kind)
+    }
+}
+
+fn errno_text(e: std.os.Errno) -> str {
+    let text = std.os.Errno.message(e)
+    "$text (os error ${e.code})"
+}
+
+/// A config file that is there but cannot be used.
+pub fn config_error(path: str, detail: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    anyr.exit.err("$path: $detail. Fix it with: $bin config edit")
+}
+
+/// The text of the config file: None when there is no file yet.
+pub fn read_source(path: str) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let source: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return .None }
+            fail config_error(path, io_text(kind))
+        }
+        std.Malformed { .. } => fail config_error(path, "stream did not contain valid UTF-8")
+    }
+    match check_config(source) {
+        .Some(detail) => fail config_error(path, detail)
+        .None => .Some(source.clone())
+    }
+}
+
+/// The config file: None when there is no file yet, an error when there is one
+/// that cannot be read. An empty config is never the answer to a broken file.
+pub fn load_config(path: str) -> Option<Config> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match read_source(path)? {
+        .Some(source) => .Some(parse_config(source))
+        .None => .None
+    }
+}
+
+pub fn read_config(path: str) -> Config needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match load_config(path)? {
+        .Some(c) => c
+        .None => {
+            let bin = anyr.help.invoked_bin()
+            fail anyr.exit.err("Missing AnyRouter config. Run: $bin login (first run sets you up).")
+        }
+    }
+}
+
+/// Create `dir` (and parents) and make it owner-only (0700).
+pub fn ensure_private_dir(dir: str) needs { anyr.Cli } fails { std.os.Errno, std.sys.IoError } {
+    if dir.is_empty() { fail std.os.Errno { code: 2 } }
+    std.os.mkdir_all(dir)?
+    let fd = std.sys.Fs.open(dir, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.os.fchmod(fd.borrow().raw_fd(), 0o700)?
+}
+
+/// Write `body` to a new owner-only file.
+fn write_new(path: str, body: str) needs { anyr.Cli } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(body))?
+}
+
+/// Write `body` to `path` as an owner-only file, fixing a looser existing mode.
+pub fn write_private(path: str, body: str) needs { anyr.Cli } fails { std.os.Errno, std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.os.fchmod(fd.borrow().raw_fd(), 0o600)?
+    std.sys.Fs.write_all(fd, std.bytes.of_str(body))?
+}
+
+fn has_comments(src: str) -> bool {
+    for l in src.lines() {
+        if l.trim_start().starts_with("#") { return true }
+    }
+    false
+}
+
+fn file_name_of(path: str) -> str {
+    (try std.path.file_name(path)).ok() ?? "config.yaml"
+}
+
+/// `path` with its extension replaced by `yaml.tmp`.
+fn tmp_path(path: str) -> str {
+    let name = file_name_of(path)
+    let cut = name.len()
+    for i in 1..name.len() {
+        if name.byte(i) == '.' { cut = i }
+    }
+    let stem = "${name[..cut]}.yaml.tmp"
+    let head = "${path[..path.len() - name.len()]}"
+    "$head$stem"
+}
+
+/// The parent directory as Rust's `Path::parent` reads it ("" for a bare name).
+fn parent_of(path: str) -> str {
+    let name = file_name_of(path)
+    let head = "${path[..path.len() - name.len()]}"
+    while head.len() > 1 && head.ends_with("/") { head = "${head[..head.len() - 1]}" }
+    head
+}
+
+fn warn_comments_dropped(path: str) needs { anyr.Cli } {
+    let name = file_name_of(path)
+    match anyr.state.Session.comment_notice("Comments in $name are not kept on save.") {
+        .Some(note) => std.sys.Stdio.eprintln(note)
+        .None => {}
+    }
+}
+
+/// Replace the file atomically (0600, directory 0700). Every writer starts from
+/// a config it loaded, so a file that cannot be read is never replaced.
+pub fn write_config(config: Config, path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match read_source(path)? {
+        .Some(src) => if has_comments(src) { warn_comments_dropped(path) }
+        .None => {}
+    }
+    try { ensure_private_dir(parent_of(path))? } catch {
+        std.os.Errno { code } => fail anyr.exit.err("could not secure config dir: ${errno_text(std.os.Errno { code })}")
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("could not secure config dir: ${io_text(kind)}")
+    }
+    let body = serialize_config(config)
+    let tmp = tmp_path(path)
+    // A stale tmp from a crashed run could carry a looser mode; start clean.
+    let _ = (try std.sys.Fs.remove(tmp)).is_ok()
+    try { write_new(tmp, body)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = (try std.sys.Fs.remove(tmp)).is_ok()
+            fail anyr.exit.err("Could not write config: ${io_text(kind)}")
+        }
+    }
+    try { std.sys.Fs.rename(tmp, path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = (try std.sys.Fs.remove(tmp)).is_ok()
+            fail anyr.exit.err("Could not replace config: ${io_text(kind)}")
+        }
+    }
+}
