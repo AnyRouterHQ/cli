@@ -186,7 +186,7 @@ fn route(path: &str, base: &str, releases: &[Release], delay: Duration) -> (u16,
         let Some(file) = path.strip_prefix(&dir) else {
             continue;
         };
-        if file == "checksums.txt" {
+        if file == common::checksums_file() {
             let sum = r
                 .checksum
                 .clone()

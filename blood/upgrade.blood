@@ -369,7 +369,11 @@ pub fn sha256_hex_file(path: str) -> str needs { anyr.Cli } fails { anyr.exit.Fa
     (move out).into_str_lossy()
 }
 
-/// checksums.txt beside the asset, or none for a release without one.
+/// The checksums of the Blood binaries. `langs-release.yml` adds them to a
+/// release after the Rust ones, so checksums.txt does not list them.
+const CHECKSUMS: str = "anyr-langs-checksums.txt"
+
+/// CHECKSUMS beside the asset, or none for a release without one.
 fn fetch_checksums(url: str) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
     try {
         let reply = anyr.http.send_once(anyr.http.Call { method: .Get, url: url.clone(), limits: anyr.http.Limits.within(60_000), service: "GitHub" })?
@@ -395,14 +399,14 @@ fn last_segment(url: str) -> str {
 
 fn verify_asset(url: str, tmp: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
     let asset = last_segment(url)
-    let checksums: str = if url.len() > asset.len() { "${url[..url.len() - asset.len()]}checksums.txt" } else { "checksums.txt" }
+    let checksums: str = if url.len() > asset.len() { "${url[..url.len() - asset.len()]}$CHECKSUMS" } else { CHECKSUMS.clone() }
     match fetch_checksums(checksums)? {
         .None => {
             if checksums_required(url) {
                 let tag: str = tag_of_url(url) ?? "?"
-                fail anyr.exit.err("release $tag has no checksums.txt; refusing to install an unverified binary")
+                fail anyr.exit.err("release $tag has no $CHECKSUMS; refusing to install an unverified binary")
             }
-            std.sys.Stdio.eprintln("warning: legacy release has no checksums.txt — skipping verification")
+            std.sys.Stdio.eprintln("warning: legacy release has no $CHECKSUMS — skipping verification")
             sha256_hex_file(tmp)?
         }
         .Some(body) => {
@@ -410,7 +414,7 @@ fn verify_asset(url: str, tmp: str) -> str needs { anyr.Cli } fails { anyr.exit.
             let actual = sha256_hex_file(tmp)?
             let expected = match map.get_cloned(asset) {
                 .Some(e) => e
-                .None => fail anyr.exit.err("checksums.txt has no entry for $asset")
+                .None => fail anyr.exit.err("$CHECKSUMS has no entry for $asset")
             }
             if !std.text.eq_ignore_ascii_case(expected, actual) {
                 fail anyr.exit.err("checksum mismatch for $asset: expected $expected, got $actual")

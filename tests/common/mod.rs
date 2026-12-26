@@ -29,6 +29,16 @@ pub fn own_assets(text: &str) -> String {
     }
 }
 
+/// The release file that lists the checksums of the build under test:
+/// `langs-release.yml` adds the Blood binaries later, with a list of their own.
+pub fn checksums_file() -> &'static str {
+    if is_blood() {
+        "anyr-langs-checksums.txt"
+    } else {
+        "checksums.txt"
+    }
+}
+
 /// The ending of a file the updater keeps beside the program: `.anyr.pending`.
 pub fn own_sibling(kind: &str) -> String {
     if is_blood() {

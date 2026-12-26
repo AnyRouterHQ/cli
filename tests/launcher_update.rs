@@ -96,7 +96,7 @@ fn route(path: &str, base: &str, checksum: Option<&str>) -> (u16, Vec<u8>) {
         );
     }
     match path.strip_prefix(&dir) {
-        Some("checksums.txt") => {
+        Some(f) if f == common::checksums_file() => {
             let sum = checksum.map_or_else(|| sha_hex(NEW_BUILD.as_bytes()), str::to_string);
             (200, format!("{sum}  {asset}\n").into_bytes())
         }
