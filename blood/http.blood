@@ -899,7 +899,6 @@ pub fn error_message(status: u16, body: str) -> str {
 
 // --- account and keys --------------------------------------------------------
 
-const MANAGEMENT_KEYS_URL: str = "https://anyrouter.dev/dashboard/management-keys"
 
 /// What went wrong when a read of `what` got HTTP `status`.
 fn status_failure(what: str, status: u16) -> str {
@@ -929,7 +928,7 @@ fn auth_failure(r: Reply, scope: str) -> anyr.exit.Fail needs { anyr.Cli } {
 pub fn key_management_auth_error(what: str) -> str needs { anyr.Cli } {
     let hint = anyr.term.dim("hint:")
     let or = anyr.term.dim("or:")
-    "HTTP 401: $what needs a management key (ak_…, scope write:llm-keys), not your login key.\n$hint create one at $MANAGEMENT_KEYS_URL, then:\n      export ANYROUTER_MANAGEMENT_KEY=ak_…\n$or manage keys at https://anyrouter.dev/dashboard/keys"
+    "HTTP 401: $what needs a management key (ak_…, scope write:llm-keys), not your login key.\n$hint create one at ${anyr.onboard.MANAGEMENT_KEYS_URL}, then:\n      export ANYROUTER_MANAGEMENT_KEY=ak_…\n$or manage keys at https://anyrouter.dev/dashboard/keys"
 }
 
 fn parse_json(r: Reply, what: str) -> std.json.Value fails { anyr.exit.Fail } {

@@ -2,6 +2,9 @@
 /// real; the command is not ported.
 namespace anyr.onboard
 
+/// Where `ak_…` management keys are made.
+pub const MANAGEMENT_KEYS_URL: str = "https://anyrouter.dev/dashboard/management-keys"
+
 pub fn usage_hint(bin: str) -> str {
     "$bin onboard — paste-ready prompts for coding agents\n\nUsage:\n  $bin onboard                 Interactive pick (TTY)\n  $bin onboard <mode>          Print the prompt\n  $bin onboard cp [mode]       Copy to clipboard (or print + hint)\n  $bin impl | plan | fix | deploy | cp\n\nModes:\n  impl        Set up AnyRouter (alias: implement)\n  plan        Plan a migration (no code changes)\n  fix         Repair LLM wiring through AnyRouter\n  deploy      Wire secrets into deploy / CI\n  discover    Recommend models for this project\n  openai | anthropic | openrouter | claude-code | hermes\n\nOptions:\n  --json      Emit {\"mode\",\"label\",\"prompt\"}\n  --copy      Copy instead of printing (same as `cp`)\n  -h, --help  Show this help\n"
 }

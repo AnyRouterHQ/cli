@@ -1,0 +1,16 @@
+/// Rules of the shared REST helpers that the integration suite reaches only
+/// through commands that are not ported yet.
+namespace anyr.api.tests
+
+test "encode keeps the unreserved set and the slash" {
+    assert anyr.api.encode("openai/gpt 5:x") == "openai/gpt%205%3Ax"
+}
+
+test "rows takes a bare list or a data list, else nothing" {
+    let bare = anyr.json.parse("[1,2]")?
+    let wrapped = anyr.json.parse("{\"data\":[1]}")?
+    let other = anyr.json.parse("{\"data\":1}")?
+    assert anyr.api.rows(bare).len() == 2
+    assert anyr.api.rows(wrapped).len() == 1
+    assert anyr.api.rows(other).is_empty()
+}

@@ -6,14 +6,8 @@ pub fn print_json(move value: std.json.Value) needs { anyr.Cli } {
     anyr.exit.print_data(value)
 }
 
-fn char_count(s: str) -> u64 {
-    let n: u64 = 0
-    for _ in std.text.chars(s) { n += 1 }
-    n
-}
-
 fn fit(s: str, width: u64) -> str {
-    let n = char_count(s)
+    let n = std.text.char_count(s)
     if n <= width {
         let out = "$s"
         for _ in n..width { out.push(" ") }
@@ -43,7 +37,7 @@ pub fn render_table(headers: [str], rows: Vec<Vec<str>>, tty: bool) -> str needs
     let widths: Vec<u64> = []
     for i in 0..headers.len() {
         let w = headers[i].len()
-        for r in rows { w = std.num.max(w, char_count(r[i])) }
+        for r in rows { w = std.num.max(w, std.text.char_count(r[i])) }
         widths.push(std.num.min(w, 48))
     }
     let head: Vec<str> = []

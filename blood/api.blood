@@ -1,5 +1,6 @@
-/// `anyr api` (src/api.rs). STUB: help and completion tables are real; `run`
-/// is not ported.
+/// `anyr api` (src/api.rs). `run` is not ported. The help and completion tables
+/// and every helper above `run` are real: `keys`, `byok`, `stats`, `logs`,
+/// `generation`, `transactions` and the other REST commands share them.
 namespace anyr.api
 
 pub fn flags() -> Vec<str> {
@@ -37,6 +38,384 @@ pub fn help() -> str needs { anyr.Cli } {
     }
     out.push(anyr.assets.doc("api_flags") ?? "")
     out
+}
+
+/// Base URL, API key and management key for one invocation.
+pub struct Ctx {
+    base: str
+    key: Option<str> = .None
+    management_key: Option<str> = .None
+    json: bool = false
+}
+
+pub fn context(parsed: anyr.parse.ParsedArgs) -> Ctx needs { anyr.Cli } {
+    let cfg = anyr.key.load_config_if_present(anyr.config.path_for(parsed))
+    let profile: Option<anyr.config.Profile> = match cfg {
+        .Some(c) => {
+            let name: str = match anyr.parse.string_flag(parsed.flags, "profile") {
+                .Some(p) => p.clone()
+                .None => anyr.env("ANYROUTER_PROFILE") ?? c.active_profile.clone()
+            }
+            c.profiles.get_cloned(name)
+        }
+        .None => Option.None
+    }
+    let from_env = anyr.env("ANYROUTER_MANAGEMENT_KEY")
+    let management: Option<str> = if from_env.is_some() {
+        from_env
+    } else {
+        match profile {
+            .Some(p) => p.management_key.clone()
+            .None => Option.None
+        }
+    }
+    let blank = match management {
+        .Some(k) => k.trim().is_empty()
+        .None => true
+    }
+    Ctx {
+        base: anyr.key.resolve_base_url(parsed.flags, profile)
+        key: anyr.key.resolve_api_key(parsed.flags, profile)
+        management_key: if blank { .None } else { management }
+        json: parsed.flag_true("json")
+    }
+}
+
+/// The API key, or the "not signed in" failure.
+pub fn Ctx.need_key(c: Ctx) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match c.key {
+        .Some(k) => k.clone()
+        .None => fail anyr.key.no_key_error()
+    }
+}
+
+pub fn management_key_missing(subject: str, scopes: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    let mark = anyr.term.err("error:")
+    let hint = anyr.term.dim("hint:")
+    let url = anyr.onboard.MANAGEMENT_KEYS_URL
+    anyr.exit.tag(anyr.exit.AUTH, "$mark $subject a management key (ak_…); ANYROUTER_MANAGEMENT_KEY is not set.\n$hint create one at $url with $scopes, then run: export ANYROUTER_MANAGEMENT_KEY=ak_…")
+}
+
+/// A context that authenticates with the management key (`ak_…`). `what` names
+/// the resource, `scopes` the key scopes.
+pub fn management_ctx(c: Ctx, what: str, scopes: str) -> Ctx needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match c.management_key {
+        .Some(mk) => Ctx { base: c.base.clone(), key: .Some(mk.clone()), json: c.json }
+        .None => fail management_key_missing("$what need", scopes)
+    }
+}
+
+/// One request against `ctx.base`. Any HTTP status is a reply, not a failure.
+pub fn request_with(c: Ctx, method: str, path: str, body: Option<str>, key: Option<str>, headers: Vec<(str, str)>) -> anyr.http.Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let url = anyr.http.join_api(c.base, path)
+    if method == "POST" { return anyr.http.http_post_model(url, key, headers, body)? }
+    let verb: http.Method = match method {
+        "GET" => .Get
+        "PUT" => .Put
+        "PATCH" => .Patch
+        "DELETE" => .Delete
+        other => fail anyr.exit.err("unsupported method $other")
+    }
+    if headers.is_empty() {
+        match method {
+            "GET" => return anyr.http.http_get(url, key)?
+            "PATCH" => return anyr.http.http_patch(url, key, body)?
+            "DELETE" => return anyr.http.http_delete(url, key)?
+            _ => {}
+        }
+    }
+    anyr.http.http_send(verb, url, key, headers, body)?
+}
+
+pub fn request(c: Ctx, method: str, path: str, body: Option<str>, key: Option<str>) -> anyr.http.Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    request_with(c, method, path, body, key, [])?
+}
+
+/// The parsed reply of a 2xx answer (a string value when it is not JSON), else
+/// the failure with its exit code and hint. `auth` requires a key.
+pub fn send(c: Ctx, method: str, path: str, body: Option<str>, auth: bool) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let key: Option<str> = if auth { .Some(c.need_key()?) } else { c.key.clone() }
+    let reply = request(c, method, path, body, key)?
+    let value: std.json.Value = try { anyr.json.parse(reply.body)? } catch {
+        std.json.Bad { .. } => anyr.json.s(reply.body)
+    }
+    if reply.is_success() { return value }
+    let found: Option<std.json.Value> = match anyr.json.at(value, "/error/message") {
+        .Some(v) => .Some(v.clone())
+        .None => match anyr.json.at(value, "/error") {
+            .Some(v) => .Some(v.clone())
+            .None => anyr.json.at(value, "/message")
+        }
+    }
+    let text: Option<str> = match found {
+        .Some(v) => v.as_str()
+        .None => Option.None
+    }
+    let msg = text ?? error_summary(reply.status, reply.body)
+    let mark = anyr.term.dim("hint:")
+    let hint = if reply.status == 401 {
+        let bin = anyr.help.invoked_bin()
+        "\n$mark sign in again: $bin login"
+    } else if reply.status == 403 {
+        let scope = anyr.http.scope_error(if path.starts_with("/v1/") { "${path[4..]}" } else { path.clone() })
+        "\n$mark $scope"
+    } else {
+        ""
+    }
+    let prefix = anyr.term.err("error:")
+    fail anyr.exit.Fail {
+        code: anyr.exit.for_status(reply.status)
+        message: "$prefix HTTP ${reply.status}: $msg$hint"
+        request_id: reply.request_id.clone()
+    }
+}
+
+pub fn get(c: Ctx, path: str, auth: bool) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    send(c, "GET", path, .None, auth)?
+}
+
+/// `PATCH`/`DELETE /v1/keys/{hash}` reject the `sk-ar-` login key with a bare
+/// 401: say the two ways out instead.
+pub fn send_key_mutation(c: Ctx, method: str, path: str, body: Option<str>, what: str) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try {
+        send(c, method, path, body, true)?
+    } catch {
+        anyr.exit.Fail { code, message, request_id } => {
+            if message.contains("HTTP 401") || message.contains("HTTP 403") {
+                fail anyr.exit.tag(anyr.exit.AUTH, anyr.http.key_management_auth_error(what))
+            }
+            fail anyr.exit.Fail { code, message, request_id }
+        }
+    }
+}
+
+/// Error text for a body with no JSON `message`. An HTML 404 page must not
+/// flood the terminal, so show the status reason plus a short single-line peek.
+fn error_summary(status: u16, body: str) -> str {
+    let parses = try {
+        let _ = anyr.json.parse(body)?
+        true
+    } catch { std.json.Bad { .. } => false }
+    if parses { return "${body.trim()}" }
+    let reason = match status {
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        409 => "Conflict"
+        422 => "Unprocessable Entity"
+        429 => "Too Many Requests"
+        500 => "Internal Server Error"
+        502 => "Bad Gateway"
+        503 => "Service Unavailable"
+        504 => "Gateway Timeout"
+        _ => "Error"
+    }
+    let flat = ""
+    let count: u64 = 0
+    let space = false
+    for c in std.text.chars(body) {
+        if c == ' ' || c == '\n' || c == '\r' || c == '\t' {
+            space = count > 0
+            continue
+        }
+        if space {
+            if count < 200 { flat.push(" ") }
+            count += 1
+            space = false
+        }
+        if count < 200 { flat.push_char(c) }
+        count += 1
+    }
+    if count > 200 { flat.push("…") }
+    if flat.is_empty() { "$reason" } else { "$reason: $flat" }
+}
+
+/// Server limit for a body read from a file or stdin.
+pub const MAX_INPUT_BYTES: u64 = 262_144
+
+fn capped_text(data: Vec<u8>, what: str) -> str fails { anyr.exit.Fail } {
+    if data.len() > MAX_INPUT_BYTES {
+        let limit = MAX_INPUT_BYTES / 1024
+        fail anyr.exit.err("$what is larger than $limit KiB, the server limit")
+    }
+    try { std.text.from_utf8_slice(data.view_of())? } catch {
+        std.Malformed { .. } => fail anyr.exit.err("cannot read $what: stream did not contain valid UTF-8")
+    }
+}
+
+pub fn read_stdin() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let data = try { std.sys.Stdio.read_all_bytes(MAX_INPUT_BYTES + 1)? } catch {
+        std.sys.IoError { .. } => fail anyr.exit.err("cannot read stdin")
+    }
+    capped_text(data.view_of().to_vec(), "stdin")?
+}
+
+pub fn read_file_capped(path: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let data: Vec<u8> = []
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer { std.sys.Fs.close_quiet(fd) }
+        let chunk = std.bytes.Bytes.with_capacity(65_536)
+        while data.len() <= MAX_INPUT_BYTES {
+            chunk.clear()
+            if std.sys.Fs.read_some(fd, mut chunk)? == 0 { break }
+            for byte in chunk.view_of() { data.push(byte) }
+        }
+    } catch {
+        std.sys.IoError { .. } => fail anyr.exit.err("cannot read $path")
+    }
+    capped_text(data, path)?
+}
+
+/// Percent-encode all but the unreserved set and `/`.
+pub fn encode(s: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let plain = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' || b == '/'
+        if plain {
+            out.push(s[i..i + 1])
+        } else {
+            let hi = (b / 16).to_u64()
+            let lo = (b % 16).to_u64()
+            out.push("%")
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+    }
+    out
+}
+
+/// `?a=1&b=2` from the named flags that are set, in the order given.
+pub fn query(parsed: anyr.parse.ParsedArgs, names: [str]) -> str {
+    let parts: Vec<str> = []
+    for i in 0..names.len() {
+        if anyr.parse.string_flag(parsed.flags, names[i]) is .Some(v) {
+            let value = encode(v)
+            parts.push("${names[i]}=$value")
+        }
+    }
+    if parts.is_empty() { return "" }
+    let joined = std.text.join(parts, "&")
+    "?$joined"
+}
+
+/// `--if-exists` on a delete verb: when the target is missing, print
+/// `{"deleted": false, <what>: <id>}` (or a note) and report success.
+pub fn absent_ok(parsed: anyr.parse.ParsedArgs, failure: anyr.exit.Fail, what: str, id: str) -> bool needs { anyr.Cli } {
+    if !parsed.flag_true("if-exists") || failure.code != anyr.exit.NOT_FOUND { return false }
+    if parsed.flag_true("json") {
+        let data = anyr.json.object()
+        data.push("deleted", anyr.json.b(false))
+        data.push(what, anyr.json.s(id))
+        anyr.cmd.view.print_json((move data).finish())
+    } else {
+        std.sys.Stdio.eprintln("No $what $id; nothing to delete.")
+    }
+    true
+}
+
+/// Off a terminal without `--yes`/`--ok`: the exit-6 failure whose hint is the
+/// rerun. Call it before any request, so a refused run sends nothing.
+pub fn require_yes_off_tty(parsed: anyr.parse.ParsedArgs, question: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !parsed.skip_confirm() && !anyr.term.is_interactive() { fail anyr.exit.confirm_required(question) }
+}
+
+/// Ask `question` unless `--yes`; off a terminal, exit 6.
+pub fn confirm(parsed: anyr.parse.ParsedArgs, question: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    require_yes_off_tty(parsed, question)?
+    if !parsed.skip_confirm() && !anyr.term.confirm(question) { fail anyr.exit.err("cancelled") }
+}
+
+/// The items of a list reply: the array itself, or its `data` array.
+pub fn rows(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let list: Option<std.json.Value> = match v {
+        .List(_) => .Some(v.clone())
+        _ => anyr.json.at(v, "/data")
+    }
+    if list is .Some(found) {
+        if found is .List { items } {
+            for item in std.buf.view_of(items) { out.push(item.clone()) }
+        }
+    }
+    out
+}
+
+fn cell(v: Option<std.json.Value>) -> str {
+    match v {
+        .None => "-"
+        .Some(x) => match x {
+            .Null => "-"
+            .Str { value } => value.clone()
+            .List { items } => {
+                let parts: Vec<str> = []
+                for item in std.buf.view_of(items) { parts.push(cell(.Some(item.clone()))) }
+                std.text.join(parts, ",")
+            }
+            _ => anyr.json.compact(x)
+        }
+    }
+}
+
+/// Table on a TTY, TSV when piped, the whole reply with `--json`.
+pub fn list(c: Ctx, move value: std.json.Value, columns: [str]) -> u8 needs { anyr.Cli } {
+    if c.json {
+        anyr.cmd.view.print_json(move value)
+        return 0
+    }
+    let items = rows(value)
+    if items.is_empty() {
+        std.sys.Stdio.eprintln(anyr.term.dim("(none)"))
+        return 0
+    }
+    let table: Vec<Vec<str>> = []
+    for item in items {
+        let line: Vec<str> = []
+        for i in 0..columns.len() { line.push(cell(anyr.json.at(item, "/${columns[i]}"))) }
+        table.push(line)
+    }
+    anyr.cmd.view.print_table(columns, table)
+    0
+}
+
+/// Key and value lines on a TTY, the JSON envelope otherwise.
+pub fn show(c: Ctx, value: std.json.Value) -> u8 needs { anyr.Cli } {
+    let obj: std.json.Value = match anyr.json.at(value, "/data") {
+        .Some(d) => if d is .Object { .. } { d.clone() } else { value.clone() }
+        .None => value.clone()
+    }
+    if c.json || !std.sys.Stdio.is_tty(1) {
+        anyr.cmd.view.print_json(move obj)
+        return 0
+    }
+    if obj is .Object { keys, values } {
+        let sorted: std.BTreeMap<str, std.json.Value> = std.BTreeMap.new()
+        let width: u64 = 0
+        for i in 0..std.buf.len(keys) {
+            let k = std.buf.view_of(keys)[i].clone()
+            width = std.num.max(width, k.len())
+            let _ = sorted.insert(k, std.buf.view_of(values)[i].clone())
+        }
+        for k in sorted.keys_cloned() {
+            let v = sorted.get_cloned(k) ?? anyr.json.null()
+            let nested = v is .Object { .. } || v is .List(_)
+            let text = if nested && anyr.json.compact(v).len() > 80 {
+                let gap = anyr.help.pad("", width)
+                std.text.replace(anyr.json.pretty(v), "\n", "\n$gap  ")
+            } else {
+                cell(.Some(v.clone()))
+            }
+            let label = anyr.term.dim(anyr.help.pad(k, width))
+            anyr.out.line("$label  $text")
+        }
+    } else {
+        anyr.out.line(anyr.json.pretty(obj))
+    }
+    0
 }
 
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
