@@ -6,6 +6,41 @@ pub fn run_models_cli(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fa
     fail anyr.cmd.dispatch.not_built("models")
 }
 
+/// The id the on-device Apple model launches as.
+pub const APPLE_MODEL_ID: str = "apple/foundation-model"
+
+/// `--haiku/--sonnet/--opus/--fable` onto the profile. True when one was given.
+pub fn apply_claude_alias_flags(mut profile: anyr.config.Profile, parsed: anyr.parse.ParsedArgs) -> bool {
+    let changed = false
+    if anyr.parse.string_flag(parsed.flags, "haiku") is .Some(v) {
+        profile.claude_haiku = .Some(v.clone())
+        changed = true
+    }
+    if anyr.parse.string_flag(parsed.flags, "sonnet") is .Some(v) {
+        profile.claude_sonnet = .Some(v.clone())
+        changed = true
+    }
+    if anyr.parse.string_flag(parsed.flags, "opus") is .Some(v) {
+        profile.claude_opus = .Some(v.clone())
+        changed = true
+    }
+    if anyr.parse.string_flag(parsed.flags, "fable") is .Some(v) {
+        profile.claude_fable = .Some(v.clone())
+        changed = true
+    }
+    changed
+}
+
+/// `api.anyrouter.dev` from `https://api.anyrouter.dev/api`.
+pub fn gateway_host(base: str) -> str {
+    let rest = "$base"
+    let scheme: std.Result<u64, std.NotFound> = try std.text.find(base, "://")
+    if scheme is .Ok(at) { rest = "${base[at + 3..]}" }
+    let slash: std.Result<u64, std.NotFound> = try std.text.find(rest, "/")
+    if slash is .Ok(end) { return "${rest[..end]}" }
+    rest
+}
+
 /// `--agent`, canonical.
 pub fn flag_agent(parsed: anyr.parse.ParsedArgs) -> Option<str> {
     match anyr.parse.string_flag(parsed.flags, "agent") {

@@ -297,6 +297,31 @@ pub fn not_built(command: str) -> anyr.exit.Fail {
     anyr.exit.err("anyr $command: ${anyr.exit.NOT_BUILT}")
 }
 
+/// The command `id` launches, honouring a saved override.
+pub fn tool_command_for(path: str, id: str) -> str needs { anyr.Cli } {
+    try { anyr.spawn.resolve_tool(anyr.key.load_config_if_present(path), id)?.command.clone() } catch {
+        anyr.exit.Fail { .. } => id.clone()
+    }
+}
+
+/// False when `ANYR_NO_CATALOG` turns the model catalog lookups off.
+pub fn catalog_lookup_enabled() -> bool needs { anyr.Cli } {
+    !anyr.one_of(anyr.env("ANYR_NO_CATALOG") ?? "", ["1", "true", "TRUE", "yes"])
+}
+
+/// Save `command` as the path of agent `id`, when it is a real override.
+pub fn persist_tool_command(path: str, id: str, command: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let builtin: str = try { anyr.spawn.resolve_tool(.None, id)?.command.clone() } catch {
+        anyr.exit.Fail { .. } => id.clone()
+    }
+    if !anyr.install.should_persist_command(command, builtin) { return }
+    let cfg = anyr.key.load_config_if_present(path) ?? anyr.config.Config.empty()
+    let tool = anyr.spawn.resolve_tool(.Some(cfg.clone()), id)?
+    tool.command = command.clone()
+    let _ = cfg.tools.insert(id.clone(), tool)
+    anyr.config.write_config(cfg, path)?
+}
+
 /// Run `command` (canonical) in the file that owns it.
 pub fn dispatch(command: str, parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     match command {

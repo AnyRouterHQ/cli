@@ -1,6 +1,20 @@
-/// `anyr decision` (src/cmd/decision.rs). Not in the Blood build yet.
+/// `anyr decision` (src/cmd/decision.rs). Not in the Blood build yet. The two
+/// model checks are real: launch and chat use them.
 namespace anyr.cmd.decision
 
 pub fn run_decision(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     fail anyr.cmd.dispatch.not_built("decision")
+}
+
+/// The public Decisions catalog, so a chat launcher never turns a known
+/// `systemone` model into a chat request.
+pub fn is_systemone_model(model: str) -> bool {
+    let routing = anyr.config.RoutingConstraints { require_params: [] }
+    let id = anyr.spawn.apply_model_id_routing(model, mut routing)
+    id == "anyrouter/decision" || id == "typesafe/jev" || id.starts_with("typesafe/jev-") || id == "fastino/gliner2.5-multi-v1" || id == "fastino/gliner2.5-decide" || id.starts_with("fastino/gliner2.5-")
+}
+
+pub fn chat_model_error(model: str, tool_name: str) -> str needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    "Model \"$model\" is a Decisions model, not a chat model. Refusing to launch it as $tool_name. Use `$bin decision --model $model --state <text|json> --questions <json>` (POST /api/v1/decisions)."
 }

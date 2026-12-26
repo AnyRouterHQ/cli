@@ -53,34 +53,29 @@ stdout and stderr, same exit codes, same files on disk. When the two differ, Blo
 There is no spinner and no TUI. Where Rust starts a `Spinner`, print its message with `anyr.out.line`,
 which is what Rust does when stdout is not a terminal.
 
-Rust modules under `cmd/` that have no file here yet, with their Rust callers (one porter creates each,
-so agree who before writing): `settings` (report, agents, launch, config_status, models, menu, launcher),
-`catalog` and `model_picker` (models), `key_audit` (auth, login, keys), `key_scope` (keys), `mcp_tools`
-(mcp), `config_file` (config_status, menu). Also not started: `install`, `claude_settings`,
-`mcp_wiring`, `preflight`, `demo`.
+## Lanes and cross-lane calls
 
-## State
+- **API**: `api`, `models`, `keys`, `byok`, `presets`, `logs`, `stats`, `transactions`, `generation`, `pool`,
+  `embed`, `extract`, `eval`, `decision`, `prompt`, `task`; creates `cmd/catalog`, `cmd/model_picker`,
+  `cmd/key_scope`.
+- **Launch**: `launch`, `agents`, `mcp`, `spawn.blood`, `registry`, `install.blood`, `claude_settings.blood`,
+  `cmd/mcp_tools`, `mcp_wiring`, `preflight`, `team`.
+- **Launcher**: the TUI, `login`, `auth`, `menu`, `config`, `auth.blood`, `cmd/settings`, `cmd/config_file`,
+  `offer_revoke_previous` in `cmd/key_audit`.
+- **Chat**: `chat`, `artifact`, `publish`, `telemetry`, `report`, `crash`. **Relay**: `relay/`, `sandbox/`, `upgrade`,
+  `channel`.
 
-Rust's thread-locals and statics (`--json` errors, `--no-input`, the invoked binary name and args) live in
-one stateful service, `anyr.state.Session` (`state.blood`). There is no other global state and no `Ctx`
-argument. A function that prints, reads the environment or touches files says `needs { anyr.Cli }`, the one
-bundle `main` provides. Read the environment with `anyr.env(name)`, never through a passed-in map.
+Cross-lane calls that are still interface only (they fail "not in the Blood build yet"): the owner fills the
+body and keeps the signature. `cmd/login::persist_login` (launch, t3) and
+`cmd/presets::{launch_args, verify_for_launch}` (launch). `cmd/models::warm_picker_catalog` has no stub yet.
+Already real, do not write again: `cmd/key_audit` (login, keys), `cmd/keys::set_agent_key`,
+`cmd/decision::{is_systemone_model, chat_model_error}`, `cmd/models::{apply_claude_alias_flags, gateway_host,
+APPLE_MODEL_ID}`, `cmd/dispatch::{tool_command_for, persist_tool_command, catalog_lookup_enabled}`.
 
-- The request id of a failed call is not state: it rides on `anyr.exit.Fail.request_id`.
-- A thread cannot use a stateful service, `std.sys.Env` or `std.sys.Tty`. Code that runs on a thread takes
-  what it needs as arguments and returns its result; only the caller prints.
-
-## Checks
-
-```sh
-export PATH="$HOME/.blood/bin:$PATH"
-python3 gen-assets.py                              # after ../assets, ../docs/agents.md or the version changes
-blood check && blood lint && blood test            # in blood/
-blood build -o ../target/blood/anyr                # release build
-python3 ../compare/run.py test blood --only keys   # the Rust integration tests, on the Blood binary
-```
-
-The integration suite in `../tests` is the spec. Never edit a test to make Blood pass.
+Work in your own `git worktree`: `target/` and a half-written file are shared inside one checkout. To run the
+integration tests faster, build them once and reuse them:
+`python3 compare/run.py prepare --out <dir>`, then `python3 compare/run.py test blood --exes <dir> --only keys`
+(add `--bin <path>` for a binary elsewhere).
 
 ## Traps
 
@@ -101,6 +96,9 @@ The integration suite in `../tests` is the spec. Never edit a test to make Blood
 - No `u64.min` (`std.num.min`), no `Vec.as_slice`/`extend_from_slice` (`view_of()`, `append_copy`), no `Option.or`.
 - A literal array has no `.contains`: `anyr.one_of(x, ["a", "b"])`. Iterate a `buf` with `std.buf.view_of(items)`.
 - A pattern names every field: `.List(_)`; struct variants take braces: `.Object { keys, values }`.
+- Rebuilding a `Fail`: carry `request_id` over, or the `--json` error loses it.
+- `catch` takes no `e @ Type` pattern: with one failure type in the block, write `e => …`.
+- JavaScript or shell that writes these files must insert literally: `$$` and `$`` are special in replace strings.
 - A test that prints needs `provide { std.sys.Host } { … }`.
 - `std.os.Fd` is linear: do the fallible work before opening it, or `defer { std.sys.Fs.close_quiet(fd) }` right after.
 

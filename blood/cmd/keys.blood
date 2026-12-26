@@ -1,5 +1,16 @@
-/// `anyr keys` (src/cmd/keys.rs). Not in the Blood build yet.
+/// `anyr keys` (src/cmd/keys.rs). Not in the Blood build yet. `set_agent_key` is
+/// real: `agents` uses it.
 namespace anyr.cmd.keys
+
+/// Store `key` as `agent`'s own launch key. Returns the key it replaced.
+pub fn set_agent_key(mut cfg: anyr.config.Config, agent: str, key: str) -> Option<str> fails { anyr.exit.Fail } {
+    anyr.key.validate_api_key(key)?
+    let binding = cfg.agents.get_cloned(agent) ?? anyr.config.AgentBinding.empty()
+    let previous = binding.api_key.clone()
+    binding.api_key = .Some(key.clone())
+    let _ = cfg.agents.insert(agent.clone(), binding)
+    previous
+}
 
 pub fn run_keys(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     fail anyr.cmd.dispatch.not_built("keys")

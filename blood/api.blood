@@ -182,7 +182,7 @@ pub fn send_key_mutation(c: Ctx, method: str, path: str, body: Option<str>, what
     } catch {
         anyr.exit.Fail { code, message, request_id } => {
             if message.contains("HTTP 401") || message.contains("HTTP 403") {
-                fail anyr.exit.tag(anyr.exit.AUTH, anyr.http.key_management_auth_error(what))
+                fail anyr.exit.Fail { code: anyr.exit.AUTH, message: anyr.http.key_management_auth_error(what), request_id }
             }
             fail anyr.exit.Fail { code, message, request_id }
         }
@@ -232,6 +232,24 @@ fn error_summary(status: u16, body: str) -> str {
     if flat.is_empty() { "$reason" } else { "$reason: $flat" }
 }
 
+/// An IO error worded as Rust words it: `No such file or directory (os error 2)`.
+pub fn os_reason(e: std.sys.IoError) -> str {
+    let code: i32 = match e.kind {
+        .NotFound => 2
+        .Denied => 13
+        .Exists => 17
+        .NotDir => 20
+        .IsDir => 21
+        .Invalid => 22
+        .NotEmpty => 39
+        .Other { code } => code
+        _ => 0
+    }
+    if code == 0 { return e.kind.message() }
+    let text = std.os.Errno { code }.message()
+    "$text (os error $code)"
+}
+
 /// Server limit for a body read from a file or stdin.
 pub const MAX_INPUT_BYTES: u64 = 262_144
 
@@ -247,7 +265,7 @@ fn capped_text(data: Vec<u8>, what: str) -> str fails { anyr.exit.Fail } {
 
 pub fn read_stdin() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
     let data = try { std.sys.Stdio.read_all_bytes(MAX_INPUT_BYTES + 1)? } catch {
-        std.sys.IoError { .. } => fail anyr.exit.err("cannot read stdin")
+        e => fail anyr.exit.err("cannot read stdin: ${os_reason(e)}")
     }
     capped_text(data.view_of().to_vec(), "stdin")?
 }
@@ -264,7 +282,7 @@ pub fn read_file_capped(path: str) -> str needs { anyr.Cli } fails { anyr.exit.F
             for byte in chunk.view_of() { data.push(byte) }
         }
     } catch {
-        std.sys.IoError { .. } => fail anyr.exit.err("cannot read $path")
+        e => fail anyr.exit.err("cannot read $path: ${os_reason(e)}")
     }
     capped_text(data, path)?
 }

@@ -1,0 +1,207 @@
+/// Which keys are worth revoking (src/cmd/key_audit.rs). Shared by `login`,
+/// `keys` and `auth`. `offer_revoke_previous` belongs to the owner of `login`.
+namespace anyr.cmd.key_audit
+
+const DAY: i64 = 86_400
+const DEVICE_MARK: str = " anyr "
+const MAX_HOST_CHARS: u64 = 40
+
+/// The name of a key made by device login: `<host> anyr <date>`.
+pub fn device_key_label(host: str, now: i64) -> str {
+    let first = ""
+    for c in std.text.chars(host) {
+        if c == '.' { break }
+        first.push_char(c)
+    }
+    let kept = ""
+    let count: u64 = 0
+    for c in std.text.chars("${first.trim()}") {
+        if count == MAX_HOST_CHARS { break }
+        kept.push_char(c)
+        count += 1
+    }
+    let name = if kept.is_empty() { "device" } else { kept }
+    let date = anyr.civil.ymd(now)
+    "$name$DEVICE_MARK$date"
+}
+
+/// The host part of a device-login key name, or `.None` for any other name.
+pub fn device_of(name: str) -> Option<str> {
+    let found: std.Result<u64, std.NotFound> = try std.text.rfind(name, DEVICE_MARK)
+    if found is .Ok(at) {
+        let date = "${name[at + DEVICE_MARK.len()..]}"
+        let host = "${name[..at]}"
+        if date.len() != 10 || host.trim().is_empty() { return .None }
+        for i in 0..date.len() {
+            let c = date.byte(i)
+            let good = if i == 4 || i == 7 { c == '-' } else { c >= '0' && c <= '9' }
+            if !good { return .None }
+        }
+        return .Some(host)
+    }
+    .None
+}
+
+/// This machine's host name, else `device`.
+pub fn machine_host() -> str needs { anyr.Cli } {
+    let kernel: str = (try std.sys.Fs.read_text("/proc/sys/kernel/hostname")).ok() ?? ""
+    if !kernel.trim().is_empty() { return "${kernel.trim()}" }
+    for name in ["HOSTNAME", "COMPUTERNAME", "HOST"] {
+        let v = anyr.env(name) ?? ""
+        if !v.trim().is_empty() { return "${v.trim()}" }
+    }
+    "device"
+}
+
+/// The last four characters of a key, from the server's `sk-ar-v1-...abcd` label.
+pub fn last4(masked: str) -> str {
+    let tail = ""
+    for mark in ["...", "…"] {
+        let found: std.Result<u64, std.NotFound> = try std.text.rfind(masked, mark)
+        if found is .Ok(at) {
+            tail = "${masked[at + mark.len()..]}"
+            break
+        }
+    }
+    if tail.len() == 4 { tail } else { "" }
+}
+
+fn head_chars(s: str, n: u64) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in std.text.chars(s) {
+        if count == n { break }
+        out.push_char(c)
+        count += 1
+    }
+    out
+}
+
+/// `…abcd`, or the hash head when the label has no tail.
+pub fn short_ref(row: anyr.http.RemoteKey) -> str {
+    let tail = last4(row.masked)
+    if tail.is_empty() { head_chars(row.hash, 8) } else { "…$tail" }
+}
+
+/// What to pass to `keys revoke`.
+pub fn revoke_ref(row: anyr.http.RemoteKey) -> str {
+    let tail = last4(row.masked)
+    if tail.is_empty() { head_chars(row.hash, 12) } else { tail }
+}
+
+pub enum Reason {
+    /// Never used and older than 7 days.
+    NeverUsed { age_days: i64 }
+    /// No use in the last 30 days or more.
+    Unused { idle_days: i64 }
+    /// An older device-login key from a device that has a newer key.
+    ReplacedOnDevice { device: str, newer: str }
+}
+
+pub fn Reason.code(r: Reason) -> str {
+    match r {
+        .NeverUsed { .. } => "never_used"
+        .Unused { .. } => "unused_30d"
+        .ReplacedOnDevice { .. } => "replaced_on_device"
+    }
+}
+
+pub fn Reason.text(r: Reason) -> str {
+    match r {
+        .NeverUsed { age_days } => "never used, created $age_days days ago"
+        .Unused { idle_days } => "not used for $idle_days days"
+        .ReplacedOnDevice { device, newer } => "older login on $device; $newer replaced it"
+    }
+}
+
+pub struct Suggestion {
+    row: anyr.http.RemoteKey
+    reason: Reason
+}
+
+fn seconds(v: Option<str>) -> Option<i64> {
+    match v {
+        .Some(s) => anyr.civil.parse_utc(s)
+        .None => .None
+    }
+}
+
+fn from_cli(row: anyr.http.RemoteKey) -> bool {
+    match row.origin {
+        .Some(o) => o.starts_with("cli")
+        .None => false
+    }
+}
+
+/// Keys worth revoking. Never the key making this request, never one with
+/// requests in the last 30 days. Suggestions only.
+pub fn suggest_removals(rows: Vec<anyr.http.RemoteKey>, current: Option<str>, now: i64) -> Vec<Suggestion> {
+    let out: Vec<Suggestion> = []
+    for row in rows {
+        if anyr.http.is_active_key_row(row.masked, current) || row.requests_30d > 0 { continue }
+        let created = seconds(row.created_at)
+        let used = seconds(row.last_used_at)
+        let reason: Option<Reason> = match used {
+            .Some(u) => if now - u >= 30 * DAY { .Some(Reason.Unused { idle_days: (now - u) / DAY }) } else { .None }
+            .None => match created {
+                .Some(c) => if now - c >= 7 * DAY { .Some(Reason.NeverUsed { age_days: (now - c) / DAY }) } else { .None }
+                .None => .None
+            }
+        }
+        let chosen = if reason.is_some() { reason } else { replaced_on_device(row, rows, created, used) }
+        if chosen is .Some(why) { out.push(Suggestion { row: row.clone(), reason: why.clone() }) }
+    }
+    out
+}
+
+fn replaced_on_device(row: anyr.http.RemoteKey, rows: Vec<anyr.http.RemoteKey>, created: Option<i64>, used: Option<i64>) -> Option<Reason> {
+    if !from_cli(row) { return .None }
+    let device = match device_of(row.name) {
+        .Some(d) => d
+        .None => return .None
+    }
+    let mine = match created {
+        .Some(c) => c
+        .None => return .None
+    }
+    let newest: i64 = mine
+    let newer = ""
+    for other in rows {
+        if other.hash == row.hash || !other.active { continue }
+        let same = match device_of(other.name) {
+            .Some(d) => d == device
+            .None => false
+        }
+        if !same { continue }
+        if seconds(other.created_at) is .Some(at) {
+            // Same host name on two live machines: still in use since then.
+            let still_used = match used {
+                .Some(u) => u > at
+                .None => false
+            }
+            // Ties keep the last row, as Rust's `max_by_key` does.
+            if at > mine && !still_used && at >= newest {
+                newest = at
+                newer = short_ref(other)
+            }
+        }
+    }
+    if newer.is_empty() { return .None }
+    .Some(Reason.ReplacedOnDevice { device: device.clone(), newer })
+}
+
+/// The device-login key this profile held before a re-login, when it is still
+/// on the server and is not the key just issued.
+pub fn previous_device_key(rows: Vec<anyr.http.RemoteKey>, old_key: Option<str>, new_key: str) -> Option<anyr.http.RemoteKey> {
+    let old: str = match old_key {
+        .Some(k) => "${k.trim()}"
+        .None => return .None
+    }
+    if old.is_empty() || old == new_key { return .None }
+    for r in rows {
+        if anyr.http.is_active_key_row(r.masked, .Some(old.clone())) && !anyr.http.is_active_key_row(r.masked, .Some(new_key.clone())) && from_cli(r) {
+            return .Some(r.clone())
+        }
+    }
+    .None
+}
