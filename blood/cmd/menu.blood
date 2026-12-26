@@ -66,13 +66,13 @@ pub fn run_job(job: Job, ch: std.sync.Channel<Report>, bell: Option<std.sys.Wake
             }
         }
         .Check { login, base, key, env } => {
-            let credits = anyr.http.worker_get_via(anyr.http.join_api(base, "/v1/credits"), key, LOOKUP_DEADLINE_MS, anyr.lu.copy_env(env))
+            let credits = anyr.http.worker_get_via(anyr.http.join_api(base, "/v1/credits"), key, KEY_CHECK_MS, anyr.lu.copy_env(env))
             let forbidden = match credits.reply {
                 .Some(r) => r.status == 403
                 .None => false
             }
             let models: Option<anyr.http.Fetched> = if forbidden {
-                .Some(anyr.http.worker_get_via(anyr.http.join_api(base, "/v1/models"), key, LOOKUP_DEADLINE_MS, env))
+                .Some(anyr.http.worker_get_via(anyr.http.join_api(base, "/v1/models"), key, KEY_CHECK_MS, env))
             } else {
                 .None
             }
@@ -133,6 +133,9 @@ fn fresh_cache() -> Cache {
 }
 
 /// A device login waiting for approval.
+/// How long the check of a key may take: the 30 s `save_login` allows.
+const KEY_CHECK_MS: u64 = 30_000
+
 /// A key waiting for the gateway to accept it before it is saved.
 struct Saving {
     key: str
@@ -1019,7 +1022,7 @@ pub fn Host.run(mut h: Host, move effect: anyr.launcher.Effect) -> Flow needs { 
             return .Continue(out)
         }
         .Refresh => h.kick(false)
-        .Restart(screen) => return h.restart(screen)?
+        .Restart(screen) => return h.restart(screen)
         other => {
             let done: std.Result<(), anyr.exit.Fail> = try h.act(other, mut out)
             if done is .Err(e) && e.message != "Cancelled." {
@@ -1102,7 +1105,7 @@ pub fn Host.poll(mut h: Host, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli 
 
 /// Queue the jobs the last effects asked for. The driver forks one `run_next`
 /// for each; the answer is how many, and how many reports they will send.
-pub fn Host.send_jobs(mut h: Host, queue: std.sync.Channel<Job>) -> (u64, u64) needs { std.tasks.Tasks, std.sys.Clock } {
+pub fn Host.send_jobs(mut h: Host, queue: std.sync.Channel<Job>) -> (u64, u64) {
     let (sent, reports): (u64, u64) = (0, 0)
     while !h.jobs.is_empty() {
         let job = try { h.jobs.remove(0)? } catch { std.NotFound => break }
@@ -1127,7 +1130,7 @@ pub fn Host.wait_ms(h: Host, jobs_running: bool) -> i32 {
 /// Swap in the staged build and start it where the user was, with the same
 /// arguments. The terminal is already restored. The old version keeps running
 /// when anything fails.
-fn Host.restart(mut h: Host, screen: anyr.launcher.Screen) -> Flow needs { anyr.Cli } fails { anyr.exit.Fail } {
+fn Host.restart(mut h: Host, screen: anyr.launcher.Screen) -> Flow needs { anyr.Cli } {
     let dest = match h.update_dest {
         .Some(d) => d.clone()
         .None => return .Continue([failed_update("this install cannot update itself")])

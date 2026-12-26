@@ -406,7 +406,7 @@ fn all_ids(targets: Vec<Target>) -> std.BTreeMap<str, bool> {
 
 /// Re-derive model lists from fresh `/models` probes. None when no advertised
 /// list changed.
-pub fn watch_refresh(router: Router, wl: Option<Vec<str>>) -> Option<Refreshed> needs { anyr.Cli, anyr.relay.live.Log } {
+pub fn watch_refresh(router: Router, wl: Option<Vec<str>>) -> Option<Refreshed> needs { anyr.Cli } {
     let fresh: Vec<Target> = []
     let changed = false
     for target in router.targets {

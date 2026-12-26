@@ -66,7 +66,7 @@ fn team_of(url: str, key: str, roles: Vec<anyr.team.Role>, answers: Vec<anyr.htt
     let team = anyr.team.Team {}
     for i in 0..std.num.min(roles.len(), answers.len()) {
         let id = recommended(url, key, answers[i].clone())?
-        team.set(roles[i].clone(), id)
+        team.set(roles[i], id)
     }
     if team.is_empty() { fail anyr.exit.err("The gateway has no model recommendations for this account.") }
     team
@@ -94,10 +94,10 @@ pub fn Host.suggest_team(mut h: Host, agent: str, mut out: Vec<anyr.launcher.Msg
     if !h.wake {
         let team = anyr.team.Team {}
         for role in roles {
-            let r = anyr.http.http_post_mcp(url, key, suggest_body(role.clone()))?
+            let r = anyr.http.http_post_mcp(url, key, suggest_body(role))?
             if !r.is_success() { fail r.status_error() }
             match first_recommended(r.body) {
-                .Some(found) => team.set(role.clone(), found.clone())
+                .Some(found) => team.set(role, found.clone())
                 .None => fail anyr.exit.err("Could not read the gateway's model recommendations.")
             }
         }

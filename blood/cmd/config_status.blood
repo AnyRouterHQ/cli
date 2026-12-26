@@ -11,7 +11,7 @@ fn row(name: str, value: str) needs { anyr.Cli } {
     anyr.out.line("  ${label(name)}  $value")
 }
 
-pub fn print_config_status(parsed: anyr.parse.ParsedArgs, path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+pub fn print_config_status(parsed: anyr.parse.ParsedArgs, path: str) needs { anyr.Cli } {
     let cfg = anyr.key.load_config_if_present(path) ?? anyr.config.Config.empty()
     let profile = cfg.profiles.get_cloned(cfg.active_profile)
     let key = anyr.key.resolve_api_key(parsed.flags, profile)
@@ -132,7 +132,7 @@ pub fn run_config(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails 
         if anyr.tui.wants_dump(parsed) || parsed.flag_true("pick") {
             return anyr.cmd.menu.run_launcher(parsed, .Settings)?
         }
-        print_config_status(parsed, path)?
+        print_config_status(parsed, path)
         return 0
     }
     let verb = sub ?? ""
@@ -158,7 +158,7 @@ pub fn run_config(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails 
     if verb == "get" {
         if parsed.passthrough.len() > 1 { return anyr.cmd.settings.run("get", parsed)? }
         if parsed.flag_true("json") { return get_json(parsed, path) }
-        print_config_status(parsed, path)?
+        print_config_status(parsed, path)
         return 0
     }
     fail anyr.cmd.dispatch.hint("Unknown config command \"$verb\". Try: {bin} config · {bin} config get|set|unset <key> · {bin} config path · {bin} config edit|open · {bin} config use <account>")

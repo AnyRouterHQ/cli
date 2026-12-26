@@ -61,7 +61,7 @@ pub fn flush_len(b: std.bytes.Bytes) -> u64 {
 }
 
 /// One request's side of the queue. False once the main loop is gone.
-fn put(up: std.sync.Channel<Up>, serial: u64, move frame: anyr.relay.route.ClientFrame) -> bool needs { std.tasks.Tasks, std.sys.Clock } {
+fn put(up: std.sync.Channel<Up>, serial: u64, move frame: anyr.relay.route.ClientFrame) -> bool {
     up.send(Up.Frame { serial, frame }) is .Ok(_)
 }
 
@@ -147,7 +147,7 @@ fn error_message(body: str) -> str {
     anyr.json.str_at(anyr.relay.state.parse_json(body), "/error/message") ?? "unexpected response"
 }
 
-fn patch_pool(url: str, key: str, body: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+fn patch_pool(url: str, key: str, body: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
     try {
         let c = http.ClientRequest.new(.Patch, url).with_header("Content-Type", "application/json")?.with_header("Authorization", "Bearer $key")?
         c.body = http.ClientBody.Bytes { data: std.bytes.of_str(body) }

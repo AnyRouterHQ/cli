@@ -91,7 +91,7 @@ pub fn copy_to_clipboard(text: str) -> std.Result<bool, str> needs { anyr.Cli } 
     .Err("No clipboard tool found (tried wl-copy, pbcopy, xclip, xsel, clip.exe).")
 }
 
-fn emit(at: u64, json: bool, copy: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+fn emit(at: u64, json: bool, copy: bool) -> u8 needs { anyr.Cli } {
     let id = VARIANTS[at].id.clone()
     let label = VARIANTS[at].label.clone()
     let tagline = VARIANTS[at].tagline.clone()
@@ -145,5 +145,5 @@ pub fn run(command: str, parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli }
             pick_variant()?
         }
     }
-    emit(at, json, copy)?
+    emit(at, json, copy)
 }

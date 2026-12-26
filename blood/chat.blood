@@ -645,7 +645,7 @@ fn Session.turn_watched(mut s: Session, user: str, watcher: Option<std.sys.Signa
         for (index, c) in round.live.calls.entries_cloned() {
             let call = c.clone()
             if call.id.is_empty() {
-                let n = index.clone()
+                let n = index
                 call.id = "call_$n"
             }
             calls.push(move call)

@@ -196,7 +196,7 @@ fn detail(row: ModelRow, rows: Vec<ModelRow>) -> Vec<anyr.launcher.Styled> {
     let head: Vec<anyr.launcher.Piece> = [anyr.launcher.piece(row.id, .Model)]
     if row.name is .Some(name) { head.push(anyr.launcher.piece("  $name", .Muted)) }
     let (input, cached, output): (Option<f64>, Option<f64>, Option<f64>) = match row.pricing {
-        .Some(p) => (.Some(p.input), p.cached_input.clone(), .Some(p.output))
+        .Some(p) => (.Some(p.input), p.cached_input, .Some(p.output))
         .None => (.None, .None, .None)
     }
     let context: anyr.launcher.Piece = match row.context {

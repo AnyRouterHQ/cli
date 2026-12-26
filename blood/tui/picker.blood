@@ -707,7 +707,7 @@ pub struct Loading {
 /// How long the picker waits before it says the gateway has not answered.
 const PICKER_WAIT_MS: u64 = 3_000
 
-fn load_models(loading: Option<Loading>, ch: std.sync.Channel<anyr.http.Fetched>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
+fn load_models(loading: Option<Loading>, ch: std.sync.Channel<anyr.http.Fetched>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
     if loading is .Some(l) { let _ = ch.send(anyr.http.worker_get_via(l.url, l.key, PICKER_WAIT_MS, anyr.lu.copy_env(l.env))) }
 }
 
