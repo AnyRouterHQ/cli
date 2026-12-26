@@ -75,3 +75,16 @@ fn scope_error_exits_3_with_error_prefix() {
     assert_eq!(code, 3, "{err}");
     assert!(err.starts_with("error:"), "{err}");
 }
+
+/// The sessions route filters by date only; a dropped filter would read as
+/// "these are the failing sessions".
+#[test]
+fn sessions_rejects_the_filters_its_route_does_not_take() {
+    for flag in [["--status", "error"], ["--model", "a/b"]] {
+        let (base, rx) = serve(vec![(200, r#"{"data":[]}"#.into())]);
+        let (code, _, err) = run(&base, &["logs", "sessions", flag[0], flag[1]], None);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains(flag[0]), "{err}");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+}

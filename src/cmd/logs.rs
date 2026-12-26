@@ -26,7 +26,18 @@ pub(crate) fn run_logs(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
         return Err(hint("Usage: {bin} logs [<id>|sessions] [--limit N] [--status ok|error] [--model <id>] [--json]"));
     }
     match word {
-        Some("sessions") => sessions(&ctx, limit),
+        Some("sessions") => {
+            // The sessions route filters by date only.
+            if let Some(flag) = ["status", "model"]
+                .into_iter()
+                .find(|f| parsed.flags.contains_key(*f))
+            {
+                return Err(format!(
+                    "{USAGE}Unknown flag --{flag} for \"logs sessions\"."
+                ));
+            }
+            sessions(&ctx, limit)
+        }
         Some(id) => detail(&ctx, id),
         None => {
             let status = status_param(get_string_flag(&parsed.flags, "status").as_deref())?;

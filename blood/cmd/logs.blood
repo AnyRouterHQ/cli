@@ -12,7 +12,13 @@ pub fn run_logs(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { 
     }
     match parsed.passthrough.get_cloned(0) {
         .Some(word) => {
-            if word == "sessions" { return sessions(ctx, limit)? }
+            if word == "sessions" {
+                // The sessions route filters by date only.
+                for flag in ["status", "model"] {
+                    if parsed.flags.contains(flag) { fail anyr.exit.usage("Unknown flag --$flag for \"logs sessions\".") }
+                }
+                return sessions(ctx, limit)?
+            }
             let id = anyr.api.encode(word)
             let body = anyr.api.get(ctx, "/v1/logs/$id", true)?
             anyr.api.show(ctx, body)
