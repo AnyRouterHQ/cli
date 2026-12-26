@@ -1,5 +1,4 @@
-/// `anyr whoami` (src/cmd/status.rs). The action picker shown on a terminal is
-/// part of the TUI, which this build does not have yet.
+/// `anyr whoami` (src/cmd/status.rs).
 namespace anyr.cmd.status
 
 /// How long the identity lookups may take.
@@ -410,5 +409,54 @@ pub fn run_whoami(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails 
         if view.identity_error is .Some(err) { std.sys.Stdio.eprintln(anyr.term.dim("account lookup: $err")) }
         if view.key_error is .Some(err) { std.sys.Stdio.eprintln(anyr.term.dim("key lookup: $err")) }
     }
+    if anyr.term.machine_output(parsed) || !anyr.term.is_interactive() { return 0 }
+    status_picker(parsed, path)?
+}
+
+const DASHBOARD_URL: str = "https://anyrouter.dev/dashboard"
+
+const STATUS_ACTIONS: [str; 5] = ["Switch account", "Change default model", "Log out", "Open dashboard", "Quit"]
+
+/// The menu under `whoami` on a terminal. Inline, not full screen: the
+/// alternate screen hid the summary printed just above it.
+fn status_picker(parsed: anyr.parse.ParsedArgs, path: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let labels: Vec<str> = []
+    for label in STATUS_ACTIONS { labels.push(label.clone()) }
+    let header: Vec<str> = []
+    loop {
+        let read: std.Result<u64, anyr.exit.Fail> = try anyr.term.pick_inline(header, "", labels, "↑↓ move   ↵ select   esc quit", .None)
+        let idx = match move read {
+            .Ok(i) => i
+            .Err(_) => return 0
+        }
+        if idx >= 4 { return 0 }
+        let ran: std.Result<(), anyr.exit.Fail> = try run_status_action(idx, parsed)
+        if ran is .Err(e) {
+            if e.message != "Cancelled." { std.sys.Stdio.eprintln(anyr.term.err(e.message)) }
+        }
+        if idx == 2 { return 0 }
+        let view: std.Result<StatusView, anyr.exit.Fail> = try build_view(parsed, path)
+        if view is .Ok(v) {
+            let text = v.render()
+            anyr.out.text("\n$text")
+        }
+    }
     0
+}
+
+/// One menu entry, by its place in STATUS_ACTIONS.
+fn run_status_action(idx: u64, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let none: Vec<str> = []
+    let bare = anyr.parse.ParsedArgs { command: parsed.command.clone(), flags: parsed.flags.clone(), passthrough: none, raw_from: .None }
+    if idx == 0 {
+        let _ = anyr.cmd.auth.run_auth_switch(bare)?
+    } else if idx == 1 {
+        fail anyr.cmd.dispatch.not_built("models use")
+    } else if idx == 2 {
+        if !anyr.term.confirm("Log out of this account?") { return }
+        let _ = anyr.cmd.account.run_logout(bare)?
+    } else if !anyr.auth.open_url(DASHBOARD_URL) {
+        let url = anyr.term.link(DASHBOARD_URL)
+        anyr.out.line("Open $url")
+    }
 }

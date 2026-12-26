@@ -1,0 +1,308 @@
+/// The pickers of src/term.rs: the inline arrow-key menu, the checkbox list,
+/// the numbered fallback and the fuzzy matcher.
+namespace anyr.term
+
+/// The color role of one piece of a launcher or table line.
+@derive(Copy, Eq)
+pub enum Tone {
+    Normal
+    Good
+    Model
+    Warn
+    Muted
+    Brand
+}
+
+/// The full screen picker (src/term.rs `pick`).
+pub fn pick(title: str, items: Vec<str>, current: Option<u64>) -> u64 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    anyr.tui.pick(title, items, current)?
+}
+
+pub fn render_inline_menu(header: Vec<str>, question: str, items: Vec<str>, cursor: u64, footer: str) -> str needs { anyr.Cli } {
+    let lines: Vec<str> = []
+    for h in header {
+        if !h.is_empty() { lines.push(h.clone()) }
+    }
+    if !header.is_empty() { lines.push("") }
+    if !question.is_empty() { lines.push(dim(question)) }
+    for i in 0..items.len() {
+        let n = i + 1
+        let item = items[i].clone()
+        // The `›` marks the row without color, so NO_COLOR still shows it.
+        if i == cursor {
+            let mark = accent("› $n.")
+            lines.push("$mark $item")
+        } else {
+            lines.push("  $n. $item")
+        }
+    }
+    if !footer.is_empty() {
+        lines.push("")
+        lines.push(dim(footer))
+    }
+    std.text.join(lines, "\n")
+}
+
+/// The bytes a frame takes in raw mode: each line cut to the width, then
+/// `\r\n`. One column spare, so the last column never parks the cursor.
+pub fn raw_frame_bytes(frame: str, width: Option<u64>) -> str {
+    let out = ""
+    for line in frame_lines(frame) {
+        match width {
+            .Some(w) => out.push(truncate_ansi(line, if w > 0 { w - 1 } else { 0 }))
+            .None => out.push(line)
+        }
+        out.push("\r\n")
+    }
+    out
+}
+
+fn frame_lines(frame: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    for part in std.text.split(frame, "\n") { lines.push("$part") }
+    if lines.len() > 0 && lines[lines.len() - 1].is_empty() { let _ = lines.pop() ?? "" }
+    lines
+}
+
+fn write_err(s: str) needs { anyr.Cli } {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str(s)) catch { std.sys.IoError { .. } => () }
+}
+
+/// Draw `frame` over the last one of `last` lines; the new line count.
+fn repaint(frame: str, last: u64) -> u64 needs { anyr.Cli } {
+    if last > 0 { write_err("\x1b[1G\x1b[${last}A\x1b[J") }
+    let (cols, _) = anyr.tui.screen_size()
+    write_err(raw_frame_bytes(frame, .Some(cols)))
+    std.num.max(frame_lines(frame).len(), 1)
+}
+
+/// Arrow-key picker on the current screen. No alternate screen.
+pub fn pick_inline(header: Vec<str>, question: str, items: Vec<str>, footer: str, current: Option<u64>) -> u64 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if items.is_empty() { fail anyr.exit.err("Nothing to pick.") }
+    if !is_interactive() || dumb_terminal() { return pick_numbered("anyr", items, current)? }
+    if !anyr.tui.raw_on(2, "\x1b[?25l", "\x1b[?25h") { return pick_numbered("anyr", items, current)? }
+    defer { anyr.tui.raw_off(2) }
+    let cursor = std.num.min(current ?? 0, items.len() - 1)
+    let last: u64 = 0
+    let dirty = true
+    let input = anyr.tui.Input.new()
+    loop {
+        if dirty { last = repaint(render_inline_menu(header, question, items, cursor, footer), last) }
+        dirty = true
+        let key = match input.next(500) {
+            .Some(k) => k
+            .None => {
+                dirty = false
+                continue
+            }
+        }
+        match key {
+            .Up => cursor = if cursor == 0 { items.len() - 1 } else { cursor - 1 }
+            .Down => cursor = (cursor + 1) % items.len()
+            .Enter => return cursor
+            .Esc => break
+            .Closed => break
+            .Char { s } => {
+                if s == "k" {
+                    cursor = if cursor == 0 { items.len() - 1 } else { cursor - 1 }
+                } else if s == "j" {
+                    cursor = (cursor + 1) % items.len()
+                } else if s == "q" {
+                    break
+                }
+            }
+            .Ctrl { s } => { if s == "c" { break } }
+            _ => {}
+        }
+    }
+    fail anyr.exit.err("Cancelled.")
+}
+
+/// A checkbox list: `[x]`/`[ ]` per item, the cursor row highlighted.
+pub fn render_checkboxes(question: str, items: Vec<str>, checked: Vec<bool>, cursor: u64) -> str needs { anyr.Cli } {
+    let lines: Vec<str> = [dim(question)]
+    for i in 0..items.len() {
+        let mark = if i < checked.len() && checked[i] { "[x]" } else { "[ ]" }
+        let item = items[i].clone()
+        if i == cursor {
+            let arrow = accent(">")
+            let box = accent(mark)
+            lines.push("$arrow $box $item")
+        } else {
+            lines.push("  $mark $item")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Multi-select: arrows move, space toggles, `a` toggles all, enter confirms.
+/// Without a TTY the initial state comes back unchanged.
+pub fn pick_checkboxes(question: str, items: Vec<str>, checked: Vec<bool>) -> Vec<bool> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let state: Vec<bool> = []
+    for i in 0..items.len() { state.push(i < checked.len() && checked[i]) }
+    if !is_interactive() || dumb_terminal() || items.is_empty() { return state }
+    if !anyr.tui.raw_on(2, "\x1b[?25l", "\x1b[?25h") { return state }
+    defer { anyr.tui.raw_off(2) }
+    let cursor: u64 = 0
+    let last: u64 = 0
+    let dirty = true
+    let input = anyr.tui.Input.new()
+    loop {
+        if dirty { last = repaint(render_checkboxes(question, items, state, cursor), last) }
+        dirty = true
+        let key = match input.next(500) {
+            .Some(k) => k
+            .None => {
+                dirty = false
+                continue
+            }
+        }
+        match key {
+            .Up => cursor = if cursor == 0 { items.len() - 1 } else { cursor - 1 }
+            .Down => cursor = (cursor + 1) % items.len()
+            .Enter => return state
+            .Esc => break
+            .Closed => break
+            .Char { s } => {
+                if s == "k" {
+                    cursor = if cursor == 0 { items.len() - 1 } else { cursor - 1 }
+                } else if s == "j" {
+                    cursor = (cursor + 1) % items.len()
+                } else if s == " " {
+                    state[cursor] = !state[cursor]
+                } else if s == "a" {
+                    let all = true
+                    for b in state {
+                        if !b { all = false }
+                    }
+                    for i in 0..state.len() { state[i] = !all }
+                } else if s == "q" {
+                    break
+                }
+            }
+            .Ctrl { s } => { if s == "c" { break } }
+            _ => {}
+        }
+    }
+    fail anyr.exit.err("Cancelled.")
+}
+
+const PAGE: u64 = 12
+
+/// The numbered prompt, for a terminal that cannot move the cursor.
+pub fn pick_numbered(title: str, items: Vec<str>, current: Option<u64>) -> u64 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if items.is_empty() { fail anyr.exit.err("Nothing to pick.") }
+    let page = std.num.min((current ?? 0) / PAGE, (items.len() - 1) / PAGE)
+    loop {
+        let start = page * PAGE
+        let end = std.num.min(start + PAGE, items.len())
+        let pages = (items.len() + PAGE - 1) / PAGE
+        std.sys.Stdio.eprintln(accent("▲ $title"))
+        if pages > 1 {
+            let shown = page + 1
+            std.sys.Stdio.eprintln(dim("page $shown/$pages  ·  n next · p prev"))
+        }
+        for i in start..end {
+            let marker = if current is .Some(c) && c == i { "◆" } else { " " }
+            let item = items[i].clone()
+            std.sys.Stdio.eprintln("$marker $item")
+        }
+        let hint = match current {
+            .Some(i) => {
+                let n = i + 1
+                "Enter = $n · "
+            }
+            .None => ""
+        }
+        let caret = accent("❯")
+        let count = items.len()
+        let answer = prompt("$caret ${hint}1-$count  ·  q quit: ")?
+        let t = answer.trim()
+        if t.is_empty() {
+            if current is .Some(i) { return i }
+            // A closed stdin would ask forever.
+            if !std.sys.Stdio.is_tty(0) { fail anyr.exit.err("Cancelled.") }
+            continue
+        }
+        if std.text.eq_ignore_ascii_case(t, "q") || std.text.eq_ignore_ascii_case(t, "quit") {
+            fail anyr.exit.err("Cancelled.")
+        }
+        if std.text.eq_ignore_ascii_case(t, "n") && page + 1 < pages {
+            page += 1
+            continue
+        }
+        if std.text.eq_ignore_ascii_case(t, "p") && page > 0 {
+            page -= 1
+            continue
+        }
+        let n = std.num.parse_u64(t) ?? 0
+        if n >= 1 && n <= items.len() { return n - 1 }
+        std.sys.Stdio.eprintln(dim("  type a number in range, or q"))
+    }
+}
+
+fn is_sep(c: u8) -> bool {
+    c == '/' || c == '-' || c == '_' || c == '.' || c == ':' || c == ' ' || c == '\t' || c == '\n'
+}
+
+/// Contiguous substring and subsequence bonuses; -1 when `query` is not a
+/// subsequence. Model and agent ids are ASCII, so this walks bytes.
+pub fn fuzzy_score(query: str, target: str) -> i64 {
+    let q = std.text.ascii_lower_str(query)
+    let t = std.text.ascii_lower_str(target)
+    if q.is_empty() { return 0 }
+    let score: i64 = 0
+    let found: std.Result<u64, std.NotFound> = try std.text.find(t, q)
+    if found is .Ok(at) {
+        score += 50
+        if at == 0 {
+            score += 25
+        } else if is_sep(t.byte(at - 1)) {
+            score += 20
+        }
+    }
+    let qi: u64 = 0
+    let run: i64 = 0
+    for ti in 0..t.len() {
+        if qi >= q.len() { break }
+        if t.byte(ti) == q.byte(qi) {
+            score += if run > 0 { 8 + run } else { 1 }
+            run += 1
+            if ti == 0 { score += 30 }
+            if ti > 0 && is_sep(t.byte(ti - 1)) { score += 15 }
+            qi += 1
+        } else {
+            run = 0
+        }
+    }
+    if qi < q.len() { return -1 }
+    score
+}
+
+struct Scored { score: i64, at: u64 }
+
+/// The positions of the ids that match, best first.
+pub fn rank(query: str, ids: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if query.trim().is_empty() {
+        for i in 0..ids.len() { out.push(i) }
+        return out
+    }
+    let scored: Vec<Scored> = []
+    for i in 0..ids.len() {
+        let s = fuzzy_score(query, ids[i])
+        if s < 0 { continue }
+        // Insertion after the last equal score keeps table order.
+        let j: u64 = 0
+        while j < scored.len() && scored[j].score >= s { j += 1 }
+        scored.insert(j, Scored { score: s, at: i }) catch { std.NotFound => () }
+    }
+    for s in scored { out.push(s.at) }
+    out
+}
+
+pub fn rank_ids(query: str, ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in rank(query, ids) { out.push(ids[i].clone()) }
+    out
+}

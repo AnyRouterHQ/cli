@@ -1,0 +1,151 @@
+/// The terminal side of the pickers and the launcher: raw mode that is given
+/// back on every way out (return, signal, trap), key decoding, window size.
+namespace anyr.tui
+
+pub enum Key {
+    Up
+    Down
+    Left
+    Right
+    Enter
+    Esc
+    Backspace
+    Delete
+    Tab
+    BackTab
+    Char { s: str }
+    Ctrl { s: str }
+    /// stdin ended.
+    Closed
+}
+
+/// Raw mode on. `on` is written to `out` now; `off` is written, and the mode
+/// restored, by `raw_off` or by whatever ends the process.
+pub fn raw_on(out: i32, on: str, off: str) -> bool needs { anyr.Cli } {
+    if std.os.term_exit_enter_raw(0, out) != 0 { return false }
+    std.os.term_exit_step_for(out, 1, std.bytes.of_str(on).view_of(), std.bytes.of_str(off).view_of()) == 0
+}
+
+pub fn raw_off(out: i32) needs { anyr.Cli } {
+    let _ = std.os.term_exit_finish_for(out, 1)
+}
+
+/// Columns and rows of the terminal on stdout, else 80x24.
+pub fn screen_size() -> (u64, u64) needs { anyr.Cli } {
+    let size: Option<std.sys.Winsize> = (try std.os.term_winsize(1)).ok()
+    match size {
+        .Some(s) => {
+            if s.cols > 0 && s.rows > 0 { (s.cols.to_u64(), s.rows.to_u64()) } else { (80, 24) }
+        }
+        .None => (80, 24)
+    }
+}
+
+/// Keys as they arrive from a raw stdin.
+pub struct Input {
+    queue: Vec<Key> = []
+    at: u64 = 0
+}
+
+pub fn Input.new() -> Input { Input {} }
+
+/// Is a byte waiting on stdin?
+fn readable(timeout_ms: i32) -> bool needs { anyr.Cli } {
+    std.os.term_poll(0, 1, timeout_ms) > 0
+}
+
+/// The next key, or `.None` after `timeout_ms` without one.
+pub fn Input.next(mut input: Input, timeout_ms: i32) -> Option<Key> needs { anyr.Cli } {
+    if input.at >= input.queue.len() {
+        input.queue.clear()
+        input.at = 0
+        if !readable(timeout_ms) { return .None }
+        let bytes = std.bytes.Bytes.new()
+        let got = std.sys.Stdio.read_in_max(mut bytes, 256) ?? 0
+        if got == 0 { return .Some(Key.Closed) }
+        decode_keys(bytes.view_of(), mut input.queue)
+    }
+    if input.at >= input.queue.len() { return .None }
+    let key = input.queue[input.at].clone()
+    input.at += 1
+    .Some(key)
+}
+
+/// Drop whatever is already typed: the Enter that closed the last screen must
+/// not confirm the next one.
+pub fn Input.drain(mut input: Input) needs { anyr.Cli } {
+    input.queue.clear()
+    input.at = 0
+    while readable(0) {
+        let bytes = std.bytes.Bytes.new()
+        if (std.sys.Stdio.read_in_max(mut bytes, 256) ?? 0) == 0 { break }
+    }
+}
+
+fn text_of(b: [u8]) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(b)
+    bytes.to_str() ?? ""
+}
+
+fn utf8_len(lead: u8) -> u64 {
+    if lead < 0xc0 { 1 } else if lead < 0xe0 { 2 } else if lead < 0xf0 { 3 } else { 4 }
+}
+
+/// The keys in one read. An Alt chord types nothing.
+pub fn decode_keys(b: [u8], mut out: Vec<Key>) {
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 0x1b {
+            if i + 1 >= b.len() || b[i + 1] == 0x1b {
+                out.push(Key.Esc)
+                i += 1
+                continue
+            }
+            let n = b[i + 1]
+            if n == '[' || n == 'O' {
+                let j = i + 2
+                while j < b.len() && !(b[j] >= 0x40 && b[j] <= 0x7e) { j += 1 }
+                if j >= b.len() { break }
+                let last = b[j]
+                if last == 'A' {
+                    out.push(Key.Up)
+                } else if last == 'B' {
+                    out.push(Key.Down)
+                } else if last == 'C' {
+                    out.push(Key.Right)
+                } else if last == 'D' {
+                    out.push(Key.Left)
+                } else if last == 'Z' {
+                    out.push(Key.BackTab)
+                } else if last == '~' && j > i + 2 && b[i + 2] == '3' {
+                    out.push(Key.Delete)
+                }
+                i = j + 1
+                continue
+            }
+            i += 1 + utf8_len(n)
+            continue
+        }
+        if c == '\r' {
+            out.push(Key.Enter)
+        } else if c == '\t' {
+            out.push(Key.Tab)
+        } else if c == 0x7f {
+            out.push(Key.Backspace)
+        } else if c == 0 {
+            out.push(Key.Ctrl { s: " " })
+        } else if c <= 26 {
+            out.push(Key.Ctrl { s: text_of([c + 0x60]) })
+        } else if c < 0x20 {
+            out.push(Key.Ctrl { s: text_of([c + 0x18]) })
+        } else {
+            let end = std.num.min(i + utf8_len(c), b.len())
+            out.push(Key.Char { s: text_of(b[i..end]) })
+            i = end
+            continue
+        }
+        i += 1
+    }
+}
