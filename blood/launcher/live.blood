@@ -95,6 +95,7 @@ pub fn run_live(mut m: Launcher, mut host: anyr.cmd.menu.Host) -> u8 needs { any
     let code: u8 = 0
     let failed: Option<anyr.exit.Fail> = .None
     let held = false
+    host.wake = true
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         let input = anyr.tui.Input.new()

@@ -343,7 +343,6 @@ pub fn pick_model(dir: str, base: str, key: Option<str>, current: Option<str>, t
     let typed = anyr.launcher.detect_caps(true, 80, 24).driver == .Line
     let wait = anyr.cmd.dispatch.catalog_lookup_enabled() && !typed
         && !anyr.launch_cache.catalog_is_cached(dir, base, key)
-        && !anyr.http.pick_proxy(url, anyr.http.proxy_env()).used.is_some()
     let loading: Option<anyr.tui.Loading> = .None
     let state = if wait {
         loading = .Some(anyr.tui.Loading {
@@ -357,6 +356,7 @@ pub fn pick_model(dir: str, base: str, key: Option<str>, current: Option<str>, t
             base: base.clone()
             local
             current: current.clone()
+            env: anyr.http.proxy_env()
         })
         let empty = anyr.cmd.models.PickerCatalog { models: [], smart: std.BTreeMap.new() }
         let opening = state_of(title, empty, current, local)

@@ -4,7 +4,7 @@
 ///
 /// Network work never blocks the first frame: account lookups and the device
 /// login run as jobs the driver forks, and report over a channel. A thread
-/// cannot read the environment, so behind a proxy they run on this one.
+/// cannot read the environment, so each job carries the proxy variables.
 namespace anyr.cmd.menu
 
 /// How long the launcher waits for each account lookup.
@@ -16,9 +16,9 @@ const EXPIRED: str = "deadline passed"
 
 /// Work for a thread.
 pub enum Job {
-    Lookup { ask: u64, me_url: str, credits_url: str, key_url: str, key: str, want_key_name: bool }
-    Post { login: u64, poll: bool, url: str, body: str }
-    Suggest { login: u64, agent: str, url: str, key: str, roles: Vec<anyr.team.Role> }
+    Lookup { ask: u64, me_url: str, credits_url: str, key_url: str, key: str, want_key_name: bool, env: std.BTreeMap<str, str> }
+    Post { login: u64, poll: bool, url: str, body: str, env: std.BTreeMap<str, str> }
+    Suggest { login: u64, agent: str, url: str, key: str, roles: Vec<anyr.team.Role>, env: std.BTreeMap<str, str> }
 }
 
 /// What a job sends back.
@@ -31,9 +31,9 @@ pub enum Report {
 
 pub fn run_job(job: Job, ch: std.sync.Channel<Report>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
     match job {
-        .Lookup { ask, me_url, credits_url, key_url, key, want_key_name } => {
+        .Lookup { ask, me_url, credits_url, key_url, key, want_key_name, env } => {
             let start = std.sys.Clock.now()
-            let me = anyr.http.worker_get(me_url, key, LOOKUP_DEADLINE_MS)
+            let me = anyr.http.worker_get_via(me_url, key, LOOKUP_DEADLINE_MS, anyr.lu.copy_env(env))
             let _ = ch.send(Report.Me { ask, got: me })
             let spent = (std.sys.Clock.now() - start) / 1_000_000
             let left = if LOOKUP_DEADLINE_MS > spent { LOOKUP_DEADLINE_MS - spent } else { 0 }
@@ -44,11 +44,12 @@ pub fn run_job(job: Job, ch: std.sync.Channel<Report>) needs { std.sys.Net, std.
                 return
             }
             let (credits_key, key_key) = (key.clone(), key.clone())
+            let credits_env = anyr.lu.copy_env(env)
             // The balance and the key's name load side by side.
             scope {
-                let task = fork { anyr.http.worker_get(credits_url, credits_key, left) }
+                let task = fork { anyr.http.worker_get_via(credits_url, credits_key, left, credits_env) }
                 let info: Option<anyr.http.Fetched> = if want_key_name {
-                    .Some(anyr.http.worker_get(key_url, key_key, left))
+                    .Some(anyr.http.worker_get_via(key_url, key_key, left, anyr.lu.copy_env(env)))
                 } else {
                     .None
                 }
@@ -56,12 +57,12 @@ pub fn run_job(job: Job, ch: std.sync.Channel<Report>) needs { std.sys.Net, std.
                 let _ = ch.send(Report.Rest { ask, credits, key_info: info })
             }
         }
-        .Post { login, poll, url, body } => {
-            let got = anyr.http.worker_post(url, body, 30_000)
+        .Post { login, poll, url, body, env } => {
+            let got = anyr.http.worker_post(url, body, 30_000, env)
             let _ = ch.send(Report.Posted { login, poll, got })
         }
-        .Suggest { login, agent, url, key, roles } => {
-            let answers = suggest_all(url, key, roles)
+        .Suggest { login, agent, url, key, roles, env } => {
+            let answers = suggest_all(url, key, roles, env)
             let _ = ch.send(Report.Suggested { login, agent: agent.clone(), url: url.clone(), key: key.clone(), roles: roles.clone(), answers })
         }
     }
@@ -128,6 +129,9 @@ struct Pending {
 pub struct Host {
     parsed: anyr.parse.ParsedArgs
     path: str
+    /// The driver reads reports while it waits for keys, so a slow request can
+    /// run on a thread.
+    wake: bool = false
     /// The driver holds the alternate screen, so a picker draws over it.
     borrowed: bool = false
     /// The command for each change made, printed on the way out.
@@ -325,32 +329,15 @@ fn Host.kick(mut h: Host, forget: bool) needs { anyr.Cli } {
         .None => false
     }
     h.cache.from_me = false
-    let me_url = anyr.http.join_api(base, "/v1/me")
-    if anyr.http.pick_proxy(me_url, anyr.http.proxy_env()).used.is_some() {
-        h.look_up_here(ask, base, key, !known)
-        return
-    }
     h.jobs.push(Job.Lookup {
         ask
-        me_url
+        me_url: anyr.http.join_api(base, "/v1/me")
         credits_url: anyr.http.join_api(base, "/v1/credits")
         key_url: anyr.http.join_api(base, "/v1/key")
         key
         want_key_name: !known
+        env: anyr.http.proxy_env()
     })
-}
-
-/// The lookups on this thread, through the proxy.
-fn Host.look_up_here(mut h: Host, ask: u64, base: str, key: str, want_key_name: bool) needs { anyr.Cli } {
-    let me: std.Result<anyr.http.MeInfo, anyr.exit.Fail> = try anyr.http.fetch_me_within(base, key, LOOKUP_DEADLINE_MS)
-    h.take_me(ask, me)
-    let credits: std.Result<std.json.Value, anyr.exit.Fail> = try anyr.http.fetch_credits_within(base, key, LOOKUP_DEADLINE_MS)
-    let info: Option<std.Result<anyr.http.KeyInfo, anyr.exit.Fail>> = if want_key_name {
-        .Some(try anyr.http.fetch_key_within(base, key, LOOKUP_DEADLINE_MS))
-    } else {
-        .None
-    }
-    h.take_rest(ask, credits, move info)
 }
 
 fn Host.take_me(mut h: Host, ask: u64, move me: std.Result<anyr.http.MeInfo, anyr.exit.Fail>) needs { anyr.Cli } {
@@ -539,19 +526,11 @@ fn Host.start_login(mut h: Host, account: Option<str>, agent: Option<str>, mut o
         browser: anyr.auth.browser_likely_available()
         waiting: true
     })
-    h.send_post(false, url, body, mut out)
+    h.send_post(false, url, body)
 }
 
-fn Host.send_post(mut h: Host, poll: bool, url: str, body: str, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
-    if anyr.http.pick_proxy(url, anyr.http.proxy_env()).used.is_some() {
-        let answer: std.Result<anyr.http.Reply, anyr.exit.Fail> = try anyr.http.http_post(url, .None, .Some(body.clone()))
-        match move answer {
-            .Ok(r) => h.answered(poll, .Some(move r), "", mut out)
-            .Err(e) => h.answered(poll, .None, e.message, mut out)
-        }
-        return
-    }
-    h.jobs.push(Job.Post { login: h.login_id, poll, url: url.clone(), body: body.clone() })
+fn Host.send_post(mut h: Host, poll: bool, url: str, body: str) needs { anyr.Cli } {
+    h.jobs.push(Job.Post { login: h.login_id, poll, url: url.clone(), body: body.clone(), env: anyr.http.proxy_env() })
 }
 
 fn Host.posted(mut h: Host, poll: bool, got: anyr.http.Fetched, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
@@ -916,9 +895,9 @@ fn Host.act(mut h: Host, move effect: anyr.launcher.Effect, mut out: Vec<anyr.la
         .SuggestTeam(agent) => h.suggest_team(agent, mut out)?
         .SetTeam(agent, team) => {
             for member in team.members() {
-                let role = member.0.name()
                 let id = member.1.clone()
-                h.save("launcher.$agent.$role", anyr.cmd.settings.Setting.AgentRole("${agent}", member.0), .Some(id))?
+                let setting = anyr.cmd.settings.Setting.AgentRole("${agent}", member.0)
+                h.save(setting.key(), setting, .Some(id))?
             }
         }
         .Set(setting, value) => h.save(setting.key(), setting, value)?
@@ -1044,7 +1023,7 @@ pub fn Host.poll(mut h: Host, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli 
                 next.waiting = true
                 h.login = .Some(next)
             }
-            h.send_post(true, d.0, d.1, mut out)
+            h.send_post(true, d.0, d.1)
         }
     }
     h.update_report(mut out)

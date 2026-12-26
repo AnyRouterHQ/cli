@@ -966,24 +966,28 @@ pub fn worker_get(url: str, key: str, within_ms: u64) -> Fetched needs { Online 
     worker_get_via(url, key, within_ms, std.BTreeMap.new())
 }
 
-/// One JSON POST on a worker thread, direct. A request that got no reply is sent
-/// once more, which the device-login endpoints allow.
-pub fn worker_post(url: str, body: str, within_ms: u64) -> Fetched needs { Online } {
+/// One JSON POST on a worker thread. A request that got no reply is sent once
+/// more, which the device-login endpoints allow.
+pub fn worker_post(url: str, body: str, within_ms: u64, env: std.BTreeMap<str, str>) -> Fetched needs { Online } {
     let call = Call { method: .Post, url: url.clone(), headers: json_headers([]), body: .Some(std.bytes.of_str(body)), limits: Limits.within(within_ms) }
-    let env: std.BTreeMap<str, str> = std.BTreeMap.new()
     let (first, _) = worker_once(call.clone(), env)
-    if first.reply.is_some() { return first }
-    std.sys.Clock.sleep(std.time.millis(300))
-    let (second, _) = worker_once(call, env)
-    second
+    let out = first
+    if out.reply.is_none() {
+        std.sys.Clock.sleep(std.time.millis(300))
+        let (second, _) = worker_once(call, env)
+        out = second
+    }
+    out.noted = !env.is_empty()
+    out
 }
 
-/// `http_post_mcp` on a worker thread, direct.
-pub fn worker_post_mcp(url: str, key: str, body: str, within_ms: u64) -> Fetched needs { Online } {
+/// `http_post_mcp` on a worker thread.
+pub fn worker_post_mcp(url: str, key: str, body: str, within_ms: u64, env: std.BTreeMap<str, str>) -> Fetched needs { Online } {
     let call = Call { method: .Post, url: url.clone(), key: .Some(key.clone()), headers: json_headers([("Accept", "application/json, text/event-stream")]), body: .Some(std.bytes.of_str(body)), limits: Limits.within(within_ms) }
-    let env: std.BTreeMap<str, str> = std.BTreeMap.new()
     let (reply, _) = worker_once(call, env)
-    reply
+    let out = reply
+    out.noted = !env.is_empty()
+    out
 }
 
 /// The reply a worker got, or the failure as the main thread words it.

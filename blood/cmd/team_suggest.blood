@@ -1,6 +1,7 @@
 /// A team for an agent from the gateway's model recommendations, for the
 /// launcher's review screen (`team::suggest` in src/team.rs). One request per
-/// role, side by side on threads; behind a proxy they run on the main thread.
+/// role, side by side on threads; a driver that only reads typed lines waits for
+/// the answer instead.
 namespace anyr.cmd.menu
 
 fn suggest_body(role: anyr.team.Role) -> str {
@@ -16,16 +17,16 @@ fn suggest_body(role: anyr.team.Role) -> str {
 }
 
 /// One role's request, on a worker thread.
-fn suggest_one(url: str, key: str, role: anyr.team.Role) -> anyr.http.Fetched needs { anyr.http.Online } {
-    anyr.http.worker_post_mcp(url, key, suggest_body(role), 120_000)
+fn suggest_one(url: str, key: str, role: anyr.team.Role, env: std.BTreeMap<str, str>) -> anyr.http.Fetched needs { anyr.http.Online } {
+    anyr.http.worker_post_mcp(url, key, suggest_body(role), 120_000, env)
 }
 
 /// Every role's request side by side, the answers in the roles' order.
-fn suggest_all(url: str, key: str, roles: Vec<anyr.team.Role>) -> Vec<anyr.http.Fetched> needs { anyr.http.Online, std.tasks.Tasks } {
+fn suggest_all(url: str, key: str, roles: Vec<anyr.team.Role>, env: std.BTreeMap<str, str>) -> Vec<anyr.http.Fetched> needs { anyr.http.Online, std.tasks.Tasks } {
     let out: Vec<anyr.http.Fetched> = []
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<anyr.http.Fetched, std.tasks.NoError>>()
-        for i in 0..roles.len() { tasks.push_linear(fork { suggest_one(url, key, roles[i].clone()) }) }
+        for i in 0..roles.len() { tasks.push_linear(fork { suggest_one(url, key, roles[i], anyr.lu.copy_env(env)) }) }
         tasks.drain_with({ move task => out.push(task.join_ok()) })
     }
     out
@@ -79,8 +80,8 @@ fn suggested(agent: str, url: str, key: str, roles: Vec<anyr.team.Role>, answers
     }
 }
 
-/// Ask for `agent`'s team: a job for a thread, or behind a proxy the answer at
-/// once.
+/// Ask for `agent`'s team: a job for a thread, or the answer at once for a
+/// driver no thread can wake.
 pub fn Host.suggest_team(mut h: Host, agent: str, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } fails { anyr.exit.Fail } {
     let cfg = h.config()?
     let (key, base) = h.key_and_base(cfg)
@@ -90,7 +91,7 @@ pub fn Host.suggest_team(mut h: Host, agent: str, mut out: Vec<anyr.launcher.Msg
     }
     let url = anyr.mcp_wiring.mcp_url(base)
     let roles = anyr.team.roles(agent)
-    if anyr.http.pick_proxy(url, anyr.http.proxy_env()).used.is_some() {
+    if !h.wake {
         let team = anyr.team.Team {}
         for role in roles {
             let r = anyr.http.http_post_mcp(url, key, suggest_body(role.clone()))?
@@ -104,5 +105,5 @@ pub fn Host.suggest_team(mut h: Host, agent: str, mut out: Vec<anyr.launcher.Msg
         out.push(anyr.launcher.Msg.Suggested("${agent}", team))
         return
     }
-    h.jobs.push(Job.Suggest { login: h.login_id, agent: "${agent}", url, key, roles })
+    h.jobs.push(Job.Suggest { login: h.login_id, agent: "${agent}", url, key, roles, env: anyr.http.proxy_env() })
 }
