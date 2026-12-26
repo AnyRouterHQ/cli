@@ -112,7 +112,7 @@ pub fn run(mut session: anyr.chat.Session, command: Command, ctx: Context) -> bo
     } else if name == "model" || (name == "models" && first.is_some()) {
         switch_model(mut session, first)?
     } else if name == "models" {
-        fail anyr.cmd.dispatch.not_built("chat /models")
+        browse_models(mut session, ctx)?
     } else if name == "reasoning" {
         set_reasoning(mut session, first)?
     } else if name == "login" {
@@ -164,6 +164,25 @@ fn switch_model(mut session: anyr.chat.Session, arg: Option<str>) needs { anyr.C
     if session.model.starts_with("@preset/") {
         let preset = "${session.model[8..]}"
         say(anyr.term.dim("Preset: $preset"))
+    }
+}
+
+/// `/models`: the catalog picker on a terminal (a pick switches the model),
+/// the plain table where `--dump-tui` or the environment asks for text.
+fn browse_models(mut session: anyr.chat.Session, ctx: Context) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let dir = std.path.parent(ctx.config_path) ?? "."
+    let catalog = anyr.cmd.models.models_for_picker(dir, ctx.base, session.key.clone())
+    let current: Option<str> = .Some(session.model.clone())
+    if anyr.tui.wants_dump(ctx.parsed) || !anyr.term.is_interactive() {
+        let table = anyr.cmd.model_picker.dump(catalog, current, false, anyr.cmd.models.dump_cols())
+        try { std.sys.Stdio.write_err_bytes(table)? } catch { std.sys.IoError { .. } => {} }
+        return
+    }
+    let picked: std.Result<str, anyr.exit.Fail> = try anyr.cmd.model_picker.pick_loaded(catalog, current, "Model", false)
+    match picked {
+        .Ok(id) => switch_model(mut session, .Some(id.clone()))?
+        // Esc leaves the model as it was.
+        .Err(e) => say(anyr.term.dim(e.message.clone()))
     }
 }
 

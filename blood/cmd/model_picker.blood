@@ -335,6 +335,13 @@ pub fn fill(mut state: anyr.tui.PickerState, loading: anyr.tui.Loading, got: any
     true
 }
 
+/// Ask for one of a catalog the caller has already loaded.
+pub fn pick_loaded(catalog: anyr.cmd.models.PickerCatalog, current: Option<str>, title: str, local: bool) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let state = state_of(title, catalog, current, local)
+    let i = anyr.tui.pick_from(mut state, .None, false)?
+    state.items[i].clone()
+}
+
 /// Ask for a model. With no cached catalog the picker opens at once over the
 /// preset and fills in when the list arrives. `borrowed` means the caller
 /// already holds the alternate screen.

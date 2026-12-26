@@ -92,7 +92,7 @@ pub fn catalog_from(dir: str, base: str, models: Vec<anyr.http.CatalogModel>) ->
 }
 
 /// `COLUMNS` for a dumped frame, else 80.
-fn dump_cols() -> u64 needs { anyr.Cli } {
+pub fn dump_cols() -> u64 needs { anyr.Cli } {
     let n = std.num.parse_u64((std.sys.Env.var("COLUMNS") ?? "").trim()) ?? 0
     if n >= 20 { n } else { 80 }
 }
