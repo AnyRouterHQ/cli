@@ -1,6 +1,293 @@
-/// `anyr agents` (src/cmd/agents.rs). Not in the Blood build yet.
+/// `anyr agents list|get|set|unset|install` (src/cmd/agents.rs): each coding
+/// agent's model, account, key and args. The same storage and setters as
+/// `config set launcher.<agent>.*`. No network and no spawn.
 namespace anyr.cmd.agents
 
+const USAGE: str = "Usage: {bin} agents list | get|show <agent> | set <agent> <model|effort|slots.TIER> <value> | set <agent> [--model M] [--profile P] [--key-stdin] [--args \"...\"] | unset <agent> [--model] [--profile] [--key] [--args] [--all] | install <agent> [--yes]"
+
+fn load(path: str) -> Option<anyr.config.Config> needs { anyr.Cli } { anyr.key.load_config_if_present(path) }
+
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("agents")
+    let path = anyr.config.path_for(parsed)
+    let env = anyr.cmd.launch.process_env()
+    let verb: str = if parsed.passthrough.is_empty() { "list" } else { parsed.passthrough[0].clone() }
+    if verb == "list" {
+        let cfg = load(path)
+        let rows: Vec<std.json.Value> = []
+        for id in anyr.agents.ids() { rows.push(row(path, cfg, id, env)) }
+        if parsed.flag_true("json") {
+            anyr.cmd.view.print_json(anyr.json.array(move rows))
+        } else {
+            for r in rows { print_line(r) }
+        }
+        return 0
+    }
+    if verb == "show" { verb = "get" }
+    if !anyr.one_of(verb, ["get", "set", "unset", "install"]) {
+        fail anyr.cmd.dispatch.hint("unknown agents subcommand \"$verb\"\n$USAGE")
+    }
+    let id = agent_id(parsed)?
+    match verb {
+        "get" => show(parsed, path, id, env)
+        "set" => set(parsed, path, id, env)?
+        "unset" => unset(parsed, path, id, env)?
+        _ => install(parsed, path, id, env)?
+    }
+}
+
+/// The agent named after the verb, as its canonical id.
+fn agent_id(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if parsed.passthrough.len() < 2 { fail anyr.cmd.dispatch.hint(USAGE) }
+    let raw = parsed.passthrough[1].clone()
+    match anyr.agents.canonical_id(raw) {
+        .Some(id) => id
+        .None => {
+            let shown = anyr.key.mask_secrets(raw)
+            let known = std.text.join(anyr.agents.ids(), ", ")
+            fail anyr.exit.tag(anyr.exit.NOT_FOUND, "Unknown agent \"$shown\".\n${anyr.term.dim("hint:")} agents: $known")
+        }
+    }
+}
+
+/// The setting a positional `set <agent> <key>` names. Slots are Claude's tiers.
+fn positional_setting(id: str, key: str) -> anyr.cmd.settings.Setting needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if key == "model" { return .Model(id.clone()) }
+    if key == "effort" { return .Effort(id.clone()) }
+    if id == "claude" && key.starts_with("slots.") {
+        let tier = "${key[6..]}"
+        let found: Option<anyr.cmd.settings.Setting> = .None
+        try {
+            found = .Some(anyr.cmd.settings.parse_key("launcher.claude.$tier")?)
+        } catch {
+            anyr.exit.Fail { .. } => {}
+        }
+        match found {
+            .Some(s) => return move s
+            .None => {}
+        }
+    }
+    let slots: str = if id == "claude" { ", slots.haiku, slots.sonnet, slots.opus, slots.fable" } else { "" }
+    fail anyr.cmd.dispatch.hint("\"$key\" is not a setting of $id. Use one of: model, effort$slots")
+}
+
+fn opt(v: Option<str>) -> std.json.Value {
+    match v {
+        .Some(s) => anyr.json.s(s)
+        .None => anyr.json.null()
+    }
+}
+
+/// One agent's row. Never carries a key: `key_source` names where it comes from.
+fn row(path: str, cfg: Option<anyr.config.Config>, id: str, env: std.BTreeMap<str, str>) -> std.json.Value needs { anyr.Cli } {
+    let command: str = anyr.spawn.env_command_path(id, env) ?? anyr.cmd.dispatch.tool_command_for(path, id)
+    let installed = anyr.install.agent_available(id, command, env)
+    let resolved: Option<str> = if installed { anyr.install.resolve_executable(command) } else { .None }
+    let version: Option<u64> = match resolved {
+        .Some(p) => cached_major(path, p)
+        .None => .None
+    }
+    let profile: Option<str> = .None
+    let model: Option<str> = .None
+    let effort: Option<str> = .None
+    let args: Vec<str> = []
+    let last = false
+    match cfg {
+        .Some(c) => {
+            if c.agent_binding(id) is .Some(b) {
+                profile = b.profile.clone()
+                model = b.default_model.clone()
+                effort = b.effort.clone()
+                args = b.args.clone()
+            }
+            if c.last_tool is .Some(t) { last = anyr.spawn.canonical_tool(t) == id }
+        }
+        .None => {}
+    }
+    let flags: Map<str, anyr.parse.FlagValue> = Map.new()
+    let key_source: str = match anyr.key.resolve_launch_key(flags, cfg, id) {
+        .Some(found) => match found.1 {
+            .AgentKey => "agent"
+            .Env => "env"
+            .Flag => "env"
+            _ => "profile"
+        }
+        .None => "none"
+    }
+    let name: str = match anyr.agents.agent(id) {
+        .Some(a) => a.name.clone()
+        .None => id.clone()
+    }
+    let major: std.json.Value = match version {
+        .Some(n) => anyr.json.n(n)
+        .None => anyr.json.null()
+    }
+    anyr.lu.jobj([
+        ("id", anyr.json.s(id)),
+        ("name", anyr.json.s(name)),
+        ("installed", anyr.json.b(installed)),
+        ("path", opt(resolved)),
+        ("version", major),
+        ("profile", opt(profile)),
+        ("model", opt(model)),
+        ("effort", opt(effort)),
+        ("key_source", anyr.json.s(key_source)),
+        ("args", anyr.lu.jstrs(args)),
+        ("last", anyr.json.b(last)),
+    ])
+}
+
+/// The major version a launch already probed (`tool-versions.json`), if any.
+fn cached_major(path: str, binary: str) -> Option<u64> needs { anyr.Cli } {
+    let text = anyr.lu.read_text(anyr.lu.join(anyr.lu.parent(path), "tool-versions.json"))?
+    let rows = anyr.lu.parse(text)?
+    let row = anyr.lu.jget(rows, binary)?
+    anyr.lu.as_u64(anyr.lu.jget(row, "major")?)
+}
+
+fn show(parsed: anyr.parse.ParsedArgs, path: str, id: str, env: std.BTreeMap<str, str>) -> u8 needs { anyr.Cli } {
+    let r = row(path, load(path), id, env)
+    if parsed.flag_true("json") {
+        anyr.cmd.view.print_json(move r)
+        return 0
+    }
+    print_line(r)
+    0
+}
+
+fn pad(text: str, width: u64) -> str {
+    let out = text.clone()
+    for _ in text.len()..width { out.push(" ") }
+    out
+}
+
+/// One agent on one line: id, installed or not, then what is saved.
+fn print_line(r: std.json.Value) needs { anyr.Cli } {
+    let id: str = anyr.lu.str_of(r, "id") ?? ""
+    let here = match anyr.lu.jget(r, "installed") {
+        .Some(v) => anyr.lu.as_bool(v) ?? false
+        .None => false
+    }
+    let line = pad(id, 9)
+    line.push(pad(if here { "installed" } else { "missing" }, 9))
+    for k in ["model", "effort", "profile", "key_source", "path"] {
+        if anyr.lu.str_of(r, k) is .Some(v) { line.push("  $k $v") }
+    }
+    if anyr.lu.jget(r, "args") is .Some(args) {
+        for a in anyr.lu.items(args) {
+            let word: str = anyr.lu.as_str(a) ?? ""
+            line.push(" $word")
+        }
+    }
+    anyr.out.line(line)
+}
+
+/// Write only when something changed, so a repeat leaves the file as it was.
+fn save(parsed: anyr.parse.ParsedArgs, path: str, id: str, env: std.BTreeMap<str, str>, before: str, mut cfg: anyr.config.Config) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    cfg.prune_empty_agents()
+    if anyr.config.serialize_config(cfg) != before { anyr.config.write_config(cfg, path)? }
+    show(parsed, path, id, env)
+}
+
+fn set(parsed: anyr.parse.ParsedArgs, path: str, id: str, env: std.BTreeMap<str, str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if parsed.flags.contains("key") {
+        fail anyr.cmd.dispatch.hint("agents set takes the key on stdin, never in argv: {bin} agents set <agent> --key-stdin")
+    }
+    let model: Option<str> = anyr.parse.string_flag(parsed.flags, "model")
+    let profile: Option<str> = anyr.parse.string_flag(parsed.flags, "profile")
+    let args: Option<str> = anyr.parse.string_flag(parsed.flags, "args")
+    let key_stdin = parsed.flag_true("key-stdin")
+    let key: Option<str> = .None
+    let value = ""
+    if parsed.passthrough.len() > 2 {
+        let name = parsed.passthrough[2].clone()
+        let _checked = positional_setting(id, name)?
+        if parsed.passthrough.len() < 4 {
+            fail anyr.cmd.dispatch.hint("Missing value. Usage: {bin} agents set $id $name <value>")
+        }
+        key = .Some(name)
+        value = parsed.passthrough[3].clone()
+    }
+    if model.is_none() && profile.is_none() && args.is_none() && !key_stdin && key.is_none() {
+        fail anyr.cmd.dispatch.hint(USAGE)
+    }
+    if key is .Some(k) {
+        if k == "model" { model = .Some(value.clone()) }
+    }
+    // An unreadable file is an error, never an empty config written over it.
+    let there = anyr.lu.exists(path)
+    let cfg = if there { anyr.config.read_config(path)? } else { anyr.config.Config.empty() }
+    let before = if there { anyr.config.serialize_config(anyr.config.read_config(path)?) } else { anyr.config.serialize_config(anyr.config.Config.empty()) }
+    if profile is .Some(p) {
+        if cfg.profiles.get_cloned(p.clone()).is_none() {
+            fail anyr.exit.tag(anyr.exit.NOT_FOUND, anyr.help.with_bin("Account \"$p\" was not found.\nhint: {bin} auth list"))
+        }
+        let binding = cfg.agents.get_cloned(id.clone()) ?? anyr.config.AgentBinding.empty()
+        binding.profile = .Some(p.clone())
+        let _old = cfg.agents.insert(id.clone(), move binding)
+    }
+    if model is .Some(m) {
+        anyr.cmd.settings.set(mut cfg, "launcher.$id.model", .Model(id.clone()), .Some(m.clone()))?
+    }
+    if key is .Some(k) {
+        if k != "model" {
+            let setting = positional_setting(id, k)?
+            let v: Option<str> = if value.is_empty() { .None } else { .Some(value.clone()) }
+            anyr.cmd.settings.set(mut cfg, setting.key(), setting, v)?
+        }
+    }
+    if args is .Some(a) {
+        anyr.cmd.settings.set(mut cfg, "launcher.$id.args", .Args(id.clone()), .Some(a.clone()))?
+    }
+    if key_stdin {
+        let found = match anyr.key.key_from_flag("-", false)? {
+            .Some(f) => f
+            .None => fail anyr.cmd.dispatch.hint(USAGE)
+        }
+        let _previous = anyr.cmd.keys.set_agent_key(mut cfg, id, found.0)?
+    }
+    save(parsed, path, id, env, before, mut cfg)?
+}
+
+fn unset(parsed: anyr.parse.ParsedArgs, path: str, id: str, env: std.BTreeMap<str, str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let all = parsed.flag_true("all")
+    let f_model = all || parsed.flag_true("model")
+    let f_profile = all || parsed.flag_true("profile")
+    let f_key = all || parsed.flag_true("key")
+    let f_args = all || parsed.flag_true("args")
+    if !f_model && !f_profile && !f_key && !f_args { fail anyr.cmd.dispatch.hint(USAGE) }
+    let cfg = match load(path) {
+        .Some(c) => move c
+        .None => return show(parsed, path, id, env)
+    }
+    let before = anyr.config.serialize_config(cfg)
+    if all {
+        let _gone = cfg.agents.remove(id)
+    } else {
+        if cfg.agents.get_cloned(id.clone()) is .Some(found) {
+            let b = found.clone()
+            if f_model { b.default_model = .None }
+            if f_profile { b.profile = .None }
+            if f_key { b.api_key = .None }
+            if f_args {
+                let none: Vec<str> = []
+                b.args = move none
+            }
+            let _old = cfg.agents.insert(id.clone(), move b)
+        }
+    }
+    save(parsed, path, id, env, before, mut cfg)?
+}
+
+fn install(parsed: anyr.parse.ParsedArgs, path: str, id: str, env: std.BTreeMap<str, str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let command: str = anyr.spawn.env_command_path(id, env) ?? anyr.cmd.dispatch.tool_command_for(path, id)
+    if !anyr.install.agent_available(id, command, env) {
+        let how: str = match anyr.agents.agent(id) {
+            .Some(a) => a.install.clone()
+            .None => ""
+        }
+        anyr.api.confirm(parsed, "Install $id with `$how`?")?
+        let resolved = anyr.install.ensure_tool_installed(id, command, .Yes)?
+        anyr.cmd.dispatch.persist_tool_command(path, id, resolved)?
+    }
+    show(parsed, path, id, env)
 }
