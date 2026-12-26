@@ -37,7 +37,7 @@ fn new_build() -> Vec<u8> {
 }
 
 fn asset() -> String {
-    asset_name(current_os(), current_arch())
+    common::own_assets(&asset_name(current_os(), current_arch()))
 }
 
 fn sha_hex(bytes: &[u8]) -> String {
@@ -247,7 +247,8 @@ impl Install {
 
     fn sibling(&self, kind: &str) -> PathBuf {
         let name = self.bin.file_name().unwrap().to_string_lossy();
-        self.bin.with_file_name(format!(".{name}.{kind}"))
+        self.bin
+            .with_file_name(format!(".{name}.{}", common::own_sibling(kind)))
     }
 
     fn home(&self) -> PathBuf {
@@ -255,7 +256,7 @@ impl Install {
     }
 
     fn state(&self) -> serde_json::Value {
-        fs::read_to_string(self.home().join("update-state.json"))
+        fs::read_to_string(self.home().join(common::update_state_file()))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or(serde_json::Value::Null)
@@ -670,7 +671,7 @@ fn assert_no_download_files(install: &Install) {
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.contains(".download"))
+        .filter(|n| n.contains("download"))
         .collect();
     assert!(left.is_empty(), "staging files left behind: {left:?}");
 }

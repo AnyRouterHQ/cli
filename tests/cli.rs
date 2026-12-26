@@ -1855,9 +1855,12 @@ fn upgrade_check_reads_channel_from_config() {
 fn upgrade_auto_with_fixture_would_update() {
     let home = common::unique_temp_dir("anyr-auto");
     let _ = std::fs::create_dir_all(&home);
+    let releases = home.join("releases.json");
+    let listing = std::fs::read_to_string(fixture_path()).unwrap();
+    std::fs::write(&releases, common::own_assets(&listing)).unwrap();
     let out = anyr()
         .args(["upgrade", "--auto"])
-        .env("ANYR_RELEASES_JSON", fixture_path())
+        .env("ANYR_RELEASES_JSON", &releases)
         .env("ANYROUTER_HOME", &home)
         .env("ANYR_UPDATE_INTERVAL_SECS", "0")
         .env_remove("ANYR_CHANNEL")
@@ -1872,7 +1875,7 @@ fn upgrade_auto_with_fixture_would_update() {
     );
     // The detached checker prints nothing; it records what it saw.
     assert!(stdout.trim().is_empty(), "{stdout}");
-    let state = std::fs::read_to_string(home.join("update-state.json")).unwrap_or_default();
+    let state = std::fs::read_to_string(home.join(common::update_state_file())).unwrap_or_default();
     assert!(
         state.contains("\"latest_seen\": \"0.1.99\""),
         "auto-update should see the newer GitHub release, got:\n{state}"

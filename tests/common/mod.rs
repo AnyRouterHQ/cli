@@ -10,6 +10,43 @@ use std::sync::mpsc;
 
 pub const KEY: &str = "sk-ar-v1-testkey0123456789";
 
+/// The Blood port ships beside the Rust build and installs only its own files,
+/// so each build is served its own names. `compare/run.py` sets the variable.
+pub fn is_blood() -> bool {
+    std::env::var("ANYR_TEST_IMPL").is_ok_and(|v| v == "blood")
+}
+
+/// Release text (a listing, or one asset name) with the names of the build under test.
+pub fn own_assets(text: &str) -> String {
+    if is_blood() {
+        ["linux", "darwin", "windows"]
+            .iter()
+            .fold(text.into(), |t: String, os| {
+                t.replace(&format!("anyr-{os}-"), &format!("anyr-blood-{os}-"))
+            })
+    } else {
+        text.into()
+    }
+}
+
+/// The ending of a file the updater keeps beside the program: `.anyr.pending`.
+pub fn own_sibling(kind: &str) -> String {
+    if is_blood() {
+        format!("blood-{kind}")
+    } else {
+        kind.into()
+    }
+}
+
+/// The file in the anyr home where the build under test keeps its update state.
+pub fn update_state_file() -> &'static str {
+    if is_blood() {
+        "blood-update-state.json"
+    } else {
+        "update-state.json"
+    }
+}
+
 /// The `data` of a `--json` success envelope `{"ok":true,"data":…}` printed on stdout.
 pub fn data(out: &str) -> serde_json::Value {
     let v: serde_json::Value = serde_json::from_str(out.trim())

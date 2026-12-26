@@ -87,10 +87,13 @@ fn sha_hex(bytes: &[u8]) -> String {
 }
 
 fn route(path: &str, base: &str, checksum: Option<&str>) -> (u16, Vec<u8>) {
-    let asset = asset_name(current_os(), current_arch());
+    let asset = common::own_assets(&asset_name(current_os(), current_arch()));
     let dir = format!("/releases/download/v{NEW_VERSION}/");
     if path == "/releases.json" {
-        return (200, FIXTURE.replace(GITHUB, base).into_bytes());
+        return (
+            200,
+            common::own_assets(&FIXTURE.replace(GITHUB, base)).into_bytes(),
+        );
     }
     match path.strip_prefix(&dir) {
         Some("checksums.txt") => {
@@ -143,13 +146,18 @@ impl Install {
         }
     }
 
+    fn sibling(&self, kind: &str) -> PathBuf {
+        let name = format!(".anyr.{}", common::own_sibling(kind));
+        self.root.join("install").join(name)
+    }
+
     fn pending(&self) -> PathBuf {
-        self.root.join("install/.anyr.pending")
+        self.sibling("pending")
     }
 
     fn state(&self) -> String {
-        std::fs::read_to_string(self.root.join("home/.anyrouter/update-state.json"))
-            .unwrap_or_default()
+        let home = self.root.join("home/.anyrouter");
+        std::fs::read_to_string(home.join(common::update_state_file())).unwrap_or_default()
     }
 
     /// The launcher in a 100x30 terminal, updates on, pointed at `release`.
@@ -224,7 +232,7 @@ fn a_build_staged_while_the_launcher_is_open_is_offered_and_u_restarts_into_it()
     );
     assert_eq!(std::fs::read_to_string(&install.exe).unwrap(), NEW_BUILD);
     assert_eq!(
-        std::fs::read(install.root.join("install/.anyr.prev")).unwrap(),
+        std::fs::read(install.sibling("prev")).unwrap(),
         old,
         "the old build is kept for `anyr update --rollback`"
     );
