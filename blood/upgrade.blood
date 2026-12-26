@@ -789,15 +789,34 @@ fn wants_check(parsed: anyr.parse.ParsedArgs) -> bool {
     parsed.flag_true("check") || parsed.passthrough.contains("check")
 }
 
-/// A spinner without a thread: it draws a frame when asked.
+/// The spinner's line and how many frames it has drawn.
 struct Spinner { tty: bool, message: str, frames: u64 = 0 }
 
-fn draw(mut s: Spinner) needs { anyr.Cli } {
-    let glyph = anyr.term.paint(.Blue, FRAMES[s.frames % 10])
-    let message = s.message.clone()
+fn frame_line(message: str, frame: u64) -> str needs { anyr.Cli } {
+    let glyph = anyr.term.paint(.Blue, FRAMES[frame % 10])
     let line = clip("$glyph $message")
-    anyr.out.text("\r\x1b[2K$line")
+    "\r\x1b[2K$line"
+}
+
+fn draw(mut s: Spinner) needs { anyr.Cli } {
+    anyr.out.text(frame_line(s.message, s.frames))
     s.frames += 1
+}
+
+/// The thread that turns the glyph while the main one downloads: one of
+/// `lines` every `FRAME_MS`, from the second on, until `stop` holds a word.
+/// Answers how many it drew.
+fn animate(lines: Vec<str>, stop: std.sync.Channel<u8>) -> u64 needs { std.sys.Stdio, std.sys.Clock } {
+    let drawn: u64 = 0
+    while !lines.is_empty() {
+        std.sys.Clock.sleep(std.time.millis(FRAME_MS))
+        let told: std.Result<u8, std.sync.TryRecvError> = stop.try_recv()
+        if told is .Ok(_) { break }
+        let at = (drawn + 1) % lines.len()
+        try { std.sys.Stdio.write_out(std.bytes.of_str(lines[at]).view_of())? } catch { std.sys.IoError { .. } => break }
+        drawn += 1
+    }
+    drawn
 }
 
 fn clip(line: str) -> str needs { anyr.Cli } {
@@ -944,13 +963,26 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
     defer std.sys.Fs.close_quiet(move lock)
     let spinner = start_spinner("Updating $from -> $to ($name channel)")
     let done = Done { tag: "" }
-    try {
-        done = try_releases(installable, installable.len(), Action.Replace { downgrade: allow_downgrade })?
-    } catch {
-        anyr.exit.Fail { code, message, .. } => {
-            if spinner.tty { anyr.out.text("\r\x1b[K") }
-            fail anyr.exit.tag(code, message)
+    let failed: Option<anyr.exit.Fail> = .None
+    let lines: Vec<str> = []
+    if spinner.tty {
+        for i in 0u64..10 { lines.push(frame_line(spinner.message, i)) }
+    }
+    let stop: std.sync.Channel<u8> = std.sync.Channel.unbounded()
+    scope {
+        let ticking = fork { animate(lines, stop) }
+        try {
+            done = try_releases(installable, installable.len(), Action.Replace { downgrade: allow_downgrade })?
+        } catch {
+            anyr.exit.Fail { code, message, request_id } => failed = .Some(anyr.exit.Fail { code, message, request_id })
         }
+        let _ = stop.send(1)
+        spinner.frames += ticking.join_ok()
+    }
+    std.sync.Channel.release(move stop)
+    if failed is .Some(e) {
+        if spinner.tty { anyr.out.text("\r\x1b[K") }
+        fail anyr.exit.tag(e.code, e.message.clone())
     }
     let first = installable[0].tag.clone()
     if done.tag != first {

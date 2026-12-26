@@ -51,8 +51,8 @@ stdout and stderr, same exit codes, same files on disk. When the two differ, Blo
 | `civil`, `identity`, `launch_cache::write_json` | `anyr.civil`, `anyr.identity`, `anyr.launch_cache` |
 | a row field as a table cell, serde's parse error text | `anyr.cmd.cells`, `anyr.cmd.serde_error.message` |
 
-`src/spinner.rs` is not ported. Where Rust starts a `Spinner`, print its message with
-`anyr.out.line`: that matches Rust off a terminal, but on one there is no animation, a known difference. The pickers are in `tui/` (`anyr.tui.pick`,
+`src/spinner.rs` has one user, `anyr update`: `upgrade.blood` draws it, with a forked task turning the glyph
+while the download runs. The pickers are in `tui/` (`anyr.tui.pick`,
 `pick_with_header`, `pick_from`), the launcher in `launcher/` (pure model and view, two drivers) with
 its effects in `cmd/menu`.
 
