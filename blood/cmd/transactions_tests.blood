@@ -1,0 +1,7 @@
+namespace anyr.cmd.transactions
+
+test "the ledger shows direction, and zero stays unsigned" {
+    assert signed_usd(5.0) == "+$5.00"
+    assert signed_usd(-0.0042) == "-$0.0042"
+    assert signed_usd(0.0) == "$0.00"
+}

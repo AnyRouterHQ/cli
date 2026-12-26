@@ -87,7 +87,7 @@ fn count_at(v: std.json.Value, pointer: str) -> Option<u64> {
 fn call_json(url: str, key: str, model: str, messages: std.json.Value, price: Option<Price>) -> Phase needs { anyr.Cli } fails { anyr.exit.Fail } {
     let body = anyr.json.object()
     body.push("model", anyr.json.s(model))
-    body.push("messages", messages.clone())
+    body.push("messages", messages)
     body.push("stream", anyr.json.b(false))
     let sent = anyr.json.compact((move body).finish())
     let reply = anyr.http.http_post_json_headers(url, key, sent)?
@@ -114,7 +114,7 @@ fn call_json(url: str, key: str, model: str, messages: std.json.Value, price: Op
 }
 
 /// What the stream has said so far.
-pub struct Heard {
+struct Heard {
     text: str = ""
     usage: Option<(u64, u64)> = .None
     done: bool = false
@@ -162,12 +162,11 @@ fn emit(mut read: Heard, line: Vec<u8>) needs { anyr.Cli } fails { anyr.exit.Fai
 }
 
 /// Cut what arrived into lines and take each whole one.
-pub fn feed(mut read: Heard, chunk: [u8]) needs { anyr.Cli } fails { anyr.exit.Fail } {
+fn feed(mut read: Heard, chunk: [u8]) needs { anyr.Cli } fails { anyr.exit.Fail } {
     for byte in chunk {
         if read.done { return }
         if byte == '\n' {
-            let line = read.pending.clone()
-            read.pending.clear()
+            let line = std.mem.take(mut read.pending)
             emit(mut read, line)?
         } else {
             read.pending.push(byte)
@@ -176,7 +175,7 @@ pub fn feed(mut read: Heard, chunk: [u8]) needs { anyr.Cli } fails { anyr.exit.F
 }
 
 /// The last line may have no newline.
-pub fn finish(mut read: Heard) needs { anyr.Cli } fails { anyr.exit.Fail } {
+fn finish(mut read: Heard) needs { anyr.Cli } fails { anyr.exit.Fail } {
     if read.done || read.pending.is_empty() { return }
     let line = read.pending.clone()
     emit(mut read, line)?
@@ -188,13 +187,51 @@ fn call_stream(url: str, key: str, model: str, messages: std.json.Value, price: 
     options.push("include_usage", anyr.json.b(true))
     let body = anyr.json.object()
     body.push("model", anyr.json.s(model))
-    body.push("messages", messages.clone())
+    body.push("messages", messages)
     body.push("stream", anyr.json.b(true))
     body.push("stream_options", (move options).finish())
     let sent = anyr.json.compact((move body).finish())
     let answer = anyr.http.http_post_stream_headers(url, key, sent)?
+    let (head, wire) = anyr.http.split_streamed(move answer)
     let read = Heard {}
-    anyr.http.read_reply_stream(move answer, mut read)?
+    match move wire {
+        .None => {
+            if !head.is_success() { fail head.status_error() }
+            feed(mut read, std.bytes.of_str(head.body))?
+        }
+        .Some(live) => {
+            let stream = move live
+            let broken: str = ""
+            let refused = std.bytes.Bytes.new()
+            while !read.done && broken.is_empty() {
+                match try stream.next_chunk() {
+                    .Ok(.Some(chunk)) => {
+                        if !head.is_success() {
+                            if refused.len() < 1_048_576 {
+                                for byte in chunk { refused.push_byte(byte) }
+                            }
+                            continue
+                        }
+                        try { feed(mut read, chunk.view_of())? } catch {
+                            anyr.exit.Fail { message, .. } => { broken = message }
+                        }
+                    }
+                    .Ok(.None) => break
+                    .Err(e) => {
+                        let why = std.text.show(e)
+                        broken = "Stream interrupted: $why"
+                    }
+                }
+            }
+            (move stream).close()
+            if !head.is_success() {
+                if !refused.is_empty() { head.body = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move refused)) }
+                fail head.status_error()
+            }
+            if !broken.is_empty() { fail anyr.exit.err(broken) }
+        }
+    }
+    finish(mut read)?
     anyr.out.line("")
     let prompt_tokens: Option<u64> = .None
     let completion_tokens: Option<u64> = .None

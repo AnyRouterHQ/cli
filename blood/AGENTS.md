@@ -49,6 +49,7 @@ stdout and stderr, same exit codes, same files on disk. When the two differ, Blo
 | `std::env::var` | `anyr.env(name)` |
 | `cmd::auth::profiles_json`, `cmd::models::{flag_agent, known_agent, save_agent_account}` | already real, inside those stubs |
 | `civil`, `identity`, `launch_cache::write_json` | `anyr.civil`, `anyr.identity`, `anyr.launch_cache` |
+| a row field as a table cell, serde's parse error text | `anyr.cmd.cells`, `anyr.cmd.serde_error.message` |
 
 There is no spinner and no TUI. Where Rust starts a `Spinner`, print its message with `anyr.out.line`,
 which is what Rust does when stdout is not a terminal.
@@ -112,6 +113,9 @@ integration tests faster, build them once and reuse them:
 - `std.sys.IoChild.detach` returns a `Result` holding the linear child: abort it in the `.Err` arm.
 - A telemetry-capable build in `target/blood/` must count as a dev run, or test runs ping PostHog.
 - `std.os.Fd` is linear: do the fallible work before opening it, or `defer { std.sys.Fs.close_quiet(fd) }` right after.
+- A linear type (`http.Streamed`) can be taken apart only in its namespace: use `anyr.http.split_streamed`.
+- `std.tasks.run_workers` refuses `http.Tls` (not Shareable): `fork` inside `scope` takes it, and a worker cannot use `anyr.Cli`.
+- `blood check` can pass while `blood build` fails (`bad_callback` on a recursive function that forks): build before trusting it.
 
 ## Rules
 

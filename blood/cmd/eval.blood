@@ -189,7 +189,7 @@ fn run_in_turn(calls: Vec<anyr.http.Call>) -> Vec<Sent> needs { anyr.Cli } {
     for c in calls {
         let start = std.sys.Clock.now()
         try {
-            let reply = anyr.http.send_once(c.clone())?
+            let reply = anyr.http.send_once(c)?
             out.push(Sent { ms: since(start), reply: .Some(move reply) })
         } catch {
             anyr.http.NoAnswer { message, .. } => out.push(Sent { ms: since(start), why: message })
@@ -370,7 +370,7 @@ pub fn run_eval(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { 
             .Some(r) => outcomes.push(outcome_from_reply(index, prompt, model, sent[n].ms, r))
             .None => {
                 let why: str = match sent[n].failed {
-                    .Some(e) => anyr.http.worker_failure(calls[n], e.clone())
+                    .Some(e) => anyr.http.worker_failure(calls[n], e)
                     .None => sent[n].why.clone()
                 }
                 outcomes.push(Outcome { prompt_index: index, prompt, model, latency_ms: sent[n].ms, error: .Some(move why) })

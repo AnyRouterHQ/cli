@@ -1,0 +1,8 @@
+namespace anyr.cmd.embed
+
+test "the default embedding model skips ones billed to the caller's own key" {
+    let both = anyr.json.parse("{\"data\":[{\"id\":\"t/chat\",\"category\":\"text\"},{\"id\":\"e/byok\",\"category\":\"embedding\",\"pricing\":{\"billing\":\"byok\"}},{\"id\":\"e/ok\",\"category\":\"embedding\",\"pricing\":{}}]}") ?? .Null
+    assert default_embedding_model(both) == .Some("e/ok")
+    let only = anyr.json.parse("{\"data\":[{\"id\":\"e/byok\",\"category\":\"embedding\",\"pricing\":{\"billing\":\"byok\"}}]}") ?? .Null
+    assert default_embedding_model(only) == .Some("e/byok")
+}
