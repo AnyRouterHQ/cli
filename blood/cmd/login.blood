@@ -146,47 +146,27 @@ pub fn persist_login(parsed: anyr.parse.ParsedArgs, key: str, source: str) -> u8
     0
 }
 
-/// `install::agent_available` for a login: the `ANYR_AGENTS` override, the
-/// agent's path variable, else the command on `PATH`.
-fn agent_available(agent: anyr.agents.Agent, command: str) -> bool needs { anyr.Cli } {
-    match std.sys.Env.var("ANYR_AGENTS") {
-        .Some(raw) => {
-            let t = raw.trim()
-            if t.is_empty() || t == "-" || std.text.eq_ignore_ascii_case(t, "none") { return false }
-            for s in t.split(",") {
-                if anyr.spawn.canonical_tool(s.trim()) == agent.id { return true }
-            }
-            false
-        }
-        .None => {
-            if !(std.sys.Env.var(agent.path_env) ?? "").trim().is_empty() { return true }
-            if command.contains("/") || command.contains("\\") || command.starts_with(".") { return true }
-            for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
-                if dir.is_empty() { continue }
-                if std.sys.Fs.exists(std.path.join(dir, command)) ?? false { return true }
-            }
-            false
-        }
-    }
-}
-
 /// `Found 2 agents  claude, codex`, or the way to get one.
 fn found_agents_line(path: str) -> str needs { anyr.Cli } {
     let cfg = anyr.key.load_config_if_present(path)
+    let env: std.BTreeMap<str, str> = std.BTreeMap.new()
+    if std.sys.Env.var("ANYR_AGENTS") is .Some(v) { env.insert("ANYR_AGENTS", v.clone()) }
     let found: Vec<str> = []
-    for agent in anyr.agents.all() {
-        let command: str = match std.sys.Env.var(agent.path_env) {
-            .Some(v) => "${v.trim()}"
-            .None => ""
+    for id in anyr.agents.ids() {
+        if anyr.agents.agent(id) is .Some(agent) {
+            if std.sys.Env.var(agent.path_env) is .Some(v) { env.insert(agent.path_env.clone(), v.clone()) }
         }
-        if command.is_empty() {
-            let tool: std.Result<anyr.spawn.ToolConfig, anyr.exit.Fail> = try anyr.spawn.resolve_tool(cfg.clone(), agent.id)
-            command = match move tool {
-                .Ok(t) => t.command.clone()
-                .Err(_) => agent.id.clone()
+        let command = match anyr.spawn.env_command_path(id, env) {
+            .Some(c) => c
+            .None => {
+                let tool: std.Result<anyr.spawn.ToolConfig, anyr.exit.Fail> = try anyr.spawn.resolve_tool(cfg.clone(), id)
+                match move tool {
+                    .Ok(t) => t.command.clone()
+                    .Err(_) => id.clone()
+                }
             }
         }
-        if agent_available(agent, command) { found.push(agent.id.clone()) }
+        if anyr.install.agent_available(id, command, env) { found.push(id.clone()) }
     }
     // Also what a bare `anyr` would run: the first agent, and the shared model.
     let model = match cfg {
