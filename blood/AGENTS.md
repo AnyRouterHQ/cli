@@ -115,6 +115,9 @@ integration tests faster, build them once and reuse them:
 - `std.os.Fd` is linear: do the fallible work before opening it, or `defer { std.sys.Fs.close_quiet(fd) }` right after.
 - `std.tasks.run_workers` refuses `http.Tls` (not Shareable): `fork` inside `scope` takes it, and a worker cannot use `anyr.Cli`.
 - `blood check` can pass while `blood build` fails (`bad_callback` on a recursive function that forks): build before trusting it.
+- A linear value cannot be a `BTreeMap` value or an enum payload you drop: to cancel a worker, share a set of live ids and let the worker cancel its own `std.tasks.scope_token()`.
+- A forked worker cannot `need { std.sys.Host }` (not shareable): list `std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup, std.tasks.Tasks`.
+- `anyr update` installs only `anyr-blood-<os>-<arch>` assets, never the Rust names, so `tests/self_update.rs` download cases fail by design; check installs with a mock that serves the Blood name (`ANYR_UPDATE_BASE_URL`).
 
 ## Rules
 
