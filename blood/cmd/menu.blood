@@ -1089,8 +1089,9 @@ fn Host.restart(mut h: Host, screen: anyr.launcher.Screen) -> Flow needs { anyr.
         }
         .Installed(version) => {
             h.staged = .None
-            let argv = std.os.args()
-            argv[0] = dest.clone()
+            // args() leaves out the program's name; execve wants it first.
+            let argv: Vec<str> = [dest.clone()]
+            for a in std.os.args() { argv.push(a.clone()) }
             let why = "a variable holds a NUL byte"
             try {
                 let env = std.sys.Env.snapshot().set(anyr.launcher.SCREEN_ENV, screen.name())?
