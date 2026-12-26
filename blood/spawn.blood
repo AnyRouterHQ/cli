@@ -128,3 +128,70 @@ pub fn canonical_tool(name: str) -> str {
         .None => name.clone()
     }
 }
+
+/// Presets the gateway routes per request. Keep in step with the gateway.
+pub fn virtual_presets() -> Vec<str> {
+    ["anyrouter/auto", "anyrouter/free", "anyrouter/byok", "anyrouter/coding", "anyrouter/agent", "anyrouter/hermes", "anyrouter/cowork", "anyrouter/latest"]
+}
+
+/// A model id without terminal codes, `[1m]` floors or dangling `[1m`.
+pub fn catalog_model_id(model: str) -> str {
+    let t = model.trim()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < t.len() {
+        if t.byte(i) != 0x1b {
+            out.push_byte(t.byte(i))
+            i += 1
+            continue
+        }
+        i += 1
+        if i < t.len() && t.byte(i) == '[' {
+            i += 1
+            while i < t.len() {
+                let c = t.byte(i)
+                i += 1
+                if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { break }
+            }
+        }
+    }
+    let s = out.to_str() ?? ""
+    if anyr.config.parse_context_window_suffix(s).is_some() {
+        s = anyr.config.strip_context_window_suffix(s)
+    }
+    let open: std.Result<u64, std.NotFound> = try std.text.rfind(s, "[")
+    if open is .Ok(at) {
+        let tail = "${s[at + 1..]}"
+        let codes = if tail.ends_with("]") { "${tail[..tail.len() - 1]}" } else { tail.clone() }
+        if codes.ends_with("m") && codes.len() > 1 {
+            let digits = true
+            for j in 0..(codes.len() - 1) {
+                let c = codes.byte(j)
+                if !((c >= '0' && c <= '9') || c == ';') { digits = false }
+            }
+            if digits { s = "${s[..at]}" }
+        }
+    }
+    "${s.trim()}"
+}
+
+/// Empty, `auto` or `anyrouter/auto`.
+pub fn is_auto_model(model: str) -> bool {
+    let value = anyr.config.strip_context_window_suffix(catalog_model_id(model))
+    value.is_empty() || value == "auto" || value == "anyrouter/auto"
+}
+
+/// A saved preset used as a model id (`@preset/<slug>`).
+pub fn is_user_preset(model: str) -> bool { catalog_model_id(model).starts_with("@preset/") }
+
+/// Virtual routing presets; `[1m]` floors are not listing ids.
+pub fn is_virtual_preset(model: str) -> bool {
+    if is_auto_model(model) { return true }
+    virtual_presets().contains(anyr.config.strip_context_window_suffix(catalog_model_id(model)))
+}
+
+/// Catalog id for display and config. Auto is `anyrouter/auto`.
+pub fn display_model_id(model: str) -> str {
+    let id = catalog_model_id(model)
+    if is_auto_model(id) { "anyrouter/auto" } else { id }
+}

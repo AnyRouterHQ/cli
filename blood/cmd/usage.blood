@@ -2,9 +2,49 @@
 namespace anyr.cmd.usage
 
 pub fn run_usage(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("usage")
+    let path = anyr.config.path_for(parsed)
+    let profile: Option<anyr.config.Profile> = match anyr.config.load_config(path)? {
+        .Some(c) => c.profiles.get_cloned(c.active_profile)
+        .None => Option.None
+    }
+    let key = match anyr.key.resolve_api_key(parsed.flags, profile) {
+        .Some(k) => k
+        .None => fail anyr.key.no_key_error()
+    }
+    let base = anyr.key.resolve_base_url(parsed.flags, profile)
+    let credits = anyr.http.fetch_credits(base, key)?
+    anyr.out.text(anyr.http.format_usage_report(credits, parsed.flag_true("json")))
+    0
 }
 
+/// `anyr credits [balance|history]`: `balance` (the default) is `usage`,
+/// `history` is `transactions`; same code paths, same output and JSON.
 pub fn run_credits(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("credits")
+    let next = parsed.clone()
+    let verb = if next.passthrough.is_empty() { "balance" } else { next.passthrough.remove(0) ?? "balance" }
+    // Each verb takes only its own command's flags.
+    let own: Vec<str> = []
+    let other = ""
+    if verb == "balance" {
+        own.push("no-detail")
+        other = "history"
+    } else if verb == "history" {
+        own.push("limit")
+        own.push("type")
+        other = "balance"
+    } else {
+        fail anyr.cmd.dispatch.hint("Unknown credits subcommand \"$verb\". Try: balance | history")
+    }
+    for flag in ["no-detail", "limit", "type"] {
+        if next.flags.contains_str(flag) && !own.contains(flag) {
+            fail anyr.cmd.dispatch.hint("--$flag belongs to: {bin} credits $other")
+        }
+    }
+    if verb == "history" {
+        anyr.cmd.transactions.run_transactions(next)?
+    } else if next.passthrough.is_empty() {
+        run_usage(next)?
+    } else {
+        fail anyr.cmd.dispatch.hint("Usage: {bin} credits [balance] [--json]")
+    }
 }

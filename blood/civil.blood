@@ -1,0 +1,75 @@
+/// UTC calendar math (src/civil.rs, Howard Hinnant's algorithms).
+namespace anyr.civil
+
+/// Division rounding down, for a positive divisor.
+fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a < 0 && a % b != 0 { q - 1 } else { q }
+}
+
+/// Days since 1970-01-01 from a civil date.
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let shifted = if m <= 2 { y - 1 } else { y }
+    let era = floor_div(shifted, 400)
+    let yoe = shifted - era * 400
+    let mp = (m + 9) % 12
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146_097 + doe - 719_468
+}
+
+@derive(Copy)
+pub struct Date { year: i64, month: i64, day: i64 }
+
+/// The civil date for a count of days since 1970-01-01.
+pub fn civil_from_days(z: i64) -> Date {
+    let days = z + 719_468
+    let era = floor_div(days, 146_097)
+    let doe = days - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400
+    Date { year: if m <= 2 { y + 1 } else { y }, month: m, day: d }
+}
+
+fn zeros(n: i64, width: u64) -> str {
+    let out = "$n"
+    while out.len() < width { out = "0$out" }
+    out
+}
+
+/// `YYYY-MM-DD` (UTC) for unix seconds.
+pub fn ymd(epoch_secs: i64) -> str {
+    let date = civil_from_days(floor_div(epoch_secs, 86_400))
+    let y = zeros(date.year, 4)
+    let m = zeros(date.month, 2)
+    let d = zeros(date.day, 2)
+    "$y-$m-$d"
+}
+
+fn field(s: str, from: u64, to: u64) -> Option<i64> {
+    if !s.is_char_boundary(from) || !s.is_char_boundary(to) { return .None }
+    (try std.num.parse_i64(s[from..to])).ok()
+}
+
+/// Unix seconds for `YYYY-MM-DDTHH:MM:SS` (a `T` or a space), read as UTC. Any
+/// fraction or zone suffix after the seconds is ignored.
+pub fn parse_utc(stamp: str) -> Option<i64> {
+    if stamp.len() < 19 || stamp.byte(4) != '-' || stamp.byte(7) != '-' { return .None }
+    if stamp.byte(10) != 'T' && stamp.byte(10) != ' ' { return .None }
+    match (field(stamp, 0, 4), field(stamp, 5, 7), field(stamp, 8, 10)) {
+        (.Some(y), .Some(mo), .Some(d)) => match (field(stamp, 11, 13), field(stamp, 14, 16), field(stamp, 17, 19)) {
+            (.Some(h), .Some(mi), .Some(s)) => .Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s)
+            _ => .None
+        }
+        _ => .None
+    }
+}
+
+/// Seconds since the unix epoch, now.
+pub fn now_secs() -> i64 needs { anyr.Cli } {
+    std.sys.Clock.wall().ns / 1_000_000_000
+}

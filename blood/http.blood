@@ -1,9 +1,1582 @@
-/// The gateway's HTTP helpers (src/http.rs).
+/// HTTP (src/http.rs): the same helpers and error sentences, over `HttpStream`.
+///
+/// A request that got no HTTP answer fails with `Could not reach …` (exit 8
+/// after `exit.refine`). Any status is a `Reply`; turn a bad one into a failure
+/// with `Reply.fail` or `Reply.status_error`, which keep the request id.
 namespace anyr.http
 
-/// Marker in errors from a restricted key.
+/// Start of the error for a key without the scope; `exit.refine` reads it.
 pub const SCOPE_ERROR: str = "this key lacks scope"
 /// Marker in errors from a key the gateway refused outright (HTTP 401).
 pub const KEY_REJECTED: str = "this key was rejected"
 /// How every request that got no HTTP answer starts.
 pub const UNREACHABLE: str = "Could not reach "
+/// How a 5xx from the gateway reads, in every view that shows it.
+pub const BUSY: str = "AnyRouter is busy right now"
+/// Said when a request went direct because its proxy is not one anyr can use.
+pub const PROXY_IGNORED: str = "is not supported; anyr went direct"
+/// Said when the proxy itself, not the gateway, turned a request down.
+pub const PROXY_REFUSED: str = "the proxy "
+
+const RESPONSE_BYTE_LIMIT: u64 = 10_485_760
+const HEAD_LIMIT: u64 = 65_536
+const RETRY_BACKOFF_MS: u64 = 300
+const MIN_RETRY_BUDGET_MS: u64 = 1_000
+const MAX_REDIRECTS: u64 = 5
+
+pub struct Reply {
+    status: u16
+    /// Names lowercased.
+    headers: Vec<(str, str)> = []
+    body: str = ""
+    /// The failed reply's `x-request-id` or `cf-ray`; empty on success.
+    request_id: str = ""
+}
+
+pub fn Reply.is_success(r: Reply) -> bool { r.status >= 200 && r.status < 300 }
+
+pub fn Reply.header(r: Reply, name: str) -> Option<str> { header_in(r.headers, name) }
+
+/// A failure carrying this reply's request id.
+pub fn Reply.fail(r: Reply, code: u8, message: str) -> anyr.exit.Fail {
+    anyr.exit.Fail { code, message: message.clone(), request_id: r.request_id.clone() }
+}
+
+/// `HTTP <status>: <server message>`, with the exit code its status maps to.
+pub fn Reply.status_error(r: Reply) -> anyr.exit.Fail {
+    r.fail(anyr.exit.for_response(r.status, r.body), error_message(r.status, r.body))
+}
+
+fn header_in(headers: Vec<(str, str)>, name: str) -> Option<str> {
+    for h in headers {
+        if h.0 == name { return .Some(h.1.clone()) }
+    }
+    .None
+}
+
+/// Join a profile `base_url` (no `/v1`) with an SDK path.
+pub fn join_api(base_url: str, path: str) -> str {
+    let base = base_url.len()
+    while base > 0 && base_url.byte(base - 1) == '/' { base -= 1 }
+    let out = "${base_url[..base]}"
+    if !path.starts_with("/") { out.push("/") }
+    out.push(path)
+    out
+}
+
+// --- proxies -----------------------------------------------------------------
+
+/// What the environment says about proxying one request: `(variable, value)`.
+pub struct ProxyPick {
+    /// The variable and the proxy URL the request goes through.
+    used: Option<(str, str)> = .None
+    /// The first variable that applied but held a proxy anyr cannot use. It only
+    /// matters when `used` is none: the request then goes direct.
+    ignored: Option<(str, str)> = .None
+}
+
+/// The proxy variables that are set.
+pub fn proxy_env() -> std.BTreeMap<str, str> needs { anyr.Cli } {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for name in ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"] {
+        if anyr.env(name) is .Some(v) { let _ = out.insert("${name}", v.clone()) }
+    }
+    out
+}
+
+struct Target { https: bool, host: str, port: u16 }
+
+fn split_target(url: str) -> Option<Target> {
+    let at = try { std.text.find(url, "://")? } catch { std.NotFound => return .None }
+    let https = std.text.eq_ignore_ascii_case("${url[..at]}", "https")
+    let authority = authority_of("${url[at + 3..]}")
+    let host = ""
+    let port_text = ""
+    if authority.starts_with("[") {
+        let close = try { std.text.find(authority, "]")? } catch { std.NotFound => return .None }
+        host.push(authority[1..close])
+        let tail = "${authority[close + 1..]}"
+        if tail.starts_with(":") { port_text.push(tail[1..]) }
+    } else {
+        match try std.text.rfind(authority, ":") {
+            .Ok(colon) => {
+                host.push(authority[..colon])
+                port_text.push(authority[colon + 1..])
+            }
+            .Err(_) => host.push(authority)
+        }
+    }
+    let fallback: u64 = if https { 443 } else { 80 }
+    let port = std.num.parse_u64(port_text) ?? fallback
+    let port = if port > 65_535 { fallback } else { port }
+    .Some(Target { https, host: std.text.ascii_lower_str(host), port: port.to_u16() })
+}
+
+/// The `[user@]host[:port]` part of what follows `scheme://`.
+fn authority_with_user(rest: str) -> str {
+    let end: u64 = 0
+    while end < rest.len() {
+        let c = rest.byte(end)
+        if c == '/' || c == '?' || c == '#' { break }
+        end += 1
+    }
+    "${rest[..end]}"
+}
+
+fn authority_of(rest: str) -> str {
+    let a = authority_with_user(rest)
+    match try std.text.rfind(a, "@") {
+        .Ok(at) => "${a[at + 1..]}"
+        .Err(_) => a
+    }
+}
+
+fn is_loopback(host: str) -> bool {
+    if host == "localhost" || host.ends_with(".localhost") || host == "::1" { return true }
+    if !host.starts_with("127.") { return false }
+    let parts = std.text.split(host, ".")
+    if parts.len() != 4 { return false }
+    for p in parts {
+        let n = std.num.parse_u64(p) ?? 256
+        if n > 255 { return false }
+    }
+    true
+}
+
+/// Whether a `no_proxy` list names this host: `*`, the host itself, or a parent
+/// domain, each with an optional `:port`.
+fn bypassed(host: str, port: u16, list: str) -> bool {
+    for raw in std.text.split(list, ",") {
+        let entry = std.text.ascii_lower_str(raw.trim())
+        if entry == "*" { return true }
+        let name = entry.clone()
+        let only_port: u64 = 65_536
+        let found: std.Result<u64, std.NotFound> = try std.text.rfind(entry, ":")
+        if found is .Ok(colon) {
+            let head = "${entry[..colon]}"
+            let p = std.num.parse_u64("${entry[colon + 1..]}") ?? 65_536
+            if !head.contains(":") && p < 65_536 {
+                name = head
+                only_port = p
+            }
+        }
+        let start: u64 = 0
+        if name.starts_with("*.") { start = 2 }
+        while start < name.len() && name.byte(start) == '.' { start += 1 }
+        let bare = "${name[start..]}"
+        if bare.is_empty() { continue }
+        if only_port != 65_536 && only_port != port.to_u64() { continue }
+        if host == bare || host.ends_with(".$bare") { return true }
+    }
+    false
+}
+
+/// The proxy URL a value names, or none when anyr cannot use it: it speaks
+/// plain HTTP to an `http://` proxy only.
+fn usable_proxy(value: str) -> Option<str> {
+    let url = match try std.text.find(value, "://") {
+        .Ok(at) => {
+            if !std.text.eq_ignore_ascii_case("${value[..at]}", "http") { return .None }
+            "http://${value[at + 3..]}"
+        }
+        .Err(_) => "http://$value"
+    }
+    let t = match split_target(url) {
+        .Some(t) => t
+        .None => return .None
+    }
+    if t.host.is_empty() || t.host.contains(" ") { return .None }
+    .Some(url)
+}
+
+/// `value` without credentials or a path, for a message.
+pub fn masked_proxy(value: str) -> str {
+    match try std.text.find(value, "://") {
+        .Ok(at) => {
+            let scheme = "${value[..at + 3]}"
+            let host = authority_of("${value[at + 3..]}")
+            "$scheme$host"
+        }
+        .Err(_) => authority_of(value)
+    }
+}
+
+/// Which proxy variable serves a request to `url`: the scheme's own, then
+/// `all_proxy`, lowercase first. `no_proxy` and loopback go direct.
+pub fn pick_proxy(url: str, env: std.BTreeMap<str, str>) -> ProxyPick {
+    let t = match split_target(url) {
+        .Some(t) => t
+        .None => return ProxyPick {}
+    }
+    if is_loopback(t.host) { return ProxyPick {} }
+    let skip = env_value(env, "no_proxy") ?? env_value(env, "NO_PROXY") ?? ""
+    if !skip.is_empty() && bypassed(t.host, t.port, skip) { return ProxyPick {} }
+    let own: Vec<str> = if t.https { ["https_proxy", "HTTPS_PROXY"] } else { ["http_proxy", "HTTP_PROXY"] }
+    own.push("all_proxy")
+    own.push("ALL_PROXY")
+    let pick = ProxyPick {}
+    for name in own {
+        let value = match env_value(env, name) {
+            .Some(v) => v
+            .None => continue
+        }
+        match usable_proxy(value) {
+            .Some(usable) => {
+                pick.used = .Some(("${name}", usable.clone()))
+                return pick
+            }
+            .None => {
+                if pick.ignored.is_none() { pick.ignored = .Some(("${name}", masked_proxy(value))) }
+            }
+        }
+    }
+    pick
+}
+
+/// An empty value is unset.
+fn env_value(env: std.BTreeMap<str, str>, name: str) -> Option<str> {
+    let v = match env.get_cloned(name) {
+        .Some(v) => v
+        .None => return .None
+    }
+    let t = "${v.trim()}"
+    if t.is_empty() { .None } else { .Some(t) }
+}
+
+/// ` (HTTPS_PROXY=socks5://host:1 is not supported; anyr went direct)`, or "".
+fn ignored_note(url: str) -> str needs { anyr.Cli } {
+    let pick = pick_proxy(url, proxy_env())
+    if pick.used.is_some() { return "" }
+    match pick.ignored {
+        .Some(p) => " (${p.0}=${p.1} $PROXY_IGNORED)"
+        .None => ""
+    }
+}
+
+/// The proxy note inside `why`, if the request error put one there.
+pub fn ignored_proxy_in(why: str) -> Option<str> {
+    let at = try { std.text.find(why, PROXY_IGNORED)? } catch { std.NotFound => return .None }
+    let end = at + PROXY_IGNORED.len()
+    let head = "${why[..end]}"
+    let open = try { std.text.rfind(head, "(")? } catch { std.NotFound => return .None }
+    .Some("${why[open + 1..end]}")
+}
+
+/// What the proxy did, from `the proxy ` to the end of `why`.
+pub fn proxy_refusal_in(why: str) -> Option<str> {
+    let at = try { std.text.find(why, PROXY_REFUSED)? } catch { std.NotFound => return .None }
+    let end = why.len()
+    while end > at && why.byte(end - 1) == '.' { end -= 1 }
+    .Some("${why[at..end]}")
+}
+
+/// `the proxy http://host:1 (HTTPS_PROXY)`
+fn proxy_name(variable: str, value: str) -> str {
+    let shown = masked_proxy(value)
+    "$PROXY_REFUSED$shown ($variable)"
+}
+
+struct ProxyAddr { host: str, port: u16, auth: str }
+
+/// Where to connect for `proxy`, and the `Proxy-Authorization` line if it
+/// carries a user.
+fn proxy_addr(proxy: str) -> Option<ProxyAddr> {
+    let t = match split_target(proxy) {
+        .Some(t) => t
+        .None => return .None
+    }
+    let at = try { std.text.find(proxy, "://")? } catch { std.NotFound => return .None }
+    let full = authority_with_user("${proxy[at + 3..]}")
+    let auth = match try std.text.rfind(full, "@") {
+        .Ok(end) => {
+            let user = std.bytes.of_str("${full[..end]}")
+            let need = std.enc.base64_encoded_len(user.len(), .Standard)
+            let out: Vec<u8> = []
+            for _ in 0..need { out.push(0) }
+            let _ = std.enc.base64_encode_into(user.view_of(), .Standard, mut out[0..need])
+            let text = std.text.from_utf8_lossy(out.view_of())
+            "Proxy-Authorization: Basic $text\r\n"
+        }
+        .Err(_) => ""
+    }
+    .Some(ProxyAddr { host: t.host.clone(), port: t.port, auth })
+}
+
+// --- one request -------------------------------------------------------------
+
+/// Timeouts in milliseconds; `total_ms` 0 means no overall limit.
+@derive(Copy)
+pub struct Limits { connect_ms: u64, headers_ms: u64, total_ms: u64, idle_ms: u64 }
+
+/// The shared 30 s limit.
+pub fn Limits.standard() -> Limits { Limits.within(30_000) }
+/// One overall limit for the whole call.
+pub fn Limits.within(ms: u64) -> Limits { Limits { connect_ms: ms, headers_ms: ms, total_ms: ms, idle_ms: ms } }
+/// For a call that may run a model: no overall limit.
+pub fn Limits.model() -> Limits { Limits { connect_ms: 15_000, headers_ms: 300_000, total_ms: 0, idle_ms: 300_000 } }
+
+pub struct Call {
+    method: http.Method
+    url: str
+    key: Option<str> = .None
+    headers: Vec<(str, str)> = []
+    body: Option<Vec<u8>> = .None
+    limits: Limits
+    /// Named in `Could not reach <service>`.
+    service: str = "AnyRouter"
+}
+
+fn user_agent() -> str {
+    let v = anyr.VERSION.clone()
+    "anyr-cli/$v"
+}
+
+/// The request headers in wire order; a caller's header replaces ours.
+fn wire_headers(c: Call) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let defaults: Vec<(str, str)> = [("User-Agent", user_agent()), ("Accept", "*/*"), ("Accept-Encoding", "gzip")]
+    for d in defaults {
+        if !has_header(c.headers, d.0) { out.push((d.0.clone(), d.1.clone())) }
+    }
+    if c.key is .Some(k) {
+        if !k.is_empty() && !has_header(c.headers, "Authorization") { out.push(("Authorization", "Bearer $k")) }
+    }
+    for h in c.headers { out.push((h.0.clone(), h.1.clone())) }
+    out
+}
+
+fn has_header(headers: Vec<(str, str)>, name: str) -> bool {
+    for h in headers {
+        if std.text.eq_ignore_ascii_case(h.0, name) { return true }
+    }
+    false
+}
+
+/// Why a request got no HTTP answer.
+pub struct NoAnswer {
+    /// The full message.
+    message: str
+    /// The peer reset the connection, so an idempotent read may be sent again.
+    reset: bool = false
+}
+
+fn unreachable(service: str, url: str, reason: str) -> NoAnswer needs { anyr.Cli } {
+    let note = ignored_note(url)
+    let low = std.text.ascii_lower_str(reason)
+    NoAnswer {
+        message: "Could not reach $service: $url: $reason$note"
+        reset: low.contains("reset") || low.contains("aborted")
+    }
+}
+
+fn client_failure(service: str, url: str, err: http.ClientError) -> NoAnswer needs { anyr.Cli } {
+    match err {
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => unreachable(service, url, "timed out")
+            .Dns { .. } => unreachable(service, url, "DNS lookup failed")
+            .Connect { .. } => unreachable(service, url, "could not connect")
+            .InvalidUrl { detail } => NoAnswer { message: "Could not call $service: $detail" }
+            .Transport { detail } => unreachable(service, url, detail)
+            .Tls { detail, .. } => unreachable(service, url, detail)
+            other => {
+                let why = std.text.show(other)
+                unreachable(service, url, why)
+            }
+        }
+        .Response { status, .. } => unreachable(service, url, "bad response (HTTP $status)")
+    }
+}
+
+fn stream_config() -> http.StreamConfig {
+    // http:// and loopback are allowed: gateways run on this machine.
+    http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .None }
+}
+
+/// A reply's body: still on the wire, or already read (the plain request an
+/// `http://` proxy carries). Take it with `let Streamed { body, .. } = move s`,
+/// then `match move body`; `read_body` shows both arms. A live stream must be
+/// closed.
+pub linear enum Body {
+    Live(http.HttpStream)
+    Read(Vec<u8>)
+}
+
+pub linear struct Streamed {
+    status: u16
+    headers: Vec<(str, str)>
+    request_id: str
+    body: Body
+}
+
+/// Send `c` and hand back the reply with its body unread. No redirects, no
+/// decompression. Close the body on every path.
+pub fn open(c: Call) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } {
+    let pick = pick_proxy(c.url, proxy_env())
+    match pick.used {
+        .None => open_direct(c)?
+        .Some(p) => {
+            if c.url.starts_with("http://") { open_plain_proxy(c, p.0, p.1)? }
+            else { open_tunnel(c, p.0, p.1)? }
+        }
+    }
+}
+
+fn to_client(c: Call) -> http.ClientRequest fails { NoAnswer } {
+    let r = http.ClientRequest.new(c.method, c.url)
+    for h in wire_headers(c) {
+        r = try { (move r).with_header(h.0, h.1)? } catch { _ => fail NoAnswer { message: "Could not call ${c.service}: invalid header ${h.0}" } }
+    }
+    if c.body is .Some(b) { r.body = http.ClientBody.Bytes { data: b.clone() } }
+    let l = c.limits
+    (move r).with_timeout(http.ClientTimeout { connect_ms: l.connect_ms, headers_ms: l.headers_ms, total_ms: l.total_ms, idle_ms: l.idle_ms })
+}
+
+fn streamed(move s: http.HttpStream) -> Streamed from {} {
+    let status = s.status()
+    let headers = parse_headers(s.raw_headers())
+    let request_id = failed_request_id(status, headers)
+    Streamed { status, headers, request_id, body: Body.Live(move s) }
+}
+
+fn open_direct(c: Call) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } {
+    let r = to_client(c)?
+    try {
+        streamed(http.HttpStream.open(r, stream_config())?)
+    } catch {
+        http.ClientError.Request { method, url, kind } =>
+            fail client_failure(c.service, c.url, http.ClientError.Request { method, url, kind })
+        http.ClientError.Response { status, .. } => fail unreachable(c.service, c.url, "bad response (HTTP $status)")
+    }
+}
+
+/// Parse a raw header block into lowercased names.
+fn parse_headers(raw: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in std.text.split(raw, "\n") {
+        let at = try { std.text.find(line, ":")? } catch { std.NotFound => continue }
+        let name = "${line[..at]}"
+        let value = "${line[at + 1..]}"
+        out.push((std.text.ascii_lower_str(name.trim()), "${value.trim()}"))
+    }
+    out
+}
+
+/// Keep a failed reply's request id for the error envelope.
+fn failed_request_id(status: u16, headers: Vec<(str, str)>) -> str {
+    if status >= 200 && status < 300 { return "" }
+    header_in(headers, "x-request-id") ?? header_in(headers, "cf-ray") ?? ""
+}
+
+// --- the proxy paths ---------------------------------------------------------
+
+/// A socket connected to the proxy.
+fn connect_proxy(c: Call, addr: ProxyAddr) -> std.os.Fd from {} needs { anyr.Cli } fails { NoAnswer } {
+    let addrs = try { http.HostLookup.resolve(addr.host)? } catch { _ => fail unreachable(c.service, c.url, "DNS lookup failed") }
+    let wait = std.os.Timespec { sec: (c.limits.connect_ms / 1000).to_i64(), nsec: ((c.limits.connect_ms % 1000) * 1_000_000).to_i64() }
+    for ip in addrs {
+        let host = if ip.contains(":") { "[$ip]" } else { ip.clone() }
+        let text = "$host:${addr.port}"
+        let target = try { std.sys.SocketAddr.parse(text)? } catch { std.Malformed { .. } => continue }
+        match try std.sys.Net.connect(target, .Some(wait)) {
+            .Ok(fd) => return fd
+            .Err(_) => {}
+        }
+    }
+    fail unreachable(c.service, c.url, "could not connect")
+}
+
+/// One receive into `rx`, waiting until `deadline` (ns). 0 is end of stream.
+fn recv_within(fd: std.os.Fd, mut rx: std.bytes.Bytes, deadline: u64) -> u64 needs { anyr.Cli } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    let left = if deadline > now { deadline - now } else { 0 }
+    let p = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut p) ?? ()
+    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(std.sys.InterestFlag.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    if std.sys.Poll.wait(mut p, mut events, .Some(left))? == 0 {
+        fail std.sys.IoError { kind: std.sys.IoKind.TimedOut, path: "" }
+    }
+    std.sys.Net.recv(fd, mut rx)?
+}
+
+fn deadline_after(ms: u64) -> u64 needs { anyr.Cli } { std.sys.Clock.now() + ms * 1_000_000 }
+
+/// Read until the reply head is complete; bounded.
+fn read_head(c: Call, fd: std.os.Fd, mut rx: std.bytes.Bytes) -> http.ReplyHead from {} needs { anyr.Cli } fails { NoAnswer } {
+    let deadline = deadline_after(c.limits.headers_ms)
+    while std.bytes.find(rx.view_of(), 0, rx.len(), "\r\n\r\n") == rx.len() {
+        if rx.len() > HEAD_LIMIT { fail unreachable(c.service, c.url, "the reply head is too large") }
+        let n = try { recv_within(fd, mut rx, deadline)? } catch {
+            std.sys.IoError { kind, .. } => fail unreachable(c.service, c.url, io_reason(kind))
+        }
+        if n == 0 { fail unreachable(c.service, c.url, "the connection closed before a reply") }
+    }
+    try { http.parse_reply_head(rx.view_of(), c.method is .Head)? } catch {
+        http.BadReply { .. } => fail unreachable(c.service, c.url, "bad response")
+    }
+}
+
+fn io_reason(kind: std.sys.IoKind) -> str {
+    if kind is .TimedOut { "timed out" } else { std.sys.IoKind.message(kind) }
+}
+
+/// TLS to the gateway inside a CONNECT tunnel.
+fn open_tunnel(c: Call, variable: str, proxy: str) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } {
+    let u = try { http.parse_url(c.url)? } catch { http.BadUrl { .. } => fail NoAnswer { message: "Could not call ${c.service}: bad url ${c.url}" } }
+    let addr = match proxy_addr(proxy) {
+        .Some(a) => a
+        .None => fail unreachable(c.service, c.url, "bad proxy url")
+    }
+    let r = to_client(c)?
+    let fd = connect_proxy(c, addr)?
+    let authority = if u.host.contains(":") { "[${u.host}]:${u.port}" } else { "${u.host}:${u.port}" }
+    let agent = user_agent()
+    let connect = "CONNECT $authority HTTP/1.1\r\nHost: $authority\r\nUser-Agent: $agent\r\n${addr.auth}\r\n"
+    let status: u16 = 0
+    try {
+        std.sys.Net.send(fd, std.bytes.of_str(connect))?
+        let rx = std.bytes.Bytes.new()
+        status = read_head(c, fd, mut rx)?.status
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move fd)
+            fail unreachable(c.service, c.url, io_reason(kind))
+        }
+        NoAnswer { message, reset } => {
+            std.sys.Net.close_quiet(move fd)
+            fail NoAnswer { message, reset }
+        }
+    }
+    if status != 200 {
+        std.sys.Net.close_quiet(move fd)
+        let who = proxy_name(variable, proxy)
+        let why = if status == 407 { "$who wants a user and password; put them in the proxy URL" }
+            else { "$who would not open a tunnel to the gateway" }
+        fail NoAnswer { message: "Could not reach ${c.service}: ${c.url}: $why" }
+    }
+    let tls = try {
+        let opened = http.Tls.connect(std.os.into_raw(move fd).to_u64(), http.TlsConnectConfig { server_name: u.host.clone(), alpn_h2: false, timeout_ms: c.limits.connect_ms })?
+        let http.TlsOpened { stream, .. } = move opened
+        move stream
+    } catch { _ => fail unreachable(c.service, c.url, "TLS to the gateway failed") }
+    try {
+        streamed(http.HttpStream.open_tls(move tls, r, stream_config())?)
+    } catch {
+        http.ClientError.Request { method, url, kind } =>
+            fail client_failure(c.service, c.url, http.ClientError.Request { method, url, kind })
+        http.ClientError.Response { status, .. } => fail unreachable(c.service, c.url, "bad response (HTTP $status)")
+    }
+}
+
+/// A plain `http://` request through a proxy, in absolute form. The body is
+/// read whole.
+fn open_plain_proxy(c: Call, variable: str, proxy: str) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } {
+    let u = try { http.parse_url(c.url)? } catch { http.BadUrl { .. } => fail NoAnswer { message: "Could not call ${c.service}: bad url ${c.url}" } }
+    let addr = match proxy_addr(proxy) {
+        .Some(a) => a
+        .None => fail unreachable(c.service, c.url, "bad proxy url")
+    }
+    let fd = connect_proxy(c, addr)?
+    defer std.sys.Net.close_quiet(move fd)
+    let host = if u.host.contains(":") { "[${u.host}]" } else { u.host.clone() }
+    if u.port != 80 { host = "$host:${u.port}" }
+    let method = http.method_name(c.method)
+    let head = "$method ${c.url} HTTP/1.1\r\nHost: $host\r\n${addr.auth}Connection: close\r\n"
+    for h in wire_headers(c) {
+        if h.1.contains("\n") || h.1.contains("\r") || h.0.contains("\n") {
+            fail NoAnswer { message: "Could not call ${c.service}: invalid header ${h.0}" }
+        }
+        head.push("${h.0}: ${h.1}\r\n")
+    }
+    let body: Vec<u8> = c.body ?? []
+    if c.body.is_some() { head.push("Content-Length: ${body.len()}\r\n") }
+    head.push("\r\n")
+    let rx = std.bytes.Bytes.new()
+    let reply_head: http.ReplyHead = try {
+        std.sys.Net.send(fd, std.bytes.of_str(head))?
+        if !body.is_empty() { std.sys.Net.send(fd, body)? }
+        read_head(c, fd, mut rx)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail unreachable(c.service, c.url, io_reason(kind))
+        NoAnswer { message, reset } => fail NoAnswer { message, reset }
+    }
+    let headers = parse_headers(reply_head.headers)
+    let status = reply_head.status
+    let from_gateway = header_in(headers, "x-request-id").is_some() || header_in(headers, "cf-ray").is_some()
+    if status == 407 || (status >= 502 && status <= 504 && !from_gateway) {
+        let who = proxy_name(variable, proxy)
+        fail NoAnswer { message: "Could not reach ${c.service}: ${c.url}: $who answered $status, not the gateway" }
+    }
+    let want = match reply_head.framing {
+        .Sized { len } => reply_head.body_start + len
+        .Empty => reply_head.body_start
+        _ => std.u64.MAX
+    }
+    let deadline = deadline_after(if c.limits.total_ms == 0 { c.limits.idle_ms } else { c.limits.total_ms })
+    while rx.len() < want {
+        if rx.len() > RESPONSE_BYTE_LIMIT + HEAD_LIMIT { fail unreachable(c.service, c.url, "the reply is too large") }
+        let n = try { recv_within(fd, mut rx, deadline)? } catch {
+            std.sys.IoError { kind, .. } => fail unreachable(c.service, c.url, io_reason(kind))
+        }
+        if n == 0 { break }
+    }
+    let reply = try { http.parse_reply_bounded(rx.view_of(), c.method is .Head, RESPONSE_BYTE_LIMIT)? } catch {
+        _ => fail unreachable(c.service, c.url, "bad response")
+    }
+    Streamed { status, headers, request_id: failed_request_id(status, headers), body: Body.Read(reply.body.clone()) }
+}
+
+// --- whole replies -----------------------------------------------------------
+
+/// The body, whole: capped at 10 MiB and unzipped. An unreadable or oversized
+/// one is "".
+fn read_body(move body: Body) -> str needs { anyr.Cli } {
+    let raw: Vec<u8> = match move body {
+        .Read(bytes) => bytes
+        .Live(s) => {
+            let got: Vec<u8> = []
+            let stream = move s
+            let ok = true
+            while ok {
+                match try stream.next_chunk() {
+                    .Ok(.Some(chunk)) => {
+                        got.append_copy(chunk)
+                        if got.len() > RESPONSE_BYTE_LIMIT { ok = false }
+                    }
+                    .Ok(.None) => break
+                    .Err(_) => ok = false
+                }
+            }
+            (move stream).close()
+            if !ok { return "" }
+            got
+        }
+    }
+    if raw.len() > RESPONSE_BYTE_LIMIT { return "" }
+    // A gzip reply, and the models list is gzip again inside that.
+    for _ in 0..3 {
+        match gunzip_member(raw.view_of()) {
+            .Some(next) => raw = next
+            .None => break
+        }
+    }
+    std.text.from_utf8(raw) ?? ""
+}
+
+fn gunzip_member(raw: [u8]) -> Option<Vec<u8>> {
+    if raw.len() < 18 || raw[0] != 0x1f || raw[1] != 0x8b || raw[2] != 8 { return .None }
+    let flags = raw[3]
+    let i: u64 = 10
+    if flags & 0x04 != 0 {
+        if i + 2 > raw.len() { return .None }
+        let xlen = raw[i].to_u64() + raw[i + 1].to_u64() * 256
+        i += 2 + xlen
+    }
+    for bit in [0x08u8, 0x10u8] {
+        if flags & bit != 0 {
+            while i < raw.len() && raw[i] != 0 { i += 1 }
+            if i >= raw.len() { return .None }
+            i += 1
+        }
+    }
+    if flags & 0x02 != 0 { i += 2 }
+    if i + 8 > raw.len() { return .None }
+    (try std.compress.deflate.inflate_raw(raw[i..raw.len() - 8], RESPONSE_BYTE_LIMIT)).ok()
+}
+
+fn redirect_of(status: u16, method: http.Method) -> bool {
+    let reads = method is .Get || method is .Head
+    if status == 301 || status == 302 || status == 303 { return true }
+    (status == 307 || status == 308) && reads
+}
+
+fn absolute(base: str, location: str) -> str {
+    if location.contains("://") { return location.clone() }
+    let at = try { std.text.find(base, "://")? } catch { std.NotFound => return location.clone() }
+    let authority = authority_with_user("${base[at + 3..]}")
+    let origin = "${base[..at + 3]}$authority"
+    if location.starts_with("/") { return "$origin$location" }
+    "$origin/$location"
+}
+
+/// Send `c` and read the whole reply, following redirects without the key.
+pub fn send_once(c: Call) -> Reply needs { anyr.Cli } fails { NoAnswer } {
+    let call = c.clone()
+    for hop in 0..(MAX_REDIRECTS + 1) {
+        let Streamed { status, headers, request_id, body } = open(call)?
+        if hop < MAX_REDIRECTS && redirect_of(status, call.method) {
+            if header_in(headers, "location") is .Some(to) {
+                let _ = read_body(move body)
+                let keep: Vec<(str, str)> = []
+                for h in call.headers {
+                    if !std.text.eq_ignore_ascii_case(h.0, "Authorization") { keep.push((h.0.clone(), h.1.clone())) }
+                }
+                let method = if status == 307 || status == 308 || call.method is .Head { call.method } else { http.Method.Get }
+                call = Call { method, url: absolute(call.url, to), key: .None, headers: keep, body: .None, limits: call.limits, service: call.service.clone() }
+                continue
+            }
+        }
+        return Reply { status, headers, request_id, body: read_body(move body) }
+    }
+    fail NoAnswer { message: "Could not call ${c.service}: too many redirects" }
+}
+
+/// Send `c`; a request with no HTTP answer is a command failure.
+pub fn call(c: Call) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try { send_once(c)? } catch { NoAnswer { message, .. } => fail anyr.exit.err(message) }
+}
+
+/// A GET sent a second time after a short pause when the first try hit a 502,
+/// 503, 504 or a reset. A timeout is not retried. Reads only.
+fn get_retrying(url: str, key: Option<str>, within_ms: u64) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let start = std.sys.Clock.now()
+    let first = if within_ms == 0 { Limits.standard() } else { Limits.within(within_ms) }
+    let again = false
+    let reply: Option<Reply> = .None
+    let why = ""
+    try {
+        let r = send_once(Call { method: .Get, url: url.clone(), key: key.clone(), limits: first })?
+        again = r.status >= 502 && r.status <= 504
+        reply = .Some(r)
+    } catch {
+        NoAnswer { message, reset } => {
+            again = reset
+            why = message
+        }
+    }
+    let left: u64 = 0
+    if within_ms != 0 {
+        let spent = (std.sys.Clock.now() - start) / 1_000_000 + RETRY_BACKOFF_MS
+        left = if within_ms > spent { within_ms - spent } else { 0 }
+        if left < MIN_RETRY_BUDGET_MS { again = false }
+    }
+    if again {
+        std.sys.Clock.sleep(std.time.millis(RETRY_BACKOFF_MS.to_i64()))
+        let second = if within_ms == 0 { Limits.standard() } else { Limits.within(left) }
+        return call(Call { method: .Get, url: url.clone(), key: key.clone(), limits: second })?
+    }
+    match reply {
+        .Some(r) => r
+        .None => fail anyr.exit.err(why)
+    }
+}
+
+pub fn http_get(url: str, key: Option<str>) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    call(Call { method: .Get, url: url.clone(), key: key.clone(), limits: Limits.standard() })?
+}
+
+/// `http_get`, retried once on a transient failure. For reads the CLI shows.
+pub fn http_get_retrying(url: str, key: Option<str>) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    get_retrying(url, key, 0)?
+}
+
+/// `http_get_timeout`, retried once inside the same overall limit.
+pub fn http_get_retrying_within(url: str, key: Option<str>, ms: u64) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    get_retrying(url, key, ms)?
+}
+
+/// A GET with its own overall limit, for lookups a launch must not wait on.
+pub fn http_get_timeout(url: str, key: Option<str>, ms: u64) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    call(Call { method: .Get, url: url.clone(), key: key.clone(), limits: Limits.within(ms) })?
+}
+
+/// What a lookup reads when its deadline passed before it started.
+pub fn lookup_expired(url: str) -> str needs { anyr.Cli } {
+    let note = ignored_note(url)
+    "Could not reach AnyRouter: $url: timed out$note"
+}
+
+fn github(url: str, key: Option<str>, headers: Vec<(str, str)>, service: str) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    call(Call { method: .Get, url: url.clone(), key: key.clone(), headers: headers.clone(), limits: Limits.standard(), service: service.clone() })?
+}
+
+const GITHUB_ACCEPT: str = "application/vnd.github+json"
+
+/// Authenticated GitHub REST GET. `token` must be non-empty.
+pub fn http_get_github(url: str, token: str) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    github(url, .Some(token.clone()), [("Accept", GITHUB_ACCEPT.clone()), ("X-GitHub-Api-Version", "2022-11-28")], "GitHub Releases")?
+}
+
+/// Unauthenticated GitHub REST GET for public repos.
+pub fn http_get_github_unauth(url: str) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    github(url, .None, [("Accept", GITHUB_ACCEPT.clone()), ("X-GitHub-Api-Version", "2022-11-28")], "GitHub Releases")?
+}
+
+/// `github.com` HTML, not the REST API.
+pub fn http_get_web(url: str) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    github(url, .None, [], "GitHub")?
+}
+
+fn json_headers(extra: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for h in extra { out.push((h.0.clone(), h.1.clone())) }
+    if !has_header(out, "Content-Type") { out.push(("Content-Type", "application/json")) }
+    out
+}
+
+fn with_body(method: http.Method, url: str, key: Option<str>, extra: Vec<(str, str)>, body: str, limits: Limits) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    call(Call { method, url: url.clone(), key: key.clone(), headers: json_headers(extra), body: .Some(std.bytes.of_str(body)), limits: limits })?
+}
+
+pub fn http_post(url: str, key: Option<str>, body: Option<str>) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    with_body(.Post, url, key, [], body ?? "{}", Limits.standard())?
+}
+
+/// POST for a path that may run a model (`anyr api`, decisions).
+pub fn http_post_model(url: str, key: Option<str>, headers: Vec<(str, str)>, body: Option<str>) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    with_body(.Post, url, key, headers, body ?? "{}", Limits.model())?
+}
+
+/// Non-streaming JSON POST with the reply headers, 120 s in all.
+pub fn http_post_json_headers(url: str, key: str, body: str) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    with_body(.Post, url, .Some(key.clone()), [], body, Limits.within(120_000))?
+}
+
+/// A JSON-RPC POST to the MCP gateway, which wants both reply forms accepted.
+/// Sent once: a tool call may not be repeatable.
+pub fn http_post_mcp(url: str, key: str, body: str) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    with_body(.Post, url, .Some(key.clone()), [("Accept", "application/json, text/event-stream")], body, Limits.within(120_000))?
+}
+
+/// POST JSON and hand back the unread body, for SSE streams (see `Body`).
+pub fn http_post_stream_headers(url: str, key: str, body: str) -> Streamed from {} needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let c = Call {
+        method: .Post
+        url: url.clone()
+        key: .Some(key.clone())
+        headers: [("Content-Type", "application/json"), ("Accept", "text/event-stream"), ("Accept-Encoding", "identity")]
+        body: .Some(std.bytes.of_str(body))
+        limits: Limits.model()
+    }
+    try { open(c)? } catch { NoAnswer { message, .. } => fail anyr.exit.err(message) }
+}
+
+/// Any method with extra request headers (`anyr api -H k:v`).
+pub fn http_send(method: http.Method, url: str, key: Option<str>, headers: Vec<(str, str)>, body: Option<str>) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match body {
+        .Some(b) => with_body(method, url, key, headers, b, Limits.standard())?
+        .None => call(Call { method, url: url.clone(), key: key.clone(), headers: headers.clone(), limits: Limits.standard() })?
+    }
+}
+
+pub fn http_delete(url: str, key: Option<str>) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    call(Call { method: .Delete, url: url.clone(), key: key.clone(), limits: Limits.standard() })?
+}
+
+pub fn http_patch(url: str, key: Option<str>, body: Option<str>) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    with_body(.Patch, url, key, [], body ?? "{}", Limits.standard())?
+}
+
+/// PUT a local file as the raw request body.
+pub fn http_put_file(url: str, key: Option<str>, path: str) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let body: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("Could not read $path: $why")
+        }
+    }
+    call(Call { method: .Put, url: url.clone(), key: key.clone(), headers: [("Content-Type", "application/octet-stream")], body: .Some(body), limits: Limits.standard() })?
+}
+
+/// `HTTP <status>: <server message>` for a failed API call.
+pub fn error_message(status: u16, body: str) -> str {
+    let v: std.json.Value = anyr.json.parse(body) ?? .Null
+    let found = anyr.json.at(v, "/error/message") ?? anyr.json.at(v, "/error") ?? .Null
+    let msg = match found.as_str() {
+        .Some(m) => "${m}"
+        .None => {
+            let words = std.text.split_whitespace(body)
+            let first: Vec<str> = []
+            for w in words {
+                if first.len() == 30 { break }
+                first.push(w.clone())
+            }
+            std.text.join(first, " ")
+        }
+    }
+    "HTTP $status: $msg"
+}
+
+// --- account and keys --------------------------------------------------------
+
+const MANAGEMENT_KEYS_URL: str = "https://anyrouter.dev/dashboard/management-keys"
+
+/// What went wrong when a read of `what` got HTTP `status`.
+fn status_failure(what: str, status: u16) -> str {
+    if status >= 500 && status < 600 { "$BUSY (HTTP $status)." } else { "Could not fetch $what (HTTP $status)." }
+}
+
+/// A 401 or 403 on an endpoint the key is not allowed to call.
+pub fn scope_error(scope: str) -> str needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    "$SCOPE_ERROR `$scope` (restricted key). Run `$bin login` for a full-access CLI key."
+}
+
+/// A 401: the key itself is refused, which no scope can fix.
+pub fn key_rejected_error() -> str needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    "$KEY_REJECTED (HTTP 401). Run `$bin login` to sign in again."
+}
+
+/// What a 401 or 403 on `scope` means, as a failure.
+fn auth_failure(r: Reply, scope: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    let why = if r.status == 401 { key_rejected_error() } else { scope_error(scope) }
+    r.fail(anyr.exit.AUTH, why)
+}
+
+/// PATCH and DELETE on `/v1/keys/{hash}` take a management key, never the login
+/// key. The server says a bare "unauthorized", so name both fixes.
+pub fn key_management_auth_error(what: str) -> str needs { anyr.Cli } {
+    let hint = anyr.term.dim("hint:")
+    let or = anyr.term.dim("or:")
+    "HTTP 401: $what needs a management key (ak_…, scope write:llm-keys), not your login key.\n$hint create one at $MANAGEMENT_KEYS_URL, then:\n      export ANYROUTER_MANAGEMENT_KEY=ak_…\n$or manage keys at https://anyrouter.dev/dashboard/keys"
+}
+
+fn parse_json(r: Reply, what: str) -> std.json.Value fails { anyr.exit.Fail } {
+    try { anyr.json.parse(r.body)? } catch {
+        std.json.Bad { .. } => fail anyr.exit.err("Invalid $what response: not JSON")
+    }
+}
+
+fn credits_from_response(r: Reply) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if r.status == 401 || r.status == 403 { fail auth_failure(r, "credits") }
+    if !r.is_success() { fail r.fail(anyr.exit.for_status(r.status), status_failure("credits", r.status)) }
+    parse_json(r, "credits")?
+}
+
+/// GET `/v1/credits`.
+pub fn fetch_credits(base_url: str, api_key: str) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let r = http_get_retrying(join_api(base_url, "/v1/credits"), .Some(api_key.clone()))?
+    credits_from_response(r)?
+}
+
+/// `fetch_credits` with an overall deadline.
+pub fn fetch_credits_within(base_url: str, api_key: str, ms: u64) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let r = http_get_retrying_within(join_api(base_url, "/v1/credits"), .Some(api_key.clone()), ms)?
+    credits_from_response(r)?
+}
+
+/// Identity from GET `/v1/me`.
+pub struct MeInfo {
+    email: Option<str> = .None
+    name: Option<str> = .None
+    username: Option<str> = .None
+    balance: Option<f64> = .None
+    /// Plan name (`free`, `payg`, `enterprise`), once the server sends it.
+    plan: Option<str> = .None
+}
+
+fn non_empty(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+        .None => .None
+    }
+}
+
+/// `username · email`, falling back through username, name and email.
+pub fn MeInfo.display_label(me: MeInfo) -> str {
+    let handle = non_empty(me.username) ?? non_empty(me.name) ?? non_empty(me.email) ?? ""
+    if handle.is_empty() { return "—" }
+    match me.email {
+        .Some(e) => if std.text.eq_ignore_ascii_case(e, handle) { handle } else { "$handle · $e" }
+        .None => handle
+    }
+}
+
+fn text_field(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(x) => match x.as_str() {
+            .Some(s) => .Some("${s}")
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+pub fn parse_me(body: str) -> MeInfo fails { anyr.exit.Fail } {
+    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => fail anyr.exit.err("Invalid /me response: not JSON") }
+    let balance: Option<f64> = match v.get_view("balance") {
+        .Some(b) => b.as_f64()
+        .None => Option.None
+    }
+    let plan: Option<str> = match text_field(v, "plan") {
+        .Some(p) => non_empty(.Some("${p.trim()}"))
+        .None => Option.None
+    }
+    MeInfo { email: text_field(v, "email"), name: text_field(v, "name"), username: text_field(v, "username"), balance, plan }
+}
+
+fn me_from_response(r: Reply) -> MeInfo needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if r.status == 401 || r.status == 403 { fail auth_failure(r, "me") }
+    if !r.is_success() { fail r.fail(anyr.exit.ERROR, status_failure("account info", r.status)) }
+    parse_me(r.body)?
+}
+
+pub fn fetch_me(base_url: str, api_key: str) -> MeInfo needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let r = http_get_retrying(join_api(base_url, "/v1/me"), .Some(api_key.clone()))?
+    me_from_response(r)?
+}
+
+/// `fetch_me` with an overall deadline, for views that must not hang offline.
+pub fn fetch_me_within(base_url: str, api_key: str, ms: u64) -> MeInfo needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let r = http_get_retrying_within(join_api(base_url, "/v1/me"), .Some(api_key.clone()), ms)?
+    me_from_response(r)?
+}
+
+/// The calling key as GET `/v1/key` describes it.
+pub struct KeyInfo {
+    name: Option<str> = .None
+    is_free_tier: Option<bool> = .None
+    last_used_at: Option<str> = .None
+    /// `.None` means the key may call every endpoint.
+    allowed_endpoints: Option<Vec<str>> = .None
+    /// `.None` means the key may call every model.
+    allowed_models: Option<Vec<str>> = .None
+}
+
+fn text_list(v: std.json.Value, key: str) -> Option<Vec<str>> {
+    let found = match v.get_view(key) {
+        .Some(x) => x
+        .None => return .None
+    }
+    let out: Vec<str> = []
+    match found {
+        .List(items) => {
+            for item in std.buf.view_of(items) {
+                if item.as_str() is .Some(s) { out.push("${s}") }
+            }
+        }
+        _ => return .None
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+pub fn parse_key_info(body: str) -> KeyInfo fails { anyr.exit.Fail } {
+    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => fail anyr.exit.err("Invalid /key response: not JSON") }
+    let data = anyr.json.at(v, "/data") ?? v.clone()
+    let free: Option<bool> = match data.get_view("is_free_tier") {
+        .Some(b) => b.as_bool()
+        .None => .None
+    }
+    KeyInfo {
+        name: non_empty(text_field(data, "name"))
+        is_free_tier: free
+        last_used_at: non_empty(text_field(data, "last_used_at"))
+        allowed_endpoints: text_list(data, "allowed_endpoints")
+        allowed_models: text_list(data, "allowed_models")
+    }
+}
+
+/// GET `/v1/key` (the bearer key's own row) with an overall deadline.
+pub fn fetch_key_within(base_url: str, api_key: str, ms: u64) -> KeyInfo needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let r = http_get_retrying_within(join_api(base_url, "/v1/key"), .Some(api_key.clone()), ms)?
+    if r.status == 401 || r.status == 403 { fail auth_failure(r, "key") }
+    if !r.is_success() { fail r.fail(anyr.exit.ERROR, status_failure("key info", r.status)) }
+    parse_key_info(r.body)?
+}
+
+/// GET `/v1/credits`. 401 is rejected; 403 falls back to `/v1/models`.
+pub fn validate_key(base_url: str, api_key: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let rejected = "AnyRouter key was rejected. Check the key in Dashboard -> Keys."
+    let r = http_get(join_api(base_url, "/v1/credits"), .Some(api_key.clone()))?
+    if r.is_success() { return }
+    if r.status == 401 { fail r.fail(anyr.exit.ERROR, rejected) }
+    if r.status != 403 { fail r.fail(anyr.exit.ERROR, "Could not validate key (HTTP ${r.status}).") }
+    let probe = http_get(join_api(base_url, "/v1/models"), .Some(api_key.clone()))?
+    if probe.is_success() { return }
+    if probe.status == 401 { fail probe.fail(anyr.exit.ERROR, rejected) }
+    fail r.fail(anyr.exit.ERROR, "HTTP 403 from GET /credits")
+}
+
+pub fn format_usd(n: f64) -> str {
+    if !n.is_finite() { return "$?" }
+    let abs = if n < 0.0 { -n } else { n }
+    let digits: u64 = if abs > 0.0 && abs < 0.01 { 4 } else { 2 }
+    let out = "$"
+    out.push(std.text.fmt_f64_fixed_ties_even(n, digits))
+    out
+}
+
+fn number_field(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => x.as_f64()
+        .None => .None
+    }
+}
+
+pub fn format_usage_report(credits: std.json.Value, json: bool) -> str needs { anyr.Cli } {
+    if json {
+        let text = anyr.json.pretty(anyr.exit.ok_envelope(credits.clone()))
+        return "$text\n"
+    }
+    let label = anyr.term.dim("Credits remaining")
+    let value = match number_field(credits, "balance") {
+        .Some(b) => anyr.term.ok(format_usd(b))
+        .None => anyr.term.warn("(unknown)")
+    }
+    let out = "$label  $value\n"
+    let found = if credits.get_view("total_usage").is_some() { "total_usage" }
+        else if credits.get_view("lifetime_usage").is_some() { "lifetime_usage" }
+        else { "used" }
+    if number_field(credits, found) is .Some(used) {
+        let used_label = anyr.term.dim("Lifetime used     ")
+        let shown = format_usd(used)
+        out.push("$used_label  $shown\n")
+    }
+    out
+}
+
+pub struct RemoteKey {
+    name: str
+    hash: str
+    masked: str
+    created_at: Option<str> = .None
+    last_used_at: Option<str> = .None
+    active: bool = true
+    id: str = ""
+    /// How the key was made: `cli:<tool>` for device login.
+    origin: Option<str> = .None
+    requests_30d: u64 = 0
+}
+
+pub fn parse_key_list(body: str) -> Vec<RemoteKey> fails { anyr.exit.Fail } {
+    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => fail anyr.exit.err("Invalid keys response: not JSON") }
+    let list = match v {
+        .List(_) => v.clone()
+        _ => anyr.json.at(v, "/data") ?? .Null
+    }
+    let out: Vec<RemoteKey> = []
+    match list {
+        .List(items) => {
+            for item in std.buf.view_of(items) {
+                let hash = match text_field(item, "hash") {
+                    .Some(h) => h
+                    .None => continue
+                }
+                let masked = text_field(item, "label") ?? text_field(item, "key_prefix") ?? short_hash(hash)
+                let name = non_empty(.Some("${(text_field(item, "name") ?? "").trim()}")) ?? "(unnamed)"
+                let disabled: bool = match item.get_view("disabled") {
+                    .Some(d) => d.as_bool() ?? false
+                    .None => false
+                }
+                let requests: u64 = match item.get_view("real_usage_monthly_requests") {
+                    .Some(n) => n.as_u64() ?? 0
+                    .None => 0
+                }
+                out.push(RemoteKey {
+                    name, hash, masked
+                    created_at: text_field(item, "created_at")
+                    last_used_at: text_field(item, "last_used_at")
+                    active: !disabled
+                    id: text_field(item, "id") ?? ""
+                    origin: text_field(item, "origin")
+                    requests_30d: requests
+                })
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn short_hash(hash: str) -> str {
+    if hash.len() < 8 { return "—" }
+    let at = hash.len() - 6
+    while !hash.is_char_boundary(at) { at += 1 }
+    "…${hash[at..]}"
+}
+
+pub fn fetch_keys(base_url: str, credential: str) -> Vec<RemoteKey> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let r = http_get(join_api(base_url, "/v1/keys"), .Some(credential.clone()))?
+    if r.status == 401 || r.status == 403 { fail r.fail(anyr.exit.ERROR, scope_error("keys")) }
+    if !r.is_success() { fail r.fail(anyr.exit.ERROR, "Could not list keys (HTTP ${r.status}).") }
+    parse_key_list(r.body)?
+}
+
+pub fn delete_key(base_url: str, credential: str, hash: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let r = http_delete(join_api(base_url, "/v1/keys/$hash"), .Some(credential.clone()))?
+    if r.status == 401 || r.status == 403 { fail r.fail(anyr.exit.AUTH, key_management_auth_error("Key revocation")) }
+    if !r.is_success() { fail r.fail(anyr.exit.for_status(r.status), "Could not revoke key (HTTP ${r.status}).") }
+}
+
+/// Is this listed key the one in use? The list returns a mask, either a head
+/// (`sk-ar-v1-abcd…`) or head and tail (`sk-ar-v1-...x9K2`).
+pub fn is_active_key_row(masked: str, api_key: Option<str>) -> bool {
+    let key = api_key ?? ""
+    if key.is_empty() || masked.is_empty() { return false }
+    let dots: std.Result<u64, std.NotFound> = try std.text.find(masked, "...")
+    if dots is .Ok(at) {
+        let head = "${masked[..at]}"
+        let tail = "${masked[at + 3..]}"
+        if !tail.is_empty() && !tail.contains("…") && !tail.contains(".") && !tail.contains("*") {
+            return head.len() + tail.len() >= 12 && key.starts_with(head) && key.ends_with(tail)
+        }
+    }
+    let end = masked.len()
+    for mark in ["…", ".", "*"] {
+        match try std.text.find(masked, mark) {
+            .Ok(at) => if at < end { end = at }
+            .Err(_) => {}
+        }
+    }
+    let head = "${masked[..end]}"
+    head.len() >= 12 && key.starts_with(head)
+}
+
+/// Newest `created_at` first; missing timestamps last.
+pub fn keys_newest_first(move keys: Vec<RemoteKey>) -> Vec<RemoteKey> {
+    let out = keys
+    out.sort_by({ a, b =>
+        let x = a.created_at ?? ""
+        let y = b.created_at ?? ""
+        if x == y { b.hash.cmp(a.hash) } else { y.cmp(x) }
+    })
+    out
+}
+
+// --- the model catalog -------------------------------------------------------
+
+/// The `/v1/models` field that says whether the caller can route a model now.
+pub const ROUTABLE_FIELD: str = "can_route"
+
+/// USD per 1M tokens, as the catalog lists it.
+pub struct ModelPricing {
+    input: f64
+    output: f64
+    /// Cache-read price of an upstream that charges exactly `input`/`output`.
+    cached_input: Option<f64> = .None
+    list_input: Option<f64> = .None
+    list_output: Option<f64> = .None
+    /// `free`, `byok` or `credits`.
+    billing: Option<str> = .None
+}
+
+pub struct CatalogModel {
+    id: str
+    name: Option<str> = .None
+    owned_by: Option<str> = .None
+    context_length: Option<i64> = .None
+    max_completion_tokens: Option<i64> = .None
+    capabilities: Vec<str> = []
+    pricing: Option<ModelPricing> = .None
+    /// Unix seconds the model joined the catalog.
+    created: Option<i64> = .None
+    /// `.None` when the reply has no such field (an older gateway).
+    routable: Option<bool> = .None
+}
+
+/// False only when the gateway says the caller cannot route this model.
+pub fn CatalogModel.is_routable(m: CatalogModel) -> bool { m.routable ?? true }
+
+/// `chat`, `embedding` or `decisions`; launchers only accept `chat`.
+pub fn CatalogModel.kind(m: CatalogModel) -> str {
+    if m.capabilities.contains("embedding") { "embedding" }
+    else if m.capabilities.contains("systemone") || m.id == "anyrouter/decision" { "decisions" }
+    else { "chat" }
+}
+
+pub fn fetch_models(base_url: str, api_key: Option<str>) -> Vec<CatalogModel> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fetch_models_sorted(base_url, api_key, "usage")?
+}
+
+pub fn fetch_models_sorted(base_url: str, api_key: Option<str>, sort: str) -> Vec<CatalogModel> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let r = http_get_retrying(join_api(base_url, "/v1/models?privacy=0&sort=$sort"), api_key)?
+    if !r.is_success() { fail r.fail(anyr.exit.ERROR, status_failure("models", r.status)) }
+    parse_models_body(r.body)?
+}
+
+/// `fetch_models` with an overall timeout, for a launch that must not wait long.
+pub fn fetch_models_timeout(base_url: str, api_key: Option<str>, ms: u64) -> Vec<CatalogModel> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let r = http_get_retrying_within(join_api(base_url, "/v1/models?privacy=0&sort=usage"), api_key, ms)?
+    if !r.is_success() { fail r.fail(anyr.exit.ERROR, status_failure("models", r.status)) }
+    parse_models_body(r.body)?
+}
+
+/// What `GET /v1/models/{id}` said about one model's context window.
+@derive(Copy)
+pub enum ModelWindow {
+    Known(i64)
+    /// The model exists and lists no window.
+    Unlisted
+    /// 404: an alias or an id the gateway does not know by this name.
+    NotFound
+}
+
+/// One model's context window (a few KB, not the whole catalog).
+pub fn fetch_model_window(base_url: str, api_key: Option<str>, id: str, ms: u64) -> ModelWindow needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = encode_path(id)
+    let r = http_get_retrying_within(join_api(base_url, "/v1/models/$path"), api_key, ms)?
+    if r.status == 404 { return .NotFound }
+    if !r.is_success() { fail r.fail(anyr.exit.ERROR, status_failure("model", r.status)) }
+    let v = parse_json(r, "model")?
+    let found = anyr.json.at(v, "/context_length") ?? anyr.json.at(v, "/top_provider/context_length") ?? .Null
+    match found.as_i64() {
+        .Some(n) => if n > 0 { .Known(n) } else { .Unlisted }
+        .None => .Unlisted
+    }
+}
+
+/// Percent-encode each path segment, keeping the slashes.
+fn encode_path(id: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let hex = "0123456789ABCDEF"
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if plain || c == '-' || c == '.' || c == '_' || c == '~' || c == '/' {
+            out.push_byte(c)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((c >> 4).to_u64()))
+            out.push_byte(hex.byte((c & 0x0f).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// First catalog id from a `sort=usage` list (7-day request volume).
+pub fn most_used_model_id(models: Vec<CatalogModel>) -> Option<str> {
+    for m in models {
+        let id = anyr.spawn.catalog_model_id(m.id)
+        if !id.is_empty() && !anyr.spawn.is_auto_model(id) { return .Some(id) }
+    }
+    .None
+}
+
+/// A JSON number as i64, whichever way it was written.
+fn whole(v: std.json.Value) -> Option<i64> {
+    match v.as_i64() {
+        .Some(n) => .Some(n)
+        .None => match v.as_f64() {
+            .Some(f) => .Some(f.to_i64())
+            .None => .None
+        }
+    }
+}
+
+fn list_at(v: std.json.Value, pointer: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let found = anyr.json.at(v, pointer) ?? .Null
+    if found is .List(items) {
+        for item in std.buf.view_of(items) { out.push(item.clone()) }
+    }
+    out
+}
+
+/// The list in a reply that is an array, or holds one under `data` or `models`.
+fn model_rows(v: std.json.Value) -> Vec<std.json.Value> {
+    if v is .List(_) { return list_at(v, "") }
+    if anyr.json.at(v, "/data") is .Some(d) {
+        if d is .List(_) { return list_at(d, "") }
+    }
+    list_at(v, "/models")
+}
+
+pub fn parse_models_body(body: str) -> Vec<CatalogModel> fails { anyr.exit.Fail } {
+    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => fail anyr.exit.err("Invalid models response: not JSON") }
+    let out: Vec<CatalogModel> = []
+    for item in model_rows(v) {
+        let id = match text_field(item, "id") {
+            .Some(id) => id
+            .None => continue
+        }
+        let capabilities: Vec<str> = []
+        for c in list_at(item, "/capabilities") {
+            if c.as_str() is .Some(s) { capabilities.push("${s}") }
+        }
+        let context: Option<i64> = match item.get_view("context_length") {
+            .Some(x) => whole(x.clone())
+            .None => Option.None
+        }
+        let max_out: Option<i64> = match anyr.json.at(item, "/top_provider/max_completion_tokens") {
+            .Some(x) => whole(x)
+            .None => Option.None
+        }
+        let created: Option<i64> = match item.get_view("created") {
+            .Some(x) => x.as_i64()
+            .None => Option.None
+        }
+        let routable: Option<bool> = match item.get_view(ROUTABLE_FIELD) {
+            .Some(x) => x.as_bool()
+            .None => Option.None
+        }
+        out.push(CatalogModel {
+            id
+            name: text_field(item, "name")
+            owned_by: text_field(item, "owned_by")
+            context_length: context
+            max_completion_tokens: max_out
+            capabilities
+            pricing: parse_pricing(item)
+            created
+            routable
+        })
+    }
+    out
+}
+
+fn number_at(v: std.json.Value, pointer: str) -> Option<f64> {
+    match anyr.json.at(v, pointer) {
+        .Some(x) => x.as_f64()
+        .None => .None
+    }
+}
+
+fn parse_pricing(item: std.json.Value) -> Option<ModelPricing> {
+    let input = match number_at(item, "/pricing/input_per_1m") {
+        .Some(n) => n
+        .None => return .None
+    }
+    let output = match number_at(item, "/pricing/output_per_1m") {
+        .Some(n) => n
+        .None => return .None
+    }
+    let cached: Option<f64> = .None
+    for u in list_at(item, "/per_upstream") {
+        let same_in = (number_at(u, "/pricing/input_per_1m") ?? -1.0) == input
+        let same_out = (number_at(u, "/pricing/output_per_1m") ?? -1.0) == output
+        if !same_in || !same_out { continue }
+        if number_at(u, "/pricing/input_cache_read_per_1m") is .Some(c) {
+            let better = match cached {
+                .Some(best) => c < best
+                .None => true
+            }
+            if better { cached = .Some(c) }
+        }
+    }
+    let billing: Option<str> = match anyr.json.at(item, "/pricing/billing") {
+        .Some(x) => match x.as_str() {
+            .Some(s) => .Some("${s}")
+            .None => Option.None
+        }
+        .None => Option.None
+    }
+    .Some(ModelPricing {
+        input
+        output
+        cached_input: cached
+        list_input: number_at(item, "/pricing/list_pricing/input_per_1m")
+        list_output: number_at(item, "/pricing/list_pricing/output_per_1m")
+        billing
+    })
+}
+
+/// Artificial Analysis intelligence index by catalog id. Public and optional.
+pub fn fetch_intelligence(base_url: str) -> std.BTreeMap<str, f64> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let r = http_get_timeout(join_api(base_url, "/v1/analytics/model-benchmarks"), .None, 2_000)?
+    if !r.is_success() { fail r.fail(anyr.exit.ERROR, "Could not fetch model benchmarks (HTTP ${r.status}).") }
+    parse_intelligence_body(r.body)?
+}
+
+pub fn parse_intelligence_body(body: str) -> std.BTreeMap<str, f64> fails { anyr.exit.Fail } {
+    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => fail anyr.exit.err("Invalid benchmarks response: not JSON") }
+    let out: std.BTreeMap<str, f64> = std.BTreeMap.new()
+    for m in list_at(v, "/models") {
+        let id = match text_field(m, "model_id") {
+            .Some(id) => id
+            .None => continue
+        }
+        if number_at(m, "/intelligence_index") is .Some(score) { let _ = out.insert(id.clone(), score) }
+    }
+    out
+}
+
+/// `id\towner\tcontext_length\tpinned\ttype` per model, for pipes.
+pub fn format_models_tsv(models: Vec<CatalogModel>, pinned_ids: Vec<str>) -> str {
+    let out = ""
+    for m in models {
+        let owner = m.owned_by ?? ""
+        let ctx = match m.context_length {
+            .Some(n) => "$n"
+            .None => ""
+        }
+        let pinned = pinned_ids.contains(m.id)
+        let kind = m.kind()
+        out.push("${m.id}\t$owner\t$ctx\t$pinned\t$kind\n")
+    }
+    out
+}
+
+fn fmt_context_length(n: Option<i64>) -> str {
+    match n {
+        .Some(length) => if length >= 1_000_000 {
+            let millions = length / 1_000_000
+            "${millions}m"
+        } else if length >= 1_000 {
+            let thousands = length / 1_000
+            "${thousands}k"
+        } else {
+            "$length"
+        }
+        .None => "—"
+    }
+}
+
+fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in std.text.chars(s) { n += 1 }
+    n
+}
+
+fn pad(s: str, width: u64) -> str {
+    let out = "$s"
+    let n = char_count(s)
+    while n < width {
+        out.push(" ")
+        n += 1
+    }
+    out
+}
+
+/// `(stdout, stderr)` of the models table.
+pub fn format_models_list(models: Vec<CatalogModel>, pinned_ids: Vec<str>, pinned_preset: Option<str>, json: bool) -> (str, str) needs { anyr.Cli } {
+    let auto_id: Option<str> = if pinned_ids.is_empty() { .None } else { .Some(pinned_ids[0].clone()) }
+    if json {
+        let rows: Vec<std.json.Value> = []
+        for m in models {
+            let row = anyr.json.object()
+            row.push("id", anyr.json.s(m.id))
+            row.push("name", anyr.json.opt_s(m.name))
+            row.push("owned_by", anyr.json.opt_s(m.owned_by))
+            let ctx = match m.context_length {
+                .Some(n) => anyr.json.i(n)
+                .None => anyr.json.null()
+            }
+            row.push("context_length", ctx)
+            row.push("pinned", anyr.json.b(pinned_ids.contains(m.id)))
+            rows.push((move row).finish())
+        }
+        let payload = anyr.json.object()
+        payload.push("auto", anyr.json.opt_s(auto_id))
+        payload.push("preset", anyr.json.opt_s(pinned_preset))
+        payload.push("models", anyr.json.array(move rows))
+        let text = anyr.json.pretty(anyr.exit.ok_envelope((move payload).finish()))
+        return ("$text\n", "")
+    }
+    let lines: Vec<str> = []
+    if auto_id is .Some(auto) {
+        let preset = pinned_preset ?? "preset"
+        lines.push("PINNED  $auto  ← auto · $preset")
+        lines.push("")
+    }
+    let id_w: u64 = 2
+    for m in models {
+        let n = char_count(m.id)
+        if n > id_w { id_w = n }
+    }
+    let h0 = pad("ID", id_w)
+    lines.push("$h0  OWNER         CTX     PIN")
+    for m in models {
+        let owner = m.owned_by ?? "—"
+        let ctx = fmt_context_length(m.context_length)
+        let pinned = pinned_ids.contains(m.id)
+        let pin = if pinned { "●" } else { "" }
+        let id = if pinned { anyr.term.model_id(m.id) } else { m.id.clone() }
+        let c0 = pad(id, id_w)
+        let c1 = pad(owner, 12)
+        let c2 = pad(ctx, 6)
+        lines.push("$c0  $c1  $c2  $pin")
+    }
+    let text = std.text.join(lines, "\n")
+    ("$text\n", "")
+}
