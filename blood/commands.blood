@@ -211,7 +211,8 @@ fn route(raw: Vec<str>, mut parsed: anyr.parse.ParsedArgs, json_mode: bool) -> u
     if !(canonical == "login" || canonical == "setup" || auth_login) {
         // JSON mode keeps stderr to error objects, so the `--key` advice is
         // dropped there.
-        anyr.key.normalize_key_flag(mut parsed, !json_mode)?
+        let read: std.Result<(), anyr.exit.Fail> = try anyr.key.normalize_key_flag(mut parsed, !json_mode)
+        if read is .Err(e) { fail anyr.exit.usage(e.message) }
     }
     anyr.cmd.dispatch.dispatch(canonical, parsed)?
 }

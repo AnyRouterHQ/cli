@@ -299,6 +299,7 @@ fn build_view(parsed: anyr.parse.ParsedArgs, path: str) -> StatusView needs { an
     }
     let base_url = anyr.key.resolve_base_url(parsed.flags, .Some(profile.clone()))
 
+    let started = std.sys.Clock.now()
     let me: Option<anyr.http.MeInfo> = .None
     let identity_error: Option<str> = .None
     try {
@@ -308,10 +309,13 @@ fn build_view(parsed: anyr.parse.ParsedArgs, path: str) -> StatusView needs { an
     }
     let info: Option<anyr.http.KeyInfo> = .None
     let key_error: Option<str> = .None
-    // Rust runs the two lookups side by side. Here they are one after the
-    // other, so a gateway that answers neither costs two timeouts.
+    // Rust runs the two lookups side by side. A Blood thread cannot reach the
+    // HTTP stack (it reads the environment), so the second lookup gets what is
+    // left of one shared budget: a hung gateway still costs one timeout.
     try {
-        info = .Some(anyr.http.fetch_key_within(base_url, key, IDENTITY_TIMEOUT_MS)?)
+        let spent = (std.sys.Clock.now() - started) / 1_000_000
+        let left = if IDENTITY_TIMEOUT_MS > spent + 500 { IDENTITY_TIMEOUT_MS - spent } else { 500 }
+        info = .Some(anyr.http.fetch_key_within(base_url, key, left)?)
     } catch {
         anyr.exit.Fail { message, .. } => key_error = .Some(message)
     }
