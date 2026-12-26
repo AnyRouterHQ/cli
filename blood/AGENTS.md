@@ -105,6 +105,12 @@ integration tests faster, build them once and reuse them:
 - `catch` takes no `e @ Type` pattern: with one failure type in the block, write `e => …`.
 - JavaScript or shell that writes these files must insert literally: `$$` and `$`` are special in replace strings.
 - A test that prints needs `provide { std.sys.Host } { … }`.
+- `std.sys.Tty.raw_mode` discards unread input (TCSETSF): read what is pending on stdin first (`chat/repl.blood`).
+- A `linear struct` cannot be taken apart outside its namespace: ask the owner for a function (`anyr.http.split_streamed`).
+- A non-ASCII or `'\''` char literal assigned to a `std.text.Char` types as `u32`: write `std.text.Char(0x2019)`.
+- `std.bytes.of_str` already returns `Vec<u8>`; `std.bytes.Bytes.into_vec(move b)` for a buffer.
+- `std.sys.IoChild.detach` returns a `Result` holding the linear child: abort it in the `.Err` arm.
+- A telemetry-capable build in `target/blood/` must count as a dev run, or test runs ping PostHog.
 - `std.os.Fd` is linear: do the fallible work before opening it, or `defer { std.sys.Fs.close_quiet(fd) }` right after.
 
 ## Rules
