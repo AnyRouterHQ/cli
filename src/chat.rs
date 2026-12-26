@@ -191,6 +191,9 @@ fn stream_error(e: &io::Error) -> String {
 
 /// Decode `reader` and hand each event to `on`. `on` returns `false` to stop.
 fn read_events(reader: impl BufRead, mut on: impl FnMut(Event) -> bool) {
+    // Kept until the first `data:` line: a gateway may ignore `stream: true`
+    // and answer one JSON object.
+    let mut plain = Some(String::new());
     for line in reader.lines() {
         let line = match line {
             Ok(l) => l,
@@ -199,29 +202,82 @@ fn read_events(reader: impl BufRead, mut on: impl FnMut(Event) -> bool) {
                 return;
             }
         };
+        if line.starts_with("data:") {
+            plain = None;
+        } else if let Some(body) = &mut plain {
+            body.push_str(&line);
+            body.push('\n');
+        }
         let keep_going = match parse_sse_line(&line) {
-            Sse::Chunk {
-                delta,
-                reasoning,
-                tool_calls,
-                meta,
-            } => {
-                reasoning.is_none_or(|t| on(Event::Reasoning(t)))
-                    && delta.is_none_or(|t| on(Event::Delta(t)))
-                    && tool_calls.into_iter().all(|t| on(Event::ToolCall(t)))
-                    && on(Event::Meta(meta))
-            }
             Sse::Done => {
                 on(Event::End);
                 return;
             }
-            Sse::Skip => true,
+            chunk => emit(chunk, &mut on),
         };
         if !keep_going {
             return;
         }
     }
+    let object = plain
+        .and_then(|body| serde_json::from_str::<Value>(&body).ok())
+        .filter(Value::is_object);
+    if let Some(object) = object {
+        match completion_chunk(object) {
+            Ok(chunk) => {
+                emit(chunk, &mut on);
+            }
+            Err(e) => {
+                on(Event::Failed(e));
+                return;
+            }
+        }
+    }
     on(Event::End);
+}
+
+/// Hand one chunk's parts to `on`; `false` once it asks to stop.
+fn emit(chunk: Sse, on: &mut impl FnMut(Event) -> bool) -> bool {
+    let Sse::Chunk {
+        delta,
+        reasoning,
+        tool_calls,
+        meta,
+    } = chunk
+    else {
+        return true;
+    };
+    reasoning.is_none_or(|t| on(Event::Reasoning(t)))
+        && delta.is_none_or(|t| on(Event::Delta(t)))
+        && tool_calls.into_iter().all(|t| on(Event::ToolCall(t)))
+        && on(Event::Meta(meta))
+}
+
+/// A whole completion object read as one chunk: its `message` is the delta.
+fn completion_chunk(mut v: Value) -> Result<Sse, String> {
+    if let Some(mut message) = v.pointer_mut("/choices/0/message").map(Value::take) {
+        // Without an `index` several calls would merge into one.
+        if let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for (i, call) in calls
+                .iter_mut()
+                .filter_map(Value::as_object_mut)
+                .enumerate()
+            {
+                call.insert("index".into(), i.into());
+            }
+        }
+        v["choices"][0]["delta"] = message;
+    }
+    let chunk = parse_sse_line(&format!("data: {v}"));
+    match &chunk {
+        Sse::Chunk {
+            delta, tool_calls, ..
+        } if delta.is_some() || !tool_calls.is_empty() => Ok(chunk),
+        _ => Err(match v.pointer("/error/message").and_then(Value::as_str) {
+            Some(message) => format!("The gateway answered with an error: {message}"),
+            None => "The gateway answered with no reply text.".into(),
+        }),
+    }
 }
 
 /// Copy streamed text to `out` as it arrives and return the full reply.
@@ -1383,6 +1439,22 @@ mod tests {
             panic!("expected a chunk");
         };
         assert_eq!(delta, None);
+    }
+
+    #[test]
+    fn tool_calls_of_a_whole_completion_stay_apart() {
+        // WHY: they carry no `index`, and calls sharing one are joined into one.
+        let body = r#"{"choices":[{"message":{"content":null,"tool_calls":[
+          {"id":"a","function":{"name":"bash","arguments":"{}"}},
+          {"id":"b","function":{"name":"bash","arguments":"{}"}}]}}]}"#;
+        let mut calls = Vec::new();
+        read_events(body.as_bytes(), |ev| {
+            if let Event::ToolCall(c) = ev {
+                calls.push((c.index, c.id));
+            }
+            true
+        });
+        assert_eq!(calls, [(0, Some("a".into())), (1, Some("b".into()))]);
     }
 
     #[test]

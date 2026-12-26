@@ -287,6 +287,9 @@ struct Live {
     opened: Option<u64> = .None
     mid_line: bool = false
     done: bool = false
+    /// What arrived before the first `data:` line.
+    plain: str = ""
+    sse: bool = false
 }
 
 fn Live.seen(mut l: Live) needs { anyr.Cli } {
@@ -328,9 +331,53 @@ fn Live.close_thought(mut l: Live) needs { anyr.Cli } {
     anyr.out.line(thinking("╰─ $spent"))
 }
 
+/// A gateway may ignore `stream: true` and answer one JSON object. That object
+/// as the one `data:` line it stands for (its `message` is the delta), or why it
+/// holds no reply; None when `body` is not a JSON object.
+pub fn completion_line(body: str) -> Option<std.Result<str, str>> {
+    let v: std.json.Value = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => return .None }
+    if !v.is_object() { return .None }
+    let answered = false
+    let whole = v.clone()
+    if anyr.json.at(v, "/choices/0") is .Some(choice) {
+        if anyr.json.at(choice, "/message") is .Some(message) {
+            if text_at(message, "/content") is .Some(t) { answered = !t.is_empty() }
+            let delta = message.clone()
+            // Without an `index` several calls would merge into one.
+            if anyr.json.at_view(message, "/tool_calls") is .Some(calls) {
+                if calls.is_array() {
+                    let numbered: Vec<std.json.Value> = []
+                    for i in 0..calls.len() {
+                        if calls.at_view(i) is .Some(c) { numbered.push(anyr.json.with(c.to_owned(), "index", anyr.json.n(i))) }
+                    }
+                    if !numbered.is_empty() { answered = true }
+                    delta = anyr.json.with(message, "tool_calls", anyr.json.array(move numbered))
+                }
+            }
+            let choices: Vec<std.json.Value> = [anyr.json.with(choice, "delta", delta)]
+            whole = anyr.json.with(v, "choices", anyr.json.array(move choices))
+        }
+    }
+    if !answered {
+        return match anyr.json.str_at(v, "/error/message") {
+            .Some(why) => .Some(.Err("The gateway answered with an error: $why"))
+            .None => .Some(.Err("The gateway answered with no reply text."))
+        }
+    }
+    let data = anyr.json.compact(whole)
+    .Some(.Ok("data: $data"))
+}
+
 /// Decode one server-sent-event line.
 fn Live.take_line(mut l: Live, line: str) needs { anyr.Cli } {
-    if !line.starts_with("data:") { return }
+    if !line.starts_with("data:") {
+        if !l.sse {
+            l.plain.push(line)
+            l.plain.push("\n")
+        }
+        return
+    }
+    l.sse = true
     let data = "${line[5..].trim()}"
     if data == "[DONE]" {
         l.done = true
@@ -506,6 +553,14 @@ fn Session.round(s: Session, key: str, show_reasoning: bool, watcher: Option<std
     // A last line the server did not end.
     if failure.is_none() && !cancelled && !live.done && pending.len() > 0 {
         failure = live.flush_line(mut pending)
+    }
+    if failure.is_none() && !cancelled && !live.sse {
+        if completion_line(live.plain) is .Some(answer) {
+            match answer {
+                .Ok(line) => { live.take_line(line) }
+                .Err(why) => { failure = .Some(why.clone()) }
+            }
+        }
     }
     live.close_thought()
     if failure is .Some(why) {

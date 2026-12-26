@@ -521,7 +521,9 @@ mod stream {
         repl.send("\n");
         let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
         assert_eq!(body["messages"][0]["content"], format!("X{typed}Y"));
-        repl.wait_for("req_", 0);
+        // The reply, then the next prompt: the turn is over.
+        let replied = repl.wait_for("ok\r\n", 0);
+        repl.wait_for("> ", replied);
         let screen = repl.screen(20);
         assert!(
             screen.starts_with("z-ai/glm-4.7-flash"),
@@ -1199,4 +1201,29 @@ fn a_tool_that_writes_runs_under_yolo_and_the_file_is_there() {
     let (code, _, err) = run(&base, &["chat", "write it", "--yolo"], None);
     assert_eq!(code, 0, "{err}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");
+}
+
+/// A gateway may ignore `stream: true` and answer one JSON object. That used to
+/// print an empty reply and exit 0.
+#[test]
+fn a_plain_json_reply_to_a_stream_request_is_printed() {
+    let (base, rx) = serve(vec![(200, COMPLETION.into())]);
+    let (code, out, err) = run(&base, &["chat", "hi"], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "ok\n");
+    let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+    assert_eq!(body["stream"], true);
+}
+
+#[test]
+fn a_json_reply_with_no_answer_is_an_error() {
+    for (body, want) in [
+        (r#"{"error":{"message":"upstream gone"}}"#, "upstream gone"),
+        (r#"{"choices":[]}"#, "no reply"),
+    ] {
+        let (base, _rx) = serve(vec![(200, body.into())]);
+        let (code, out, err) = run(&base, &["chat", "hi"], None);
+        assert_eq!(code, 1, "{out}{err}");
+        assert!(err.contains(want), "{err}");
+    }
 }
