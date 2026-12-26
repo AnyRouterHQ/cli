@@ -793,12 +793,7 @@ fn print_footer(footer: str) -> Option<(u64, u64)> needs { anyr.Cli } {
 
 /// True when stdin already holds input (or cannot be asked): its echo is on
 /// screen, so the screen no longer matches what the erase assumes.
-pub fn stdin_has_pending() -> bool needs { anyr.Cli } {
-    let stdin: std.os.Fd = std.os.from_raw(0)
-    defer { let _ = std.os.into_raw(move stdin) }
-    let batch: std.os.PollBatch = std.os.poll_batch_fd(std.os.Fd.borrow(stdin), std.os.POLLIN)
-    try { std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 0)? != 0 } catch { std.os.Errno { .. } => true }
-}
+pub fn stdin_has_pending() -> bool needs { anyr.Cli } { std.os.term_poll(0, std.os.POLLIN, 0) != 0 }
 
 /// How many rows to step up to erase the footer above the prompt the user just
 /// submitted, or None when erasing is not certain.
