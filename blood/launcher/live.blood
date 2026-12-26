@@ -1,0 +1,161 @@
+/// The full-screen driver (src/launcher/live.rs): paints the launcher's lines
+/// on the alternate screen. No mouse capture, so the config path and the login
+/// URL stay selectable.
+namespace anyr.launcher
+
+/// Alternate screen, cursor hidden; and the way back.
+const ENTER_SCREEN: str = "\x1b[?1049h\x1b[?25l"
+const LEAVE_SCREEN: str = "\x1b[?25h\x1b[?1049l"
+
+/// What the screen can show at this size. Once full screen, a window shrunk
+/// below the line driver's size keeps the compact layout.
+fn caps_at(cols: u64, rows: u64) -> Caps needs { anyr.Cli } {
+    let caps = detect_caps(true, cols, rows)
+    let layout: Layout = if caps.layout == .Line { .Compact } else { caps.layout }
+    Caps { driver: .Fullscreen, glyphs: caps.glyphs, layout }
+}
+
+fn hue(tone: anyr.term.Tone) -> anyr.term.Hue {
+    match tone {
+        .Normal => .White
+        .Good => .Success
+        .Model => .Teal
+        .Warn => .Accent
+        .Muted => .Muted
+        .Brand => .Brand
+    }
+}
+
+/// The background of the cursor row, or empty where the terminal has none.
+fn selected_bg(depth: anyr.term.ColorDepth) -> str {
+    match depth {
+        .True => ";48;2;46;46;51"
+        .C256 => ";48;5;236"
+        .C16 | .None => ""
+    }
+}
+
+/// With no color every cell keeps the terminal's own colors; the cursor row is
+/// bold in every mode.
+fn style(tone: anyr.term.Tone, depth: anyr.term.ColorDepth, selected: bool) -> str {
+    let bold: str = if selected { ";1" } else { "" }
+    if depth is .None { return "\x1b[0${bold}m" }
+    let fg = anyr.term.fg_params(hue(tone), depth)
+    let bg: str = if selected { selected_bg(depth) } else { "" }
+    "\x1b[0$bold;$fg${bg}m"
+}
+
+fn draw(frame: Frame, depth: anyr.term.ColorDepth, cols: u64, rows: u64) -> str {
+    let out = ""
+    for i in 0..rows {
+        let row = i + 1
+        out.push("\x1b[$row;1H\x1b[0m")
+        if i >= frame.lines.len() {
+            out.push("\x1b[K")
+            continue
+        }
+        let line = frame.lines[i].clone()
+        let selected = frame.selected == .Some(i)
+        for p in line.parts {
+            out.push(style(p.tone, depth, selected))
+            out.push(p.text)
+        }
+        let used = line.width()
+        if selected {
+            // The bar runs to the edge, not just to the end of the text.
+            out.push(style(.Normal, depth, true))
+            out.push(std.text.repeat(" ", minus(cols, used)))
+        } else if used < cols {
+            out.push("\x1b[0m\x1b[K")
+        }
+    }
+    out.push("\x1b[0m")
+    out
+}
+
+fn to_key(k: anyr.tui.Key) -> Option<Key> {
+    match k {
+        .Up => .Some(.Up)
+        .Down => .Some(.Down)
+        .Left => .Some(.Left)
+        .Right => .Some(.Right)
+        .Enter => .Some(.Enter)
+        .Esc => .Some(.Esc)
+        .Backspace => .Some(.Backspace)
+        .Char { s } => .Some(Key.Char { s: s.clone() })
+        .Ctrl { s } => .Some(Key.Ctrl { s: s.clone() })
+        .Delete | .Tab | .BackTab | .Closed => .None
+    }
+}
+
+pub fn run_live(mut m: Launcher, mut host: anyr.cmd.menu.Host) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let queue: std.sync.Channel<anyr.cmd.menu.Job> = std.sync.Channel.unbounded()
+    let ch: std.sync.Channel<anyr.cmd.menu.Report> = std.sync.Channel.unbounded()
+    let code: u8 = 0
+    let failed: Option<anyr.exit.Fail> = .None
+    let held = false
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        let input = anyr.tui.Input.new()
+        let dirty = true
+        let drawn: (u64, u64) = (0, 0)
+        // Jobs started and not yet reported.
+        let due: u64 = 0
+        try {
+            loop {
+                if !held {
+                    if !anyr.tui.raw_on(1, ENTER_SCREEN, LEAVE_SCREEN) {
+                        fail anyr.exit.err("Could not use the terminal: raw mode was refused")
+                    }
+                    held = true
+                    // Drop keys typed for the screen before this one.
+                    input.drain()
+                    dirty = true
+                }
+                let (started, reports) = host.send_jobs(queue)
+                due += reports
+                for _ in 0..started { tasks.push_linear(fork { anyr.cmd.menu.run_next(queue, ch) }) }
+                let size = anyr.tui.screen_size()
+                if dirty || size.0 != drawn.0 || size.1 != drawn.1 {
+                    let caps = caps_at(size.0, size.1)
+                    let frame = view(m, caps, size.0, size.1)
+                    anyr.out.text(draw(frame, anyr.term.terminal_color_depth(), size.0, size.1))
+                    dirty = false
+                    drawn = size
+                }
+                // Look often while a reply is due.
+                let waiting = due > 0
+                let pressed: Option<anyr.tui.Key> = input.next(host.wait_ms(waiting))
+                let msgs: Vec<Msg> = []
+                if pressed is .Some(k) {
+                    if k is .Closed {
+                        break
+                    }
+                    if to_key(k) is .Some(key) { msgs.push(Msg.Key(key.clone())) }
+                }
+                // WHY: reports are read on every pass, or a held key starves them.
+                let before = ch.len()
+                due = if due > before { due - before } else { 0 }
+                let more = gathered(mut host, ch)
+                while !more.is_empty() {
+                    let msg = try { more.remove(0)? } catch { std.NotFound => break }
+                    msgs.push(move msg)
+                }
+                if !msgs.is_empty() { dirty = true }
+                if feed_all(mut m, mut host, move msgs, mut held)? is .Some(c) {
+                    code = c
+                    break
+                }
+            }
+        } catch {
+            anyr.exit.Fail { code: c, message, request_id } => failed = .Some(anyr.exit.Fail { code: c, message, request_id })
+        }
+        if held { anyr.tui.raw_off(1) }
+        // Do not wait for a lookup the user has left.
+        tasks.drain_with({ move t => t.cancel() })
+    }
+    std.sync.Channel.release(move queue)
+    std.sync.Channel.release(move ch)
+    if failed is .Some(e) { fail e.clone() }
+    code
+}

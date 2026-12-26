@@ -950,6 +950,16 @@ pub fn worker_get(url: str, key: str, within_ms: u64) -> Fetched needs { std.sys
     worker_once(get_call(url, key, left))
 }
 
+/// One JSON POST on a worker thread. A request that got no reply is sent once
+/// more, which the device-login endpoints allow.
+pub fn worker_post(url: str, body: str, within_ms: u64) -> Fetched needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+    let call = Call { method: .Post, url: url.clone(), headers: json_headers([]), body: .Some(std.bytes.of_str(body)), limits: Limits.within(within_ms) }
+    let first = worker_once(call.clone())
+    if first.reply.is_some() { return first }
+    std.sys.Clock.sleep(std.time.millis(300))
+    worker_once(call)
+}
+
 /// The reply a worker got, or the failure as the main thread words it.
 pub fn fetched_reply(url: str, key: str, f: Fetched) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
     if f.reply is .Some(r) { return r.clone() }

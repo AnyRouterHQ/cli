@@ -430,7 +430,7 @@ pub fn run_whoami(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails 
     status_picker(parsed, path)?
 }
 
-const DASHBOARD_URL: str = "https://anyrouter.dev/dashboard"
+pub const DASHBOARD_URL: str = "https://anyrouter.dev/dashboard"
 
 const STATUS_ACTIONS: [str; 5] = ["Switch account", "Change default model", "Log out", "Open dashboard", "Quit"]
 

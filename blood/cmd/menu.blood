@@ -1,10 +1,1089 @@
-/// `anyr menu` (src/cmd/menu.rs). Not in the Blood build yet.
+/// `anyr menu` and bare `anyr` (src/cmd/menu.rs): gather the facts, pick a
+/// driver, and run the effects the launcher asks for. Every write goes through
+/// `settings.set`, the same code as `anyr config set`.
+///
+/// Network work never blocks the first frame: account lookups and the device
+/// login run as jobs the driver forks, and report over a channel. A thread
+/// cannot read the environment, so behind a proxy they run on this one.
 namespace anyr.cmd.menu
 
+/// How long the launcher waits for each account lookup.
+const LOOKUP_DEADLINE_MS: u64 = 8_000
+/// How many seconds pass between two looks at the update state.
+const UPDATE_LOOK_SECS: u64 = 3
+/// Marks a lookup the deadline passed before it started.
+const EXPIRED: str = "deadline passed"
+
+/// Work for a thread.
+pub enum Job {
+    Lookup { ask: u64, me_url: str, credits_url: str, key_url: str, key: str, want_key_name: bool }
+    Post { login: u64, poll: bool, url: str, body: str }
+}
+
+/// What a job sends back.
+pub enum Report {
+    Me { ask: u64, got: anyr.http.Fetched }
+    Rest { ask: u64, credits: anyr.http.Fetched, key_info: Option<anyr.http.Fetched> }
+    Posted { login: u64, poll: bool, got: anyr.http.Fetched }
+}
+
+pub fn run_job(job: Job, ch: std.sync.Channel<Report>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
+    match job {
+        .Lookup { ask, me_url, credits_url, key_url, key, want_key_name } => {
+            let start = std.sys.Clock.now()
+            let me = anyr.http.worker_get(me_url, key, LOOKUP_DEADLINE_MS)
+            let _ = ch.send(Report.Me { ask, got: me })
+            let spent = (std.sys.Clock.now() - start) / 1_000_000
+            let left = if LOOKUP_DEADLINE_MS > spent { LOOKUP_DEADLINE_MS - spent } else { 0 }
+            if left < 50 {
+                let late = anyr.http.Fetched { why: EXPIRED.clone() }
+                let info: Option<anyr.http.Fetched> = if want_key_name { .Some(late.clone()) } else { .None }
+                let _ = ch.send(Report.Rest { ask, credits: late, key_info: info })
+                return
+            }
+            let (credits_key, key_key) = (key.clone(), key.clone())
+            // The balance and the key's name load side by side.
+            scope {
+                let task = fork { anyr.http.worker_get(credits_url, credits_key, left) }
+                let info: Option<anyr.http.Fetched> = if want_key_name {
+                    .Some(anyr.http.worker_get(key_url, key_key, left))
+                } else {
+                    .None
+                }
+                let credits = task.join_ok()
+                let _ = ch.send(Report.Rest { ask, credits, key_info: info })
+            }
+        }
+        .Post { login, poll, url, body } => {
+            let got = anyr.http.worker_post(url, body, 30_000)
+            let _ = ch.send(Report.Posted { login, poll, got })
+        }
+    }
+}
+
+/// One lookup's outcome over time: the last good value, kept when a later
+/// refresh fails, and why the latest try failed.
+struct Looked<T> {
+    good: Option<T> = .None
+    failed: Option<str> = .None
+}
+
+fn remote_of<T: std.Clone>(good: Option<T>, failed: Option<str>) -> anyr.launcher.Remote<T> {
+    match good {
+        .Some(v) => match failed {
+            .Some(why) => .Stale(v.clone(), why.clone())
+            .None => .Ready(v.clone())
+        }
+        .None => match failed {
+            .Some(why) => .Failed(why.clone())
+            // Asked for, not answered yet.
+            .None => .Loading
+        }
+    }
+}
+
+struct Cache {
+    value: Looked<str>
+    /// Spend since midnight UTC, from the same `/v1/credits` answer.
+    today: Looked<str>
+    me: Looked<anyr.http.MeInfo>
+    key_name: Option<str> = .None
+    /// The balance came from `/v1/me`.
+    from_me: bool = false
+    gen: u64 = 0
+    /// The account the lookups are for (`identity.entry`), empty when none.
+    owner: str = ""
+    profile: str = ""
+    key: str = ""
+    base: str = ""
+    /// The newest lookup started.
+    ask: u64 = 0
+}
+
+fn fresh_cache() -> Cache {
+    Cache { value: Looked {}, today: Looked {}, me: Looked {} }
+}
+
+/// A device login waiting for approval.
+struct Pending {
+    base: str
+    account: Option<str>
+    agent: Option<str>
+    browser: bool
+    start: Option<anyr.auth.DeviceStart> = .None
+    interval_ms: u64 = 5_000
+    started: u64 = 0
+    next_at: u64 = 0
+    net_errors: u32 = 0
+    /// A request is out.
+    waiting: bool = false
+}
+
+pub struct Host {
+    parsed: anyr.parse.ParsedArgs
+    path: str
+    /// The command for each change made, printed on the way out.
+    equivalent: Vec<str>
+    jobs: Vec<Job>
+    cache: Cache
+    /// The cache generation the launcher has seen.
+    seen: u64 = 0
+    /// The failure the last notice told, so a repeat is not told again.
+    told: Option<str> = .None
+    login: Option<Pending> = .None
+    /// A report from any other login number is from one the user left.
+    login_id: u64 = 0
+    /// The second the last `Tick` named.
+    tick: u64 = 0
+    /// The install a staged build goes to; none when the updater is off.
+    update_dest: Option<str> = .None
+    staged: Option<str> = .None
+    update_read: u64 = 0
+    check_at: u64 = 0
+}
+
+pub fn Host.new(parsed: anyr.parse.ParsedArgs) -> Host needs { anyr.Cli } {
+    Host {
+        parsed: parsed.copy_of()
+        path: anyr.config.path_for(parsed)
+        equivalent: []
+        jobs: []
+        cache: fresh_cache()
+    }
+}
+
+fn unix_now() -> u64 needs { anyr.Cli } { anyr.autoupdate.now_secs() }
+
+fn home_dir() -> Option<str> needs { anyr.Cli } {
+    for k in ["HOME", "USERPROFILE"] {
+        let v = std.sys.Env.var(k) ?? ""
+        if !v.is_empty() { return .Some(v.clone()) }
+    }
+    .None
+}
+
+fn trim_slashes(s: str) -> str {
+    let end = s.len()
+    while end > 0 && (s[..end].ends_with("/") || s[..end].ends_with("\\")) { end -= 1 }
+    "${s[..end]}"
+}
+
+/// `~/…` for a path under the home directory.
+fn tilde(path: str) -> str needs { anyr.Cli } {
+    let home: str = match home_dir() {
+        .Some(h) => trim_slashes(h)
+        .None => return path.clone()
+    }
+    if home.is_empty() { return path.clone() }
+    if path == home { return "~" }
+    if path.starts_with(home) && path[home.len()..].starts_with("/") {
+        let rest = "${path[home.len()..]}"
+        return "~$rest"
+    }
+    path.clone()
+}
+
+/// `text` with the home directory written `~`, wherever it names a path.
+fn untilde(text: str) -> str needs { anyr.Cli } {
+    let out = text.clone()
+    for k in ["HOME", "USERPROFILE"] {
+        let home = trim_slashes(std.sys.Env.var(k) ?? "")
+        if home.is_empty() { continue }
+        let parts = std.text.split(out, home)
+        if parts.len() < 2 { continue }
+        let next = parts[0].clone()
+        for i in 1..parts.len() {
+            // Only a whole path component: `/home/ab` is not the start of `/home/abc`.
+            let after = parts[i].clone()
+            let boundary = after.is_empty() || !starts_alphanumeric(after)
+            next.push(if boundary { "~" } else { home })
+            next.push(after)
+        }
+        out = next
+    }
+    out
+}
+
+fn starts_alphanumeric(s: str) -> bool {
+    for c in std.text.chars(s) { return std.text.is_alphanumeric(c) }
+    false
+}
+
+/// The config file, or an empty config when there is none yet. A file that
+/// cannot be read is an error, never an empty config.
+fn Host.config(h: Host) -> anyr.config.Config needs { anyr.Cli } fails { anyr.exit.Fail } {
+    anyr.config.load_config(h.path)? ?? anyr.config.Config.empty()
+}
+
+fn Host.bin(h: Host) -> str needs { anyr.Cli } { anyr.help.invoked_bin() }
+
+fn Host.key_and_base(h: Host, cfg: anyr.config.Config) -> (Option<str>, str) needs { anyr.Cli } {
+    let profile = cfg.profiles.get_cloned(cfg.active_profile)
+    (anyr.key.resolve_api_key(h.parsed.flags, profile), anyr.key.resolve_base_url(h.parsed.flags, profile))
+}
+
+/// A config error without the path and the hint around it.
+fn Host.detail_of(h: Host, message: str) -> str needs { anyr.Cli } {
+    let text = message.clone()
+    let head = "${h.path}: "
+    if text.starts_with(head) { text = "${text[head.len()..]}" }
+    let bin = h.bin()
+    let tail = ". Fix it with: $bin config edit"
+    if text.ends_with(tail) { text = "${text[..text.len() - tail.len()]}" }
+    text
+}
+
+fn env_map() -> std.BTreeMap<str, str> needs { anyr.Cli } {
+    let all: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for pair in std.sys.Env.vars() { let _ = all.insert(pair.0.clone(), pair.1.clone()) }
+    all
+}
+
+pub fn Host.gather(h: Host) -> anyr.launcher.Facts needs { anyr.Cli } {
+    let broken: Option<str> = .None
+    let cfg = anyr.config.Config.empty()
+    try {
+        cfg = h.config()?
+    } catch {
+        anyr.exit.Fail { message, .. } => {
+            let shown = tilde(h.path)
+            let detail = h.detail_of(message)
+            broken = .Some("$shown: $detail")
+        }
+    }
+    let (key, base_url) = h.key_and_base(cfg)
+    // WHY: an agent launches with its own account's key, so the active
+    // account's key says nothing about whether it can start.
+    let ready: Vec<str> = []
+    if broken.is_none() {
+        for id in anyr.agents.ids() {
+            if anyr.key.resolve_launch_key(h.parsed.flags, .Some(cfg.clone()), id).is_some() { ready.push(id.clone()) }
+        }
+    }
+    let env = env_map()
+    let installed: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for a in anyr.agents.AGENTS {
+        let id = "${a.id}"
+        let command = anyr.cmd.dispatch.tool_command_for(h.path, id)
+        if !anyr.install.agent_available(id, command, env) { continue }
+        let pointed: str = std.sys.Env.var(a.path_env) ?? ""
+        let found: str = if !pointed.trim().is_empty() {
+            pointed.clone()
+        } else {
+            anyr.install.resolve_executable(command) ?? command
+        }
+        let _ = installed.insert(id, tilde(found))
+    }
+    anyr.launcher.gather(cfg, anyr.launcher.Seen {
+        key
+        base_url
+        config_path: tilde(h.path)
+        bin: h.bin()
+        preferred: cfg.preferred_agent(anyr.parse.string_flag(h.parsed.flags, "tool"))
+        config_error: broken
+        update_off_by: anyr.autoupdate.env_disabled_by()
+        identities: anyr.identity.read(h.path)
+        ready
+        installed
+    })
+}
+
+/// Start the lookups the screens fill in later.
+pub fn Host.warm(mut h: Host) needs { anyr.Cli } {
+    h.kick(true)
+}
+
+/// Look the account up again. `forget` drops what the cache holds, for a new
+/// account; otherwise a failed lookup keeps the last good answer.
+fn Host.kick(mut h: Host, forget: bool) needs { anyr.Cli } {
+    let cfg = try { h.config()? } catch { anyr.exit.Fail { .. } => return }
+    let (key, base) = h.key_and_base(cfg)
+    if forget { h.told = .None }
+    let key: str = key ?? ""
+    let profile = cfg.active_profile.clone()
+    let owner: str = if key.is_empty() { "" } else { anyr.identity.entry(profile, key) }
+    let ask = h.cache.ask + 1
+    if forget || h.cache.owner != owner { h.cache = fresh_cache() }
+    h.cache.owner = owner
+    h.cache.ask = ask
+    h.cache.profile = profile.clone()
+    h.cache.key = key.clone()
+    h.cache.base = base.clone()
+    h.seen = h.cache.gen
+    // No key, nothing to ask.
+    if key.is_empty() { return }
+    let known = match anyr.identity.get(anyr.identity.read(h.path), profile, .Some(key.clone())) {
+        .Some(id) => id.key_name.is_some()
+        .None => false
+    }
+    h.cache.from_me = false
+    let me_url = anyr.http.join_api(base, "/v1/me")
+    if anyr.http.pick_proxy(me_url, anyr.http.proxy_env()).used.is_some() {
+        h.look_up_here(ask, base, key, !known)
+        return
+    }
+    h.jobs.push(Job.Lookup {
+        ask
+        me_url
+        credits_url: anyr.http.join_api(base, "/v1/credits")
+        key_url: anyr.http.join_api(base, "/v1/key")
+        key
+        want_key_name: !known
+    })
+}
+
+/// The lookups on this thread, through the proxy.
+fn Host.look_up_here(mut h: Host, ask: u64, base: str, key: str, want_key_name: bool) needs { anyr.Cli } {
+    let me: std.Result<anyr.http.MeInfo, anyr.exit.Fail> = try anyr.http.fetch_me_within(base, key, LOOKUP_DEADLINE_MS)
+    h.take_me(ask, me)
+    let credits: std.Result<std.json.Value, anyr.exit.Fail> = try anyr.http.fetch_credits_within(base, key, LOOKUP_DEADLINE_MS)
+    let info: Option<std.Result<anyr.http.KeyInfo, anyr.exit.Fail>> = if want_key_name {
+        .Some(try anyr.http.fetch_key_within(base, key, LOOKUP_DEADLINE_MS))
+    } else {
+        .None
+    }
+    h.take_rest(ask, credits, move info)
+}
+
+fn Host.take_me(mut h: Host, ask: u64, move me: std.Result<anyr.http.MeInfo, anyr.exit.Fail>) needs { anyr.Cli } {
+    if ask != h.cache.ask { return }
+    match move me {
+        .Ok(m) => {
+            if m.balance is .Some(balance) {
+                h.cache.value = Looked { good: .Some(anyr.http.format_usd(balance)) }
+                h.cache.from_me = true
+            }
+            h.cache.me = Looked { good: .Some(m.clone()) }
+        }
+        .Err(e) => { h.cache.me.failed = .Some(e.message.clone()) }
+    }
+    h.cache.gen += 1
+    h.remember()
+}
+
+fn Host.take_rest(mut h: Host, ask: u64, move credits: std.Result<std.json.Value, anyr.exit.Fail>, move info: Option<std.Result<anyr.http.KeyInfo, anyr.exit.Fail>>) needs { anyr.Cli } {
+    if ask != h.cache.ask { return }
+    match move credits {
+        .Ok(c) => {
+            if !h.cache.from_me {
+                let balance: f64 = match anyr.json.at_view(c, "/balance") {
+                    .Some(v) => v.as_f64() ?? 0.0
+                    .None => 0.0
+                }
+                h.cache.value = Looked { good: .Some(anyr.http.format_usd(balance)) }
+            }
+            let spent: Option<f64> = match anyr.json.at_view(c, "/today_cost") {
+                .Some(v) => v.as_f64()
+                .None => .None
+            }
+            match spent {
+                .Some(v) => { h.cache.today = Looked { good: .Some(anyr.http.format_usd(v)) } }
+                .None => { h.cache.today.failed = .Some("no spend reported") }
+            }
+        }
+        .Err(e) => {
+            if !h.cache.from_me { h.cache.value.failed = .Some(e.message.clone()) }
+            h.cache.today.failed = .Some(e.message.clone())
+        }
+    }
+    if info is .Some(looked) {
+        if looked is .Ok(k) { h.cache.key_name = k.name.clone() }
+    }
+    h.cache.gen += 1
+    h.remember()
+}
+
+/// Save who the account is, so the next start names it at once.
+fn Host.remember(h: Host) needs { anyr.Cli } {
+    if h.cache.me.failed.is_some() { return }
+    let me = match h.cache.me.good {
+        .Some(m) => m.clone()
+        .None => return
+    }
+    anyr.identity.remember(h.path, h.cache.profile, h.cache.key, anyr.identity.Identity {
+        email: nonempty(me.email)
+        username: nonempty(me.username)
+        key_name: h.cache.key_name.clone()
+    })
+}
+
+fn nonempty(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+        .None => .None
+    }
+}
+
+fn fetched(url: str, key: str, got: anyr.http.Fetched) -> anyr.http.Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if got.why == EXPIRED { fail anyr.exit.err(anyr.http.lookup_expired(url)) }
+    anyr.http.fetched_reply(url, key, got)?
+}
+
+/// Take in what a job sent.
+pub fn Host.report(mut h: Host, move report: Report, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
+    match move report {
+        .Me { ask, got } => {
+            let url = anyr.http.join_api(h.cache.base, "/v1/me")
+            let key = h.cache.key.clone()
+            let me: std.Result<anyr.http.MeInfo, anyr.exit.Fail> = try me_from(url, key, got)
+            h.take_me(ask, me)
+        }
+        .Rest { ask, credits, key_info } => {
+            let base = h.cache.base.clone()
+            let key = h.cache.key.clone()
+            let value: std.Result<std.json.Value, anyr.exit.Fail> = try credits_from(anyr.http.join_api(base, "/v1/credits"), key, credits)
+            let info: Option<std.Result<anyr.http.KeyInfo, anyr.exit.Fail>> = match key_info {
+                .Some(k) => .Some(try key_from(anyr.http.join_api(base, "/v1/key"), key, k))
+                .None => .None
+            }
+            h.take_rest(ask, value, move info)
+        }
+        .Posted { login, poll, got } => {
+            if login == h.login_id { h.posted(poll, got, mut out) }
+        }
+    }
+}
+
+fn me_from(url: str, key: str, got: anyr.http.Fetched) -> anyr.http.MeInfo needs { anyr.Cli } fails { anyr.exit.Fail } {
+    anyr.http.me_from_response(fetched(url, key, got)?)?
+}
+
+fn credits_from(url: str, key: str, got: anyr.http.Fetched) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    anyr.http.credits_from_response(fetched(url, key, got)?)?
+}
+
+fn key_from(url: str, key: str, got: anyr.http.Fetched) -> anyr.http.KeyInfo needs { anyr.Cli } fails { anyr.exit.Fail } {
+    anyr.http.key_from_response(fetched(url, key, got)?)?
+}
+
+fn Host.credits_report(mut h: Host, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
+    if h.cache.gen <= h.seen { return }
+    h.seen = h.cache.gen
+    out.push(anyr.launcher.Msg.Identity(remote_of(h.cache.me.good.clone(), h.cache.me.failed.clone())))
+    out.push(anyr.launcher.Msg.Credits(remote_of(h.cache.value.good.clone(), h.cache.value.failed.clone())))
+    let today: Option<str> = if h.cache.today.failed.is_none() { h.cache.today.good.clone() } else { .None }
+    out.push(anyr.launcher.Msg.Today(today))
+    // WHY: who the account is now sits in the identity cache; the screens
+    // read it from the facts.
+    if h.cache.me.failed.is_none() && h.cache.me.good.is_some() { out.push(anyr.launcher.Msg.Reloaded(h.gather())) }
+    // WHY: "unavailable" alone cannot tell a bad key from an unreachable
+    // gateway; say which gateway and why, once. An older gateway without
+    // /v1/me still answers credits, which is not worth a notice.
+    match h.cache.value.failed.clone() {
+        .None => { h.told = .None }
+        .Some(why) => {
+            if h.told == .Some(why.clone()) { return }
+            let cfg = try { h.config()? } catch { anyr.exit.Fail { .. } => return }
+            let (_, base) = h.key_and_base(cfg)
+            out.push(anyr.launcher.Msg.Notice(account_notice(why, base)))
+            h.told = .Some(why.clone())
+        }
+    }
+}
+
+/// The notice for an account lookup that failed.
+fn account_notice(why: str, base: str) -> str {
+    let host = anyr.cmd.models.gateway_host(base)
+    // A proxy anyr could not use, or one that turned the request down, is the
+    // reason; "check your connection" would send the user the wrong way.
+    let proxy: str = match anyr.http.ignored_proxy_in(why) {
+        .Some(note) => " $note."
+        .None => ""
+    }
+    if why.contains(anyr.http.KEY_REJECTED) { return "Key rejected, press l to sign in again." }
+    if why.starts_with(anyr.http.BUSY) { return why.clone() }
+    if anyr.http.proxy_refusal_in(why) is .Some(refusal) { return "Could not reach $host: $refusal." }
+    if std.text.ascii_lower_str(why).contains("timed out") {
+        let secs = LOOKUP_DEADLINE_MS / 1000
+        return "Timed out after ${secs}s reaching $host.$proxy"
+    }
+    if why.starts_with(anyr.http.UNREACHABLE) { return "Could not reach $host.$proxy Check your connection." }
+    "Could not load your account from $base: $why"
+}
+
+// --- device login ----------------------------------------------------------------
+
+fn Host.cancel_login(mut h: Host) {
+    h.login = .None
+    // WHY: a report already on its way must not read as the next login's.
+    h.login_id += 1
+}
+
+fn Host.start_login(mut h: Host, account: Option<str>, agent: Option<str>, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
+    let cfg = try { h.config()? } catch {
+        anyr.exit.Fail { message, .. } => {
+            out.push(anyr.launcher.Msg.DeviceFailed(message))
+            return
+        }
+    }
+    let (_, base) = h.key_and_base(cfg)
+    h.cancel_login()
+    let url = anyr.http.join_api(base, "/v1/auth/cli/device/start")
+    let label = anyr.cmd.key_audit.device_key_label(anyr.cmd.key_audit.machine_host(), anyr.civil.now_secs())
+    let body = anyr.auth.device_start_body(.None, label)
+    h.login = .Some(Pending {
+        base
+        account: account.clone()
+        agent: agent.clone()
+        browser: anyr.auth.browser_likely_available()
+        waiting: true
+    })
+    h.send_post(false, url, body, mut out)
+}
+
+fn Host.send_post(mut h: Host, poll: bool, url: str, body: str, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
+    if anyr.http.pick_proxy(url, anyr.http.proxy_env()).used.is_some() {
+        let answer: std.Result<anyr.http.Reply, anyr.exit.Fail> = try anyr.http.http_post(url, .None, .Some(body.clone()))
+        match move answer {
+            .Ok(r) => h.answered(poll, .Some(move r), "", mut out)
+            .Err(e) => h.answered(poll, .None, e.message, mut out)
+        }
+        return
+    }
+    h.jobs.push(Job.Post { login: h.login_id, poll, url: url.clone(), body: body.clone() })
+}
+
+fn Host.posted(mut h: Host, poll: bool, got: anyr.http.Fetched, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
+    let url = match h.login {
+        .Some(p) => anyr.http.join_api(p.base, "/v1/auth/cli/device/start")
+        .None => return
+    }
+    let answer: std.Result<anyr.http.Reply, anyr.exit.Fail> = try anyr.http.fetched_reply(url, "", got)
+    match move answer {
+        .Ok(r) => h.answered(poll, .Some(move r), "", mut out)
+        .Err(e) => h.answered(poll, .None, e.message, mut out)
+    }
+}
+
+fn Host.fail_login(mut h: Host, why: str, mut out: Vec<anyr.launcher.Msg>) {
+    h.login = .None
+    out.push(anyr.launcher.Msg.DeviceFailed(why.clone()))
+}
+
+/// The answer to the start request or to one poll.
+fn Host.answered(mut h: Host, poll: bool, move reply: Option<anyr.http.Reply>, why: str, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
+    let pending = match h.login {
+        .Some(p) => p.clone()
+        .None => return
+    }
+    pending.waiting = false
+    if !poll {
+        let r = match move reply {
+            .Some(r) => r
+            .None => return h.fail_login(why, mut out)
+        }
+        if !r.is_success() { return h.fail_login(anyr.auth.device_start_failure(r.status), mut out) }
+        let start: std.Result<anyr.auth.DeviceStart, anyr.exit.Fail> = try anyr.auth.parse_device_start(r.body)
+        match move start {
+            .Ok(s) => {
+                let opened = pending.browser && anyr.auth.open_url_detached(s.verification_uri)
+                out.push(anyr.launcher.Msg.DeviceStarted(anyr.launcher.Device {
+                    uri: s.verification_uri.clone()
+                    code: s.user_code.clone()
+                    opened
+                    expires_at: unix_now() + s.expires_in
+                }))
+                pending.interval_ms = std.num.max(s.interval * 1000, 1000u64)
+                pending.started = std.sys.Clock.now()
+                pending.next_at = pending.started + pending.interval_ms * 1_000_000
+                pending.start = .Some(s.clone())
+                h.login = .Some(pending)
+            }
+            .Err(e) => h.fail_login(e.message, mut out)
+        }
+        return
+    }
+    let outcome: Option<anyr.auth.DevicePoll> = match reply {
+        .Some(r) => .Some(anyr.auth.parse_device_token(r.status, r.body))
+        .None => .None
+    }
+    if outcome is .Some(p) {
+        if p is .Ready(key) {
+            let (account, agent) = (pending.account.clone(), pending.agent.clone())
+            h.login = .None
+            h.sign_in(key, account, agent, mut out)
+            return
+        }
+    }
+    let start = match pending.start {
+        .Some(s) => s.clone()
+        .None => return
+    }
+    let elapsed = (std.sys.Clock.now() - pending.started) / 1_000_000_000
+    let failed = outcome.is_none()
+    let consecutive = if failed { pending.net_errors + 1 } else { pending.net_errors }
+    match anyr.auth.poll_action(outcome, elapsed, consecutive, std.num.max(start.expires_in, 60u64)) {
+        .Continue => { pending.net_errors = if failed { consecutive } else { 0 } }
+        .SlowDown => {
+            pending.net_errors = 0
+            pending.interval_ms += 5000
+        }
+        .GiveUp(msg) => return h.fail_login(msg, mut out)
+    }
+    pending.next_at = std.sys.Clock.now() + pending.interval_ms * 1_000_000
+    h.login = .Some(pending)
+}
+
+/// Save the key a login gave, and report it.
+fn Host.sign_in(mut h: Host, key: str, account: Option<str>, agent: Option<str>, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
+    let saved: std.Result<anyr.cmd.login.Saved, anyr.exit.Fail> = try anyr.cmd.login.save_login(h.parsed, key, account, agent)
+    match move saved {
+        .Ok(s) => {
+            let name = s.account.clone()
+            out.push(anyr.launcher.Msg.DeviceDone(name.clone()))
+            let bin = h.bin()
+            h.record("$bin login")
+            // An agent's own account can sign in while another stays active;
+            // the header's account did not change, so it is not looked up.
+            let active = try { h.config()?.active_profile.clone() } catch { anyr.exit.Fail { .. } => "" }
+            if active == name {
+                h.kick(true)
+                out.push(anyr.launcher.Msg.Reloaded(h.gather()))
+                out.push(anyr.launcher.Msg.Identity(.Loading))
+                out.push(anyr.launcher.Msg.Credits(.Loading))
+            } else {
+                out.push(anyr.launcher.Msg.Reloaded(h.gather()))
+            }
+        }
+        .Err(e) => out.push(anyr.launcher.Msg.DeviceFailed(e.message.clone()))
+    }
+}
+
+// --- effects ---------------------------------------------------------------------
+
+pub enum Flow {
+    Continue(Vec<anyr.launcher.Msg>)
+    Exit(u8)
+}
+
+/// Remember a change made this session, for the recap on the way out. The
+/// same command twice in a row is one change.
+fn Host.record(mut h: Host, line: str) {
+    if h.equivalent.is_empty() || h.equivalent[h.equivalent.len() - 1] != line { h.equivalent.push(line.clone()) }
+}
+
+fn quoted(value: str) -> str {
+    for c in std.text.chars(value) {
+        if std.text.is_whitespace(c) { return "'$value'" }
+    }
+    value.clone()
+}
+
+fn Host.save(mut h: Host, key: str, setting: anyr.cmd.settings.Setting, value: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cfg = h.config()?
+    let before = anyr.cmd.settings.get(cfg, setting)
+    anyr.cmd.settings.set(mut cfg, key, setting, value)?
+    anyr.config.write_config(cfg, h.path)?
+    // WHY: a save that changed nothing is not a change to repeat.
+    if anyr.cmd.settings.get(cfg, setting) != before {
+        let bin = h.bin()
+        let line: str = match value {
+            .Some(v) => {
+                let shown = quoted(v)
+                "$bin config set $key $shown"
+            }
+            .None => "$bin config unset $key"
+        }
+        h.record(line)
+    }
+}
+
+fn has_key(p: anyr.config.Profile) -> bool {
+    match p.api_key {
+        .Some(k) => !k.trim().is_empty()
+        .None => false
+    }
+}
+
+fn Host.pick_account(mut h: Host, agent: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cfg = h.config()?
+    // WHY: an agent bound to an account with no key could not launch, and
+    // would sign in the wrong account.
+    let names: Vec<str> = []
+    for e in cfg.profiles.entries_cloned() {
+        if has_key(e.1) { names.push(e.0.clone()) }
+    }
+    if names.is_empty() { fail anyr.key.no_key_error() }
+    let setting = anyr.cmd.settings.Setting.Account("${agent}")
+    let current: str = anyr.cmd.settings.get(cfg, setting) ?? cfg.active_profile.clone()
+    let rows = h.gather().accounts
+    let labels: Vec<str> = []
+    let at: Option<u64> = .None
+    for i in 0..names.len() {
+        let name = names[i].clone()
+        let label: Option<str> = .None
+        for a in rows {
+            if a.name == name { label = .Some(a.label()) }
+        }
+        labels.push(label ?? name.clone())
+        if name == current { at = .Some(i) }
+    }
+    let i = anyr.tui.pick("Account for $agent", labels, at)?
+    let chosen = names[i].clone()
+    h.save("launcher.$agent.account", setting, .Some(chosen))?
+}
+
+fn Host.switch_account(mut h: Host, name: str, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cfg = h.config()?
+    let before = cfg.active_profile.clone()
+    anyr.config.set_active_profile(mut cfg, name)?
+    anyr.config.write_config(cfg, h.path)?
+    if cfg.active_profile != before {
+        let bin = h.bin()
+        h.record("$bin account use $name")
+    }
+    h.kick(true)
+    out.push(anyr.launcher.Msg.Identity(.Loading))
+    out.push(anyr.launcher.Msg.Credits(.Loading))
+}
+
+/// Remove `name`'s key and say so. The active account that loses its key
+/// hands over to one that still has a key.
+fn Host.logout(mut h: Host, name: str, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let was_active = h.config()?.active_profile == name
+    let bin = h.bin()
+    if anyr.cmd.account.clear_keys(h.path, .Some("${name}"))?.is_none() {
+        out.push(anyr.launcher.Msg.Notice("\"$name\" has no key to remove."))
+        return
+    }
+    // WHY: a bare `logout` removes the active account's key, so the printed
+    // command must name any other account.
+    let equivalent: str = if was_active { "$bin logout" } else { "$bin logout --profile $name" }
+    let notice = "Logged out of \"$name\"."
+    if was_active {
+        let next = h.config()?
+        let other: Option<str> = .None
+        for e in next.profiles.entries_cloned() {
+            if e.0 != name && has_key(e.1) {
+                other = .Some(e.0.clone())
+                break
+            }
+        }
+        if other is .Some(o) {
+            anyr.config.set_active_profile(mut next, o)?
+            anyr.config.write_config(next, h.path)?
+            equivalent = "$equivalent && $bin account use $o"
+            notice = "Logged out of \"$name\". Now using \"$o\"."
+        }
+        // The lookups were for the account that left.
+        h.kick(true)
+    }
+    h.record(equivalent)
+    out.push(anyr.launcher.Msg.Notice(notice))
+    if was_active {
+        out.push(anyr.launcher.Msg.Identity(.Loading))
+        out.push(anyr.launcher.Msg.Credits(.Loading))
+    }
+}
+
+fn Host.remove_account(mut h: Host, name: str, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cfg = h.config()?
+    let bin = h.bin()
+    // Never leave the active account behind a removal.
+    let was_active = cfg.active_profile == name
+    if was_active {
+        let other: Option<str> = .None
+        let keyed = false
+        for e in cfg.profiles.entries_cloned() {
+            if e.0 == name { continue }
+            let k = has_key(e.1)
+            if other.is_none() || k || !keyed {
+                other = .Some(e.0.clone())
+                keyed = k
+            }
+        }
+        match other {
+            .Some(o) => anyr.config.set_active_profile(mut cfg, o)?
+            .None => fail anyr.exit.err("\"$name\" is your only account.")
+        }
+    }
+    let unbound = anyr.cmd.account.remove_account(mut cfg, name)?
+    anyr.config.write_config(cfg, h.path)?
+    h.record("$bin account remove $name")
+    let notice = "Removed \"$name\"."
+    if !unbound.is_empty() {
+        let list = std.text.join(unbound, ", ")
+        notice = "$notice $list now use the active account."
+    }
+    out.push(anyr.launcher.Msg.Notice(notice))
+    if was_active {
+        h.kick(true)
+        out.push(anyr.launcher.Msg.Identity(.Loading))
+        out.push(anyr.launcher.Msg.Credits(.Loading))
+    }
+}
+
+fn exists(path: str) -> bool needs { anyr.Cli } { (try std.sys.Fs.lstat(path)).ok().is_some() }
+
+fn open_it(target: str, what: str) -> str needs { anyr.Cli } {
+    if anyr.auth.open_url_detached(target) { "Opened $what." } else { "No opener worked here. Open $target yourself." }
+}
+
+fn Host.act(mut h: Host, move effect: anyr.launcher.Effect, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match move effect {
+        .Install(agent) => {
+            let command = anyr.cmd.dispatch.tool_command_for(h.path, agent)
+            let resolved = anyr.install.ensure_tool_installed(agent, command, .Yes)?
+            anyr.cmd.dispatch.persist_tool_command(h.path, agent, resolved)?
+            let bin = h.bin()
+            h.record("$bin agents install $agent")
+            out.push(anyr.launcher.Msg.Notice("Installed $agent at $resolved"))
+        }
+        .PickModel(_) => fail anyr.cmd.dispatch.not_built("the model picker")
+        .PickAccount(agent) => h.pick_account(agent)?
+        .SuggestTeam(_) => fail anyr.cmd.dispatch.not_built("team suggest")
+        .SetTeam(agent, team) => {
+            for member in team.members() {
+                let role = member.0.name()
+                let id = member.1.clone()
+                h.save("launcher.$agent.$role", anyr.cmd.settings.Setting.AgentRole("${agent}", member.0), .Some(id))?
+            }
+        }
+        .Set(setting, value) => h.save(setting.key(), setting, value)?
+        .SwitchAccount(name) => h.switch_account(name, mut out)?
+        .Logout(name) => h.logout(name, mut out)?
+        .RemoveAccount(name) => h.remove_account(name, mut out)?
+        .EditConfig => {
+            let (changed, _) = anyr.cmd.config_file.edit_file(h.path)?
+            let shown = tilde(h.path)
+            if changed {
+                let bin = h.bin()
+                h.record("$bin config edit")
+            }
+            // WHY: quitting the editor without a change saved nothing.
+            out.push(anyr.launcher.Msg.Notice(if changed { "Saved $shown" } else { "No changes to $shown" }))
+        }
+        .OpenConfig => {
+            if !exists(h.path) {
+                let shown = tilde(h.path)
+                fail anyr.exit.err("$shown does not exist yet. Press e to create it in your editor.")
+            }
+            out.push(anyr.launcher.Msg.Notice(open_it(h.path, "the config file")))
+        }
+        .OpenDashboard => out.push(anyr.launcher.Msg.Notice(open_it(anyr.cmd.status.DASHBOARD_URL, "the dashboard")))
+        _ => {}
+    }
+}
+
+/// Run one effect. The messages it leads to start with the config as it is
+/// now.
+pub fn Host.run(mut h: Host, move effect: anyr.launcher.Effect) -> Flow needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let out: Vec<anyr.launcher.Msg> = []
+    match move effect {
+        .Launch(agent) => {
+            // Apply a build staged since the launcher started.
+            anyr.autoupdate.on_startup(agent, h.parsed)
+            let parsed = h.parsed.copy_of()
+            parsed.command = agent.clone()
+            let code = anyr.cmd.launch.run_launch(agent, parsed)?
+            let bin = h.bin()
+            h.record("$bin $agent")
+            return .Exit(code)
+        }
+        .StartLogin { account, agent } => h.start_login(account, agent, mut out)
+        .CancelLogin => h.cancel_login()
+        .PasteKey { key, account, agent } => {
+            h.cancel_login()
+            h.sign_in(key, account, agent, mut out)
+            return .Continue(out)
+        }
+        .Refresh => h.kick(false)
+        .Restart(screen) => return h.restart(screen)?
+        other => {
+            let done: std.Result<(), anyr.exit.Fail> = try h.act(other, mut out)
+            if done is .Err(e) && e.message != "Cancelled." {
+                out.push(anyr.launcher.Msg.Notice(untilde(e.message)))
+            }
+        }
+    }
+    let msgs: Vec<anyr.launcher.Msg> = [anyr.launcher.Msg.Reloaded(h.gather())]
+    while !out.is_empty() {
+        let next = try { out.remove(0)? } catch { std.NotFound => break }
+        msgs.push(move next)
+    }
+    .Continue(msgs)
+}
+
+/// The version staged beside the binary and ready to install, when the
+/// updater is on.
+fn Host.staged_version(h: Host) -> Option<str> needs { anyr.Cli } {
+    match h.update_dest {
+        .Some(dest) => anyr.autoupdate.staged_version(dest)
+        .None => .None
+    }
+}
+
+/// Tell the launcher when a build gets staged, or the staged one goes away.
+fn Host.update_report(mut h: Host, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
+    if h.update_dest.is_none() { return }
+    let now = unix_now()
+    // A long-lived launcher keeps the background check going.
+    if now >= h.check_at {
+        if h.check_at != 0 { anyr.autoupdate.check_if_due() }
+        h.check_at = now + anyr.autoupdate.ticker_step_secs()
+    }
+    if now < h.update_read + UPDATE_LOOK_SECS { return }
+    h.update_read = now
+    let staged = h.staged_version()
+    if staged == h.staged { return }
+    h.staged = staged.clone()
+    let update: anyr.launcher.Update = match staged {
+        .Some(version) => .Ready { version }
+        .None => .Idle
+    }
+    out.push(anyr.launcher.Msg.Update(update))
+}
+
+/// What arrived since the last call.
+pub fn Host.poll(mut h: Host, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
+    // The clock is shown only while a login waits for approval.
+    if h.login.is_some() {
+        let now = unix_now()
+        if now != h.tick {
+            h.tick = now
+            out.push(anyr.launcher.Msg.Tick(now))
+        }
+        let due: Option<(str, str)> = match h.login {
+            .Some(p) => match p.start {
+                .Some(s) => if !p.waiting && std.sys.Clock.now() >= p.next_at {
+                    let body = anyr.json.object()
+                    body.push("device_code", anyr.json.s(s.device_code))
+                    .Some((anyr.http.join_api(p.base, "/v1/auth/cli/device/token"), anyr.json.compact((move body).finish())))
+                } else {
+                    .None
+                }
+                .None => .None
+            }
+            .None => .None
+        }
+        if due is .Some(d) {
+            if h.login is .Some(p) {
+                let next = p.clone()
+                next.waiting = true
+                h.login = .Some(next)
+            }
+            h.send_post(true, d.0, d.1, mut out)
+        }
+    }
+    h.update_report(mut out)
+    h.credits_report(mut out)
+}
+
+/// Queue the jobs the last effects asked for. The driver forks one `run_next`
+/// for each; the answer is how many, and how many reports they will send.
+pub fn Host.send_jobs(mut h: Host, queue: std.sync.Channel<Job>) -> (u64, u64) needs { std.tasks.Tasks, std.sys.Clock } {
+    let (sent, reports): (u64, u64) = (0, 0)
+    while !h.jobs.is_empty() {
+        let job = try { h.jobs.remove(0)? } catch { std.NotFound => break }
+        reports += if job is .Lookup { .. } { 2 } else { 1 }
+        let _ = queue.send(move job)
+        sent += 1
+    }
+    (sent, reports)
+}
+
+/// One thread's work: the next queued job.
+pub fn run_next(queue: std.sync.Channel<Job>, ch: std.sync.Channel<Report>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
+    let next: std.Result<Job, std.sync.TryRecvError> = queue.try_recv()
+    if move next is .Ok(job) { run_job(job, ch) }
+}
+
+/// How long the driver may sleep waiting for a key before it polls again.
+pub fn Host.wait_ms(h: Host, jobs_running: bool) -> i32 {
+    if jobs_running { 20 } else if h.login.is_some() { 200 } else { 1000 }
+}
+
+/// Swap in the staged build and start it where the user was, with the same
+/// arguments. The terminal is already restored. The old version keeps running
+/// when anything fails.
+fn Host.restart(mut h: Host, screen: anyr.launcher.Screen) -> Flow needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let dest = match h.update_dest {
+        .Some(d) => d.clone()
+        .None => return .Continue([failed_update("this install cannot update itself")])
+    }
+    // WHY: the checks below can take seconds on a slow disk, and the screen is
+    // already gone.
+    if h.staged is .Some(version) { anyr.out.line("Updating to $version…") }
+    match anyr.autoupdate.apply_for_restart(dest) {
+        .Busy => .Continue([anyr.launcher.Msg.Notice("An update is still being written. Press U again in a moment.")])
+        .Failed(why) => {
+            h.staged = .None
+            .Continue([failed_update(why)])
+        }
+        .Gone => {
+            h.staged = .None
+            .Continue([failed_update("the staged build is gone; it will be fetched again")])
+        }
+        .Installed(version) => {
+            h.staged = .None
+            let argv = std.os.args()
+            argv[0] = dest.clone()
+            let why = "a variable holds a NUL byte"
+            try {
+                let env = std.sys.Env.snapshot().set(anyr.launcher.SCREEN_ENV, screen.name())?
+                provide { std.sys.ProcSys } { std.sys.exec_replace(dest, argv, env)? }
+                why = "it could not be started"
+            } catch {
+                std.Malformed { .. } => {}
+                std.os.Errno { code } => { why = "os error $code" }
+            }
+            .Continue([failed_update("anyr $version is installed but did not start: $why. Run anyr again to use it.")])
+        }
+    }
+}
+
+fn failed_update(reason: str) -> anyr.launcher.Msg {
+    anyr.launcher.Msg.Update(.Failed { reason: reason.clone() })
+}
+
+// --- entry -----------------------------------------------------------------------
+
 pub fn run_menu(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("menu")
+    let screen: anyr.launcher.Screen = match std.sys.Env.var(anyr.launcher.SCREEN_ENV) {
+        .Some(s) => anyr.launcher.named(s) ?? anyr.launcher.Screen.Home
+        .None => anyr.launcher.Screen.Home
+    }
+    run_launcher(parsed, screen)?
+}
+
+fn env_size(key: str, fallback: u64) -> u64 needs { anyr.Cli } {
+    let n = std.num.parse_u64((std.sys.Env.var(key) ?? "").trim()) ?? 0
+    if n > 0 { n } else { fallback }
+}
+
+fn window_size() -> (u64, u64) needs { anyr.Cli } {
+    let size: Option<std.sys.Winsize> = (try std.os.term_winsize(1)).ok()
+    if size is .Some(s) && s.cols > 0 && s.rows > 0 { return (s.cols.to_u64(), s.rows.to_u64()) }
+    (env_size("COLUMNS", 80), env_size("LINES", 24))
 }
 
 pub fn run_launcher(parsed: anyr.parse.ParsedArgs, screen: anyr.launcher.Screen) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("menu")
+    let host = Host.new(parsed)
+    let facts = host.gather()
+    if anyr.tui.wants_dump(parsed) {
+        let (cols, rows) = (env_size("COLUMNS", 80), env_size("LINES", 24))
+        let caps = anyr.launcher.detect_caps(true, cols, rows)
+        let shown = anyr.launcher.Launcher.new(move facts, screen)
+        anyr.out.text(anyr.launcher.view(shown, caps, cols, rows).plain())
+        return 0
+    }
+    if !anyr.term.is_interactive() {
+        anyr.out.text(anyr.launcher.listing(facts))
+        return 0
+    }
+    host.update_dest = anyr.autoupdate.launcher_dest(parsed)
+    anyr.state.Session.hold_comment_notice()
+    let m = anyr.launcher.Launcher.new(move facts, screen)
+    let (cols, rows) = window_size()
+    let caps = anyr.launcher.detect_caps(true, cols, rows)
+    host.warm()
+    let code = match caps.driver {
+        .Fullscreen => anyr.launcher.run_live(mut m, mut host)?
+        _ => anyr.launcher.run_line(mut m, mut host, caps, cols)?
+    }
+    for line in host.equivalent { std.sys.Stdio.eprintln(anyr.term.dim(line)) }
+    if anyr.state.Session.take_comment_notice() is .Some(note) { std.sys.Stdio.eprintln(anyr.term.dim(note)) }
+    // A build staged during the session installs on the next start; say so.
+    if host.staged_version() is .Some(version) { std.sys.Stdio.eprintln(anyr.term.dim("Updated to $version on next start")) }
+    code
 }

@@ -1,0 +1,223 @@
+/// The line driver (src/launcher/line.rs), for `TERM=dumb`, `ANYR_TUI=0` and
+/// tiny windows. It prints the screen as numbered lines and reads one typed
+/// line per step: `3` is row 3 then Enter, `m3` is row 3 then `m`.
+namespace anyr.launcher
+
+/// Feed one message and run the effects it leads to. `held` says the driver
+/// has the terminal in raw mode, which an effect that needs the real terminal
+/// gives back first. `.Some` is the exit code once the launcher is done.
+pub fn feed(mut m: Launcher, mut host: anyr.cmd.menu.Host, move msg: Msg, mut held: bool) -> Option<u8> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let effect = update(mut m, move msg)
+    match effect {
+        .None => .None
+        .Quit => .Some(0)
+        _ => {
+            if effect.needs_terminal() && !effect.keeps_screen() && held {
+                anyr.tui.raw_off(1)
+                held = false
+            }
+            match host.run(move effect)? {
+                .Exit(code) => .Some(code)
+                .Continue(msgs) => feed_all(mut m, mut host, move msgs, mut held)?
+            }
+        }
+    }
+}
+
+/// `feed` for each, in order.
+pub fn feed_all(mut m: Launcher, mut host: anyr.cmd.menu.Host, move msgs: Vec<Msg>, mut held: bool) -> Option<u8> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    while !msgs.is_empty() {
+        let msg = try { msgs.remove(0)? } catch { std.NotFound => break }
+        if feed(mut m, mut host, move msg, mut held)? is .Some(code) { return .Some(code) }
+    }
+    .None
+}
+
+/// What arrived from the threads and the clock.
+pub fn gathered(mut host: anyr.cmd.menu.Host, ch: std.sync.Channel<anyr.cmd.menu.Report>) -> Vec<Msg> needs { anyr.Cli } {
+    let out: Vec<Msg> = []
+    loop {
+        let got: std.Result<anyr.cmd.menu.Report, std.sync.TryRecvError> = ch.try_recv()
+        match move got {
+            .Ok(report) => host.report(move report, mut out)
+            .Err(_) => break
+        }
+    }
+    host.poll(mut out)
+    out
+}
+
+/// One line from stdin; `.None` when it ended.
+fn read_line() -> Option<str> needs { anyr.Cli } {
+    let line = std.bytes.Bytes.new()
+    let any = false
+    // One byte at a time, so the next line stays in the pipe.
+    loop {
+        let one = std.bytes.Bytes.new()
+        let n = try { std.sys.Stdio.read_in_max(mut one, 1)? } catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+        any = true
+        if one.len() > 0 && one.view_of()[0] == '\n' { break }
+        line.push_bytes(one.view_of())
+    }
+    if any { .Some("${line.to_str() ?? ""}") } else { .None }
+}
+
+fn waits_for_credits(m: Launcher) -> bool {
+    m.facts.signed_in && (m.credits is .Loading)
+}
+
+fn waits_for_code(m: Launcher) -> bool {
+    (m.screen is .Login) && (m.login is .Starting)
+}
+
+pub fn run_line(mut m: Launcher, mut host: anyr.cmd.menu.Host, caps: Caps, cols: u64) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let typed = Caps { driver: caps.driver, glyphs: caps.glyphs, layout: .Line }
+    let queue: std.sync.Channel<anyr.cmd.menu.Job> = std.sync.Channel.unbounded()
+    let ch: std.sync.Channel<anyr.cmd.menu.Report> = std.sync.Channel.unbounded()
+    let code: u8 = 0
+    let failed: Option<anyr.exit.Fail> = .None
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        let first = true
+        let held = false
+        let done = false
+        try {
+            while !done {
+                let msgs = gathered(mut host, ch)
+                if feed_all(mut m, mut host, move msgs, mut held)? is .Some(c) {
+                    code = c
+                    break
+                }
+                // The first screen names the account and its credits, which
+                // arrive from a thread; a typed line cannot redraw them in
+                // later, so wait a moment rather than show a half-filled
+                // header. A device login's code is waited for the same way.
+                for stage in 0u64..2 {
+                    if stage == 0 && !first { continue }
+                    let limit: u64 = if stage == 0 { 1_000_000_000 } else { 5_000_000_000 }
+                    let until = std.sys.Clock.now() + limit
+                    while (if stage == 0 { waits_for_credits(m) } else { waits_for_code(m) }) && std.sys.Clock.now() < until {
+                        let (started, _) = host.send_jobs(queue)
+                        for _ in 0..started { tasks.push_linear(fork { anyr.cmd.menu.run_next(queue, ch) }) }
+                        std.sys.Clock.sleep(std.time.millis(25))
+                        let more = gathered(mut host, ch)
+                        if feed_all(mut m, mut host, move more, mut held)? is .Some(c) {
+                            code = c
+                            done = true
+                            break
+                        }
+                    }
+                    if done { break }
+                }
+                if done { break }
+                first = false
+                let secret = match m.modal {
+                    .Some(.Input { field, text: _ }) => field is .Key
+                    _ => false
+                }
+                let prompt: str = match m.modal {
+                    .Some(.Confirm { question: _, yes: _ }) => "y/n> "
+                    _ => if secret { "key> " } else { "> " }
+                }
+                anyr.out.text(view(m, typed, cols, NO_LIMIT).plain())
+                let line: str = if secret {
+                    // A pasted key is read with echo off.
+                    anyr.term.prompt_secret(prompt)?
+                } else {
+                    anyr.out.text(prompt)
+                    match read_line() {
+                        .Some(l) => l
+                        .None => break
+                    }
+                }
+                anyr.out.line("")
+                let keys = keys_for(mut m, "${line.trim()}")
+                for key in keys {
+                    if feed(mut m, mut host, Msg.Key(key.clone()), mut held)? is .Some(c) {
+                        code = c
+                        done = true
+                        break
+                    }
+                }
+                let (started, _) = host.send_jobs(queue)
+                for _ in 0..started { tasks.push_linear(fork { anyr.cmd.menu.run_next(queue, ch) }) }
+            }
+        } catch {
+            anyr.exit.Fail { code: c, message, request_id } => failed = .Some(anyr.exit.Fail { code: c, message, request_id })
+        }
+        // Do not wait for a lookup the user has left.
+        tasks.drain_with({ move t => t.cancel() })
+    }
+    std.sync.Channel.release(move queue)
+    std.sync.Channel.release(move ch)
+    if failed is .Some(e) { fail e.clone() }
+    code
+}
+
+/// One typed line as the keys it stands for. A row number moves the cursor
+/// first, since a typed line has no arrow keys.
+pub fn keys_for(mut m: Launcher, line: str) -> Vec<Key> {
+    match m.modal {
+        .Some(modal) => match modal {
+            .Input { field, text: _ } => {
+                m.modal = .Some(Modal.Input { field: field.clone(), text: line.clone() })
+                return [.Enter]
+            }
+            .Confirm { question: _, yes: _ } => {
+                let low = std.text.ascii_lower_str(line)
+                return if low == "y" || low == "yes" { [Key.Char { s: "y" }] } else { [Key.Esc] }
+            }
+            .Help { at: _ } => return [.Esc]
+            .Pick { options, at: _ } => {
+                // A typed line names the row to take; anything else leaves.
+                let n = std.num.parse_u64(line) ?? 0
+                if n >= 1 && n <= options.len() {
+                    m.modal = .Some(Modal.Pick { options: options.clone(), at: n - 1 })
+                    return [.Enter]
+                }
+                return [.Esc]
+            }
+        }
+        .None => {}
+    }
+    // WHY: a typed line has no Enter key; an empty line is the Enter of the
+    // sign-in screen, whose "try again" has no row number to type.
+    if line.is_empty() {
+        return if m.screen is .Login { [Key.Enter] } else { [] }
+    }
+    if line == "esc" { return [.Esc] }
+    let split = line.len()
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b >= '0' && b <= '9' {
+            split = i
+            break
+        }
+    }
+    let word = "${line[..split]}"
+    let number = "${line[split..]}"
+    let row: Option<u64> = if number.is_empty() {
+        .None
+    } else {
+        let n = std.num.parse_u64(number) ?? 0
+        if n >= 1 && n <= m.len() { .Some(n) } else { .None }
+    }
+    let letters: Vec<str> = []
+    for c in std.text.chars(word) {
+        let one = ""
+        one.push_char(c)
+        letters.push(one)
+    }
+    if letters.is_empty() && !number.is_empty() && row.is_some() {
+        m.cursor = (row ?? 1) - 1
+        return [.Enter]
+    }
+    if letters.len() == 1 && !number.is_empty() && row.is_some() {
+        m.cursor = (row ?? 1) - 1
+        return [Key.Char { s: letters[0].clone() }]
+    }
+    if letters.len() == 1 && number.is_empty() { return [Key.Char { s: letters[0].clone() }] }
+    m.notice = .Some("\"$line\" is not a row number or a key on this screen.")
+    []
+}

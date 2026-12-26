@@ -520,6 +520,74 @@ fn spawn_check() needs { anyr.Cli } {
     } catch { std.sys.IoError { .. } => {} }
 }
 
+// --- what the launcher asks ------------------------------------------------------
+
+/// The variable that turns auto-update off for this run, if one does.
+pub fn env_disabled_by() -> Option<str> needs { anyr.Cli } {
+    if env_flag("ANYR_NO_AUTO_UPDATE") == .Some(true) { .Some("ANYR_NO_AUTO_UPDATE") }
+    else if env_flag("ANYR_NO_UPDATE") == .Some(true) { .Some("ANYR_NO_UPDATE") }
+    else if in_ci() { .Some("CI") }
+    else if env_flag("ANYR_AUTO_UPDATE") == .Some(false) { .Some("ANYR_AUTO_UPDATE") }
+    else { .None }
+}
+
+/// Where a staged build would go, when the updater is on for this run.
+pub fn launcher_dest(parsed: anyr.parse.ParsedArgs) -> Option<str> needs { anyr.Cli } {
+    if skip("menu", parsed) { return .None }
+    anyr.upgrade.install_dest_quietly()
+}
+
+/// The version staged beside `dest` and ready to install.
+pub fn staged_version(dest: str) -> Option<str> needs { anyr.Cli } {
+    let state = load()
+    let path: str = state.pending_path.clone() ?? ""
+    let version: str = state.pending_version.clone() ?? ""
+    if path.is_empty() || version.is_empty() || state.pending_sha256.is_none() { return .None }
+    if installable(state, dest, anyr.upgrade.configured_channel(), path, version) { .Some(version) } else { .None }
+}
+
+/// How often a long-lived screen looks whether a check is due.
+pub fn ticker_step_secs() -> u64 needs { anyr.Cli } { std.num.min(std.num.max(interval_secs(), 5u64), 60u64) }
+
+/// Start a detached check once the interval since the last one has passed.
+pub fn check_if_due() needs { anyr.Cli } {
+    if !checked_recently(load()) { spawn_check() }
+}
+
+/// What installing the staged build from the launcher came to.
+pub enum Applied {
+    /// Another process holds the update lock.
+    Busy
+    Failed(str)
+    /// There is nothing staged any more.
+    Gone
+    Installed(str)
+}
+
+pub fn apply_for_restart(dest: str) -> Applied needs { anyr.Cli } {
+    let lock = match anyr.upgrade.try_lock_quietly() {
+        .Some(l) => l
+        .None => return .Busy
+    }
+    defer std.sys.Fs.close_quiet(move lock)
+    let state = load()
+    let channel = anyr.upgrade.configured_channel()
+    let out: Applied = .Gone
+    try {
+        if apply_pending(dest, mut state, channel)? is .Some(version) {
+            keep_if_healthy(dest, version, mut state)?
+            out = .Installed(version.clone())
+        }
+    } catch {
+        anyr.exit.Fail { message, .. } => {
+            state.last_error = .Some(message.clone())
+            out = .Failed(message)
+        }
+    }
+    state.save()
+    out
+}
+
 pub fn on_startup(command: str, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } {
     // `anyr telemetry off` as the very first command must not ping first.
     if command != "telemetry" { anyr.telemetry.on_startup(anyr.term.machine_output(parsed)) }
