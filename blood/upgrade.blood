@@ -1,6 +1,979 @@
-/// `anyr upgrade` (src/upgrade.rs). Not in the Blood build yet.
+/// `anyr upgrade` / `anyr update` (src/upgrade.rs): list releases, download,
+/// verify against checksums.txt, swap, and roll back.
+///
+/// This build installs only `anyr-blood-<os>-<arch>` assets.
 namespace anyr.upgrade
 
+const RELEASE_DOWNLOAD_PREFIX: str = "https://github.com/AnyRouterHQ/cli/releases/download/"
+const LEGACY_DOWNLOAD_PREFIX: str = "https://github.com/anyrouter-dev/cli/releases/download/"
+const CHECKSUMS_REQUIRED_FROM: str = "0.1.14"
+const BETA_MIN_AGE_SECS: i64 = 30 * 60
+const AUTO_MAX_CANDIDATES: u64 = 2
+const AUTO_DEADLINE_SECS: u64 = 5 * 60
+const MAX_REDIRECTS: u64 = 5
+const START_USING: str = "Run anyr to start using the new version."
+const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+const FRAME_MS: i64 = 80
+const MIN_FRAMES: u64 = 4
+
+fn untagged(v: str) -> str {
+    let t = "${v.trim()}"
+    if t.starts_with("v") { "${t[1..]}" } else { t.clone() }
+}
+
+pub fn needs_upgrade(current: str, latest: str) -> bool {
+    match (anyr.channel.parse_version(current), anyr.channel.parse_version(latest)) {
+        (.Some(cur), .Some(lat)) => anyr.channel.compare(lat, cur) > 0
+        _ => {
+            let cur = untagged(current)
+            let lat = untagged(latest)
+            !lat.is_empty() && lat != cur
+        }
+    }
+}
+
+fn redact_printed(key: str, value: str) -> str {
+    if value.contains("sk-ar-") { anyr.spawn.redact_value("API_KEY", value) } else { anyr.spawn.redact_value(key, value) }
+}
+
+fn fixture_path(parsed: anyr.parse.ParsedArgs) -> Option<str> needs { anyr.Cli } {
+    let found: Option<str> = match anyr.parse.string_flag(parsed.flags, "fixture") {
+        .Some(f) => .Some(f.clone())
+        .None => anyr.env("ANYR_RELEASES_JSON")
+    }
+    match found {
+        .Some(f) => if f.trim().is_empty() { .None } else { .Some(f.clone()) }
+        .None => .None
+    }
+}
+
+/// The loopback release server a test points at.
+pub fn mock_release_base() -> Option<str> needs { anyr.Cli } {
+    let raw = anyr.env(anyr.autoupdate.ENV_UPDATE_BASE_URL)?
+    let base = "${raw.trim()}"
+    while base.ends_with("/") { base = "${base[..base.len() - 1]}" }
+    let local = base.starts_with("http://127.0.0.1:") || base.starts_with("http://localhost:") || base.starts_with("http://[::1]:")
+    if local { .Some(base.clone()) } else { .None }
+}
+
+fn check_deadline(deadline: Option<u64>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if deadline is .Some(d) {
+        if std.sys.Clock.now() >= d { fail anyr.exit.err("background update check timed out") }
+    }
+}
+
+fn releases_of(text: str) -> Vec<anyr.channel.Release> fails { anyr.exit.Fail } {
+    match anyr.channel.parse_releases(text) {
+        .Ok(list) => list
+        .Err(why) => fail anyr.exit.err(why)
+    }
+}
+
+fn reply_releases(reply: anyr.http.Reply) -> Vec<anyr.channel.Release> fails { anyr.exit.Fail } {
+    if reply.status < 200 || reply.status >= 300 { fail anyr.exit.err(anyr.channel.releases_http_error(reply.status, reply.body)) }
+    releases_of(reply.body)?
+}
+
+fn fetch_api(token: Option<str>) -> Vec<anyr.channel.Release> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let reply = match token {
+        .Some(t) => anyr.http.http_get_github(anyr.channel.RELEASES_API, t)?
+        .None => anyr.http.http_get_github_unauth(anyr.channel.RELEASES_API)?
+    }
+    reply_releases(reply)?
+}
+
+fn fetch_html(deadline: Option<u64>) -> Vec<anyr.channel.Release> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let reply = anyr.http.http_get_web(anyr.channel.RELEASES_HTML)?
+    if reply.status < 200 || reply.status >= 300 { fail anyr.exit.err(anyr.channel.releases_http_error(reply.status, reply.body)) }
+    let releases = match anyr.channel.parse_releases_html(reply.body) {
+        .Ok(list) => list
+        .Err(why) => fail anyr.exit.err(why)
+    }
+    let out: Vec<anyr.channel.Release> = []
+    for r in releases {
+        check_deadline(deadline)?
+        let release = r.copy_of()
+        if release.assets.is_empty() {
+            let prefix = anyr.channel.EXPANDED_ASSETS_PREFIX.clone()
+            let tag = release.tag.clone()
+            try {
+                let page = anyr.http.http_get_web("$prefix$tag")?
+                if page.status >= 200 && page.status < 300 { anyr.channel.merge_expanded_assets(mut release, page.body) }
+            } catch { anyr.exit.Fail { .. } => {} }
+        }
+        out.push(move release)
+    }
+    out
+}
+
+fn fetch_releases(deadline: Option<u64>) -> Vec<anyr.channel.Release> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let errors: Vec<str> = []
+    if anyr.channel.github_token() is .Some(token) {
+        try { return fetch_api(.Some(token.clone()))? } catch {
+            anyr.exit.Fail { message, .. } => errors.push("GitHub REST API (with token): $message")
+        }
+    }
+    try { return fetch_api(.None)? } catch {
+        anyr.exit.Fail { message, .. } => errors.push("GitHub REST API (unauthenticated): $message")
+    }
+    try { fetch_html(deadline)? } catch {
+        anyr.exit.Fail { message, .. } => {
+            let msg = std.text.join(errors, "; ")
+            if !msg.is_empty() { msg = "$msg; " }
+            fail anyr.exit.err("${msg}Fell back to github.com/releases (not the REST API), which also failed: $message\n\nReinstall the latest binary from the project website; it replaces any local broken copy and re-downloads the correct one:\n\n  curl -fsSL https://anyrouter.dev/cli.sh | bash\n")
+        }
+    }
+}
+
+fn load_releases(fixture: Option<str>, deadline: Option<u64>) -> Vec<anyr.channel.Release> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if fixture is .Some(path) {
+        let text = try { std.sys.Fs.read_text(path)? } catch {
+            std.Malformed { .. } => fail anyr.exit.err("could not read releases fixture $path: not valid UTF-8")
+            std.sys.IoError { kind, .. } => {
+                let why = anyr.config.io_text(kind)
+                fail anyr.exit.err("could not read releases fixture $path: $why")
+            }
+        }
+        return releases_of(text)?
+    }
+    if mock_release_base() is .Some(base) {
+        return reply_releases(anyr.http.http_get_web("$base/releases.json")?)?
+    }
+    fetch_releases(deadline)?
+}
+
+fn channel_switch(parsed: anyr.parse.ParsedArgs) -> Option<anyr.channel.Channel> fails { anyr.exit.Fail } {
+    let beta = parsed.flag_true("beta")
+    let stable = parsed.flag_true("stable")
+    if beta && stable { fail anyr.exit.err("Use either --beta or --stable, not both.") }
+    if (beta || stable) && anyr.parse.string_flag(parsed.flags, "channel").is_some() {
+        fail anyr.exit.err("--beta/--stable cannot be combined with --channel.")
+    }
+    if beta { return .Some(anyr.channel.Channel.Beta) }
+    if stable { return .Some(anyr.channel.Channel.Stable) }
+    .None
+}
+
+fn channel_of_version(version: str) -> anyr.channel.Channel {
+    match anyr.channel.parse_version(version) {
+        .Some(v) => if v.pre.is_empty() { anyr.channel.Channel.Stable } else { anyr.channel.Channel.Beta }
+        .None => anyr.channel.Channel.Stable
+    }
+}
+
+fn parsed_channel(text: str) -> anyr.channel.Channel fails { anyr.exit.Fail } {
+    match anyr.channel.parse_channel(text) {
+        .Ok(c) => c
+        .Err(why) => fail anyr.exit.err(why)
+    }
+}
+
+fn saved_config() -> Option<anyr.config.Config> needs { anyr.Cli } {
+    let path = anyr.config.resolve_config_path(.None)
+    try { anyr.config.load_config(path)? } catch { anyr.exit.Fail { .. } => .None }
+}
+
+fn channel_checked() -> anyr.channel.Channel needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if saved_config() is .Some(config) {
+        if config.channel is .Some(ch) { return parsed_channel(ch)? }
+    }
+    if anyr.env("ANYR_CHANNEL") is .Some(v) {
+        if !v.trim().is_empty() { return parsed_channel("${v.trim()}")? }
+    }
+    channel_of_version(anyr.VERSION)
+}
+
+pub fn configured_channel() -> anyr.channel.Channel needs { anyr.Cli } {
+    try { channel_checked()? } catch { anyr.exit.Fail { .. } => channel_of_version(anyr.VERSION) }
+}
+
+fn resolve_channel(parsed: anyr.parse.ParsedArgs) -> anyr.channel.Channel needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if channel_switch(parsed)? is .Some(c) { return c }
+    if anyr.parse.string_flag(parsed.flags, "channel") is .Some(flag) {
+        try { return parsed_channel(flag)? } catch {
+            anyr.exit.Fail { message, .. } => fail anyr.exit.tag(anyr.exit.USAGE, message)
+        }
+    }
+    channel_checked()?
+}
+
+fn persist_channel(channel: anyr.channel.Channel) -> bool needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.resolve_config_path(.None)
+    let config: anyr.config.Config = match saved_config() {
+        .Some(c) => c
+        .None => anyr.config.Config.empty()
+    }
+    let next = channel.name()
+    let saved: str = config.channel.clone() ?? ""
+    let changed = saved != next
+    if !changed && config.channel.is_some() { return false }
+    let was_unset = config.channel.is_none()
+    config.channel = .Some(next.clone())
+    anyr.config.write_config(config, path)?
+    changed || was_unset
+}
+
+fn print_redacted_env() needs { anyr.Cli } {
+    for key in ["ANYR_CHANNEL", "ANYR_RELEASES_JSON", "ANYROUTER_API_KEY", "ANYR_SETUP_BIN", "GH_TOKEN", "GITHUB_TOKEN", "ANYR_GITHUB_TOKEN"] {
+        if anyr.env(key) is .Some(value) {
+            let shown = redact_printed(key, value)
+            anyr.out.line(field("env", "$key=$shown"))
+        }
+    }
+}
+
+enum Plan { UpToDate, Ahead(str), Install(Vec<anyr.channel.Release>) }
+
+fn plan_update(current: str, candidates: Vec<anyr.channel.Release>, allow_downgrade: bool) -> Plan {
+    if candidates.is_empty() { return Plan.UpToDate }
+    let latest = candidates[0].version()
+    if untagged(current) == untagged(latest) { return Plan.UpToDate }
+    let newer: Vec<anyr.channel.Release> = []
+    for r in candidates {
+        if needs_upgrade(current, r.version()) { newer.push(r.copy_of()) }
+    }
+    if !newer.is_empty() { return Plan.Install(move newer) }
+    if allow_downgrade {
+        let all: Vec<anyr.channel.Release> = []
+        for r in candidates { all.push(r.copy_of()) }
+        return Plan.Install(move all)
+    }
+    Plan.Ahead(latest.clone())
+}
+
+fn downgrade_hint(channel: anyr.channel.Channel) -> str needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    let name = channel.name()
+    "$bin update --$name --force"
+}
+
+fn tag_of_url(url: str) -> Option<str> {
+    let marker = "/releases/download/"
+    let at = try { std.text.find(url, marker)? } catch { std.NotFound => return .None }
+    let rest = "${url[at + marker.len()..]}"
+    let cut = rest.len()
+    for i in 0..rest.len() {
+        if rest.byte(i) == '/' {
+            cut = i
+            break
+        }
+    }
+    if cut == 0 { .None } else { .Some("${rest[..cut]}") }
+}
+
+fn download_status_error(status: u16, url: str) -> str needs { anyr.Cli } {
+    if status == 404 {
+        if tag_of_url(url) is .Some(tag) {
+            let bin = anyr.help.invoked_bin()
+            return "Release $tag has no binary assets uploaded yet. Try `$bin update --beta`, or re-run later."
+        }
+    }
+    "download HTTP $status from $url"
+}
+
+fn download_binary(url: str, dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let at = url.clone()
+    for _ in 0..(MAX_REDIRECTS + 1) {
+        let call = anyr.http.Call { method: .Get, url: at.clone(), limits: anyr.http.Limits.within(60_000), service: "GitHub" }
+        let got = try { anyr.http.save_get(call, dest)? } catch {
+            anyr.http.NoAnswer { message, .. } => fail anyr.exit.err("download failed: $message")
+        }
+        let status = got.status
+        if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
+            match got.location {
+                .Some(to) => at = to.clone()
+                .None => fail anyr.exit.err(download_status_error(status, url))
+            }
+            continue
+        }
+        if status < 200 || status >= 300 { fail anyr.exit.err(download_status_error(status, url)) }
+        if got.failed is .Some(why) { fail anyr.exit.err("could not save download: $why") }
+        return
+    }
+    fail anyr.exit.err("download failed: too many redirects")
+}
+
+fn validate_download_url(url: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let mocked = match mock_release_base() {
+        .Some(base) => url.starts_with("$base/")
+        .None => false
+    }
+    if url.starts_with(RELEASE_DOWNLOAD_PREFIX) || url.starts_with(LEGACY_DOWNLOAD_PREFIX) || mocked { return }
+    let prefix = RELEASE_DOWNLOAD_PREFIX.clone()
+    fail anyr.exit.err("refusing to install from $url: updates must come from $prefix")
+}
+
+fn checksums_required(url: str) -> bool {
+    let tag: str = tag_of_url(url) ?? ""
+    match (anyr.channel.parse_version(tag), anyr.channel.parse_version(CHECKSUMS_REQUIRED_FROM)) {
+        (.Some(ver), .Some(cutoff)) => anyr.channel.compare(ver, cutoff) >= 0
+        _ => true
+    }
+}
+
+/// What the binary at `path` calls itself.
+fn on_disk_version(path: str) -> Option<str> needs { anyr.Cli } {
+    let out = anyr.autoupdate.version_text(path)?
+    let words = out.trim().split(" ")
+    for w in words {
+        if !w.is_empty() { return .Some("${w.trim()}") }
+    }
+    .None
+}
+
+fn guard_not_older(on_disk: Option<str>, target: str, allow_downgrade: bool) fails { anyr.exit.Fail } {
+    if on_disk is .Some(disk) {
+        if !allow_downgrade && !needs_upgrade(disk, target) {
+            fail anyr.exit.err("refusing to replace anyr $disk with $target: installed build is not older")
+        }
+    }
+}
+
+/// The file an update replaces: this binary, through a symlink.
+pub fn install_dest() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let exe = try { std.sys.Process.self_path()? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("current_exe: $why")
+        }
+    }
+    if anyr.autoupdate.is_dev_build(exe) {
+        fail anyr.exit.err("refusing to self-update a cargo build at $exe; rebuild with cargo instead")
+    }
+    match (try std.sys.Fs.read_link(exe)).ok() {
+        .Some(target) => if target.starts_with("/") { target.clone() } else {
+            std.path.join((try std.path.parent(exe)).ok() ?? ".", target)
+        }
+        .None => exe.clone()
+    }
+}
+
+pub fn install_dest_quietly() -> Option<str> needs { anyr.Cli } {
+    try { .Some(install_dest()?) } catch { anyr.exit.Fail { .. } => .None }
+}
+
+pub fn sha256_hex_file(path: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let data = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("could not read $path: $why")
+        }
+    }
+    let digest = std.crypto.sha256(data.view_of())
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for i in 0..32 {
+        out.push_byte(hex.byte((digest[i] >> 4).to_u64()))
+        out.push_byte(hex.byte((digest[i] & 0x0f).to_u64()))
+    }
+    (move out).into_str_lossy()
+}
+
+/// checksums.txt beside the asset, or none for a release without one.
+fn fetch_checksums(url: str) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try {
+        let reply = anyr.http.send_once(anyr.http.Call { method: .Get, url: url.clone(), limits: anyr.http.Limits.within(60_000), service: "GitHub" })?
+        if reply.status == 404 { return .None }
+        if reply.status < 200 || reply.status >= 300 {
+            let status = reply.status
+            fail anyr.exit.err("checksums download HTTP $status from $url")
+        }
+        .Some(reply.body.clone())
+    } catch {
+        anyr.http.NoAnswer { message, .. } => fail anyr.exit.err("checksums download failed: $message")
+        anyr.exit.Fail { code, message, .. } => fail anyr.exit.tag(code, message)
+    }
+}
+
+fn last_segment(url: str) -> str {
+    let start: u64 = 0
+    for i in 0..url.len() {
+        if url.byte(i) == '/' { start = i + 1 }
+    }
+    "${url[start..]}"
+}
+
+fn verify_asset(url: str, tmp: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let asset = last_segment(url)
+    let checksums: str = if url.len() > asset.len() { "${url[..url.len() - asset.len()]}checksums.txt" } else { "checksums.txt" }
+    match fetch_checksums(checksums)? {
+        .None => {
+            if checksums_required(url) {
+                let tag: str = tag_of_url(url) ?? "?"
+                fail anyr.exit.err("release $tag has no checksums.txt; refusing to install an unverified binary")
+            }
+            std.sys.Stdio.eprintln("warning: legacy release has no checksums.txt — skipping verification")
+            sha256_hex_file(tmp)?
+        }
+        .Some(body) => {
+            let map = anyr.channel.parse_checksums(body)
+            let actual = sha256_hex_file(tmp)?
+            let expected = match map.get_cloned(asset) {
+                .Some(e) => e
+                .None => fail anyr.exit.err("checksums.txt has no entry for $asset")
+            }
+            if !std.text.eq_ignore_ascii_case(expected, actual) {
+                fail anyr.exit.err("checksum mismatch for $asset: expected $expected, got $actual")
+            }
+            actual
+        }
+    }
+}
+
+const ANOTHER_UPDATE_RUNNING: str = "another anyr update is running; try again shortly"
+
+/// The lock every change to the installed binary and its state holds.
+fn try_lock() -> std.sys.Fs.Lock needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let dir = anyr.autoupdate.state_dir()
+    try { anyr.config.ensure_private_dir(dir)? } catch {
+        std.os.Errno { .. } => {}
+        std.sys.IoError { .. } => {}
+    }
+    let path = std.path.join(dir, "update.lock")
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+        std.sys.Fs.close_quiet(move fd)
+    } catch { std.sys.IoError { .. } => {} }
+    let got: Option<std.sys.Fs.Lock> = try { std.sys.Fs.try_lock_path(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("could not lock $path: $why")
+        }
+    }
+    match move got {
+        .Some(lock) => {
+            let pid = std.sys.Process.pid()
+            try { std.sys.write_text(path, "$pid\n")? } catch { std.sys.IoError { .. } => {} }
+            lock
+        }
+        .None => fail anyr.exit.err(ANOTHER_UPDATE_RUNNING)
+    }
+}
+
+pub fn try_lock_quietly() -> Option<std.sys.Fs.Lock> needs { anyr.Cli } {
+    try { .Some(try_lock()?) } catch { anyr.exit.Fail { .. } => .None }
+}
+
+/// Download `url`, verify it and make it executable beside `dest`.
+fn download_verified(url: str, dest: str, allow_downgrade: bool) -> (str, str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    validate_download_url(url)?
+    if tag_of_url(url) is .Some(tag) {
+        guard_not_older(on_disk_version(dest), untagged(tag), allow_downgrade)?
+    }
+    anyr.autoupdate.clear_stale_downloads(dest)
+    let pid = std.sys.Process.pid()
+    let tmp = anyr.autoupdate.sibling(dest, "download.$pid")
+    let sha = ""
+    try {
+        download_binary(url, tmp)?
+        sha = verify_asset(url, tmp)?
+        try {
+            let fd = std.sys.Fs.open(tmp, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.os.fchmod(fd.borrow().raw_fd(), 0o755)?
+        } catch {
+            std.os.Errno { code } => fail anyr.exit.err("chmod $tmp: os error $code")
+            std.sys.IoError { kind, .. } => {
+                let why = anyr.config.io_text(kind)
+                fail anyr.exit.err("chmod $tmp: $why")
+            }
+        }
+    } catch {
+        anyr.exit.Fail { code, message, .. } => {
+            anyr.autoupdate.remove(tmp)
+            fail anyr.exit.tag(code, message)
+        }
+    }
+    (tmp, sha)
+}
+
+fn replace_binary(url: str, allow_downgrade: bool) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let dest = install_dest()?
+    let done = download_verified(url, dest, allow_downgrade)?
+    let tmp = done.0.clone()
+    let tag: str = tag_of_url(url) ?? "the new build"
+    let version = untagged(tag)
+    let state = anyr.autoupdate.load()
+    if !anyr.autoupdate.starts_ok(tmp) {
+        anyr.autoupdate.remove(tmp)
+        state.mark_bad(version)
+        state.save()
+        fail anyr.exit.err("anyr $version did not start; kept the current build")
+    }
+    try { anyr.autoupdate.swap_in(tmp, dest)? } catch {
+        anyr.exit.Fail { code, message, .. } => {
+            anyr.autoupdate.remove(tmp)
+            fail anyr.exit.tag(code, message)
+        }
+    }
+    try { anyr.autoupdate.keep_if_healthy(dest, version, mut state)? } catch {
+        anyr.exit.Fail { code, message, .. } => {
+            state.save()
+            fail anyr.exit.tag(code, message)
+        }
+    }
+}
+
+fn stage_binary(url: str, dest: str) -> (str, str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let done = download_verified(url, dest, false)?
+    let tmp = done.0.clone()
+    let pending = anyr.autoupdate.sibling(dest, "pending")
+    try { std.sys.Fs.rename(tmp, pending)? } catch {
+        std.sys.IoError { kind, .. } => {
+            anyr.autoupdate.remove(tmp)
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("could not stage $pending: $why")
+        }
+    }
+    (pending, done.1.clone())
+}
+
+fn skippable(message: str) -> bool {
+    let e = std.text.ascii_lower_str(message)
+    for part in ["checksum", "no entry for", "no binary assets", "download http", "download failed", "checksums download", "could not save download", "could not hash", "could not write"] {
+        if e.contains(part) { return true }
+    }
+    false
+}
+
+/// What to do with the first release that installs.
+enum Action { Stage { dest: str, deadline: u64 }, Replace { downgrade: bool } }
+
+struct Done { tag: str, path: str = "", sha: str = "" }
+
+fn warn_beside(message: str) needs { anyr.Cli } {
+    if std.sys.Stdio.is_tty(1) { anyr.out.text("\r\x1b[K\n$message\n\n") } else { std.sys.Stdio.eprintln(message) }
+}
+
+/// Try each release, newest first, past the ones that fail verification.
+fn try_releases(releases: Vec<anyr.channel.Release>, count: u64, action: Action) -> Done needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let os = anyr.channel.current_os()
+    let arch = anyr.channel.current_arch()
+    let last = "no installable release on this channel"
+    let n = std.num.min(count, releases.len())
+    for i in 0..n {
+        let url = anyr.channel.asset_url(releases[i], os, arch)
+        let tag = releases[i].tag.clone()
+        try {
+            match action {
+                .Stage { dest, deadline } => {
+                    check_deadline(.Some(deadline))?
+                    let staged = stage_binary(url, dest)?
+                    return Done { tag: tag.clone(), path: staged.0.clone(), sha: staged.1.clone() }
+                }
+                .Replace { downgrade } => {
+                    replace_binary(url, downgrade)?
+                    return Done { tag: tag.clone() }
+                }
+            }
+        } catch {
+            anyr.exit.Fail { code, message, .. } => {
+                if !skippable(message) { fail anyr.exit.tag(code, message) }
+                last = message.clone()
+                if action is .Replace { .. } {
+                    if i + 1 < n {
+                        let next = releases[i + 1].tag.clone()
+                        warn_beside("warning: skipped $tag ($message); trying $next")
+                    } else {
+                        warn_beside("warning: skipped $tag ($message)")
+                    }
+                }
+            }
+        }
+    }
+    fail anyr.exit.err(last)
+}
+
+fn too_young(r: anyr.channel.Release, now: i64) -> bool {
+    if !r.prerelease { return false }
+    match r.published_at {
+        .Some(p) => match anyr.civil.parse_utc(p) {
+            .Some(t) => now - t < BETA_MIN_AGE_SECS
+            .None => false
+        }
+        .None => false
+    }
+}
+
+fn run_auto(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } {
+    let lock = match try_lock_quietly() {
+        .Some(l) => l
+        .None => {
+            let state = anyr.autoupdate.load()
+            state.last_check = anyr.autoupdate.now_secs()
+            state.save()
+            return 0
+        }
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    let state = anyr.autoupdate.load()
+    if anyr.autoupdate.checked_recently(state) && !parsed.flag_true("force") { return 0 }
+    state.last_check = anyr.autoupdate.now_secs()
+    state.save()
+    let dir = anyr.autoupdate.state_dir()
+    anyr.autoupdate.remove(std.path.join(dir, "update.stamp"))
+    anyr.autoupdate.remove(std.path.join(dir, "update.notice"))
+    if install_dest_quietly() is .Some(dest) { anyr.autoupdate.clean_trash(dest) }
+    try {
+        auto_stage(parsed, mut state)?
+        state.last_error = .None
+    } catch {
+        anyr.exit.Fail { message, .. } => state.last_error = .Some(message.clone())
+    }
+    state.save()
+    0
+}
+
+fn auto_stage(parsed: anyr.parse.ParsedArgs, mut state: anyr.autoupdate.State) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let secs = anyr.autoupdate.env_secs("ANYR_UPDATE_DEADLINE_SECS", AUTO_DEADLINE_SECS)
+    let deadline = std.sys.Clock.now() + secs * 1_000_000_000
+    let channel = resolve_channel(parsed)?
+    state.channel = .Some(channel.name())
+    let fixture = fixture_path(parsed)
+    let releases = load_releases(fixture.clone(), .Some(deadline))?
+    check_deadline(.Some(deadline))?
+    let asset = anyr.channel.asset_name(anyr.channel.current_os(), anyr.channel.current_arch())
+    let now = anyr.civil.now_secs()
+    let skip: str = state.skip_version.clone() ?? ""
+    let candidates: Vec<anyr.channel.Release> = []
+    for r in anyr.channel.update_candidates(releases, channel, asset) {
+        let version = r.version()
+        if !skip.is_empty() && untagged(skip) == untagged(version) { continue }
+        if state.is_bad(version) || too_young(r, now) { continue }
+        candidates.push(r.copy_of())
+    }
+    let installable = match plan_update(anyr.VERSION, candidates, false) {
+        .Install(list) => list
+        _ => {
+            state.latest_seen = .None
+            return
+        }
+    }
+    let latest = installable[0].version()
+    state.latest_seen = .Some(latest.clone())
+    if fixture.is_some() || parsed.flag_true("dry-run") { return }
+    let dest = install_dest()?
+    let staged = anyr.autoupdate.sibling(dest, "pending")
+    let pending: str = state.pending_version.clone() ?? ""
+    if pending == latest && anyr.autoupdate.is_file(staged) { return }
+    if anyr.autoupdate.package_manager_hint(dest) is .Some(hint) {
+        state.hint = .Some(hint.clone())
+        return
+    }
+    if !anyr.autoupdate.dir_writable(dest) {
+        let bin = anyr.help.invoked_bin()
+        state.hint = .Some("sudo $bin update")
+        fail anyr.exit.err("$dest is not writable")
+    }
+    state.hint = .None
+    let done = try_releases(installable, AUTO_MAX_CANDIDATES, Action.Stage { dest: dest.clone(), deadline })?
+    state.pending_sha256 = .Some(done.sha.clone())
+    state.pending_path = .Some(done.path.clone())
+    state.pending_version = .Some(untagged(done.tag))
+}
+
+fn print_status(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let state = anyr.autoupdate.load()
+    let auto = anyr.autoupdate.enabled()
+    let channel = resolve_channel(parsed)?
+    let version = anyr.VERSION.clone()
+    if parsed.flag_true("json") {
+        anyr.exit.print_data(state.to_json(.Some(version.clone()), .Some(auto), .Some(channel.name())))
+        return 0
+    }
+    let when: str = if state.last_check == 0 { "never" } else {
+        let now = anyr.autoupdate.now_secs()
+        let age = if now > state.last_check { now - state.last_check } else { 0 }
+        "${age}s ago"
+    }
+    anyr.out.line(field("current", version))
+    anyr.out.line(field("channel", channel.name()))
+    anyr.out.line(field("auto", if auto { "on" } else { "off" }))
+    anyr.out.line(field("checked", when))
+    if state.latest_seen is .Some(v) { anyr.out.line(field("latest", v)) }
+    if state.pending_version is .Some(v) { anyr.out.line(field("pending", "$v (installs on next run)")) }
+    if state.skip_version is .Some(v) { anyr.out.line(field("skipped", "$v (rolled back)")) }
+    if !state.bad_versions.is_empty() {
+        let list = std.text.join(state.bad_versions, ", ")
+        anyr.out.line(field("bad", "$list (did not start; never retried)"))
+    }
+    if state.hint is .Some(h) { anyr.out.line(field("run", h)) }
+    if state.last_error is .Some(e) { anyr.out.line(field("error", anyr.term.warn(e))) }
+    0
+}
+
+fn drop_pending(mut state: anyr.autoupdate.State) needs { anyr.Cli } {
+    if state.pending_path is .Some(p) {
+        if install_dest_quietly() is .Some(dest) { anyr.autoupdate.remove_own_pending(dest, p) }
+    }
+    state.clear_pending()
+}
+
+fn run_rollback() -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let lock = try_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let dest = install_dest()?
+    anyr.autoupdate.rollback(dest)?
+    let state = anyr.autoupdate.load()
+    drop_pending(mut state)
+    let version = anyr.VERSION.clone()
+    state.skip_version = .Some(version.clone())
+    state.save()
+    let now: str = on_disk_version(dest) ?? "the previous build"
+    let mark = anyr.term.ok("✔")
+    let from = display_tag(version)
+    let to = display_tag(now)
+    anyr.out.line("$mark Rolled back $from -> $to. Auto-update skips $from until a newer release.")
+    0
+}
+
+fn record_error(message: str) needs { anyr.Cli } {
+    let state = anyr.autoupdate.load()
+    state.last_error = .Some(message.clone())
+    state.save()
+}
+
+fn check_body(channel: anyr.channel.Channel, latest: Option<str>, status: str, asset: str) -> std.json.Value {
+    let o = anyr.json.object()
+    o.push("asset", anyr.json.s(asset))
+    o.push("channel", anyr.json.s(channel.name()))
+    o.push("current", anyr.json.s(anyr.VERSION))
+    o.push("latest", anyr.json.opt_s(latest))
+    o.push("status", anyr.json.s(status))
+    (move o).finish()
+}
+
+/// Where this build's own release asset would be.
+fn current_asset_url() -> str needs { anyr.Cli } {
+    let current = anyr.channel.Release { tag: anyr.VERSION.clone(), prerelease: false }
+    anyr.channel.asset_url(current, anyr.channel.current_os(), anyr.channel.current_arch())
+}
+
+fn already_up_to_date(channel: anyr.channel.Channel) needs { anyr.Cli } {
+    let mark = anyr.term.ok("✔")
+    let tag = display_tag(anyr.VERSION)
+    let name = channel.name()
+    anyr.out.line("$mark Already up to date ($tag, $name channel)")
+}
+
+fn print_up_to_date(parsed: anyr.parse.ParsedArgs, channel: anyr.channel.Channel) -> u8 needs { anyr.Cli } {
+    if wants_check(parsed) && parsed.flag_true("json") {
+        let version = anyr.VERSION.clone()
+        anyr.exit.print_data(check_body(channel, .Some(version), "up_to_date", current_asset_url()))
+        return 0
+    }
+    if wants_check(parsed) {
+        print_version_report(channel, anyr.VERSION)
+        anyr.out.line(field("asset", current_asset_url()))
+        anyr.out.line(field("status", anyr.term.ok("up to date")))
+        return 0
+    }
+    already_up_to_date(channel)
+    0
+}
+
+fn wants_check(parsed: anyr.parse.ParsedArgs) -> bool {
+    parsed.flag_true("check") || parsed.passthrough.contains("check")
+}
+
+/// A spinner without a thread: it draws a frame when asked.
+struct Spinner { tty: bool, message: str, frames: u64 = 0 }
+
+fn draw(mut s: Spinner) needs { anyr.Cli } {
+    let glyph = anyr.term.paint(.Blue, FRAMES[s.frames % 10])
+    let message = s.message.clone()
+    let line = clip("$glyph $message")
+    anyr.out.text("\r\x1b[2K$line")
+    s.frames += 1
+}
+
+fn clip(line: str) -> str needs { anyr.Cli } {
+    let width = anyr.term.width() ?? 80
+    anyr.term.truncate_ansi(line, std.num.max(if width > 0 { width - 1 } else { 0 }, 1))
+}
+
+fn start_spinner(message: str) -> Spinner needs { anyr.Cli } {
+    let s = Spinner { tty: std.sys.Stdio.is_tty(1), message: message.clone() }
+    if s.tty { draw(mut s) } else { anyr.out.line(message) }
+    s
+}
+
+fn succeed(mut s: Spinner, message: str) needs { anyr.Cli } {
+    let mark = anyr.term.paint(.Success, "✔")
+    if s.tty {
+        while s.frames < MIN_FRAMES {
+            std.sys.Clock.sleep(std.time.millis(FRAME_MS))
+            draw(mut s)
+        }
+        let line = clip("$mark $message")
+        anyr.out.text("\r\x1b[2K$line\n")
+    } else {
+        anyr.out.line("$mark $message")
+    }
+    anyr.out.line("")
+    anyr.out.line(anyr.term.dim(START_USING))
+}
+
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("upgrade")
+    if parsed.flag_true("auto") { return run_auto(parsed) }
+    if parsed.flag_true("status") { return print_status(parsed)? }
+    if parsed.flag_true("rollback") { return run_rollback()? }
+    let switched = channel_switch(parsed)?
+    if switched is .Some(ch) {
+        let lock = try_lock()?
+        defer std.sys.Fs.Lock.release(move lock)
+        if persist_channel(ch)? {
+            let name = ch.name()
+            anyr.out.line("channel set to $name")
+        }
+        let state = anyr.autoupdate.load()
+        drop_pending(mut state)
+        state.save()
+    }
+    let channel = resolve_channel(parsed)?
+    let fixture = fixture_path(parsed)
+    let check = wants_check(parsed)
+    let releases: Vec<anyr.channel.Release> = []
+    try { releases = load_releases(fixture.clone(), .None)? } catch {
+        anyr.exit.Fail { code, message, .. } => {
+            if fixture.is_some() { fail anyr.exit.tag(code, message) }
+            record_error(message)
+            return print_up_to_date(parsed, channel)
+        }
+    }
+    let os = anyr.channel.current_os()
+    let arch = anyr.channel.current_arch()
+    let asset = anyr.channel.asset_name(os, arch)
+    let candidates = anyr.channel.update_candidates(releases, channel, asset)
+    if candidates.is_empty() {
+        let why = anyr.channel.no_release(channel, asset)
+        if check && parsed.flag_true("json") {
+            record_error(why)
+            anyr.exit.print_data(check_body(channel, .None, "no_release", current_asset_url()))
+            return 0
+        }
+        fail anyr.exit.err(why)
+    }
+    let latest_ver = candidates[0].version()
+    let url = anyr.channel.asset_url(candidates[0], os, arch)
+    let allow_downgrade = switched.is_some() && parsed.flag_true("force")
+    let plan = plan_update(anyr.VERSION, candidates, allow_downgrade)
+    let dry = parsed.flag_true("dry-run") || fixture.is_some()
+    let current = anyr.VERSION.clone()
+
+    if check && parsed.flag_true("json") {
+        let status: str = match plan {
+            .Install(_) => if needs_upgrade(current, latest_ver) { "update_available" } else { "downgrade_available" }
+            .UpToDate => "up_to_date"
+            .Ahead(_) => "ahead"
+        }
+        anyr.exit.print_data(check_body(channel, .Some(latest_ver.clone()), status, url))
+        return 0
+    }
+    if check {
+        print_version_report(channel, latest_ver)
+        anyr.out.line(field("asset", url))
+        match plan {
+            .Install(_) => {
+                let label: str = if needs_upgrade(current, latest_ver) { "update available" } else { "downgrade available" }
+                let painted = anyr.term.warn(label)
+                anyr.out.line(field("status", "$painted  $current -> $latest_ver"))
+                let bin = anyr.help.invoked_bin()
+                let again = "$bin update"
+                if switched is .Some(ch) {
+                    let name = ch.name()
+                    again = "$again --$name"
+                }
+                if allow_downgrade { again = "$again --force" }
+                anyr.out.line(field("run", again))
+            }
+            .UpToDate => anyr.out.line(field("status", anyr.term.ok("up to date")))
+            .Ahead(newest) => {
+                let ahead = anyr.term.ok("ahead")
+                let name = channel.name()
+                anyr.out.line(field("status", "$ahead  $current is newer than $name $newest"))
+                anyr.out.line(field("note", "kept until the channel catches up"))
+                anyr.out.line(field("run", downgrade_hint(channel)))
+            }
+        }
+        if parsed.flag_true("dry-run") { print_redacted_env() }
+        return 0
+    }
+
+    let installable = match plan {
+        .Install(list) => list
+        .UpToDate => {
+            already_up_to_date(channel)
+            return 0
+        }
+        .Ahead(newest) => {
+            let mark = anyr.term.ok("✔")
+            let tag = display_tag(current)
+            let other = display_tag(newest)
+            let name = channel.name()
+            let how = downgrade_hint(channel)
+            anyr.out.line("$mark Keeping $tag: newer than latest $name $other. Downgrade with `$how`.")
+            return 0
+        }
+    }
+
+    let target = installable[0].version()
+    let from = display_tag(current)
+    let to = display_tag(target)
+    let name = channel.name()
+    if dry {
+        let spinner = start_spinner("Updating $from -> $to ($name channel)")
+        succeed(mut spinner, "Would update to $to")
+        if parsed.flag_true("dry-run") { print_redacted_env() }
+        return 0
+    }
+    let lock = try_lock()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let spinner = start_spinner("Updating $from -> $to ($name channel)")
+    let done = Done { tag: "" }
+    try {
+        done = try_releases(installable, installable.len(), Action.Replace { downgrade: allow_downgrade })?
+    } catch {
+        anyr.exit.Fail { code, message, .. } => {
+            if spinner.tty { anyr.out.text("\r\x1b[K") }
+            fail anyr.exit.tag(code, message)
+        }
+    }
+    let first = installable[0].tag.clone()
+    if done.tag != first {
+        let got = done.tag.clone()
+        warn_beside("Installed $got after a newer $name $first release failed verification.")
+    }
+    let installed = untagged(done.tag)
+    let shown = display_tag(installed)
+    succeed(mut spinner, "Updated to $shown")
+    let state = anyr.autoupdate.load()
+    drop_pending(mut state)
+    state.skip_version = .None
+    let bad: Vec<str> = []
+    for v in state.bad_versions {
+        if untagged(v) != installed { bad.push(v.clone()) }
+    }
+    state.bad_versions = move bad
+    state.save()
+    0
+}
+
+fn field(key: str, value: str) -> str {
+    let label = "$key:"
+    let pad = if label.len() < 8 { " ".repeat(8 - label.len()) } else { "" }
+    "$label$pad $value"
+}
+
+fn display_tag(version: str) -> str {
+    let v = "${version.trim()}"
+    if v.starts_with("v") || v.starts_with("V") { v.clone() } else { "v$v" }
+}
+
+fn print_version_report(channel: anyr.channel.Channel, latest: str) needs { anyr.Cli } {
+    let version = anyr.VERSION.clone()
+    let built = anyr.buildinfo.display_time()
+    anyr.out.line(field("current", "$version (built $built)"))
+    anyr.out.line(field("latest", latest))
+    anyr.out.line(field("channel", channel.name()))
 }

@@ -641,6 +641,47 @@ fn open_plain_proxy(c: Call, variable: str, proxy: str) -> Streamed from {} need
     Streamed { status, headers, request_id: failed_request_id(status, headers), body: Body.Read(reply.body.clone()) }
 }
 
+// --- replies saved to a file -------------------------------------------------
+
+/// What `save_get` got: `location` of a redirect, or why a 2xx body was lost.
+pub struct Saved { status: u16, location: Option<str>, failed: Option<str> }
+
+/// A GET whose 2xx body is written to `dest`, a new private file, as it
+/// arrives. A redirect is reported, not followed.
+pub fn save_get(c: Call, dest: str) -> Saved needs { anyr.Cli } fails { NoAnswer } {
+    let Streamed { status, headers, request_id: _, body } = open(c)?
+    let location: Option<str> = header_in(headers, "location")
+    let wanted = status >= 200 && status < 300
+    let failed: Option<str> = .None
+    match move body {
+        .Read(bytes) => {
+            if wanted {
+                try { std.sys.Fs.write(dest, bytes.clone())? } catch {
+                    std.sys.IoError { kind, .. } => failed = .Some(anyr.config.io_text(kind))
+                }
+            }
+        }
+        .Live(s) => {
+            let stream = move s
+            if wanted {
+                try {
+                    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(dest), .Truncate, 0o600)?
+                    defer std.sys.Fs.close_quiet(move fd)
+                    while failed.is_none() {
+                        match try stream.next_chunk() {
+                            .Ok(.Some(chunk)) => std.sys.Fs.write_all(fd, chunk.view_of())?
+                            .Ok(.None) => break
+                            .Err(_) => failed = .Some("the connection broke")
+                        }
+                    }
+                } catch { std.sys.IoError { kind, .. } => failed = .Some(anyr.config.io_text(kind)) }
+            }
+            (move stream).close()
+        }
+    }
+    Saved { status, location, failed }
+}
+
 // --- whole replies -----------------------------------------------------------
 
 /// The body, whole: capped at 10 MiB and unzipped. An unreadable or oversized

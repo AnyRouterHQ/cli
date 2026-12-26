@@ -1,0 +1,411 @@
+/// Release channels, versions and asset names (src/channel.rs).
+///
+/// The Blood build ships its own assets, `anyr-blood-<os>-<arch>`, so that it can
+/// never install a Rust build over itself or the other way round.
+namespace anyr.channel
+
+pub const REPO: str = "AnyRouterHQ/cli"
+pub const RELEASES_API: str = "https://api.github.com/repos/AnyRouterHQ/cli/releases"
+pub const RELEASES_HTML: str = "https://github.com/AnyRouterHQ/cli/releases"
+pub const EXPANDED_ASSETS_PREFIX: str = "https://github.com/AnyRouterHQ/cli/releases/expanded_assets/"
+pub const DOWNLOAD_PREFIX: str = "https://github.com/AnyRouterHQ/cli/releases/download/"
+
+pub enum Channel { Stable, Beta }
+
+pub fn Channel.name(c: Channel) -> str { if c is .Stable { "stable" } else { "beta" } }
+
+pub fn parse_channel(s: str) -> std.Result<Channel, str> {
+    let t = std.text.ascii_lower_str("${s.trim()}")
+    if t == "" || t == "stable" || t == "latest" { return .Ok(.Stable) }
+    if t == "beta" || t == "pre" || t == "prerelease" { return .Ok(.Beta) }
+    .Err("Unknown channel \"$t\". Use stable or beta.")
+}
+
+pub fn github_token() -> Option<str> needs { anyr.Cli } {
+    for key in ["GH_TOKEN", "GITHUB_TOKEN", "ANYR_GITHUB_TOKEN"] {
+        if anyr.env(key) is .Some(v) {
+            if !v.trim().is_empty() { return .Some("${v.trim()}") }
+        }
+    }
+    .None
+}
+
+pub fn releases_http_error(status: u16, body: str) -> str {
+    let trimmed = "${body.trim()}"
+    let kept = std.bytes.Bytes.new()
+    let taken: u64 = 0
+    for i in 0..trimmed.len() {
+        let c = trimmed.byte(i)
+        if c < 32 || c == 127 { continue }
+        if c < 0x80 || c >= 0xc0 {
+            if taken == 160 { break }
+            taken += 1
+        }
+        kept.push_byte(c)
+    }
+    let text = (move kept).into_str_lossy()
+    let hint = if status == 403 || status == 429 {
+        " Unauthenticated api.github.com requests are rate-limited from some networks. Set GH_TOKEN or GITHUB_TOKEN (public-repo scope) and retry, or install with: curl -fsSL https://anyrouter.dev/cli.sh | bash"
+    } else {
+        ""
+    }
+    if text.is_empty() { "GitHub Releases returned HTTP $status.$hint" } else { "GitHub Releases returned HTTP $status: $text.$hint" }
+}
+
+pub struct Asset { name: str, url: str }
+
+pub struct Release {
+    tag: str
+    prerelease: bool
+    assets: Vec<Asset> = []
+    published_at: Option<str> = .None
+}
+
+pub fn Release.version(r: Release) -> str {
+    if r.tag.starts_with("v") { "${r.tag[1..]}" } else { r.tag.clone() }
+}
+
+pub fn Release.copy_of(r: Release) -> Release {
+    let assets: Vec<Asset> = []
+    for a in r.assets { assets.push(Asset { name: a.name.clone(), url: a.url.clone() }) }
+    Release { tag: r.tag.clone(), prerelease: r.prerelease, assets, published_at: r.published_at.clone() }
+}
+
+pub struct Version { major: u64, minor: u64, patch: u64, pre: str }
+
+fn number(s: str) -> Option<u64> { (try std.num.parse_u64(s)).ok() }
+
+fn bare(s: str) -> str {
+    let t = "${s.trim()}"
+    if t.starts_with("v") { "${t[1..]}" } else { t.clone() }
+}
+
+pub fn parse_version(s: str) -> Option<Version> {
+    let v = bare(s)
+    if v.is_empty() { return .None }
+    let cut = v.len()
+    for i in 0..v.len() {
+        if v.byte(i) == '-' {
+            cut = i
+            break
+        }
+    }
+    let pre: str = if cut < v.len() { "${v[cut + 1..]}" } else { "" }
+    let core = "${v[..cut]}"
+    let parts: Vec<str> = []
+    for p in core.split(".") { parts.push("${p}") }
+    let major = number(parts[0])?
+    let minor = if parts.len() > 1 { number(parts[1])? } else { 0 }
+    let patch = if parts.len() > 2 { number(parts[2])? } else { 0 }
+    .Some(Version { major, minor, patch, pre })
+}
+
+fn order(a: u64, b: u64) -> i64 { if a < b { -1 } else if a > b { 1 } else { 0 } }
+
+fn order_text(a: str, b: str) -> i64 {
+    match std.text.cmp(a, b) {
+        .Less => -1
+        .Equal => 0
+        .Greater => 1
+    }
+}
+
+fn split_dots(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in s.split(".") { out.push("${p}") }
+    out
+}
+
+fn compare_prerelease(a: str, b: str) -> i64 {
+    let x = split_dots(a)
+    let y = split_dots(b)
+    let n = std.num.max(x.len(), y.len())
+    for i in 0..n {
+        if i >= x.len() { return -1 }
+        if i >= y.len() { return 1 }
+        let found = match (number(x[i]), number(y[i])) {
+            (.Some(m), .Some(k)) => order(m, k)
+            (.Some(_), .None) => -1
+            (.None, .Some(_)) => 1
+            (.None, .None) => order_text(x[i], y[i])
+        }
+        if found != 0 { return found }
+    }
+    0
+}
+
+/// Semver order: -1, 0 or 1. A release is newer than its prereleases.
+pub fn compare(a: Version, b: Version) -> i64 {
+    let core = order(a.major, b.major)
+    if core != 0 { return core }
+    let minor = order(a.minor, b.minor)
+    if minor != 0 { return minor }
+    let patch = order(a.patch, b.patch)
+    if patch != 0 { return patch }
+    if a.pre.is_empty() && b.pre.is_empty() { return 0 }
+    if a.pre.is_empty() { return 1 }
+    if b.pre.is_empty() { return -1 }
+    compare_prerelease(a.pre, b.pre)
+}
+
+pub fn current_os() -> str { if std.os.linux() { "linux" } else if std.os.macos() { "darwin" } else { "windows" } }
+
+pub fn current_arch() -> str needs { std.sys.Env } {
+    let a = anyr.telemetry.arch_name()
+    if a == "aarch64" { "arm64" } else { a.clone() }
+}
+
+/// The only asset name this build will ever download.
+pub fn asset_name(os: str, arch: str) -> str { "anyr-blood-$os-$arch" }
+
+fn flag_at(v: std.json.Value, path: str) -> bool {
+    match anyr.json.at_view(v, path) {
+        .Some(found) => if found is .Bool(b) { b } else { false }
+        .None => false
+    }
+}
+
+fn assets_of(item: std.json.Value) -> Vec<Asset> {
+    let assets: Vec<Asset> = []
+    if anyr.json.at_view(item, "/assets") is .Some(list) && list is .List(items) {
+        for i in 0..items.len() {
+            let a = items[i]
+            match (anyr.json.str_at(a, "/name"), anyr.json.str_at(a, "/browser_download_url")) {
+                (.Some(name), .Some(url)) => assets.push(Asset { name: name.clone(), url: url.clone() })
+                _ => {}
+            }
+        }
+    }
+    assets
+}
+
+fn release_of(item: std.json.Value) -> Option<Release> {
+    if flag_at(item, "/draft") { return .None }
+    let tag = anyr.json.str_at(item, "/tag_name")?
+    .Some(Release {
+        tag: tag.clone()
+        prerelease: flag_at(item, "/prerelease")
+        assets: assets_of(item)
+        published_at: anyr.json.str_at(item, "/published_at")
+    })
+}
+
+/// A releases listing, newest or not: an array, or one release object.
+pub fn parse_releases(text: str) -> std.Result<Vec<Release>, str> {
+    let value: std.json.Value = try { anyr.json.parse(text)? } catch {
+        std.json.Bad => return .Err("invalid releases JSON: not valid JSON")
+    }
+    let out: Vec<Release> = []
+    match value {
+        .List(items) => {
+            for i in 0..items.len() {
+                let item = items[i]
+                if release_of(item) is .Some(r) { out.push(r.copy_of()) }
+            }
+        }
+        .Object { .. } => {
+            if release_of(value) is .Some(r) { out.push(r.copy_of()) }
+        }
+        _ => return .Err("releases JSON must be an array or object")
+    }
+    .Ok(out)
+}
+
+fn matches(r: Release, channel: Channel) -> bool { channel is .Beta || !r.prerelease }
+
+fn has_asset(r: Release, name: str) -> bool {
+    for a in r.assets {
+        if a.name == name { return true }
+    }
+    false
+}
+
+struct Ranked { version: Version, release: Release }
+
+/// Releases to try on `channel`, newest first. A listing that names no asset
+/// like ours still offers its releases, as the Rust CLI does; the URL built from
+/// one of them is always ours.
+pub fn update_candidates(releases: Vec<Release>, channel: Channel, asset: str) -> Vec<Release> {
+    let named: Vec<Ranked> = []
+    for r in releases {
+        if !matches(r, channel) || !has_asset(r, asset) { continue }
+        if parse_version(r.tag) is .Some(v) { named.push(Ranked { version: v, release: r.copy_of() }) }
+    }
+    if named.is_empty() {
+        for r in releases {
+            if !matches(r, channel) || r.assets.is_empty() { continue }
+            if parse_version(r.tag) is .Some(v) { named.push(Ranked { version: v, release: r.copy_of() }) }
+        }
+    }
+    named.sort_by({ a, b => {
+        let c = compare(b.version, a.version)
+        if c < 0 { std.Ordering.Less } else if c > 0 { std.Ordering.Greater } else { std.Ordering.Equal }
+    } })
+    let out: Vec<Release> = []
+    for n in named { out.push(n.release.copy_of()) }
+    out
+}
+
+/// What to say when `update_candidates` is empty.
+pub fn no_release(channel: Channel, asset: str) -> str {
+    match channel {
+        .Stable => "No stable GitHub release has $asset (latest non-prerelease may be empty). Try `anyr update --beta`."
+        .Beta => "No release has $asset."
+    }
+}
+
+fn find_from(hay: [u8], from: u64, needle: str) -> Option<u64> {
+    let at = std.bytes.find(hay, from, hay.len(), needle)
+    if at >= hay.len() { .None } else { .Some(at) }
+}
+
+fn ends_href(b: u8) -> bool {
+    b == '"' || b == '\'' || b == '<' || b == '>' || b == ' ' || b == '\n' || b == '\r' || b == '\t' || b == '#' || b == '?'
+}
+
+struct Found { start: u64, text: str }
+
+fn find_all_after(html: str, prefix: str) -> Vec<Found> {
+    let hay = std.bytes.of_str(html)
+    let out: Vec<Found> = []
+    let from: u64 = 0
+    while from < html.len() {
+        let at = match find_from(hay.view_of(), from, prefix) {
+            .Some(a) => a
+            .None => break
+        }
+        let start = at + prefix.len()
+        let end = start
+        while end < html.len() && !ends_href(html.byte(end)) { end += 1 }
+        if end > start { out.push(Found { start, text: "${html[start..end]}" }) }
+        from = std.num.max(end, start + 1)
+    }
+    out
+}
+
+struct Tag { name: str, prerelease: bool }
+
+fn tags_of(html: str) -> Vec<Tag> {
+    let found = find_all_after(html, "releases/tag/")
+    let out: Vec<Tag> = []
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let hay = std.bytes.of_str(html)
+    for i in 0..found.len() {
+        let tag = found[i].text.clone()
+        if !tag.starts_with("v") || tag.contains("/") || seen.contains(tag) { continue }
+        let after = found[i].start + tag.len()
+        let next = html.len()
+        for j in i + 1..found.len() {
+            if found[j].start > after {
+                next = found[j].start
+                break
+            }
+        }
+        let labelled = match find_from(hay.view_of(), after, "Pre-release") {
+            .Some(at) => at + 11 <= next
+            .None => false
+        }
+        let prerelease = tag.contains("-") || labelled
+        let _ = seen.insert(tag.clone(), prerelease)
+        out.push(Tag { name: tag.clone(), prerelease })
+    }
+    out
+}
+
+struct Download { tag: str, asset: Asset }
+
+fn downloads_of(html: str) -> Vec<Download> {
+    let out: Vec<Download> = []
+    for f in find_all_after(html, "releases/download/") {
+        let spec = f.text.clone()
+        let cut = spec.len()
+        for i in 0..spec.len() {
+            if spec.byte(i) == '/' {
+                cut = i
+                break
+            }
+        }
+        if cut == 0 || cut + 1 >= spec.len() { continue }
+        let tag = "${spec[..cut]}"
+        let name = "${spec[cut + 1..]}"
+        let dup = false
+        for d in out {
+            if d.tag == tag && d.asset.name == name { dup = true }
+        }
+        if !dup {
+            let prefix = DOWNLOAD_PREFIX.clone()
+            out.push(Download { tag: tag.clone(), asset: Asset { name: name.clone(), url: "$prefix$tag/$name" } })
+        }
+    }
+    out
+}
+
+fn assets_for(downloads: Vec<Download>, tag: str) -> Vec<Asset> {
+    let out: Vec<Asset> = []
+    for d in downloads {
+        if d.tag == tag { out.push(Asset { name: d.asset.name.clone(), url: d.asset.url.clone() }) }
+    }
+    out
+}
+
+/// The releases page as HTML, for the unauthenticated fallback.
+pub fn parse_releases_html(html: str) -> std.Result<Vec<Release>, str> {
+    let downloads = downloads_of(html)
+    let tags = tags_of(html)
+    if tags.is_empty() && downloads.is_empty() { return .Err("no GitHub release tags found in HTML") }
+    let out: Vec<Release> = []
+    let done: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for t in tags {
+        let _ = done.insert(t.name.clone(), true)
+        out.push(Release { tag: t.name.clone(), prerelease: t.prerelease, assets: assets_for(downloads, t.name) })
+    }
+    let rest: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for d in downloads {
+        if !done.contains(d.tag) { let _ = rest.insert(d.tag.clone(), true) }
+    }
+    for tag in rest.keys_cloned() {
+        out.push(Release { tag: tag.clone(), prerelease: tag.contains("-"), assets: assets_for(downloads, tag) })
+    }
+    .Ok(out)
+}
+
+pub fn merge_expanded_assets(mut release: Release, html: str) {
+    let assets = assets_for(downloads_of(html), release.tag)
+    if !assets.is_empty() { release.assets = move assets }
+}
+
+pub fn asset_url(release: Release, os: str, arch: str) -> str {
+    let name = asset_name(os, arch)
+    for a in release.assets {
+        if a.name == name && !a.url.is_empty() { return a.url.clone() }
+    }
+    let version = release.version()
+    let prefix = DOWNLOAD_PREFIX.clone()
+    "${prefix}v$version/$name"
+}
+
+fn hex_digit(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+
+/// `sha256  name` lines as name to lowercase hex.
+pub fn parse_checksums(body: str) -> std.BTreeMap<str, str> {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for line in body.lines() {
+        let cut: Option<u64> = .None
+        for i in 0..line.len() {
+            if line.byte(i) == ' ' && i + 1 < line.len() && line.byte(i + 1) == ' ' {
+                cut = .Some(i)
+                break
+            }
+        }
+        if cut is .Some(at) {
+            let hex = "${line[..at].trim()}"
+            let name = "${line[at + 2..].trim()}"
+            let ok = hex.len() == 64
+            for i in 0..hex.len() {
+                if !hex_digit(hex.byte(i)) { ok = false }
+            }
+            if ok { let _ = out.insert(name.clone(), std.text.ascii_lower_str(hex)) }
+        }
+    }
+    out
+}

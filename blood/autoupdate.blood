@@ -1,20 +1,546 @@
-/// Update notices and the background check (src/autoupdate.rs). STUB: the Blood
-/// build never checks for updates.
+/// The update state file, staged builds, rollback and the background check
+/// (src/autoupdate.rs). The state file is the one the Rust CLI uses.
 namespace anyr.autoupdate
+
+pub const ENV_AUTO_CHILD: str = "ANYR_AUTO_CHILD"
+pub const ENV_UPDATE_BASE_URL: str = "ANYR_UPDATE_BASE_URL"
+const STATE_FILE: str = "update-state.json"
+const DEFAULT_INTERVAL_SECS: u64 = 24 * 60 * 60
+const MAX_BAD_VERSIONS: u64 = 8
+const HEALTH_TIMEOUT_NS: u64 = 10_000_000_000
+
+pub struct State {
+    last_check: u64 = 0
+    latest_seen: Option<str> = .None
+    pending_path: Option<str> = .None
+    pending_version: Option<str> = .None
+    pending_sha256: Option<str> = .None
+    channel: Option<str> = .None
+    last_error: Option<str> = .None
+    skip_version: Option<str> = .None
+    hint: Option<str> = .None
+    notified: Option<str> = .None
+    bad_versions: Vec<str> = []
+}
+
+pub fn state_dir() -> str needs { anyr.Cli } {
+    let config = anyr.config.resolve_config_path(.None)
+    (try std.path.parent(config)).ok() ?? "."
+}
+
+fn opt(v: std.json.Value, path: str) -> Option<str> {
+    let found = anyr.json.str_at(v, path)?
+    if found.is_empty() { .None } else { .Some(found.clone()) }
+}
+
+fn parse_state(raw: str) -> State {
+    let v: std.json.Value = try { anyr.json.parse(raw)? } catch { std.json.Bad => return State {} }
+    if !(v is .Object { .. }) { return State {} }
+    let bad: Vec<str> = []
+    if anyr.json.at_view(v, "/bad_versions") is .Some(list) && list is .List(items) {
+        for i in 0..items.len() {
+            if items[i] is .Str(s) { bad.push(s.clone()) }
+        }
+    }
+    let last: u64 = match anyr.json.at_view(v, "/last_check") {
+        .Some(n) => n.as_u64() ?? 0
+        .None => 0
+    }
+    State {
+        last_check: last
+        latest_seen: opt(v, "/latest_seen")
+        pending_path: opt(v, "/pending_path")
+        pending_version: opt(v, "/pending_version")
+        pending_sha256: opt(v, "/pending_sha256")
+        channel: opt(v, "/channel")
+        last_error: opt(v, "/last_error")
+        skip_version: opt(v, "/skip_version")
+        hint: opt(v, "/hint")
+        notified: opt(v, "/notified")
+        bad_versions: bad
+    }
+}
+
+pub fn load() -> State needs { anyr.Cli } {
+    let path = std.path.join(state_dir(), STATE_FILE)
+    match anyr.lu.read_text(path) {
+        .Some(raw) => parse_state(raw)
+        .None => State {}
+    }
+}
+
+/// The state as JSON, keys sorted. `extra` adds what `update --status` shows.
+pub fn State.to_json(s: State, current: Option<str>, auto: Option<bool>, channel: Option<str>) -> std.json.Value {
+    let bad: Vec<std.json.Value> = []
+    for v in s.bad_versions { bad.push(anyr.json.s(v)) }
+    let o = anyr.json.object()
+    if auto is .Some(on) { o.push("auto_update", anyr.json.b(on)) }
+    o.push("bad_versions", anyr.json.array(move bad))
+    let shown: Option<str> = match channel {
+        .Some(c) => .Some(c.clone())
+        .None => s.channel.clone()
+    }
+    o.push("channel", anyr.json.opt_s(shown))
+    if current is .Some(c) { o.push("current", anyr.json.s(c)) }
+    o.push("hint", anyr.json.opt_s(s.hint.clone()))
+    o.push("last_check", anyr.json.n(s.last_check))
+    o.push("last_error", anyr.json.opt_s(s.last_error.clone()))
+    o.push("latest_seen", anyr.json.opt_s(s.latest_seen.clone()))
+    o.push("notified", anyr.json.opt_s(s.notified.clone()))
+    o.push("pending_path", anyr.json.opt_s(s.pending_path.clone()))
+    o.push("pending_sha256", anyr.json.opt_s(s.pending_sha256.clone()))
+    o.push("pending_version", anyr.json.opt_s(s.pending_version.clone()))
+    o.push("skip_version", anyr.json.opt_s(s.skip_version.clone()))
+    (move o).finish()
+}
+
+pub fn State.save(s: State) needs { anyr.Cli } {
+    let dir = state_dir()
+    try { anyr.config.ensure_private_dir(dir)? } catch {
+        std.os.Errno { .. } => {}
+        std.sys.IoError { .. } => {}
+    }
+    let text = anyr.json.pretty(s.to_json(.None, .None, .None))
+    let pid = std.sys.Process.pid()
+    let tmp = std.path.join(dir, "$STATE_FILE.tmp.$pid")
+    try { std.sys.Fs.remove(tmp)? } catch { std.sys.IoError { .. } => {} }
+    try {
+        anyr.config.write_private(tmp, "$text\n")?
+        std.sys.Fs.rename(tmp, std.path.join(dir, STATE_FILE))?
+    } catch {
+        std.os.Errno { .. } => remove(tmp)
+        std.sys.IoError { .. } => remove(tmp)
+    }
+}
+
+pub fn remove(path: str) needs { anyr.Cli } {
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => {} }
+}
+
+pub fn State.clear_pending(mut s: State) {
+    s.pending_path = .None
+    s.pending_version = .None
+    s.pending_sha256 = .None
+}
+
+fn untagged(version: str) -> str { if version.starts_with("v") { "${version[1..]}" } else { version.clone() } }
+
+pub fn State.is_bad(s: State, version: str) -> bool { s.bad_versions.contains(untagged(version)) }
+
+pub fn State.mark_bad(mut s: State, version: str) {
+    let v = untagged(version)
+    if !s.bad_versions.contains(v) { s.bad_versions.push(v.clone()) }
+    if s.bad_versions.len() > MAX_BAD_VERSIONS {
+        let kept: Vec<str> = []
+        for i in s.bad_versions.len() - MAX_BAD_VERSIONS..s.bad_versions.len() { kept.push(s.bad_versions[i].clone()) }
+        s.bad_versions = move kept
+    }
+}
+
+pub fn now_secs() -> u64 needs { anyr.Cli } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+
+pub fn env_secs(name: str, fallback: u64) -> u64 needs { anyr.Cli } {
+    match anyr.env(name) {
+        .Some(s) => (try std.num.parse_u64("${s.trim()}")).ok() ?? fallback
+        .None => fallback
+    }
+}
+
+fn interval_secs() -> u64 needs { anyr.Cli } { env_secs("ANYR_UPDATE_INTERVAL_SECS", DEFAULT_INTERVAL_SECS) }
+
+pub fn checked_recently(state: State) -> bool needs { anyr.Cli } {
+    let interval = interval_secs()
+    let now = now_secs()
+    let age = if now > state.last_check { now - state.last_check } else { 0 }
+    interval > 0 && state.last_check > 0 && age < interval
+}
+
+fn env_flag(name: str) -> Option<bool> needs { anyr.Cli } {
+    let raw = anyr.env(name)?
+    let v = std.text.ascii_lower_str("${raw.trim()}")
+    if v == "1" || v == "true" || v == "on" || v == "yes" { .Some(true) }
+    else if v == "0" || v == "false" || v == "off" || v == "no" { .Some(false) }
+    else { .None }
+}
+
+fn in_ci() -> bool needs { anyr.Cli } {
+    let v: str = anyr.env("CI") ?? ""
+    !v.trim().is_empty() && env_flag("CI") != .Some(false)
+}
+
+fn disabled_by_env() -> bool needs { anyr.Cli } {
+    env_flag("ANYR_NO_AUTO_UPDATE") == .Some(true) || env_flag("ANYR_NO_UPDATE") == .Some(true) || in_ci() || env_flag("ANYR_AUTO_UPDATE") == .Some(false)
+}
+
+pub fn enabled() -> bool needs { anyr.Cli } {
+    if disabled_by_env() { return false }
+    if env_flag("ANYR_AUTO_UPDATE") is .Some(v) { return v }
+    let path = anyr.config.resolve_config_path(.None)
+    let loaded: Option<anyr.config.Config> = try { anyr.config.load_config(path)? } catch { anyr.exit.Fail { .. } => .None }
+    match loaded {
+        .Some(c) => c.auto_update_on()
+        .None => true
+    }
+}
+
+/// A build tree's own output: never replaced by a release.
+pub fn is_dev_build(exe: str) -> bool {
+    let parts: Vec<str> = []
+    for p in exe.split("/") { parts.push("${p}") }
+    for i in 0..parts.len() {
+        if parts[i] != "target" { continue }
+        for j in i + 1..std.num.min(i + 3, parts.len()) {
+            if parts[j] == "debug" || parts[j] == "release" || parts[j] == "blood" { return true }
+        }
+    }
+    false
+}
+
+fn self_path() -> Option<str> needs { anyr.Cli } {
+    try { .Some(std.sys.Process.self_path()?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn skip(command: str, parsed: anyr.parse.ParsedArgs) -> bool needs { anyr.Cli } {
+    let own: Vec<str> = ["upgrade", "update", "help", "--help", "-h", "--version", "-v", "-V", "version", "completion"]
+    if own.contains(command) || parsed.flag_true("help") { return true }
+    if anyr.env(ENV_AUTO_CHILD).is_some() || anyr.env("ANYR_LAUNCHER_CHILD").is_some() || anyr.env("ANYR_RELAY_DETACHED").is_some() { return true }
+    if !enabled() { return true }
+    let output: str = anyr.parse.string_flag(parsed.flags, "output") ?? ""
+    if anyr.term.machine_output(parsed) || output == "json" { return true }
+    let launcher = anyr.agents.agent(anyr.cmd.dispatch.canonical_command(command)).is_some()
+    let tty = anyr.term.is_interactive() && std.sys.Stdio.is_tty(2)
+    if !tty && !launcher && env_flag("ANYR_AUTO_UPDATE") != .Some(true) { return true }
+    match self_path() {
+        .Some(exe) => is_dev_build(exe)
+        .None => false
+    }
+}
+
+pub fn package_manager_hint(exe: str) -> Option<str> {
+    if exe.contains("/Cellar/") || exe.contains("/homebrew/") || exe.contains("linuxbrew/") { return .Some("brew upgrade anyr") }
+    if exe.contains("/node_modules/") || exe.contains("/.anyrouter/binaries/") { return .Some("npm install -g @anyr/cli@next") }
+    .None
+}
+
+fn base_name(path: str) -> str { (try std.path.file_name(path)).ok() ?? "anyr" }
+
+/// `<dir>/.<name>.<kind>`, beside the binary.
+pub fn sibling(dest: str, kind: str) -> str {
+    let name = base_name(dest)
+    let dir: str = if dest.ends_with(name) { "${dest[..dest.len() - name.len()]}" } else { "" }
+    "$dir.$name.$kind"
+}
+
+fn parent_dir(path: str) -> str { (try std.path.parent(path)).ok() ?? "." }
+
+pub fn is_file(path: str) -> bool needs { anyr.Cli } {
+    match (try std.sys.Fs.stat(path)).ok() {
+        .Some(st) => st.kind is .File
+        .None => false
+    }
+}
+
+fn exists(path: str) -> bool needs { anyr.Cli } { (try std.sys.Fs.lstat(path)).ok().is_some() }
+
+pub fn dir_writable(dest: str) -> bool needs { anyr.Cli } {
+    let probe = sibling(dest, "probe")
+    try {
+        std.sys.write_text(probe, "")?
+        remove(probe)
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Empty a name that is about to be reused; a busy file is moved aside.
+fn clear_slot(path: str) needs { anyr.Cli } {
+    remove(path)
+    if !exists(path) { return }
+    let now = now_secs()
+    try { std.sys.Fs.rename(path, sibling(path, "trash-$now"))? } catch { std.sys.IoError { .. } => {} }
+}
+
+fn remove_prefixed(dest: str, prefix: str, holding: str) needs { anyr.Cli } {
+    let dir = parent_dir(dest)
+    try {
+        let entries = std.sys.Fs.list(dir)?
+        for e in entries {
+            if e.name.starts_with(prefix) && e.name.contains(holding) { remove(std.path.join(dir, e.name)) }
+        }
+    } catch { std.sys.IoError { .. } => {} }
+}
+
+pub fn clean_trash(dest: str) needs { anyr.Cli } {
+    let name = base_name(dest)
+    remove_prefixed(dest, "..$name.", ".trash-")
+}
+
+pub fn clear_stale_downloads(dest: str) needs { anyr.Cli } {
+    let name = base_name(dest)
+    remove_prefixed(dest, ".$name.download", "")
+}
+
+pub fn remove_own_pending(dest: str, pending: str) needs { anyr.Cli } {
+    if pending == sibling(dest, "pending") { remove(pending) }
+}
+
+fn keep_old(dest: str, old: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try {
+        std.sys.Fs.link_os(std.path.OsPath.from_str(dest), std.path.OsPath.from_str(old))?
+    } catch {
+        std.sys.IoError { .. } => {
+            try { let _ = std.sys.Fs.copy_file(dest, old)? } catch {
+                std.sys.IoError { kind, .. } => {
+                    let why = anyr.config.io_text(kind)
+                    fail anyr.exit.err("could not keep the previous build: $why")
+                }
+            }
+        }
+    }
+}
+
+/// Put `new` at `dest`, keeping what was there as `.prev`.
+pub fn swap_in(new: str, dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    clean_trash(dest)
+    let old = sibling(dest, "old")
+    clear_slot(old)
+    keep_old(dest, old)?
+    try { std.sys.Fs.rename(new, dest)? } catch {
+        std.sys.IoError { kind, .. } => {
+            remove(old)
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("could not replace $dest: $why")
+        }
+    }
+    try { std.sys.Fs.rename(old, sibling(dest, "prev"))? } catch { std.sys.IoError { .. } => {} }
+}
+
+pub fn rollback(dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let prev = sibling(dest, "prev")
+    if !is_file(prev) { fail anyr.exit.err("no previous version beside $dest to roll back to") }
+    let staged = sibling(dest, "rollback")
+    clear_slot(staged)
+    try { std.sys.Fs.rename(prev, staged)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("could not stage the rollback: $why")
+        }
+    }
+    try { swap_in(staged, dest)? } catch {
+        anyr.exit.Fail { code, message, .. } => {
+            try { std.sys.Fs.rename(staged, prev)? } catch { std.sys.IoError { .. } => {} }
+            fail anyr.exit.tag(code, message)
+        }
+    }
+}
+
+/// The whole environment with `set` on top, as `K=V`.
+fn env_with(set: Vec<(str, str)>) -> Vec<str> needs { anyr.Cli } {
+    let all: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for pair in std.sys.Env.vars() { let _ = all.insert(pair.0.clone(), pair.1.clone()) }
+    for pair in set { let _ = all.insert(pair.0.clone(), pair.1.clone()) }
+    let out: Vec<str> = []
+    for key in all.keys_cloned() {
+        let value = all.get_cloned(key) ?? ""
+        out.push("$key=$value")
+    }
+    out
+}
+
+fn quiet_options(detached: bool) -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions { stdin: .Null, stdout: std.sys.Stream.Null, stderr: std.sys.Stream.Null, own_group: false, reset_sigpipe: true, detached }
+}
+
+fn drop_child(move child: std.sys.IoChild) needs { anyr.Cli } {
+    match (move child).detach() {
+        .Ok(_) => {}
+        .Err(stuck) => {
+            let std.sys.IoDetachError { child: left, .. } = move stuck
+            (move left).abort()
+        }
+    }
+}
+
+/// What `<exe> --version` prints.
+pub fn version_text(exe: str) -> Option<str> needs { anyr.Cli } {
+    let cmd = std.sys.command(exe)
+    cmd.args = ["--version"]
+    cmd.env = .Some(env_with([("ANYR_NO_UPDATE", "1")]))
+    try { .Some(std.sys.Process.run(cmd)?.stdout.clone()) } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { output } => .Some(output.stdout.clone())
+    }
+}
+
+/// `<exe> --version` exits 0 within ten seconds.
+pub fn starts_ok(exe: str) -> bool needs { anyr.Cli } {
+    let cmd = std.sys.command(exe)
+    cmd.args = ["--version"]
+    cmd.env = .Some(env_with([("ANYR_NO_UPDATE", "1"), ("ANYR_TELEMETRY", "0")]))
+    try {
+        let child = std.sys.spawn_io(cmd, quiet_options(false))?
+        let status: Option<std.sys.Exit> = try { child.wait_within(HEALTH_TIMEOUT_NS)? } catch { std.sys.IoError { .. } => .None }
+        match status {
+            .Some(exit) => {
+                drop_child(move child)
+                if exit is .Code { code } { code == 0 } else { false }
+            }
+            .None => {
+                (move child).abort()
+                false
+            }
+        }
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// After a swap: a build that does not start is put back and never tried again.
+pub fn keep_if_healthy(dest: str, version: str, mut state: State) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if starts_ok(dest) { return }
+    state.mark_bad(version)
+    let prev = sibling(dest, "prev")
+    let old = sibling(dest, "old")
+    if is_file(old) {
+        clear_slot(prev)
+        try { std.sys.Fs.rename(old, prev)? } catch {
+            std.sys.IoError { kind, .. } => {
+                let why = anyr.config.io_text(kind)
+                fail anyr.exit.err("anyr $version did not start, and the previous build could not be restored ($why); rename $old to $dest to get it back")
+            }
+        }
+    }
+    try { rollback(dest)? } catch {
+        anyr.exit.Fail { message, .. } => fail anyr.exit.err("anyr $version did not start, and the previous build could not be restored ($message); rename $prev to $dest to get it back")
+    }
+    clear_slot(prev)
+    fail anyr.exit.err("anyr $version did not start; kept the previous build and will not install $version again")
+}
+
+fn installable(state: State, dest: str, channel: anyr.channel.Channel, path: str, version: str) -> bool needs { anyr.Cli } {
+    let prerelease = match anyr.channel.parse_version(version) {
+        .Some(v) => !v.pre.is_empty()
+        .None => false
+    }
+    let staged_on: str = state.channel.clone() ?? ""
+    path == sibling(dest, "pending")
+        && is_file(path)
+        && anyr.upgrade.needs_upgrade(anyr.VERSION, version)
+        && staged_on == channel.name()
+        && !(prerelease && channel is .Stable)
+}
+
+fn discard(mut state: State, dest: str, path: str) needs { anyr.Cli } {
+    remove_own_pending(dest, path)
+    state.clear_pending()
+}
+
+/// Swap a staged build in, if it is still the one to install.
+fn apply_pending(dest: str, mut state: State, channel: anyr.channel.Channel) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path: str = state.pending_path.clone() ?? ""
+    let version: str = state.pending_version.clone() ?? ""
+    let sha: str = state.pending_sha256.clone() ?? ""
+    if path.is_empty() || version.is_empty() || sha.is_empty() { return .None }
+    if !installable(state, dest, channel, path, version) {
+        discard(mut state, dest, path)
+        return .None
+    }
+    let actual = anyr.upgrade.sha256_hex_file(path)?
+    if !std.text.eq_ignore_ascii_case(actual, "${sha.trim()}") {
+        discard(mut state, dest, path)
+        fail anyr.exit.err("pending $version changed on disk since it was verified; discarded")
+    }
+    if !starts_ok(path) {
+        discard(mut state, dest, path)
+        state.mark_bad(version)
+        fail anyr.exit.err("anyr $version did not start; kept the current build and will not install $version again")
+    }
+    try { swap_in(path, dest)? } catch {
+        anyr.exit.Fail { code, message, .. } => {
+            discard(mut state, dest, path)
+            let bin = anyr.help.invoked_bin()
+            state.hint = .Some("sudo $bin update")
+            fail anyr.exit.tag(code, message)
+        }
+    }
+    state.clear_pending()
+    state.last_error = .None
+    .Some(version.clone())
+}
+
+fn note(line: str) needs { anyr.Cli } {
+    if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(anyr.term.dim(line)) }
+}
+
+/// Apply under the update lock; returns the version now installed.
+fn apply_staged(dest: str) -> Option<str> needs { anyr.Cli } {
+    let lock = match anyr.upgrade.try_lock_quietly() {
+        .Some(l) => l
+        .None => return .None
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    let state = load()
+    let before = anyr.json.compact(state.to_json(.None, .None, .None))
+    let channel = anyr.upgrade.configured_channel()
+    let applied: Option<str> = .None
+    try {
+        applied = apply_pending(dest, mut state, channel)?
+        if applied is .Some(version) { keep_if_healthy(dest, version, mut state)? }
+    } catch {
+        anyr.exit.Fail { message, .. } => {
+            state.last_error = .Some(message.clone())
+            applied = .None
+        }
+    }
+    if anyr.json.compact(state.to_json(.None, .None, .None)) != before { state.save() }
+    applied
+}
+
+fn notify_once(hint: str, latest: str) needs { anyr.Cli } {
+    let lock = match anyr.upgrade.try_lock_quietly() {
+        .Some(l) => l
+        .None => return
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    let state = load()
+    if state.notified == .Some(latest.clone()) { return }
+    note("anyr $latest is available: run `$hint`")
+    state.notified = .Some(latest.clone())
+    state.save()
+}
+
+fn spawn_check() needs { anyr.Cli } {
+    let exe = match self_path() {
+        .Some(e) => e
+        .None => return
+    }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["update", "--auto"]
+    cmd.env = .Some(env_with([(ENV_AUTO_CHILD.clone(), "1")]))
+    try {
+        let child = std.sys.spawn_io(cmd, quiet_options(true))?
+        drop_child(move child)
+    } catch { std.sys.IoError { .. } => {} }
+}
 
 pub fn on_startup(command: str, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } {
     // `anyr telemetry off` as the very first command must not ping first.
-    if command != "telemetry" { anyr.telemetry.on_startup(machine_output(parsed)) }
-}
-
-fn on(name: str) -> bool needs { std.sys.Env } {
-    let v: str = anyr.env(name) ?? ""
-    let t = v.trim()
-    !t.is_empty() && t != "0" && t != "false"
-}
-
-/// The run asks for machine output (`term::machine_output`).
-fn machine_output(parsed: anyr.parse.ParsedArgs) -> bool needs { std.sys.Env } {
-    let format: str = anyr.env("ANYR_OUTPUT") ?? ""
-    parsed.flag_true("json") || parsed.flag_true("quiet") || std.text.eq_ignore_ascii_case(format.trim(), "json") || on("ANYR_QUIET")
+    if command != "telemetry" { anyr.telemetry.on_startup(anyr.term.machine_output(parsed)) }
+    if skip(command, parsed) { return }
+    let state = load()
+    if state.pending_path.is_some() {
+        match anyr.upgrade.install_dest_quietly() {
+            .Some(dest) => {
+                if apply_staged(dest) is .Some(to) {
+                    let from = anyr.VERSION.clone()
+                    note("anyr updated $from → $to")
+                }
+                state = load()
+            }
+            .None => {}
+        }
+    }
+    if state.hint is .Some(hint) && state.latest_seen is .Some(latest) {
+        if std.sys.Stdio.is_tty(2) && anyr.upgrade.needs_upgrade(anyr.VERSION, latest) && state.notified != .Some(latest.clone()) {
+            notify_once(hint, latest)
+        }
+    }
+    if !checked_recently(load()) { spawn_check() }
 }
