@@ -245,7 +245,7 @@ fn env_value(env: std.BTreeMap<str, str>, name: str) -> Option<str> {
 
 /// What a request needs from the machine: a worker thread has all of it, and no
 /// environment, so the proxy variables are read first and passed in.
-pub bundle Online = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup }
+pub bundle Online = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, anyr.crash.Shim }
 
 fn ignored_note(url: str) -> str needs { anyr.Cli } { note_of(url, proxy_env()) }
 
@@ -831,6 +831,8 @@ fn without_dot_segments(path: str) -> str {
 /// followed only for a request with no body, the key never goes along, and
 /// the fifth 3xx in a row is an error.
 fn open_following(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} needs { Online } fails { NoAnswer } {
+    // The telemetry ping is not part of what the command did.
+    if c.service != "telemetry" { anyr.crash.http_crumb(c.url) }
     let call = c.clone()
     let hop: u64 = 0
     loop {

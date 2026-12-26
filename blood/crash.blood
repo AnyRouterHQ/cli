@@ -1,9 +1,13 @@
-/// Crash files and the `cli_crash` event (src/crash.rs).
+/// Crash capture, the breadcrumb ring and the crash files the next run uploads
+/// as `cli_crash` (src/crash.rs).
 ///
-/// Capture is NOT in the Blood build: Blood has no panic hook, so this build
-/// writes no crash file and leaves no breadcrumbs. It reads the files the Rust
-/// build leaves in the shared state dir, shows them in `report --last` and uploads
-/// the unsent ones, checking every field again.
+/// A Blood trap is what a Rust panic is here, and Blood has no hook for one.
+/// `crash_shim.c` catches it: it keeps the line the trap prints, and calls
+/// `on_trap` from the runtime's `_exit`, after the terminal is back. It writes
+/// only when telemetry was already decided on for this run; a trap before that
+/// prints and leaves nothing. A stack overflow or segfault is not a trap and is
+/// not captured (Rust's panic hook misses it too). Windows captures nothing.
+/// A crash file read back has every field checked again.
 namespace anyr.crash
 
 /// Every breadcrumb there is. A crash file can only name these.
@@ -18,6 +22,235 @@ pub const CRUMBS: [str; 28] = [
 
 /// Most `cli_crash` events one install sends per UTC day.
 pub const MAX_PER_DAY: u64 = 5
+
+/// Most crash files kept; a new fingerprint past this is dropped.
+const MAX_FILES: u64 = 20
+const RING: u64 = 16
+
+/// What `crash_shim.c` keeps for the handler, one text to a slot.
+const SLOT_NOTE: u8 = 0
+const SLOT_STATE_DIR: u8 = 1
+const SLOT_COMMAND: u8 = 2
+const SLOT_TRAP: u8 = 3
+const SLOT_BYTES: u64 = 4096
+
+pub shareable extern service Shim {
+    fn arm(handler: std.ffi.CFn<fn()>) = "anyr_crash_arm";
+    @c_symbol("anyr_blood_crash")
+    fn handler() -> std.ffi.CFn<fn()>;
+    fn keep(slot: u8, text: [u8]) = "anyr_crash_keep";
+    fn text(slot: u8, mut out: [u8]) -> u64 = "anyr_crash_text";
+    fn crumb(index: u8) = "anyr_crumb";
+    fn trail(mut out: [u8]) -> u64 = "anyr_crash_trail";
+}
+
+/// The one call before argument parsing: one pointer stored.
+pub fn install() needs { Shim } { Shim.arm(Shim.handler()) }
+
+/// The message of the trap the caller is about to raise, in place of the
+/// trap's own words: what `panic!("...")` says in Rust.
+pub fn note(message: str) needs { Shim } { Shim.keep(SLOT_NOTE, std.bytes.of_str(message).view_of()) }
+
+/// Telemetry is on for this run: a crash from here on is saved.
+pub fn watch(state_dir: str, command: str) needs { Shim } {
+    Shim.keep(SLOT_STATE_DIR, std.bytes.of_str(state_dir).view_of())
+    Shim.keep(SLOT_COMMAND, std.bytes.of_str(command).view_of())
+}
+
+/// Leave a breadcrumb. No allocation, no lock: two atomic stores.
+pub fn crumb(name: str) needs { Shim } {
+    for i in 0..CRUMBS.len() {
+        if CRUMBS[i] == name { Shim.crumb((i + 1).to_u8()) }
+    }
+}
+
+/// The breadcrumb for a request to `url`: its route, never the URL.
+pub fn http_crumb(url: str) needs { Shim } { crumb(route(url)) }
+
+fn route(url: str) -> str {
+    if url.contains("github.com") || url.contains("githubusercontent.com") { return "http:github" }
+    let end = url.len()
+    for i in 0..url.len() {
+        if url.byte(i) == '?' || url.byte(i) == '#' {
+            end = i
+            break
+        }
+    }
+    let path = "${url[..end]}"
+    let at: u64 = try { path.find("/v1/")? } catch { std.NotFound => return "http:other" }
+    let rest = "${path[at + 4..]}"
+    let seg: str = rest.split("/")[0].clone()
+    for c in CRUMBS {
+        if c.starts_with("http:/v1/") && c[9..] == seg { return c.clone() }
+    }
+    "http:other"
+}
+
+fn kept(slot: u8) -> str needs { Shim } {
+    let out = std.bytes.Bytes.with_capacity(SLOT_BYTES)
+    for _ in 0..SLOT_BYTES { out.push_byte(0) }
+    let n = Shim.text(slot, mut out.slice_mut(0, SLOT_BYTES))
+    // The store is bounded in bytes, so the last character may be half there.
+    for cut in 0..std.num.min(n + 1, 4) {
+        let text: std.Result<str, std.Malformed> = try std.text.from_utf8_slice(out.view_of()[0..n - cut])
+        if text is .Ok(t) { return t.clone() }
+    }
+    ""
+}
+
+/// The trail, oldest first.
+fn trail() -> Vec<str> needs { Shim } {
+    let out = std.bytes.Bytes.with_capacity(RING)
+    for _ in 0..RING { out.push_byte(0) }
+    let n = Shim.trail(mut out.slice_mut(0, RING))
+    let crumbs: Vec<str> = []
+    for i in 0..n {
+        let at = out.view_of()[i].to_u64()
+        if at > 0 && at <= CRUMBS.len() { crumbs.push(CRUMBS[at - 1].clone()) }
+    }
+    crumbs
+}
+
+/// What a trap line says: `blood trap: KIND in FN at FILE:LINE[: DETAIL]`, or
+/// with `(expr N)` where the site has no place. FN ends in a hash at times.
+pub struct Trap {
+    message: str
+    file: str
+    line: u64
+}
+
+pub fn parse_trap(text: str) -> Trap {
+    let first: str = text.split("\n")[0].clone()
+    let body: str = if first.starts_with("blood trap: ") { "${first[12..]}" } else { first.clone() }
+    let at: Option<u64> = try body.find(" at ")
+    let paren: Option<u64> = try body.find(" (")
+    let head: str = body.clone()
+    let place = ""
+    let detail = ""
+    if at is .Some(a) {
+        head = "${body[..a]}"
+        let tail = "${body[a + 4..]}"
+        let colon: Option<u64> = try tail.find(": ")
+        if colon is .Some(c) {
+            place = "${tail[..c]}"
+            detail = "${tail[c..]}"
+        } else {
+            place = tail.clone()
+        }
+    } else if paren is .Some(p) {
+        // `(expr 3)`, or an overflow naming several places; the first will do.
+        head = "${body[..p]}"
+        let tail = "${body[p + 2..]}"
+        let stop: Option<u64> = try tail.find(" or ")
+        if stop is .Some(s) { place = "${tail[..s]}" }
+    }
+    let file = "<path>"
+    let line: u64 = 0
+    let colon = place.len()
+    while colon > 0 && place.byte(colon - 1) != ':' { colon -= 1 }
+    if colon > 0 {
+        let n: Option<u64> = try std.num.parse_u64(place[colon..])
+        if n is .Some(found) {
+            file = "${place[..colon - 1]}"
+            line = found
+        }
+    }
+    // The function is left out and the kind written in words: redaction reads a
+    // dotted or underscored name as an id, and the location already says where.
+    let within: Option<u64> = try head.find(" in ")
+    let kind: str = head.clone()
+    if within is .Some(w) { kind = "${head[..w]}" }
+    Trap { message: "${kind.replace("_", " ")}$detail", file, line }
+}
+
+/// The handler: `_exit` calls it with the terminal already given back.
+@c_fn("anyr_blood_crash")
+fn on_trap() {
+    provide { anyr.Cli } { report_trap() }
+}
+
+fn report_trap() needs { anyr.Cli } {
+    let trap = parse_trap(kept(SLOT_TRAP))
+    let noted = kept(SLOT_NOTE)
+    let raw: str = if noted.is_empty() { trap.message.clone() } else { noted.clone() }
+    // Redaction works on a bounded copy; the file keeps 200 chars anyway.
+    let message = "${raw[..raw.floor_char_boundary(std.num.min(raw.len(), 4096))]}"
+    let location = anyr.report.location(trap.file, trap.line)
+    // Save before printing: a closed stderr must not lose the report.
+    let folder = kept(SLOT_STATE_DIR)
+    let saved = false
+    if !folder.is_empty() && still_on() {
+        saved = save(dir(folder), record(kept(SLOT_COMMAND), location, message, trail(), anyr.VERSION))
+    }
+    std.sys.Stdio.eprintln("anyr crashed at $location: $message")
+    if saved {
+        std.sys.Stdio.eprintln("A redacted crash report was saved and goes out with the next run; `anyr report --last` shows it, `anyr telemetry off` stops it.")
+    }
+}
+
+/// `telemetry off` may have run since this run decided; and an OTLP endpoint
+/// has no crash form, so nothing is kept for it.
+fn still_on() -> bool needs { anyr.Cli } {
+    match anyr.key.load_config_if_present(anyr.config.resolve_config_path(.None)) {
+        .Some(c) => (c.telemetry ?? true) && c.telemetry_endpoint.is_none()
+        .None => true
+    }
+}
+
+/// Write `rec`, or bump the count of the same fingerprint. One bug is sent once
+/// per version: a repeat keeps `sent` unless the version changed. A full
+/// directory drops a sent file to make room. False when nothing was written.
+pub fn save(folder: str, rec: std.json.Value) -> bool needs { anyr.Cli } {
+    try { anyr.config.ensure_private_dir(folder)? } catch {
+        std.os.Errno { .. } => return false
+        std.sys.IoError { .. } => return false
+    }
+    let fp: str = anyr.json.str_at(rec, "/fingerprint") ?? ""
+    let file = std.path.join(folder, "$fp.json")
+    let now = anyr.telemetry.now_secs()
+    let out: std.json.Value = rec.clone()
+    let old: Option<std.json.Value> = raw_of(file)
+    if old is .Some(before) {
+        let count: u64 = match anyr.json.at_view(before, "/count") {
+            .Some(x) => x.as_u64() ?? 1
+            .None => 1
+        }
+        let first: std.json.Value = match before.get_view("first_seen") {
+            .Some(x) => x.to_owned()
+            .None => .Null
+        }
+        let was_sent = match anyr.json.at_view(before, "/sent") {
+            .Some(x) => x.as_bool() ?? false
+            .None => false
+        }
+        let same = (anyr.json.str_at(before, "/version") ?? "") == (anyr.json.str_at(out, "/version") ?? "")
+        out = anyr.json.with(out, "count", anyr.json.n(count + 1))
+        out = anyr.json.with(out, "first_seen", first)
+        out = anyr.json.with(out, "sent", anyr.json.b(was_sent && same))
+    } else {
+        let all = files(folder)
+        if all.len() >= MAX_FILES {
+            let dropped = false
+            for other in all {
+                if read(other) is .Some(v) {
+                    let was_sent = match anyr.json.at_view(v, "/sent") {
+                        .Some(x) => x.as_bool() ?? false
+                        .None => false
+                    }
+                    if was_sent {
+                        anyr.counters.remove_quiet(other)
+                        dropped = true
+                        break
+                    }
+                }
+            }
+            if !dropped { return false }
+        }
+        out = anyr.json.with(out, "first_seen", anyr.json.n(now))
+    }
+    out = anyr.json.with(out, "last_seen", anyr.json.n(now))
+    write(file, out)
+}
 
 pub fn dir(state_dir: str) -> str { std.path.join(state_dir, "crash") }
 

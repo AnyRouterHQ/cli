@@ -462,6 +462,7 @@ fn apply_pending(dest: str, mut state: State, channel: anyr.channel.Channel) -> 
             fail anyr.exit.tag(code, message)
         }
     }
+    anyr.crash.crumb("update.apply")
     state.clear_pending()
     state.last_error = .None
     .Some(version.clone())

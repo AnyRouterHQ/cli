@@ -165,7 +165,8 @@
       }
     ],
     "sources": [
-      "blood/**/*.blood"
+      "blood/**/*.blood",
+      "blood/**/*.c"
     ],
     "exclude": [
       "blood/**/*_tests.blood",

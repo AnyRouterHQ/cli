@@ -201,6 +201,7 @@ pub fn resolve_base_url(flags: Map<str, anyr.parse.FlagValue>, profile: Option<a
 /// Best effort, for completion and background readers. Never decide a gateway,
 /// a write or a sign-in from this: use `anyr.config.load_config`.
 pub fn load_config_if_present(path: str) -> Option<anyr.config.Config> needs { anyr.Cli } {
+    anyr.crash.crumb("config.read")
     try { anyr.config.load_config(path)? } catch { anyr.exit.Fail { .. } => .None }
 }
 

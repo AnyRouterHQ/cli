@@ -167,7 +167,19 @@ pub fn run_live(mut m: Launcher, mut host: anyr.cmd.menu.Host) -> u8 needs { any
                     if k is .Closed {
                         break
                     }
-                    if to_key(k) is .Some(key) { msgs.push(Msg.Key(key.clone())) }
+                    if to_key(k) is .Some(key) {
+                        // Test hook, like `ANYR_TEST_PANIC`: a dev build traps
+                        // on Ctrl-P with the screen up, to see the crash message.
+                        // A test copies the binary out of `target/` and clears the
+                        // environment, so `ANYR_NO_UPDATE` marks its run as one.
+                        if key is .Ctrl { s } {
+                            if s == "p" && anyr.env("ANYR_TEST_PANIC_ON_KEY").is_some() && (anyr.telemetry.is_dev_run() || anyr.env("ANYR_NO_UPDATE").is_some()) {
+                                anyr.crash.note("test panic: launcher key")
+                                assert false
+                            }
+                        }
+                        msgs.push(Msg.Key(key.clone()))
+                    }
                 }
                 // WHY: reports are read on every pass, or a held key starves them.
                 let before = ch.len()

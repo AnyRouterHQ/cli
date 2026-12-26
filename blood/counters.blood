@@ -301,6 +301,7 @@ pub fn command() -> Option<str> needs { anyr.Cli } {
 
 /// A launcher is about to spawn its agent: anyr's own time ends here.
 pub fn spawning(launcher: str) needs { anyr.Cli } {
+    anyr.crash.crumb("spawn:agent")
     let id = anyr.cmd.dispatch.canonical_command(launcher)
     if known_agent_key(id) { anyr.counters.Book.spawn_agent(id, std.sys.Clock.now()) }
 }

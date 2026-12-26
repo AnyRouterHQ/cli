@@ -102,7 +102,7 @@ footer{margin-top:112px;color:var(--ink3);border-top:1px solid var(--rule);paddi
 <li><b>the compiler caught real leaks.</b> Blood can mark a value as "must be closed" (a linear type). a child process and a signal watcher left open on an error path would not compile.</li>
 <li><b>one slow helper hid in plain sight.</b> a JSON lookup copied the whole document each time. borrowing it instead took <code>anyr schema</code> from twice as slow as Rust to faster.</li>
 <li><b>why <code>whoami</code> loses.</b> it makes two calls at once. the first time Blood starts a task, its runtime reads about 40 system files to size its thread pool.</li>
-<li><b>what Blood lacks today.</b> no hook to record a crash, no Intel Mac build, no proxy support in its HTTP package (we wrote it), and TLS that nobody has audited.</li>
+<li><b>what Blood lacks today.</b> no hook to record a crash (a small C file does it here), no Intel Mac build, no proxy support in its HTTP package (we wrote it), and TLS that nobody has audited.</li>
 </ul></section>
 
 <section id="method"><div class="side"><h2>How we measured</h2></div><div>

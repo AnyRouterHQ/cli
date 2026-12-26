@@ -378,7 +378,7 @@ pub fn save(state: State) needs { anyr.Cli } {
 
 /// A build run from a `target/` dir (cargo's, or `target/blood/` where the Blood
 /// build lands), or started by `cargo test` / `cargo run`.
-fn is_dev_run() -> bool needs { anyr.Cli } {
+pub fn is_dev_run() -> bool needs { anyr.Cli } {
     if anyr.env("CARGO_MANIFEST_DIR").is_some() { return true }
     let exe: str = match exe_path() {
         .Some(p) => p.clone()
@@ -392,6 +392,32 @@ fn is_dev_run() -> bool needs { anyr.Cli } {
         }
     }
     false
+}
+
+/// `ANYR_TELEMETRY_URL` is plain HTTP on this machine.
+pub fn loopback_endpoint() -> bool needs { std.sys.Env } {
+    let url: str = (anyr.env("ANYR_TELEMETRY_URL") ?? "").trim()
+    if !url.starts_with("http://") { return false }
+    let authority = "${url[7..]}"
+    for i in 0..authority.len() {
+        let c = authority.byte(i)
+        if c == '/' || c == '?' || c == '#' {
+            authority = "${authority[..i]}"
+            break
+        }
+    }
+    // `[::1]:8080` is `[::1]`; userinfo or any other host is refused.
+    let host: str = authority.clone()
+    let colon = authority.len()
+    while colon > 0 && authority.byte(colon - 1) != ':' { colon -= 1 }
+    if colon > 1 {
+        let digits = true
+        for i in colon..authority.len() {
+            if !std.text.is_ascii_digit(authority.byte(i)) { digits = false }
+        }
+        if digits { host = "${authority[..colon - 1]}" }
+    }
+    host == "127.0.0.1" || host == "localhost" || host == "[::1]"
 }
 
 /// `ANYR_TELEMETRY_URL` points this run at another endpoint (a test server).
@@ -460,6 +486,7 @@ fn send(url: str, body: std.json.Value) needs { anyr.Cli } {
         headers: [("Content-Type", "application/json")]
         body: .Some(std.bytes.of_str(anyr.json.compact(body)))
         limits: anyr.http.Limits.within(SEND_TIMEOUT_MS)
+        service: "telemetry"
     }
     try { let _ = anyr.http.send_once(call)? } catch { anyr.http.NoAnswer { .. } => {} }
 }
@@ -480,6 +507,7 @@ pub fn on_startup(quiet: bool) needs { anyr.Cli } {
         .Some(d) => d.clone()
         .None => return
     }
+    anyr.crash.watch(folder, anyr.counters.command() ?? "other")
     // Inside a session anyr launched, the parent already pinged.
     if anyr.env(ENV_LAUNCHER_CHILD).is_some() { return }
     let today = now_secs() / SECS_PER_DAY

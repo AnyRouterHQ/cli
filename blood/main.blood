@@ -2,5 +2,8 @@
 namespace anyr
 
 pub fn main() -> u8 {
-    provide { anyr.Cli } { anyr.commands.run(std.os.args()) }
+    provide { anyr.Cli } {
+        anyr.crash.install()
+        anyr.commands.run(std.os.args())
+    }
 }

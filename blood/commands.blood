@@ -199,6 +199,13 @@ fn route(raw: Vec<str>, mut parsed: anyr.parse.ParsedArgs, json_mode: bool) -> u
         .Some(allowed) => anyr.cmd.dispatch.assert_known_flags(command, parsed.flags, allowed)?
         .None => {}
     }
+    // Test hook for crash capture: a dev build, or one reporting to this
+    // machine, traps here on request, after parsing and the telemetry gate.
+    let boom: str = anyr.env("ANYR_TEST_PANIC") ?? ""
+    if !boom.is_empty() && boom != "0" && (anyr.telemetry.is_dev_run() || anyr.telemetry.loopback_endpoint()) {
+        anyr.crash.note("test panic: $boom")
+        assert false
+    }
     // `--key-stdin` on a sign-in is `--key -`: one line from stdin, so no
     // secret is in argv. `byok` keeps its own `--key-stdin` (a provider key).
     let sign_in = canonical == "login" || canonical == "setup" || canonical == "auth" || canonical == "account"

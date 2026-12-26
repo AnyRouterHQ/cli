@@ -130,7 +130,8 @@ integration tests faster, build them once and reuse them:
 - `std.sys.Fs.lock_path` locks a sibling file. To share a lock with Rust, use `anyr.lu.lock_file` (flock on the file).
 - `fork { f(x) }` borrows `x`: make a task's own copy inside the block, `fork { f(copy_env(env)) }`.
 - The running program is `std.sys.Process.self_path()`, the host name `std.sys.Env.hostname()`; never read `/proc`.
-- A trap exits 101 and prints `blood trap: …`; nothing in the process can catch it, so this build writes no crash file.
+- A trap exits 101 and has no hook. `crash_shim.c` takes over `dprintf` and `_exit` at link time so `crash.blood`
+  can report it. A new thread that makes HTTP requests must list `anyr.crash.Shim` in its `needs` (breadcrumbs).
 - `fork { f(x) }` in a loop cannot keep a loop local past the scope: declare a channel outside the `scope`, send the work, and let the thread `try_recv` it. A channel is linear: `std.sync.Channel.release(move ch)` after the scope.
 - There are no loop labels (`'outer:` reads as a broken char literal): use a flag.
 - Raw mode goes through `anyr.tui.raw_on` / `raw_off` (`std.os.term_exit_*`), which restores the terminal on return, signal and trap. A `test` block cannot have `needs`: wrap its body in `provide { … } { … }`.
@@ -138,7 +139,8 @@ integration tests faster, build them once and reuse them:
 - A linear `Option<T>` bound to `.None` cannot be reassigned later: have one function return the whole tuple. Release it with `match move`.
 - The launcher sleeps in `std.sys.Poll` on stdin and a `Waker` that workers ring after they send (not on Windows, which cannot poll a console).
 
-- A trap writes its message before `std.os.term_exit_*` restores the terminal (`push_trap_body` in the compiler's `llvm_rt_prelude.blood`), so with the alternate screen up the message is lost. Nothing in the program can change that order.
+- A trap writes its message before `std.os.term_exit_*` restores the terminal (`push_trap_body` in the compiler's
+  `llvm_rt_prelude.blood`), so `crash_shim.c` holds the line until `_exit`, after the restore.
 - The Rust HTTP client is ureq 2, not reqwest: it follows a 307 or 308 only for a request with no body, drops `Authorization` on every redirect, and fails on the fifth 3xx.
 
 ## Rules

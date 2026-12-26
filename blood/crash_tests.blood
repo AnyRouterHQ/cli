@@ -1,0 +1,24 @@
+namespace anyr.crash
+
+test "routes are templates, never URLs" {
+    assert route("https://anyrouter.dev/api/v1/models?x=1") == "http:/v1/models"
+    assert route("https://anyrouter.dev/api/v1/keys/9f2c") == "http:/v1/keys"
+    assert route("http://10.0.0.5:8080/v1/secret-thing") == "http:other"
+    assert route("https://api.github.com/repos/x/y") == "http:github"
+    assert route("https://example.com/home/alice") == "http:other"
+}
+
+test "a trap line gives a message and a place, without the function" {
+    let at = parse_trap("blood trap: bounds_check in anyr:anyr.commands.route#37a6 at cmd/models.blood:32: index 9 out of bounds for len 0\n")
+    assert at.message == "bounds check: index 9 out of bounds for len 0"
+    assert at.file == "cmd/models.blood"
+    assert at.line == 32
+    let bare = parse_trap("blood trap: assertion_failed in t:boom (expr 7)\n")
+    assert bare.message == "assertion failed"
+    assert bare.file == "<path>"
+    assert bare.line == 0
+    let among = parse_trap("blood trap: integer_overflow in t:f (a.blood:3 or a.blood:9: one of these overflowed first)\n")
+    assert among.message == "integer overflow"
+    assert among.file == "a.blood"
+    assert among.line == 3
+}

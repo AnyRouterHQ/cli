@@ -590,7 +590,7 @@ fn a_panic_leaves_a_redacted_crash_file_and_the_next_run_posts_it_once() {
     assert_eq!(rec["command"], "config");
     let location = rec["location"].as_str().unwrap();
     assert!(
-        location.starts_with("anyr-cli/src/commands.rs:"),
+        location.starts_with(common::dispatcher_location()),
         "{location}"
     );
     assert!(

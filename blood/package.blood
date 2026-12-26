@@ -7,7 +7,11 @@ Package {
     toolchain: "0.0.23"
     /// `std.os.Libc`, for `mkdir -p` and `fchmod`: the config directory is 0700
     /// and the file 0600, whatever the umask.
-    ffi: Ffi {}
+    /// `crash_shim.c` is linked in for crash capture (see crash.blood).
+    ffi: Ffi {
+        symbols: ["anyr_crash_*", "anyr_crumb", "anyr_blood_crash"]
+        common: Link { c_sources: ["crash_shim.c"] }
+    }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

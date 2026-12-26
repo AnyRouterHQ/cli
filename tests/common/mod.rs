@@ -47,6 +47,16 @@ pub fn update_state_file() -> &'static str {
     }
 }
 
+/// Where a crash in the command dispatcher is reported from: a source file of
+/// the build under test.
+pub fn dispatcher_location() -> &'static str {
+    if is_blood() {
+        "commands.blood:"
+    } else {
+        "anyr-cli/src/commands.rs:"
+    }
+}
+
 /// The `data` of a `--json` success envelope `{"ok":true,"data":…}` printed on stdout.
 pub fn data(out: &str) -> serde_json::Value {
     let v: serde_json::Value = serde_json::from_str(out.trim())
