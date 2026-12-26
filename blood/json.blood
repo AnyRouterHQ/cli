@@ -24,6 +24,12 @@ pub fn opt_s(v: Option<str>) -> std.json.Value {
     }
 }
 
+/// `o.push` copies the value it is given; this moves it in, for a big one.
+pub fn put(mut o: std.json.ObjectBuilder, key: str, move value: std.json.Value) {
+    o.keys.push(key.clone())
+    std.buf.push(mut o.values, move value)
+}
+
 pub fn array(move items: Vec<std.json.Value>) -> std.json.Value {
     let out: buf<std.json.Value> = std.buf.new()
     items.reverse()

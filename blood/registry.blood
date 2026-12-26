@@ -560,7 +560,7 @@ fn schema_entry(command: str, sub: Option<str>, out: std.json.Value, rows: Vec<S
     o.push("summary", anyr.json.s(text))
     o.push("aliases", strings(if sub.is_none() { aliases(command) } else { [] }))
     o.push("subcommands", strings(if sub.is_none() { subcommands(command) } else { [] }))
-    o.push("flags", anyr.json.array(move flag_rows))
+    anyr.json.put(mut o, "flags", anyr.json.array(move flag_rows))
     o.push("args", strings(s.args))
     o.push("auth", anyr.json.s(auth_name(s.auth)))
     o.push("mutating", anyr.json.b(s.mutating))
@@ -569,7 +569,7 @@ fn schema_entry(command: str, sub: Option<str>, out: std.json.Value, rows: Vec<S
     o.push("exits", exits(command, s))
     match anyr.json.at_view(out, "/commands") {
         .Some(all) => match all.get_view(path) {
-            .Some(schema) => o.push("output", with_defs(schema, out))
+            .Some(schema) => anyr.json.put(mut o, "output", with_defs(schema, out))
             .None => match anyr.json.at_view(out, "/passthrough") {
                 .Some(list) => {
                     if list is .List(items) {
@@ -608,9 +608,9 @@ pub fn schema(path: Vec<str>) -> std.json.Value needs { anyr.Cli } fails { anyr.
         top.push("schema", anyr.json.s("anyr.schema/v2"))
         top.push("version", anyr.json.s(anyr.VERSION))
         top.push("bin", anyr.json.s(anyr.help.invoked_bin()))
-        top.push("global_flags", anyr.json.array(move global))
+        anyr.json.put(mut top, "global_flags", anyr.json.array(move global))
         top.push("exit_codes", exit_codes())
-        top.push("commands", anyr.json.array(move entries))
+        anyr.json.put(mut top, "commands", anyr.json.array(move entries))
         return (move top).finish()
     }
     let words = std.text.join(path, " ")
