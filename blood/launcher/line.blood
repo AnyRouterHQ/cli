@@ -78,6 +78,8 @@ pub fn run_line(mut m: Launcher, mut host: anyr.cmd.menu.Host, caps: Caps, cols:
     let ch: std.sync.Channel<anyr.cmd.menu.Report> = std.sync.Channel.unbounded()
     let code: u8 = 0
     let failed: Option<anyr.exit.Fail> = .None
+    // A typed driver reads a line, so there is no sleep for a report to cut short.
+    let bell: Option<std.sys.Waker> = .None
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         let first = true
@@ -100,7 +102,7 @@ pub fn run_line(mut m: Launcher, mut host: anyr.cmd.menu.Host, caps: Caps, cols:
                     let until = std.sys.Clock.now() + limit
                     while (if stage == 0 { waits_for_credits(m) } else { waits_for_code(m) }) && std.sys.Clock.now() < until {
                         let (started, _) = host.send_jobs(queue)
-                        for _ in 0..started { tasks.push_linear(fork { anyr.cmd.menu.run_next(queue, ch) }) }
+                        for _ in 0..started { tasks.push_linear(fork { anyr.cmd.menu.run_next(queue, ch, bell) }) }
                         std.sys.Clock.sleep(std.time.millis(25))
                         let more = gathered(mut host, ch)
                         if feed_all(mut m, mut host, move more, mut held)? is .Some(c) {
@@ -142,7 +144,7 @@ pub fn run_line(mut m: Launcher, mut host: anyr.cmd.menu.Host, caps: Caps, cols:
                     }
                 }
                 let (started, _) = host.send_jobs(queue)
-                for _ in 0..started { tasks.push_linear(fork { anyr.cmd.menu.run_next(queue, ch) }) }
+                for _ in 0..started { tasks.push_linear(fork { anyr.cmd.menu.run_next(queue, ch, bell) }) }
             }
         } catch {
             anyr.exit.Fail { code: c, message, request_id } => failed = .Some(anyr.exit.Fail { code: c, message, request_id })
@@ -152,6 +154,10 @@ pub fn run_line(mut m: Launcher, mut host: anyr.cmd.menu.Host, caps: Caps, cols:
     }
     std.sync.Channel.release(move queue)
     std.sync.Channel.release(move ch)
+    match move bell {
+        .Some(w) => std.sys.Waker.release(move w)
+        .None => {}
+    }
     if failed is .Some(e) { fail e.clone() }
     code
 }

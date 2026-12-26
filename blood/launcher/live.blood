@@ -89,6 +89,29 @@ fn to_key(k: anyr.tui.Key) -> Option<Key> {
     }
 }
 
+/// A queue that wakes on a key, and the bell a worker rings once its report is
+/// in. Windows cannot poll a console this way, so there the loop keeps its
+/// short timed wait.
+fn key_watch() -> (Option<std.sys.Poller>, Option<std.sys.Waker>) needs { anyr.Cli } {
+    if std.os.target() is .Windows { return (.None, .None) }
+    let poller: std.sys.Poller = try { std.sys.Poll.open()? } catch { std.sys.IoError { .. } => return (.None, .None) }
+    try { std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))? } catch {
+        std.sys.IoError { .. } => {
+            try { std.sys.Poll.close(mut poller)? } catch { std.sys.IoError { .. } => {} }
+            return (.None, .None)
+        }
+    }
+    try {
+        let bell = std.sys.Poller.waker(mut poller, std.sys.WAKE_TOKEN)?
+        (.Some(move poller), .Some(move bell))
+    } catch {
+        std.sys.IoError { .. } => {
+            try { std.sys.Poll.close(mut poller)? } catch { std.sys.IoError { .. } => {} }
+            (.None, .None)
+        }
+    }
+}
+
 pub fn run_live(mut m: Launcher, mut host: anyr.cmd.menu.Host) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     let queue: std.sync.Channel<anyr.cmd.menu.Job> = std.sync.Channel.unbounded()
     let ch: std.sync.Channel<anyr.cmd.menu.Report> = std.sync.Channel.unbounded()
@@ -96,6 +119,7 @@ pub fn run_live(mut m: Launcher, mut host: anyr.cmd.menu.Host) -> u8 needs { any
     let failed: Option<anyr.exit.Fail> = .None
     let held = false
     host.wake = true
+    let (poller, bell) = key_watch()
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         let input = anyr.tui.Input.new()
@@ -116,7 +140,7 @@ pub fn run_live(mut m: Launcher, mut host: anyr.cmd.menu.Host) -> u8 needs { any
                 }
                 let (started, reports) = host.send_jobs(queue)
                 due += reports
-                for _ in 0..started { tasks.push_linear(fork { anyr.cmd.menu.run_next(queue, ch) }) }
+                for _ in 0..started { tasks.push_linear(fork { anyr.cmd.menu.run_next(queue, ch, bell) }) }
                 let size = anyr.tui.screen_size()
                 if dirty || size.0 != drawn.0 || size.1 != drawn.1 {
                     let caps = caps_at(size.0, size.1)
@@ -125,9 +149,19 @@ pub fn run_live(mut m: Launcher, mut host: anyr.cmd.menu.Host) -> u8 needs { any
                     dirty = false
                     drawn = size
                 }
-                // Look often while a reply is due.
-                let waiting = due > 0
-                let pressed: Option<anyr.tui.Key> = input.next(host.wait_ms(waiting))
+                // With no bell, look often while a reply is due.
+                let pressed: Option<anyr.tui.Key> = match move poller {
+                    .Some(p) => {
+                        let watched: std.sys.Poller = move p
+                        let key = input.next_or_woken(mut watched, host.wait_ms(false))
+                        poller = .Some(move watched)
+                        key
+                    }
+                    .None => {
+                        poller = .None
+                        input.next(host.wait_ms(due > 0))
+                    }
+                }
                 let msgs: Vec<Msg> = []
                 if pressed is .Some(k) {
                     if k is .Closed {
@@ -158,6 +192,13 @@ pub fn run_live(mut m: Launcher, mut host: anyr.cmd.menu.Host) -> u8 needs { any
     }
     std.sync.Channel.release(move queue)
     std.sync.Channel.release(move ch)
+    match move bell {
+        .Some(w) => std.sys.Waker.release(move w)
+        .None => {}
+    }
+    if move poller is .Some(p) {
+        try { std.sys.Poll.close(mut p)? } catch { std.sys.IoError { .. } => {} }
+    }
     if failed is .Some(e) { fail e.clone() }
     code
 }

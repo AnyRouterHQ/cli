@@ -71,6 +71,18 @@ pub fn Input.next(mut input: Input, timeout_ms: i32) -> Option<Key> needs { anyr
     .Some(key)
 }
 
+/// Sleep until a key arrives on `poller`, its waker is rung or `timeout_ms`
+/// passes, then take the key if there is one.
+pub fn Input.next_or_woken(mut input: Input, mut poller: std.sys.Poller, timeout_ms: i32) -> Option<Key> needs { anyr.Cli } {
+    if input.at >= input.queue.len() {
+        let events: Vec<std.sys.PollEvent> = []
+        try { std.sys.Poll.wait(mut poller, mut events, .Some(timeout_ms.to_u64() * 1_000_000))? } catch {
+            std.sys.IoError { .. } => return input.next(timeout_ms)
+        }
+    }
+    input.next(0)
+}
+
 /// Drop whatever is already typed: the Enter that closed the last screen must
 /// not confirm the next one.
 pub fn Input.drain(mut input: Input) needs { anyr.Cli } {

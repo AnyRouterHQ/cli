@@ -29,18 +29,24 @@ pub enum Report {
     Suggested { login: u64, agent: str, url: str, key: str, roles: Vec<anyr.team.Role>, answers: Vec<anyr.http.Fetched> }
 }
 
-pub fn run_job(job: Job, ch: std.sync.Channel<Report>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
+/// Send one report, then ring the driver's bell if it sleeps on one.
+fn tell(ch: std.sync.Channel<Report>, bell: Option<std.sys.Waker>, move report: Report) {
+    let _ = ch.send(move report)
+    if bell is .Some(w) { std.sys.Waker.wake(w) }
+}
+
+pub fn run_job(job: Job, ch: std.sync.Channel<Report>, bell: Option<std.sys.Waker>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
     match job {
         .Lookup { ask, me_url, credits_url, key_url, key, want_key_name, env } => {
             let start = std.sys.Clock.now()
             let me = anyr.http.worker_get_via(me_url, key, LOOKUP_DEADLINE_MS, anyr.lu.copy_env(env))
-            let _ = ch.send(Report.Me { ask, got: me })
+            tell(ch, bell, Report.Me { ask, got: me })
             let spent = (std.sys.Clock.now() - start) / 1_000_000
             let left = if LOOKUP_DEADLINE_MS > spent { LOOKUP_DEADLINE_MS - spent } else { 0 }
             if left < 50 {
                 let late = anyr.http.Fetched { why: EXPIRED.clone() }
                 let info: Option<anyr.http.Fetched> = if want_key_name { .Some(late.clone()) } else { .None }
-                let _ = ch.send(Report.Rest { ask, credits: late, key_info: info })
+                tell(ch, bell, Report.Rest { ask, credits: late, key_info: info })
                 return
             }
             let (credits_key, key_key) = (key.clone(), key.clone())
@@ -54,16 +60,16 @@ pub fn run_job(job: Job, ch: std.sync.Channel<Report>) needs { std.sys.Net, std.
                     .None
                 }
                 let credits = task.join_ok()
-                let _ = ch.send(Report.Rest { ask, credits, key_info: info })
+                tell(ch, bell, Report.Rest { ask, credits, key_info: info })
             }
         }
         .Post { login, poll, url, body, env } => {
             let got = anyr.http.worker_post(url, body, 30_000, env)
-            let _ = ch.send(Report.Posted { login, poll, got })
+            tell(ch, bell, Report.Posted { login, poll, got })
         }
         .Suggest { login, agent, url, key, roles, env } => {
             let answers = suggest_all(url, key, roles, env)
-            let _ = ch.send(Report.Suggested { login, agent: agent.clone(), url: url.clone(), key: key.clone(), roles: roles.clone(), answers })
+            tell(ch, bell, Report.Suggested { login, agent: agent.clone(), url: url.clone(), key: key.clone(), roles: roles.clone(), answers })
         }
     }
 }
@@ -1044,9 +1050,9 @@ pub fn Host.send_jobs(mut h: Host, queue: std.sync.Channel<Job>) -> (u64, u64) n
 }
 
 /// One thread's work: the next queued job.
-pub fn run_next(queue: std.sync.Channel<Job>, ch: std.sync.Channel<Report>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
+pub fn run_next(queue: std.sync.Channel<Job>, ch: std.sync.Channel<Report>, bell: Option<std.sys.Waker>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
     let next: std.Result<Job, std.sync.TryRecvError> = queue.try_recv()
-    if move next is .Ok(job) { run_job(job, ch) }
+    if move next is .Ok(job) { run_job(job, ch, bell) }
 }
 
 /// How long the driver may sleep waiting for a key before it polls again.

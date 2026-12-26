@@ -135,6 +135,9 @@ integration tests faster, build them once and reuse them:
 - There are no loop labels (`'outer:` reads as a broken char literal): use a flag.
 - Raw mode goes through `anyr.tui.raw_on` / `raw_off` (`std.os.term_exit_*`), which restores the terminal on return, signal and trap. A `test` block cannot have `needs`: wrap its body in `provide { … } { … }`.
 
+- A linear `Option<T>` bound to `.None` cannot be reassigned later: have one function return the whole tuple. Release it with `match move`.
+- The launcher sleeps in `std.sys.Poll` on stdin and a `Waker` that workers ring after they send (not on Windows, which cannot poll a console).
+
 ## Rules
 
 - Never run a Blood build of `anyr` against the real home: always set `ANYROUTER_HOME` to a temp
