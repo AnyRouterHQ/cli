@@ -9,17 +9,40 @@ pub fn flags() -> Vec<str> {
     ["profile", "base-url", "config", "key", "json", "yes", "title", "visibility", "id", "label", "limit", "cursor", "all", "show-author", "no-show-author", "owner-data", "no-owner-data", "connection", "tool", "data-mode", "if-exists"]
 }
 
-pub fn visibilities() -> Vec<str> { ["private", "unlisted", "public"] }
-pub fn data_modes() -> Vec<str> { ["owner", "viewer", "both"] }
+pub const VISIBILITIES: [str; 3] = ["private", "unlisted", "public"]
+pub const DATA_MODES: [str; 3] = ["owner", "viewer", "both"]
+
+pub const VERBS: [(str, str); 6] = [
+    ("publish", "Publish a file or folder, print its URL"),
+    ("ls", "List your artifacts"),
+    ("rm", "Delete an artifact"),
+    ("visibility", "Set private, unlisted or public, and whether your name shows"),
+    ("data", "Change whose data a dashboard shows (owner, viewer, both)"),
+    ("connection", "Choose the MCP tools a connection lets artifacts call"),
+]
+
+pub fn visibilities() -> Vec<str> {
+    let out: Vec<str> = []
+    for v in VISIBILITIES { out.push(v.clone()) }
+    out
+}
+
+pub fn data_modes() -> Vec<str> {
+    let out: Vec<str> = []
+    for m in DATA_MODES { out.push(m.clone()) }
+    out
+}
 
 pub fn verbs() -> Vec<(str, str)> {
-    [("publish", "Publish a file or folder, print its URL"), ("ls", "List your artifacts"), ("rm", "Delete an artifact"), ("visibility", "Set private, unlisted or public, and whether your name shows"), ("data", "Change whose data a dashboard shows (owner, viewer, both)"), ("connection", "Choose the MCP tools a connection lets artifacts call")]
+    let out: Vec<(str, str)> = []
+    for v in VERBS { out.push((v.0.clone(), v.1.clone())) }
+    out
 }
 
 /// The server's name for a visibility. `link` is the old name for `unlisted`.
 fn canonical_visibility(v: str) -> Option<str> {
     if v == "link" { return .Some("unlisted") }
-    for known in visibilities() {
+    for known in VISIBILITIES {
         if known == v { return .Some(known.clone()) }
     }
     .None
@@ -56,7 +79,7 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
     let bin = anyr.help.invoked_bin()
     let args = parsed.passthrough.clone()
     let names: Vec<str> = []
-    for v in verbs() { names.push(v.0.clone()) }
+    for v in VERBS { names.push(v.0.clone()) }
     if args.is_empty() {
         let joined = std.text.join(names, "|")
         fail anyr.exit.usage("Usage: $bin artifact <$joined>")
@@ -704,7 +727,7 @@ fn data_mode_flag(parsed: anyr.parse.ParsedArgs) -> Option<str> needs { anyr.Cli
     match string_flag(parsed, "data-mode") {
         .None => .None
         .Some(m) => {
-            if !data_modes().contains(m) { fail usage("unknown data mode \"$m\"; use owner, viewer or both.") }
+            if !anyr.one_of(m, data_modes()) { fail usage("unknown data mode \"$m\"; use owner, viewer or both.") }
             .Some(m.clone())
         }
     }

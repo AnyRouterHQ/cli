@@ -1,0 +1,241 @@
+/// A small JSON Schema checker for `anyr publish` (src/schema.rs).
+///
+/// It covers what a typical zod-generated schema uses: `type`, `enum`, `const`,
+/// `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, size
+/// bounds, `anyOf` / `oneOf` / `allOf` / `not` and local `$$ref`. `pattern` and `format`
+/// are ignored; the server stays the authority.
+namespace anyr.schema
+
+const MAX_DEPTH: u64 = 64
+
+/// Every way `value` breaks `schema`, as `path: message` lines. Empty = valid.
+pub fn validate(schema: std.json.Value, value: std.json.Value) -> Vec<str> {
+    let root = anyr.json.canonical(schema)
+    let v = anyr.json.canonical(value)
+    let errors: Vec<str> = []
+    check(root, root, v, "$$", 0, mut errors)
+    errors
+}
+
+fn member(v: std.json.Value, key: str) -> Option<view std.json.Value> from {v} { v.get_view(key) }
+
+fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.is_array() {
+        for i in 0..v.len() {
+            if v.at_view(i) is .Some(x) { out.push(x.to_owned()) }
+        }
+    }
+    out
+}
+
+fn list_member(v: std.json.Value, key: str) -> Option<Vec<std.json.Value>> {
+    match member(v, key) {
+        .Some(x) => if x.is_array() { .Some(items_of(x)) } else { .None }
+        .None => .None
+    }
+}
+
+fn check(root: std.json.Value, schema: std.json.Value, value: std.json.Value, path: str, depth: u64, mut out: Vec<str>) {
+    if depth > MAX_DEPTH {
+        out.push("$path: nested too deeply")
+        return
+    }
+    if !schema.is_object() {
+        if schema.is_bool() && !(schema.as_bool() ?? true) { out.push("$path: not allowed") }
+        return
+    }
+    if member(schema, "$$ref") is .Some(r) {
+        if r.as_str() is .Some(text) {
+            if text.starts_with("#") {
+                let target = "${text[1..]}"
+                match anyr.json.at(root, target) {
+                    .Some(resolved) => check(root, resolved, value, path, depth + 1, mut out)
+                    .None => out.push("$path: schema reference #$target not found")
+                }
+                return
+            }
+        }
+    }
+
+    if member(schema, "type") is .Some(t) {
+        let names: Vec<str> = []
+        if t.as_str() is .Some(one) { names.push(one.clone()) }
+        for x in items_of(t) {
+            if x.as_str() is .Some(n) { names.push(n.clone()) }
+        }
+        let matched = false
+        for n in names {
+            if type_matches(n, value) { matched = true }
+        }
+        if !names.is_empty() && !matched {
+            let want = std.text.join(names, " or ")
+            let got = type_name(value)
+            out.push("$path: expected $want, got $got")
+            return
+        }
+    }
+    if list_member(schema, "enum") is .Some(options) {
+        let found = false
+        let shown: Vec<str> = []
+        let mine = anyr.json.compact(value)
+        for o in options {
+            let text = anyr.json.compact(o)
+            if text == mine { found = true }
+            shown.push(text)
+        }
+        if !found {
+            let joined = std.text.join(shown, ", ")
+            out.push("$path: must be one of $joined")
+        }
+    }
+    if member(schema, "const") is .Some(c) {
+        let want = anyr.json.compact(c)
+        if want != anyr.json.compact(value) { out.push("$path: must equal $want") }
+    }
+
+    if value.is_object() {
+        if list_member(schema, "required") is .Some(req) {
+            for k in req {
+                if k.as_str() is .Some(name) {
+                    if member(value, name).is_none() { out.push("$path.$name: required") }
+                }
+            }
+        }
+        let props = member(schema, "properties")
+        if value is .Object { keys, values } {
+            for i in 0..std.buf.len(keys) {
+                let k = std.buf.view_of(keys)[i].clone()
+                let v = std.buf.view_of(values)[i].clone()
+                let child = "$path.$k"
+                let known = false
+                if props is .Some(p) {
+                    if member(p, k) is .Some(s) {
+                        known = true
+                        check(root, s, v, child, depth + 1, mut out)
+                    }
+                }
+                if !known {
+                    if member(schema, "additionalProperties") is .Some(extra) {
+                        if extra.is_object() {
+                            check(root, extra, v, child, depth + 1, mut out)
+                        } else if extra.is_bool() && !(extra.as_bool() ?? true) {
+                            out.push("$child: unknown field")
+                        }
+                    }
+                }
+            }
+        }
+    } else if value.is_array() {
+        let items = items_of(value)
+        let n = items.len().to_f64()
+        bound(schema, "minItems", n, path, "items", true, mut out)
+        bound(schema, "maxItems", n, path, "items", false, mut out)
+        let prefix = list_member(schema, "prefixItems") ?? []
+        let rest = member(schema, "items")
+        for i in 0..items.len() {
+            let child = "$path[$i]"
+            if i < prefix.len() {
+                check(root, prefix[i], items[i], child, depth + 1, mut out)
+            } else if rest is .Some(sub) {
+                check(root, sub, items[i], child, depth + 1, mut out)
+            }
+        }
+    } else if value.is_str() {
+        let text = value.as_str() ?? ""
+        let n = std.text.char_count(text).to_f64()
+        bound(schema, "minLength", n, path, "characters", true, mut out)
+        bound(schema, "maxLength", n, path, "characters", false, mut out)
+    } else if value.is_number() {
+        if value.as_f64() is .Some(x) {
+            if limit_of(schema, "minimum") is .Some(l) { if x < l { number_error(path, "at least", l, x, mut out) } }
+            if limit_of(schema, "maximum") is .Some(l) { if x > l { number_error(path, "at most", l, x, mut out) } }
+            if limit_of(schema, "exclusiveMinimum") is .Some(l) { if x <= l { number_error(path, "greater than", l, x, mut out) } }
+            if limit_of(schema, "exclusiveMaximum") is .Some(l) { if x >= l { number_error(path, "less than", l, x, mut out) } }
+        }
+    }
+
+    if list_member(schema, "allOf") is .Some(all) {
+        for sub in all { check(root, sub, value, path, depth + 1, mut out) }
+    }
+    if list_member(schema, "anyOf") is .Some(any) {
+        let ok = false
+        for s in any {
+            if passes(root, s, value, path, depth) { ok = true }
+        }
+        if !ok { out.push("$path: matches none of the allowed shapes") }
+    }
+    if list_member(schema, "oneOf") is .Some(one) {
+        let hits: u64 = 0
+        for s in one {
+            if passes(root, s, value, path, depth) { hits += 1 }
+        }
+        if hits != 1 { out.push("$path: must match exactly one allowed shape, matches $hits") }
+    }
+    if member(schema, "not") is .Some(sub) {
+        if passes(root, sub, value, path, depth) { out.push("$path: matches a disallowed shape") }
+    }
+}
+
+fn passes(root: std.json.Value, schema: std.json.Value, value: std.json.Value, path: str, depth: u64) -> bool {
+    let scratch: Vec<str> = []
+    check(root, schema, value, path, depth + 1, mut scratch)
+    scratch.is_empty()
+}
+
+fn limit_of(schema: std.json.Value, key: str) -> Option<f64> {
+    match member(schema, key) {
+        .Some(x) => x.as_f64()
+        .None => .None
+    }
+}
+
+/// Rust's `Display` for an f64: a whole number has no `.0`.
+fn show_f64(x: f64) -> str {
+    let text = std.json.encode<f64>(x)
+    if text.ends_with(".0") { "${text[..text.len() - 2]}" } else { text }
+}
+
+fn bound(schema: std.json.Value, key: str, got: f64, path: str, unit: str, is_min: bool, mut out: Vec<str>) {
+    if limit_of(schema, key) is .Some(limit) {
+        if (is_min && got < limit) || (!is_min && got > limit) {
+            let word = if is_min { "at least" } else { "at most" }
+            let l = show_f64(limit)
+            let g = show_f64(got)
+            out.push("$path: needs $word $l $unit, has $g")
+        }
+    }
+}
+
+fn number_error(path: str, word: str, limit: f64, got: f64, mut out: Vec<str>) {
+    let l = show_f64(limit)
+    let g = show_f64(got)
+    out.push("$path: must be $word $l, got $g")
+}
+
+fn type_matches(name: str, v: std.json.Value) -> bool {
+    match name {
+        "object" => v.is_object()
+        "array" => v.is_array()
+        "string" => v.is_str()
+        "boolean" => v.is_bool()
+        "null" => v.is_null()
+        "number" => v.is_number()
+        "integer" => v.is_number() && (v.as_i64().is_some() || v.as_u64().is_some() || is_whole(v.as_f64() ?? 0.5))
+        _ => true
+    }
+}
+
+fn is_whole(f: f64) -> bool {
+    let text = std.json.encode<f64>(f)
+    text.ends_with(".0") || (!text.contains(".") && !text.contains("e-"))
+}
+
+fn type_name(v: std.json.Value) -> str {
+    if v.is_null() { "null" }
+    else if v.is_bool() { "boolean" }
+    else if v.is_number() { "number" }
+    else if v.is_str() { "string" }
+    else if v.is_array() { "array" }
+    else { "object" }
+}

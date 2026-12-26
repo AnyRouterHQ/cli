@@ -1,5 +1,9 @@
-/// `anyr publish` and `anyr apps` (src/publish.rs). STUB: help, flags and verbs
-/// are real; the commands are not ported.
+/// `anyr publish` and `anyr apps` (src/publish.rs): send structured documents to
+/// any AnyRouter app that accepts submissions.
+///
+/// The CLI knows no app by name. Each app serves its own JSON Schema at
+/// `GET /v1/apps/<app>/schema`; `publish` validates against it, then posts to
+/// `/v1/apps/<app>/submissions`.
 namespace anyr.publish
 
 pub fn publish_flags() -> Vec<str> {
@@ -10,10 +14,25 @@ pub fn apps_flags() -> Vec<str> {
     ["profile", "base-url", "config", "key", "json", "yes", "if-exists"]
 }
 
-pub fn visibilities() -> Vec<str> { ["unlisted", "private", "public"] }
+pub const VISIBILITIES: [str; 3] = ["unlisted", "private", "public"]
+
+pub const APPS_VERBS: [(str, str); 4] = [
+    ("schema", "Print an app's JSON Schema, instructions and example"),
+    ("ls", "List your submissions: <app>"),
+    ("rm", "Delete a submission: <app> <id>"),
+    ("visibility", "Change who can see it: <app> <id> private|unlisted|public"),
+]
+
+pub fn visibilities() -> Vec<str> {
+    let out: Vec<str> = []
+    for v in VISIBILITIES { out.push(v.clone()) }
+    out
+}
 
 pub fn apps_verbs() -> Vec<(str, str)> {
-    [("schema", "Print an app's JSON Schema, instructions and example"), ("ls", "List your submissions: <app>"), ("rm", "Delete a submission: <app> <id>"), ("visibility", "Change who can see it: <app> <id> private|unlisted|public")]
+    let out: Vec<(str, str)> = []
+    for v in APPS_VERBS { out.push((v.0.clone(), v.1.clone())) }
+    out
 }
 
 pub fn publish_help() -> str needs { anyr.Cli } { anyr.help.page("publish") }
@@ -21,7 +40,7 @@ pub fn publish_help() -> str needs { anyr.Cli } { anyr.help.page("publish") }
 pub fn apps_help() -> str needs { anyr.Cli } {
     let bin = anyr.help.invoked_bin()
     let out = "$bin apps — inspect and manage what you published\n\nUsage:\n  $bin apps <verb> <app> [id] [--json]\n\nVerbs\n"
-    for v in apps_verbs() {
+    for v in APPS_VERBS {
         out.push("  ")
         out.push(anyr.help.pad(v.0, 11))
         out.push(" ${v.1}\n")
@@ -30,10 +49,523 @@ pub fn apps_help() -> str needs { anyr.Cli } {
     out
 }
 
+/// Stable per-document key: key order of the input does not matter, a change of
+/// app or content does.
+pub fn idempotency_key(app: str, payload: std.json.Value) -> str {
+    let data = std.bytes.Bytes.new()
+    data.push_str(app)
+    data.push_byte(0)
+    data.push_str(anyr.json.compact(payload))
+    let digest = std.crypto.sha256(data.view_of())
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for i in 0..16 {
+        out.push_byte(hex.byte((digest[i] >> 4).to_u64()))
+        out.push_byte(hex.byte((digest[i] & 0x0f).to_u64()))
+    }
+    let text = out.to_str() ?? ""
+    "anyr-$text"
+}
+
+fn usage(msg: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    let mark = anyr.term.err("error:")
+    anyr.exit.usage("$mark $msg")
+}
+
+fn app_arg(args: Vec<str>, bin_usage: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let at: u64 = if args.len() > 0 { 0 } else { 1 }
+    if at == 1 {
+        let mark = anyr.term.dim("usage:")
+        fail usage("missing <app>\n$mark $bin_usage")
+    }
+    check_app(args[0], bin_usage)?
+}
+
+fn check_app(app: str, bin_usage: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let ok = !app.is_empty()
+    for i in 0..app.len() {
+        let c = app.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { ok = false }
+    }
+    if !ok { fail usage("app names are lowercase letters, digits and dashes, got \"$app\"") }
+    app.clone()
+}
+
+fn visibility_arg(v: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    for known in VISIBILITIES {
+        if known == v { return v.clone() }
+    }
+    let all = std.text.join(visibilities(), ", ")
+    fail usage("visibility must be one of $all, got \"$v\"")
+}
+
+/// What the new visibility means, from the server's `status`.
+fn visibility_note(visibility: str, status: str) -> str {
+    if visibility == "public" {
+        if status == "pending_review" { return ": pending review before it is listed publicly" }
+        if status == "accepted" { return ": listed publicly" }
+        if status == "rejected" { return ": rejected in review, so it is not listed" }
+        return ""
+    }
+    if visibility == "unlisted" { return ": anyone with the link can open it; not listed" }
+    if visibility == "private" { return ": only you can open it" }
+    ""
+}
+
+fn words(text: str, n: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    let inside = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' {
+            inside = false
+            continue
+        }
+        if !inside {
+            if seen == n { break }
+            if seen > 0 { out.push_byte(' ') }
+            seen += 1
+            inside = true
+        }
+        out.push_byte(c)
+    }
+    out.to_str() ?? ""
+}
+
+/// The server's message for a failed call, with the exit code it maps to.
+fn failure(reply: anyr.http.Reply, what: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    let status = reply.status
+    let v: std.json.Value = anyr.json.parse(reply.body) ?? .Null
+    let found: Option<std.json.Value> = match anyr.json.at(v, "/error/message") {
+        .Some(x) => .Some(x.clone())
+        .None => match anyr.json.at(v, "/error") {
+            .Some(x) => .Some(x.clone())
+            .None => anyr.json.at(v, "/message")
+        }
+    }
+    let from_body: Option<str> = match found {
+        .Some(x) => x.as_str()
+        .None => .None
+    }
+    let msg: str = match from_body {
+        .Some(m) => m.clone()
+        .None => words(reply.body, 24)
+    }
+    let mark = anyr.term.dim("hint:")
+    let hint = ""
+    if status == 401 {
+        let bin = anyr.help.invoked_bin()
+        hint = "\n$mark sign in again: $bin login"
+    } else if status == 403 {
+        hint = "\n$mark this key cannot use this endpoint"
+    }
+    let issues = ""
+    if anyr.json.at(v, "/error/metadata/issues") is .Some(list) {
+        for row in anyr.api.rows(list) {
+            let path: str = anyr.json.str_at(row, "/path") ?? ""
+            let message: str = anyr.json.str_at(row, "/message") ?? ""
+            let fix: str = anyr.json.str_at(row, "/fix") ?? ""
+            issues.push("\n  $path: $message")
+            if !fix.is_empty() {
+                let label = anyr.term.dim("fix:")
+                issues.push(" $label $fix")
+            }
+        }
+    }
+    let prefix = anyr.term.err("error:")
+    anyr.exit.Fail {
+        code: anyr.exit.for_status(status)
+        message: "$prefix HTTP $status $what: $msg$issues$hint"
+        request_id: reply.request_id.clone()
+    }
+}
+
+/// One call: the parsed reply of a 2xx answer and its status.
+fn call(ctx: anyr.api.Ctx, method: str, path: str, body: Option<str>, headers: Vec<(str, str)>, authed: bool) -> (u16, std.json.Value) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let key: Option<str> = if authed { .Some(ctx.need_key()?) } else { ctx.key.clone() }
+    let reply = anyr.api.request_with(ctx, method, path, body, key, headers)?
+    if reply.is_success() {
+        return (reply.status, anyr.json.parse(reply.body) ?? .Null)
+    }
+    fail failure(reply, "$method $path")
+}
+
+fn read_document(args: Vec<str>) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let source: Option<str> = args.get_cloned(1)
+    let text: str = ""
+    try {
+        match source {
+            .Some(s) => {
+                if s == "-" { text = anyr.api.read_stdin()? } else { text = anyr.api.read_file_capped(s)? }
+            }
+            .None => {
+                if std.sys.Stdio.is_tty(0) { fail anyr.exit.err("no document: pass a <file>, or pipe JSON and use `-`") }
+                text = anyr.api.read_stdin()?
+            }
+        }
+    } catch {
+        anyr.exit.Fail { message, .. } => fail usage(message)
+    }
+    try {
+        anyr.json.parse(text)?
+    } catch {
+        std.json.Bad { at, expected, .. } => {
+            let line: u64 = 1
+            let column: u64 = 1
+            for i in 0..std.num.min(at, text.len()) {
+                if text.byte(i) == '\n' {
+                    line += 1
+                    column = 1
+                } else {
+                    column += 1
+                }
+            }
+            fail usage("input is not valid JSON: expected $expected at line $line column $column")
+        }
+    }
+}
+
+/// `.html`/`.htm` and `.svg` files are pages to upload, not JSON documents.
+fn page_ext(path: str) -> Option<str> {
+    let name = base_name(path)
+    let dot = last_dot(name)
+    if dot == 0 || dot >= name.len() { return .None }
+    let ext = name[dot + 1..].lower()
+    if ext == "html" || ext == "htm" { .Some("html") } else if ext == "svg" { .Some("svg") } else { .None }
+}
+
+fn base_name(path: str) -> str {
+    let start = path.len()
+    while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+    "${path[start..]}"
+}
+
+/// The index of the last dot, or the length when there is none.
+fn last_dot(name: str) -> u64 {
+    let at = name.len()
+    while at > 0 {
+        at -= 1
+        if name.byte(at) == '.' { return at }
+    }
+    name.len()
+}
+
+/// `fig.html` -> `fig-light.html` in the same folder.
+fn light_sibling(path: str) -> str {
+    let name = base_name(path)
+    let dir = "${path[..path.len() - name.len()]}"
+    let dot = last_dot(name)
+    let stem = "${name[..dot]}"
+    let ext = if dot < name.len() { "${name[dot + 1..]}" } else { "" }
+    "$dir$stem-light.$ext"
+}
+
+fn read_page(path: str, max: u64) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let len: u64 = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.len } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail usage("cannot read $path: $why")
+        }
+    }
+    if len > max {
+        let a = size(len)
+        let b = size(max)
+        fail usage("$path is $a, over the $b upload limit")
+    }
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail usage("cannot read $path: $why")
+        }
+        std.Malformed { .. } => fail usage("cannot read $path: stream did not contain valid UTF-8")
+    }
+}
+
+fn is_file(path: str) -> bool needs { anyr.Cli } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .File } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+struct Page { payload: std.json.Value, schema: std.json.Value }
+
+/// Wrap a page file as the app's upload payload, checked against the schema's
+/// `upload` block. The format is the enum value ending in `-<ext>`.
+fn page_payload(spec: std.json.Value, app: str, path: str, ext: str, light: Option<str>) -> Page needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let schema: std.json.Value = match anyr.json.at(spec, "/upload/json_schema") {
+        .Some(s) => s.clone()
+        .None => {
+            let mark = anyr.term.dim("see:")
+            fail usage("the $app app takes JSON documents, not .$ext pages\n$mark $bin apps schema $app")
+        }
+    }
+    let formats: Vec<str> = []
+    if anyr.json.at(schema, "/properties/format/enum") is .Some(list) {
+        for f in anyr.api.rows(list) {
+            if f.as_str() is .Some(s) { formats.push(s.clone()) }
+        }
+    }
+    let suffix = "-$ext"
+    let format: Option<str> = .None
+    for f in formats {
+        if format.is_none() && f.ends_with(suffix) { format = .Some(f.clone()) }
+    }
+    let chosen: str = match format {
+        .Some(f) => f.clone()
+        .None => {
+            let all = if formats.is_empty() { "none" } else { std.text.join(formats, ", ") }
+            fail usage("the $app app does not take .$ext uploads (formats: $all)")
+        }
+    }
+    let max: u64 = anyr.api.MAX_INPUT_BYTES
+    if anyr.json.at(spec, "/upload/max_bytes") is .Some(m) {
+        if m.as_u64() is .Some(n) { max = n }
+    }
+    let payload = anyr.json.object()
+    payload.push("format", anyr.json.s(chosen))
+    payload.push("content", anyr.json.s(read_page(path, max)?))
+    let light_path: Option<str> = match light {
+        .Some(l) => .Some(l.clone())
+        .None => {
+            let sibling = light_sibling(path)
+            if is_file(sibling) { .Some(sibling) } else { .None }
+        }
+    }
+    if light_path is .Some(lp) {
+        if anyr.json.at(schema, "/properties/content_light").is_none() {
+            fail usage("the $app app takes no light build")
+        }
+        payload.push("content_light", anyr.json.s(read_page(lp, max)?))
+        if light.is_none() {
+            let mark = anyr.term.dim("light build:")
+            std.sys.Stdio.eprintln("$mark $lp")
+        }
+    }
+    Page { payload: (move payload).finish(), schema }
+}
+
+fn site_origin(base: str) -> str {
+    let end = base.len()
+    while end > 0 && base[..end].ends_with("/") { end -= 1 }
+    if base[..end].ends_with("/api") { end -= 4 }
+    "${base[..end]}"
+}
+
+/// `{:.1} KiB`, rounding a tie to the even digit as Rust does.
+fn size(bytes: u64) -> str {
+    let scaled = bytes * 10
+    let tenths = scaled / 1024
+    let rest = scaled % 1024
+    if rest > 512 || (rest == 512 && tenths % 2 == 1) { tenths += 1 }
+    let whole = tenths / 10
+    let digit = tenths % 10
+    "$whole.$digit KiB"
+}
+
 pub fn run_publish(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("publish")
+    let args = parsed.passthrough.clone()
+    let bin = anyr.help.invoked_bin()
+    let app = app_arg(args, "$bin publish <app> [file|-]")?
+    let visibility: Option<str> = match anyr.parse.string_flag(parsed.flags, "visibility") {
+        .Some(v) => .Some(visibility_arg(v)?)
+        .None => .None
+    }
+    let page_path = ""
+    let page_kind = ""
+    if args.len() > 1 {
+        if page_ext(args[1]) is .Some(e) {
+            page_path = args[1].clone()
+            page_kind = e.clone()
+        }
+    }
+    let is_page = !page_kind.is_empty()
+    let light = anyr.parse.string_flag(parsed.flags, "light")
+    if light.is_some() && !is_page { fail usage("--light goes with an .html or .svg page") }
+    let document: std.json.Value = if is_page { .Null } else { read_document(args)? }
+    let ctx = anyr.api.context(parsed)
+
+    let schema_path = "/v1/apps/$app/schema"
+    let spec = call(ctx, "GET", schema_path, .None, [], false)?.1
+    let payload: std.json.Value = .Null
+    let json_schema: std.json.Value = .Null
+    if is_page {
+        let page = page_payload(spec, app, page_path, page_kind, light)?
+        payload = page.payload.clone()
+        json_schema = page.schema.clone()
+    } else {
+        json_schema = match anyr.json.at(spec, "/json_schema") {
+            .Some(s) => s.clone()
+            .None => {
+                let mark = anyr.term.err("error:")
+                fail anyr.exit.err("$mark $schema_path returned no json_schema")
+            }
+        }
+        payload = move document
+    }
+    let problems = anyr.schema.validate(json_schema, payload)
+    let bytes = anyr.json.compact(payload).len()
+    if !problems.is_empty() {
+        for p in problems { std.sys.Stdio.eprintln("  $p") }
+        let mark = anyr.term.err("error:")
+        let see = anyr.term.dim("see:")
+        let count = problems.len()
+        let plural = if count == 1 { "" } else { "s" }
+        std.sys.Stdio.eprintln("$mark document does not match the $app schema ($count problem$plural); nothing uploaded.\n$see $bin apps schema $app")
+        return 2
+    }
+    let builder = anyr.json.object()
+    builder.push("payload", payload.clone())
+    if visibility is .Some(v) { builder.push("visibility", anyr.json.s(v)) }
+    let body = anyr.json.compact((move builder).finish())
+    let path = "/v1/apps/$app/submissions"
+    if parsed.flag_true("dry-run") {
+        // The server runs every check (the schema covers types only); nothing is stored.
+        let _ = call(ctx, "POST", "$path?validate_only=1", .Some(body.clone()), [], true)?
+        let version = ""
+        if anyr.json.at(spec, "/version") is .Some(v) {
+            let text: str = match v.as_str() {
+                .Some(s) => s.clone()
+                .None => anyr.json.compact(v)
+            }
+            version = " v$text"
+        }
+        let shown = size(bytes)
+        anyr.out.line("ok: valid against $app$version ($shown); not uploaded")
+        return 0
+    }
+    if (visibility ?? "") == "public" {
+        anyr.api.confirm(parsed, "Publish publicly? It is listed after review and anyone can open it.")?
+    }
+
+    let headers: Vec<(str, str)> = [("Idempotency-Key", idempotency_key(app, payload))]
+    let answer = call(ctx, "POST", path, .Some(body), headers, true)?
+    let status = answer.0
+    let out = answer.1.clone()
+    if parsed.flag_true("json") {
+        anyr.cmd.view.print_json(move out)
+        return 0
+    }
+    let raw: str = match anyr.json.str_at(out, "/url") {
+        .Some(u) => u.clone()
+        .None => {
+            let mark = anyr.term.err("error:")
+            fail anyr.exit.err("$mark server reply had no url")
+        }
+    }
+    let url = raw.clone()
+    if raw.starts_with("/") {
+        let origin = site_origin(ctx.base)
+        url = "$origin$raw"
+    }
+    anyr.out.line(url)
+    if status == 200 {
+        std.sys.Stdio.eprintln(anyr.term.dim("already published (same content); reusing the original"))
+        if visibility is .Some(want) {
+            if anyr.json.str_at(out, "/visibility") is .Some(got) {
+                if want != got {
+                    let mark = anyr.term.dim("note:")
+                    std.sys.Stdio.eprintln("$mark it is $got, not $want: change it with `$bin apps visibility $app <id> $want`")
+                }
+            }
+        }
+    }
+    if (anyr.json.str_at(out, "/status") ?? "") == "pending_review" {
+        std.sys.Stdio.eprintln(anyr.term.dim("pending review before it is listed publicly"))
+    }
+    0
+}
+
+fn submission_id(args: Vec<str>, i: u64, bin: str, verb: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let raw: str = args.get_cloned(i) ?? ""
+    let ok = !raw.is_empty()
+    for k in 0..raw.len() {
+        let c = raw.byte(k)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { ok = false }
+    }
+    if !ok {
+        let mark = anyr.term.dim("usage:")
+        fail usage("missing <id>\n$mark $bin apps $verb <app> <id>")
+    }
+    raw
 }
 
 pub fn run_apps(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("apps")
+    let args = parsed.passthrough.clone()
+    let bin = anyr.help.invoked_bin()
+    if args.is_empty() {
+        anyr.out.text(apps_help())
+        return 0
+    }
+    let verb: str = match args[0] {
+        "list" => "ls"
+        "delete" => "rm"
+        "show" => "schema"
+        other => other.clone()
+    }
+    let names: Vec<str> = []
+    for v in APPS_VERBS { names.push(v.0.clone()) }
+    if !names.contains(verb) {
+        let mark = anyr.term.dim("hint:")
+        let all = std.text.join(names, ", ")
+        fail usage("unknown verb \"$verb\"\n$mark one of: $all")
+    }
+    let bin_usage = "$bin apps $verb <app>"
+    if args.len() < 2 {
+        let mark = anyr.term.dim("usage:")
+        fail usage("missing <app>\n$mark $bin_usage")
+    }
+    let app = check_app(args[1], bin_usage)?
+    let ctx = anyr.api.context(parsed)
+    let base = "/v1/apps/$app"
+    match verb {
+        "schema" => {
+            let v = call(ctx, "GET", "$base/schema", .None, [], false)?.1
+            anyr.cmd.view.print_json(v.clone())
+            0
+        }
+        "ls" => {
+            let v = call(ctx, "GET", "$base/submissions?mine=1", .None, [], true)?.1
+            anyr.api.list(ctx, v.clone(), ["id", "visibility", "status", "title", "url"])
+        }
+        "rm" => {
+            let id = submission_id(args, 2, bin, verb)?
+            anyr.api.confirm(parsed, "Delete $app/$id? This cannot be undone.")?
+            let path = "$base/submissions/$id"
+            if parsed.flag_true("if-exists") {
+                // One DELETE; a 404 is success under --if-exists.
+                let key = ctx.need_key()?
+                let reply = anyr.api.request(ctx, "DELETE", path, .None, .Some(key))?
+                let tagged = anyr.exit.tag(anyr.exit.for_status(reply.status), "")
+                if anyr.api.absent_ok(parsed, tagged, "id", id) { return 0 }
+                if !reply.is_success() { fail failure(reply, "DELETE $path") }
+            } else {
+                let _ = call(ctx, "DELETE", path, .None, [], true)?
+            }
+            std.sys.Stdio.eprintln("deleted $app/$id")
+            0
+        }
+        _ => {
+            let id = submission_id(args, 2, bin, verb)?
+            if args.len() < 4 {
+                let mark = anyr.term.dim("usage:")
+                fail usage("missing <visibility>\n$mark $bin apps visibility <app> <id> private|unlisted|public")
+            }
+            let want = visibility_arg(args[3])?
+            let builder = anyr.json.object()
+            builder.push("visibility", anyr.json.s(want))
+            let body = anyr.json.compact((move builder).finish())
+            let v = call(ctx, "PATCH", "$base/submissions/$id", .Some(body), [], true)?.1
+            if parsed.flag_true("json") {
+                anyr.cmd.view.print_json(v.clone())
+            } else {
+                let got: str = anyr.json.str_at(v, "/visibility") ?? want.clone()
+                let status: str = anyr.json.str_at(v, "/status") ?? ""
+                let note = visibility_note(got, status)
+                std.sys.Stdio.eprintln("$app/$id is now $got$note")
+            }
+            0
+        }
+    }
 }
