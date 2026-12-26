@@ -1,0 +1,63 @@
+/// Fields of a server reply read as Rust reads them: a missing member, or one of
+/// another type, is nothing. Shared by the read commands.
+namespace anyr.cmd.cells
+
+/// The member of an object, copied.
+pub fn field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v.get_view(key) {
+        .Some(x) => .Some(x.to_owned())
+        .None => .None
+    }
+}
+
+pub fn num(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => x.as_f64()
+        .None => .None
+    }
+}
+
+pub fn string(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(x) => x.as_str()
+        .None => .None
+    }
+}
+
+/// Rust's `text(row.get(key))`.
+pub fn text(v: std.json.Value, key: str) -> str {
+    anyr.cmd.view.text(field(v, key))
+}
+
+pub fn usd(v: std.json.Value, key: str) -> str {
+    match num(v, key) {
+        .Some(n) => anyr.http.format_usd(n)
+        .None => "-"
+    }
+}
+
+/// `840ms`.
+pub fn millis(v: std.json.Value, key: str) -> str {
+    match num(v, key) {
+        .Some(n) => {
+            let s = std.text.fmt_f64_fixed_ties_even(n, 0)
+            "${s}ms"
+        }
+        .None => "-"
+    }
+}
+
+pub fn time(v: std.json.Value, key: str) -> str needs { anyr.Cli } {
+    match string(v, key) {
+        .Some(iso) => anyr.cmd.view.local_time(iso)
+        .None => "-"
+    }
+}
+
+/// The items of the array under `key`, or none.
+pub fn list(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    match field(v, key) {
+        .Some(found) => if found is .List(_) { anyr.api.rows(found) } else { [] }
+        .None => []
+    }
+}

@@ -1,6 +1,58 @@
-/// `anyr transactions` (src/cmd/transactions.rs). Not in the Blood build yet.
+/// `anyr transactions`: the credit ledger (src/cmd/transactions.rs).
 namespace anyr.cmd.transactions
 
+const MAX_LIMIT: u64 = 100
+const DEFAULT_LIMIT: u64 = 20
+
 pub fn run_transactions(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("transactions")
+    if !parsed.passthrough.is_empty() { fail anyr.cmd.dispatch.hint("Usage: {bin} transactions [--type <type>] [--limit N] [--json]") }
+    let ctx = anyr.api.context(parsed)
+    let limit = anyr.cmd.view.parse_limit(parsed.flag("limit"), MAX_LIMIT)? ?? DEFAULT_LIMIT
+    let query = ledger_query(limit, parsed.flag("type"))
+    let body = anyr.api.get(ctx, "/v1/credits/transactions$query", true)?
+    if ctx.json {
+        anyr.cmd.view.print_json(move body)
+        return 0
+    }
+    let table = ledger_rows(body)
+    if table.is_empty() {
+        std.sys.Stdio.eprintln("(none)")
+    } else {
+        anyr.cmd.view.print_table(["date", "type", "amount", "balance", "note"], table)
+    }
+    0
+}
+
+fn ledger_query(limit: u64, kind: Option<str>) -> str {
+    match kind {
+        .Some(t) => {
+            let value = anyr.api.encode(t)
+            "?limit=$limit&type=$value"
+        }
+        .None => "?limit=$limit"
+    }
+}
+
+/// `+$$5.00` / `-$$0.0042`; zero stays unsigned.
+pub fn signed_usd(n: f64) -> str {
+    let body = anyr.http.format_usd(if n < 0.0 { -n } else { n })
+    if n < 0.0 { "-$body" } else if n > 0.0 { "+$body" } else { body }
+}
+
+pub fn ledger_rows(body: std.json.Value) -> Vec<Vec<str>> needs { anyr.Cli } {
+    let out: Vec<Vec<str>> = []
+    for r in anyr.api.rows(body) {
+        let amount: str = match anyr.cmd.cells.num(r, "amount") {
+            .Some(n) => signed_usd(n)
+            .None => "-"
+        }
+        out.push([
+            anyr.cmd.cells.time(r, "created_at"),
+            anyr.cmd.cells.text(r, "type"),
+            move amount,
+            anyr.cmd.cells.usd(r, "balance_after"),
+            anyr.cmd.cells.text(r, "description"),
+        ])
+    }
+    out
 }

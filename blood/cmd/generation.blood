@@ -1,6 +1,49 @@
-/// `anyr generation` (src/cmd/generation.rs). Not in the Blood build yet.
+/// `anyr generation <id>` (alias `gen`): final cost, provider and timing of one call
+/// (src/cmd/generation.rs).
 namespace anyr.cmd.generation
 
 pub fn run_generation(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("generation")
+    if parsed.passthrough.len() != 1 { fail anyr.cmd.dispatch.hint("Usage: {bin} generation <id> [--json]") }
+    let ctx = anyr.api.context(parsed)
+    let id = anyr.api.encode(parsed.passthrough[0])
+    let body = anyr.api.get(ctx, "/v1/generation/$id", true)?
+    if ctx.json {
+        anyr.cmd.view.print_json(move body)
+    } else {
+        for line in detail_lines(body) {
+            let label = anyr.help.pad(line.0, 11)
+            anyr.out.line("$label${line.1}")
+        }
+    }
+    0
+}
+
+/// Label and value pairs in display order; missing fields show as `-`.
+pub fn detail_lines(body: std.json.Value) -> Vec<(str, str)> needs { anyr.Cli } {
+    let obj: std.json.Value = match anyr.cmd.cells.field(body, "data") {
+        .Some(d) => if d is .Object { .. } { d.clone() } else { body.clone() }
+        .None => body.clone()
+    }
+    let status = anyr.cmd.cells.text(obj, "status")
+    let finish = anyr.cmd.cells.text(obj, "finish_reason")
+    if !finish.is_empty() && finish != "-" { status.push(" ($finish)") }
+    let cache: str = match anyr.cmd.cells.field(obj, "cache_hit") {
+        .Some(v) => match v {
+            .Bool(hit) => if hit { "hit" } else { "miss" }
+            _ => "-"
+        }
+        .None => "-"
+    }
+    [
+        ("id", anyr.cmd.cells.text(obj, "id")),
+        ("model", anyr.cmd.cells.text(obj, "model")),
+        ("provider", anyr.cmd.cells.text(obj, "provider_name")),
+        ("status", move status),
+        ("tokens in", anyr.cmd.cells.text(obj, "tokens_prompt")),
+        ("tokens out", anyr.cmd.cells.text(obj, "tokens_completion")),
+        ("cost", anyr.cmd.cells.usd(obj, "total_cost")),
+        ("latency", anyr.cmd.cells.millis(obj, "latency_ms")),
+        ("cache", move cache),
+        ("created", anyr.cmd.cells.time(obj, "created_at")),
+    ]
 }

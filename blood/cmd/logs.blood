@@ -1,6 +1,117 @@
-/// `anyr logs` (src/cmd/logs.rs). Not in the Blood build yet.
+/// `anyr logs`: recent requests, one request, or requests grouped by session
+/// (src/cmd/logs.rs).
 namespace anyr.cmd.logs
 
+const MAX_LIMIT: u64 = 100
+
 pub fn run_logs(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("logs")
+    let ctx = anyr.api.context(parsed)
+    let limit = anyr.cmd.view.parse_limit(parsed.flag("limit"), MAX_LIMIT)?
+    if parsed.passthrough.len() > 1 {
+        fail anyr.cmd.dispatch.hint("Usage: {bin} logs [<id>|sessions] [--limit N] [--status ok|error] [--model <id>] [--json]")
+    }
+    match parsed.passthrough.get_cloned(0) {
+        .Some(word) => {
+            if word == "sessions" { return sessions(ctx, limit)? }
+            let id = anyr.api.encode(word)
+            let body = anyr.api.get(ctx, "/v1/logs/$id", true)?
+            anyr.api.show(ctx, body)
+        }
+        .None => {
+            let status = status_param(parsed.flag("status"))?
+            let query = list_query(limit, parsed.flag("model"), status)
+            let body = anyr.api.get(ctx, "/v1/logs$query", true)?
+            if ctx.json {
+                anyr.cmd.view.print_json(move body)
+            } else {
+                print_logs(body)
+            }
+            0
+        }
+    }
+}
+
+/// `ok` is the CLI word for the server's `success`.
+pub fn status_param(raw: Option<str>) -> Option<str> fails { anyr.exit.Fail } {
+    let word: str = match raw {
+        .Some(w) => w.clone()
+        .None => return .None
+    }
+    if word == "ok" { return .Some("success") }
+    if word == "error" { return .Some("error") }
+    fail anyr.exit.usage("--status must be ok or error, got \"$word\".")
+}
+
+pub fn list_query(limit: Option<u64>, model: Option<str>, status: Option<str>) -> str {
+    let parts: Vec<str> = []
+    if limit is .Some(n) { parts.push("limit=$n") }
+    if model is .Some(m) {
+        let value = anyr.api.encode(m)
+        parts.push("model=$value")
+    }
+    if status is .Some(s) { parts.push("status=$s") }
+    if parts.is_empty() { return "" }
+    let joined = std.text.join(parts, "&")
+    "?$joined"
+}
+
+fn sessions(ctx: anyr.api.Ctx, limit: Option<u64>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let query: str = match limit {
+        .Some(n) => "?limit=$n"
+        .None => ""
+    }
+    let body = anyr.api.get(ctx, "/v1/logs/sessions$query", true)?
+    if ctx.json {
+        anyr.cmd.view.print_json(move body)
+        return 0
+    }
+    let table: Vec<Vec<str>> = []
+    for r in anyr.api.rows(body) {
+        table.push([
+            anyr.cmd.cells.text(r, "session_id"),
+            anyr.cmd.cells.text(r, "requests"),
+            anyr.cmd.cells.text(r, "errors"),
+            anyr.cmd.cells.usd(r, "cost_usd"),
+            anyr.cmd.cells.time(r, "last_seen"),
+        ])
+    }
+    if table.is_empty() {
+        std.sys.Stdio.eprintln("(none)")
+    } else {
+        anyr.cmd.view.print_table(["session", "requests", "errors", "cost", "last seen"], table)
+    }
+    0
+}
+
+/// One table row per request, newest first as the API returns them.
+pub fn log_rows(body: std.json.Value) -> Vec<Vec<str>> needs { anyr.Cli } {
+    let out: Vec<Vec<str>> = []
+    for r in anyr.api.rows(body) {
+        let status = anyr.cmd.cells.text(r, "status")
+        if status == "success" {
+            status = "ok"
+        } else if anyr.cmd.cells.string(r, "error_code") is .Some(code) {
+            status.push(" ($code)")
+        }
+        out.push([
+            anyr.cmd.cells.time(r, "created_at"),
+            anyr.cmd.cells.text(r, "model"),
+            anyr.cmd.cells.text(r, "provider_id"),
+            move status,
+            anyr.cmd.cells.text(r, "input_tokens"),
+            anyr.cmd.cells.text(r, "output_tokens"),
+            anyr.cmd.cells.usd(r, "cost_usd"),
+            anyr.cmd.cells.millis(r, "latency_ms"),
+        ])
+    }
+    out
+}
+
+fn print_logs(body: std.json.Value) needs { anyr.Cli } {
+    let table = log_rows(body)
+    if table.is_empty() {
+        std.sys.Stdio.eprintln("(none)")
+    } else {
+        anyr.cmd.view.print_table(["time", "model", "provider", "status", "in", "out", "cost", "latency"], table)
+    }
 }
