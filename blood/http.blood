@@ -770,29 +770,44 @@ fn absolute(base: str, location: str) -> str {
     "$origin/$location"
 }
 
+/// `open`, following redirects as ureq does in the Rust build: a 307 or 308 is
+/// followed only for a request with no body, the key never goes along, and
+/// the fifth 3xx in a row is an error.
+fn open_following(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} needs { Online } fails { NoAnswer } {
+    let call = c.clone()
+    let hop: u64 = 0
+    loop {
+        let Streamed { status, headers, request_id, body } = open_with(call, env)?
+        if status >= 300 && status < 400 {
+            if hop + 1 >= MAX_REDIRECTS {
+                let _ = read_body(move body)
+                fail NoAnswer { message: "Could not call ${c.service}: ${c.url}: Too Many Redirects: reached max redirects ($MAX_REDIRECTS)", reset: false }
+            }
+            if redirect_of(status, call.method) {
+                if header_in(headers, "location") is .Some(to) {
+                    let _ = read_body(move body)
+                    let keep: Vec<(str, str)> = []
+                    for h in call.headers {
+                        if !std.text.eq_ignore_ascii_case(h.0, "Authorization") { keep.push((h.0.clone(), h.1.clone())) }
+                    }
+                    let method = if status == 307 || status == 308 || call.method is .Head { call.method } else { http.Method.Get }
+                    call = Call { method, url: absolute(call.url, to), key: .None, headers: keep, body: .None, limits: call.limits, service: call.service.clone() }
+                    hop += 1
+                    continue
+                }
+            }
+        }
+        return Streamed { status, headers, request_id, body: move body }
+    }
+}
+
 /// Send `c` and read the whole reply, following redirects without the key.
 pub fn send_once(c: Call) -> Reply needs { anyr.Cli } fails { NoAnswer } { send_over(c, proxy_env())? }
 
 /// `send_once` with the proxy variables in hand, on any thread.
 pub fn send_over(c: Call, env: std.BTreeMap<str, str>) -> Reply needs { Online } fails { NoAnswer } {
-    let call = c.clone()
-    for hop in 0..(MAX_REDIRECTS + 1) {
-        let Streamed { status, headers, request_id, body } = open_with(call, env)?
-        if hop < MAX_REDIRECTS && redirect_of(status, call.method) {
-            if header_in(headers, "location") is .Some(to) {
-                let _ = read_body(move body)
-                let keep: Vec<(str, str)> = []
-                for h in call.headers {
-                    if !std.text.eq_ignore_ascii_case(h.0, "Authorization") { keep.push((h.0.clone(), h.1.clone())) }
-                }
-                let method = if status == 307 || status == 308 || call.method is .Head { call.method } else { http.Method.Get }
-                call = Call { method, url: absolute(call.url, to), key: .None, headers: keep, body: .None, limits: call.limits, service: call.service.clone() }
-                continue
-            }
-        }
-        return Reply { status, headers, request_id, body: read_body(move body) }
-    }
-    fail NoAnswer { message: "Could not call ${c.service}: too many redirects" }
+    let Streamed { status, headers, request_id, body } = open_following(c, env)?
+    Reply { status, headers, request_id, body: read_body(move body) }
 }
 
 /// Send `c`; a request with no HTTP answer is a command failure.
@@ -1013,7 +1028,7 @@ pub fn http_post_stream_headers(url: str, key: str, body: str) -> Streamed from 
         body: .Some(std.bytes.of_str(body))
         limits: Limits.model()
     }
-    try { open(c)? } catch { NoAnswer { message, .. } => fail anyr.exit.err(message) }
+    try { open_following(c, proxy_env())? } catch { NoAnswer { message, .. } => fail anyr.exit.err(message) }
 }
 
 /// Any method with extra request headers (`anyr api -H k:v`).
