@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -400,11 +401,13 @@ def cmd_build(args: argparse.Namespace) -> None:
         if lang["fetch"]:
             subprocess.run(lang["fetch"], shell=True, cwd=cwd, env=env, check=True)
         clean = measured_run(command, cwd, env)
-        with open(src / lang["touch"], "a", encoding="utf-8") as f:
-            f.write("\n// rebuild probe\n")
+        probed = src / lang["touch"]
+        original = probed.read_bytes()
+        probed.write_bytes(original + b"\n// rebuild probe\n")
         warm = measured_run(command, cwd, env)
-        # The probe must not stay in the published binary.
-        shutil.copy2(ROOT / lang["touch"], src / lang["touch"])
+        # The probe must not stay in the published binary. A plain write gives a
+        # new mtime, so cargo sees the change back.
+        probed.write_bytes(original)
         measured_run(command, cwd, env)
         dest = ROOT / bin_rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -466,14 +469,18 @@ def start_mock(work: Path, env: dict) -> tuple[subprocess.Popen, int]:
 
 
 def timed(argv: list[str], env: dict, cwd: str) -> tuple[float, int]:
+    """Wall time in ms and exit code of one command."""
     start = time.perf_counter()
-    try:
-        code = subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              timeout=30).returncode
-    except subprocess.TimeoutExpired:
-        code = -1
-    return (time.perf_counter() - start) * 1000, code
+    proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # A wait with a timeout polls with growing sleeps (1, 2, 4, 8 ms), which would
+    # round every sample up to a step. Block, and let a timer kill a hang.
+    guard = threading.Timer(30, proc.kill)
+    guard.start()
+    code = proc.wait()
+    elapsed = (time.perf_counter() - start) * 1000
+    guard.cancel()
+    return elapsed, code
 
 
 def peak_rss(argv: list[str], env: dict, work: Path) -> int | None:
