@@ -305,35 +305,23 @@ fn build_view(parsed: anyr.parse.ParsedArgs, path: str) -> StatusView needs { an
     let me_url = anyr.http.join_api(base_url, "/v1/me")
     let key_url = anyr.http.join_api(base_url, "/v1/key")
     // The two lookups side by side. A thread cannot read the environment, so
-    // behind a proxy they run one after the other on this one.
-    if anyr.http.pick_proxy(me_url, anyr.http.proxy_env()).used.is_some() {
-        try {
-            me = .Some(anyr.http.fetch_me_within(base_url, key, IDENTITY_TIMEOUT_MS)?)
-        } catch {
-            anyr.exit.Fail { message, .. } => identity_error = .Some(message)
-        }
-        try {
-            info = .Some(anyr.http.fetch_key_within(base_url, key, IDENTITY_TIMEOUT_MS)?)
-        } catch {
-            anyr.exit.Fail { message, .. } => key_error = .Some(message)
-        }
-    } else {
-        let (thread_url, thread_key) = (me_url.clone(), key.clone())
-        let (me_got, key_got) = scope {
-            let task = fork { anyr.http.worker_get(thread_url, thread_key, IDENTITY_TIMEOUT_MS) }
-            let k = anyr.http.worker_get(key_url, key, IDENTITY_TIMEOUT_MS)
-            (task.join_ok(), k)
-        }
-        try {
-            me = .Some(anyr.http.me_from_response(anyr.http.fetched_reply(me_url, key, me_got)?)?)
-        } catch {
-            anyr.exit.Fail { message, .. } => identity_error = .Some(message)
-        }
-        try {
-            info = .Some(anyr.http.key_from_response(anyr.http.fetched_reply(key_url, key, key_got)?)?)
-        } catch {
-            anyr.exit.Fail { message, .. } => key_error = .Some(message)
-        }
+    // the proxy variables are read here and handed to both.
+    let env = anyr.http.proxy_env()
+    let (thread_url, thread_key, thread_env) = (me_url.clone(), key.clone(), anyr.lu.copy_env(env))
+    let (me_got, key_got) = scope {
+        let task = fork { anyr.http.worker_get_via(thread_url, thread_key, IDENTITY_TIMEOUT_MS, thread_env) }
+        let k = anyr.http.worker_get_via(key_url, key, IDENTITY_TIMEOUT_MS, env)
+        (task.join_ok(), k)
+    }
+    try {
+        me = .Some(anyr.http.me_from_response(anyr.http.fetched_reply(me_url, key, me_got)?)?)
+    } catch {
+        anyr.exit.Fail { message, .. } => identity_error = .Some(message)
+    }
+    try {
+        info = .Some(anyr.http.key_from_response(anyr.http.fetched_reply(key_url, key, key_got)?)?)
+    } catch {
+        anyr.exit.Fail { message, .. } => key_error = .Some(message)
     }
 
     let saved = anyr.identity.get(anyr.identity.read(path), account, .Some(key.clone()))

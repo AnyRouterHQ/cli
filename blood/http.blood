@@ -243,9 +243,15 @@ fn env_value(env: std.BTreeMap<str, str>, name: str) -> Option<str> {
     if t.is_empty() { .None } else { .Some(t) }
 }
 
+/// What a request needs from the machine: a worker thread has all of it, and no
+/// environment, so the proxy variables are read first and passed in.
+pub bundle Online = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup }
+
+fn ignored_note(url: str) -> str needs { anyr.Cli } { note_of(url, proxy_env()) }
+
 /// ` (HTTPS_PROXY=socks5://host:1 is not supported; anyr went direct)`, or "".
-fn ignored_note(url: str) -> str needs { anyr.Cli } {
-    let pick = pick_proxy(url, proxy_env())
+fn note_of(url: str, env: std.BTreeMap<str, str>) -> str {
+    let pick = pick_proxy(url, env)
     if pick.used.is_some() { return "" }
     match pick.ignored {
         .Some(p) => " (${p.0}=${p.1} $PROXY_IGNORED)"
@@ -360,16 +366,15 @@ pub struct NoAnswer {
     reset: bool = false
 }
 
-fn unreachable(service: str, url: str, reason: str) -> NoAnswer needs { anyr.Cli } {
-    let note = ignored_note(url)
+fn unreachable(service: str, url: str, reason: str) -> NoAnswer {
     let low = std.text.ascii_lower_str(reason)
     NoAnswer {
-        message: "Could not reach $service: $url: $reason$note"
+        message: "Could not reach $service: $url: $reason"
         reset: low.contains("reset") || low.contains("aborted")
     }
 }
 
-fn client_failure(service: str, url: str, err: http.ClientError) -> NoAnswer needs { anyr.Cli } {
+fn client_failure(service: str, url: str, err: http.ClientError) -> NoAnswer {
     match err {
         .Request { kind, .. } => match kind {
             .Timeout { .. } => unreachable(service, url, "timed out")
@@ -425,10 +430,20 @@ pub fn split_streamed(move s: Streamed) -> (Reply, Option<http.HttpStream>) {
 
 /// Send `c` and hand back the reply with its body unread. No redirects, no
 /// decompression. Close the body on every path.
-pub fn open(c: Call) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } {
-    let pick = pick_proxy(c.url, proxy_env())
+pub fn open(c: Call) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } { open_with(c, proxy_env())? }
+
+fn open_with(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} needs { Online } fails { NoAnswer } {
+    let pick = pick_proxy(c.url, env)
     match pick.used {
-        .None => open_direct(c)?
+        .None => {
+            try { open_direct(c)? } catch {
+                NoAnswer { message, reset } => {
+                    // Only a request that got nowhere says which proxy was skipped.
+                    let note: str = if message.starts_with(UNREACHABLE) { note_of(c.url, env) } else { "" }
+                    fail NoAnswer { message: "$message$note", reset }
+                }
+            }
+        }
         .Some(p) => {
             if c.url.starts_with("http://") { open_plain_proxy(c, p.0, p.1)? }
             else { open_tunnel(c, p.0, p.1)? }
@@ -453,7 +468,7 @@ fn streamed(move s: http.HttpStream) -> Streamed from {} {
     Streamed { status, headers, request_id, body: Body.Live(move s) }
 }
 
-fn open_direct(c: Call) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } {
+fn open_direct(c: Call) -> Streamed from {} needs { Online } fails { NoAnswer } {
     let r = to_client(c)?
     try {
         streamed(http.HttpStream.open(r, stream_config())?)
@@ -485,7 +500,7 @@ fn failed_request_id(status: u16, headers: Vec<(str, str)>) -> str {
 // --- the proxy paths ---------------------------------------------------------
 
 /// A socket connected to the proxy.
-fn connect_proxy(c: Call, addr: ProxyAddr) -> std.os.Fd from {} needs { anyr.Cli } fails { NoAnswer } {
+fn connect_proxy(c: Call, addr: ProxyAddr) -> std.os.Fd from {} needs { Online } fails { NoAnswer } {
     let addrs = try { http.HostLookup.resolve(addr.host)? } catch { _ => fail unreachable(c.service, c.url, "DNS lookup failed") }
     let wait = std.os.Timespec { sec: (c.limits.connect_ms / 1000).to_i64(), nsec: ((c.limits.connect_ms % 1000) * 1_000_000).to_i64() }
     for ip in addrs {
@@ -501,7 +516,7 @@ fn connect_proxy(c: Call, addr: ProxyAddr) -> std.os.Fd from {} needs { anyr.Cli
 }
 
 /// One receive into `rx`, waiting until `deadline` (ns). 0 is end of stream.
-fn recv_within(fd: std.os.Fd, mut rx: std.bytes.Bytes, deadline: u64) -> u64 needs { anyr.Cli } fails { std.sys.IoError } {
+fn recv_within(fd: std.os.Fd, mut rx: std.bytes.Bytes, deadline: u64) -> u64 needs { Online } fails { std.sys.IoError } {
     let now = std.sys.Clock.now()
     let left = if deadline > now { deadline - now } else { 0 }
     let p = std.sys.Poll.open()?
@@ -514,10 +529,10 @@ fn recv_within(fd: std.os.Fd, mut rx: std.bytes.Bytes, deadline: u64) -> u64 nee
     std.sys.Net.recv(fd, mut rx)?
 }
 
-fn deadline_after(ms: u64) -> u64 needs { anyr.Cli } { std.sys.Clock.now() + ms * 1_000_000 }
+fn deadline_after(ms: u64) -> u64 needs { Online } { std.sys.Clock.now() + ms * 1_000_000 }
 
 /// Read until the reply head is complete; bounded.
-fn read_head(c: Call, fd: std.os.Fd, mut rx: std.bytes.Bytes) -> http.ReplyHead from {} needs { anyr.Cli } fails { NoAnswer } {
+fn read_head(c: Call, fd: std.os.Fd, mut rx: std.bytes.Bytes) -> http.ReplyHead from {} needs { Online } fails { NoAnswer } {
     let deadline = deadline_after(c.limits.headers_ms)
     while std.bytes.find(rx.view_of(), 0, rx.len(), "\r\n\r\n") == rx.len() {
         if rx.len() > HEAD_LIMIT { fail unreachable(c.service, c.url, "the reply head is too large") }
@@ -536,7 +551,7 @@ fn io_reason(kind: std.sys.IoKind) -> str {
 }
 
 /// TLS to the gateway inside a CONNECT tunnel.
-fn open_tunnel(c: Call, variable: str, proxy: str) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } {
+fn open_tunnel(c: Call, variable: str, proxy: str) -> Streamed from {} needs { Online } fails { NoAnswer } {
     let u = try { http.parse_url(c.url)? } catch { http.BadUrl { .. } => fail NoAnswer { message: "Could not call ${c.service}: bad url ${c.url}" } }
     let addr = match proxy_addr(proxy) {
         .Some(a) => a
@@ -585,7 +600,7 @@ fn open_tunnel(c: Call, variable: str, proxy: str) -> Streamed from {} needs { a
 
 /// A plain `http://` request through a proxy, in absolute form. The body is
 /// read whole.
-fn open_plain_proxy(c: Call, variable: str, proxy: str) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } {
+fn open_plain_proxy(c: Call, variable: str, proxy: str) -> Streamed from {} needs { Online } fails { NoAnswer } {
     let u = try { http.parse_url(c.url)? } catch { http.BadUrl { .. } => fail NoAnswer { message: "Could not call ${c.service}: bad url ${c.url}" } }
     let addr = match proxy_addr(proxy) {
         .Some(a) => a
@@ -756,10 +771,13 @@ fn absolute(base: str, location: str) -> str {
 }
 
 /// Send `c` and read the whole reply, following redirects without the key.
-pub fn send_once(c: Call) -> Reply needs { anyr.Cli } fails { NoAnswer } {
+pub fn send_once(c: Call) -> Reply needs { anyr.Cli } fails { NoAnswer } { send_over(c, proxy_env())? }
+
+/// `send_once` with the proxy variables in hand, on any thread.
+pub fn send_over(c: Call, env: std.BTreeMap<str, str>) -> Reply needs { Online } fails { NoAnswer } {
     let call = c.clone()
     for hop in 0..(MAX_REDIRECTS + 1) {
-        let Streamed { status, headers, request_id, body } = open(call)?
+        let Streamed { status, headers, request_id, body } = open_with(call, env)?
         if hop < MAX_REDIRECTS && redirect_of(status, call.method) {
             if header_in(headers, "location") is .Some(to) {
                 let _ = read_body(move body)
@@ -893,78 +911,78 @@ pub fn json_post_call(url: str, key: str, body: str) -> Call {
     Call { method: .Post, url: url.clone(), key: .Some(key.clone()), headers: json_headers([]), body: .Some(std.bytes.of_str(body)), limits: Limits.within(120_000) }
 }
 
-/// `c` sent from a worker thread (`anyr eval`): no session state, so no proxy
-/// and no redirect. The caller words a failure with `worker_failure`.
-pub fn worker_send(c: Call) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } fails { http.ClientError, NoAnswer } {
-    let r = to_client(c)?
-    let Streamed { status, headers, request_id, body } = streamed(http.HttpStream.open(r, stream_config())?)
-    Reply { status, headers, request_id, body: read_body(move body) }
-}
-
-pub fn worker_failure(c: Call, err: http.ClientError) -> str needs { anyr.Cli } {
-    client_failure(c.service, c.url, err).message
-}
-
-/// What a GET on a worker thread came back with. The message is built on the
-/// thread that prints it (`fetched_reply`), which may read the environment.
+/// What a request on a worker thread came back with.
 pub struct Fetched {
     reply: Option<Reply> = .None
-    error: Option<http.ClientError> = .None
-    /// The request could not be built at all.
+    /// Why there is no reply.
     why: str = ""
+    /// `why` already carries the note on a proxy anyr skipped.
+    noted: bool = false
 }
 
 fn get_call(url: str, key: str, ms: u64) -> Call {
     Call { method: .Get, url: url.clone(), key: .Some(key.clone()), limits: Limits.within(ms) }
 }
 
-fn worker_once(c: Call) -> Fetched needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+/// One send, and whether a failure may be sent again.
+fn worker_once(c: Call, env: std.BTreeMap<str, str>) -> (Fetched, bool) needs { Online } {
+    let why = ""
+    let reset = false
     try {
-        let reply = worker_send(c)?
-        Fetched { reply: .Some(move reply) }
+        let reply = send_over(c, env)?
+        return (Fetched { reply: .Some(move reply) }, false)
     } catch {
-        NoAnswer { message, .. } => Fetched { why: message }
-        e => Fetched { error: .Some(move e) }
+        NoAnswer { message, reset: again } => {
+            why = message
+            reset = again
+        }
     }
+    (Fetched { why }, reset)
 }
 
-/// `http_get_retrying_within` for a worker thread: no environment, so no
-/// proxy. A 502, 503, 504 or a reset is tried once more.
-pub fn worker_get(url: str, key: str, within_ms: u64) -> Fetched needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+/// `http_get_retrying_within` for a worker thread, with the proxy variables the
+/// main thread read. A 502, 503, 504 or a reset is tried once more.
+pub fn worker_get_via(url: str, key: str, within_ms: u64, env: std.BTreeMap<str, str>) -> Fetched needs { Online } {
     let start = std.sys.Clock.now()
-    let first = worker_once(get_call(url, key, within_ms))
+    let (first, reset) = worker_once(get_call(url, key, within_ms), env)
     let again = match first.reply {
         .Some(r) => r.status >= 502 && r.status <= 504
-        .None => match first.error {
-            .Some(e) => {
-                let low = std.text.ascii_lower_str(std.text.show(e))
-                low.contains("reset") || low.contains("aborted")
-            }
-            .None => false
-        }
+        .None => reset
     }
     let spent = (std.sys.Clock.now() - start) / 1_000_000 + RETRY_BACKOFF_MS
     let left = if within_ms > spent { within_ms - spent } else { 0 }
-    if !again || left < MIN_RETRY_BUDGET_MS { return first }
-    std.sys.Clock.sleep(std.time.millis(RETRY_BACKOFF_MS.to_i64()))
-    worker_once(get_call(url, key, left))
+    let out = first
+    if again && left >= MIN_RETRY_BUDGET_MS {
+        std.sys.Clock.sleep(std.time.millis(RETRY_BACKOFF_MS.to_i64()))
+        let (second, _) = worker_once(get_call(url, key, left), env)
+        out = second
+    }
+    out.noted = !env.is_empty()
+    out
 }
 
-/// One JSON POST on a worker thread. A request that got no reply is sent once
-/// more, which the device-login endpoints allow.
-pub fn worker_post(url: str, body: str, within_ms: u64) -> Fetched needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+/// `worker_get_via` for a caller that has already seen no proxy applies.
+pub fn worker_get(url: str, key: str, within_ms: u64) -> Fetched needs { Online } {
+    worker_get_via(url, key, within_ms, std.BTreeMap.new())
+}
+
+/// One JSON POST on a worker thread, direct. A request that got no reply is sent
+/// once more, which the device-login endpoints allow.
+pub fn worker_post(url: str, body: str, within_ms: u64) -> Fetched needs { Online } {
     let call = Call { method: .Post, url: url.clone(), headers: json_headers([]), body: .Some(std.bytes.of_str(body)), limits: Limits.within(within_ms) }
-    let first = worker_once(call.clone())
+    let env: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let (first, _) = worker_once(call.clone(), env)
     if first.reply.is_some() { return first }
     std.sys.Clock.sleep(std.time.millis(300))
-    worker_once(call)
+    let (second, _) = worker_once(call, env)
+    second
 }
 
 /// The reply a worker got, or the failure as the main thread words it.
 pub fn fetched_reply(url: str, key: str, f: Fetched) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
     if f.reply is .Some(r) { return r.clone() }
-    if f.error is .Some(e) { fail anyr.exit.err(worker_failure(get_call(url, key, 1), e.clone())) }
-    fail anyr.exit.err(f.why)
+    let note: str = if f.noted || !f.why.starts_with(UNREACHABLE) { "" } else { ignored_note(url) }
+    fail anyr.exit.err("${f.why}$note")
 }
 
 /// A JSON-RPC POST to the MCP gateway, which wants both reply forms accepted.

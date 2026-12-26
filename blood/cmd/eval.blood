@@ -28,7 +28,6 @@ pub struct Outcome {
 struct Sent {
     ms: u64
     reply: Option<anyr.http.Reply> = .None
-    failed: Option<http.ClientError> = .None
     why: str = ""
 }
 
@@ -130,35 +129,38 @@ fn since(start: u64) -> u64 needs { std.sys.Clock } {
     (std.sys.Clock.now() - start) / 1_000_000
 }
 
-fn send_on_worker(c: anyr.http.Call) -> Sent needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+fn send_on_worker(c: anyr.http.Call, env: std.BTreeMap<str, str>) -> Sent needs { anyr.http.Online } {
     let start = std.sys.Clock.now()
+    let why = ""
     try {
-        let reply = anyr.http.worker_send(c)?
-        Sent { ms: since(start), reply: .Some(move reply) }
+        let reply = anyr.http.send_over(c, env)?
+        return Sent { ms: since(start), reply: .Some(move reply) }
     } catch {
-        anyr.http.NoAnswer { message, .. } => Sent { ms: since(start), why: message }
-        e => Sent { ms: since(start), failed: .Some(move e) }
+        anyr.http.NoAnswer { message, .. } => { why = message }
     }
+    Sent { ms: since(start), why }
 }
 
 /// Take calls off the shared counter until none are left.
-fn drain(calls: Vec<anyr.http.Call>, next: std.sync.Atomic<u64>) -> Vec<(u64, Sent)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+fn drain(calls: Vec<anyr.http.Call>, next: std.sync.Atomic<u64>, env: std.BTreeMap<str, str>) -> Vec<(u64, Sent)> needs { anyr.http.Online } {
     let done: Vec<(u64, Sent)> = []
     while true {
         let n = next.fetch_add(1, .SeqCst)
         if n >= calls.len() { break }
-        done.push((n, send_on_worker(calls[n])))
+        done.push((n, send_on_worker(calls[n], env)))
     }
     done
 }
 
 /// `workers` threads draining one queue: this one and the rest forked.
-fn pool(calls: Vec<anyr.http.Call>, next: std.sync.Atomic<u64>, workers: u64) -> Vec<(u64, Sent)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
+fn pool(calls: Vec<anyr.http.Call>, next: std.sync.Atomic<u64>, workers: u64, env: std.BTreeMap<str, str>) -> Vec<(u64, Sent)> needs { anyr.http.Online, std.tasks.Tasks } {
     let done: Vec<(u64, Sent)> = []
     scope {
         let rest = Vec.new_linear<std.tasks.Task<Vec<(u64, Sent)>, std.tasks.NoError>>()
-        for _ in 1..workers { rest.push_linear(fork { drain(calls, next) }) }
-        done = drain(calls, next)
+        for _ in 1..workers {
+            rest.push_linear(fork { drain(calls, next, anyr.lu.copy_env(env)) })
+        }
+        done = drain(calls, next, env)
         rest.drain_with({ move task => for item in task.join_ok() { done.push((item.0, item.1.clone())) } })
     }
     done
@@ -168,28 +170,13 @@ fn pool(calls: Vec<anyr.http.Call>, next: std.sync.Atomic<u64>, workers: u64) ->
 /// whatever finishes first.
 fn run_all(calls: Vec<anyr.http.Call>, concurrency: u64) -> Vec<Sent> needs { anyr.Cli } {
     let next = std.sync.Atomic.new(0u64)
-    let done = pool(calls, next, std.num.min(concurrency, calls.len()))
+    let done = pool(calls, next, std.num.min(concurrency, calls.len()), anyr.http.proxy_env())
     let slots: Vec<Option<Sent>> = []
     for _ in 0..calls.len() { slots.push(Option.None) }
     for item in done { slots[item.0] = .Some(item.1.clone()) }
     let out: Vec<Sent> = []
     for slot in slots {
         if slot is .Some(s) { out.push(s.clone()) }
-    }
-    out
-}
-
-/// The same calls one by one on this thread, through the proxy.
-fn run_in_turn(calls: Vec<anyr.http.Call>) -> Vec<Sent> needs { anyr.Cli } {
-    let out: Vec<Sent> = []
-    for c in calls {
-        let start = std.sys.Clock.now()
-        try {
-            let reply = anyr.http.send_once(c)?
-            out.push(Sent { ms: since(start), reply: .Some(move reply) })
-        } catch {
-            anyr.http.NoAnswer { message, .. } => out.push(Sent { ms: since(start), why: message })
-        }
     }
     out
 }
@@ -354,8 +341,7 @@ pub fn run_eval(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { 
     for p in prompts {
         for m in models { calls.push(request_call(url, key, p, m, max_tokens)) }
     }
-    let proxied = anyr.http.pick_proxy(url, anyr.http.proxy_env()).used.is_some()
-    let sent = if proxied { run_in_turn(calls) } else { run_all(calls, concurrency) }
+    let sent = run_all(calls, concurrency)
 
     let outcomes: Vec<Outcome> = []
     for n in 0..sent.len() {
@@ -365,10 +351,7 @@ pub fn run_eval(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { 
         match sent[n].reply {
             .Some(r) => outcomes.push(outcome_from_reply(index, prompt, model, sent[n].ms, r))
             .None => {
-                let why: str = match sent[n].failed {
-                    .Some(e) => anyr.http.worker_failure(calls[n], e)
-                    .None => sent[n].why.clone()
-                }
+                let why = sent[n].why.clone()
                 outcomes.push(Outcome { prompt_index: index, prompt, model, latency_ms: sent[n].ms, error: .Some(move why) })
             }
         }
