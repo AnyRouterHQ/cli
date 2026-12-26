@@ -119,11 +119,21 @@ struct Heard {
     usage: Option<(u64, u64)> = .None
     done: bool = false
     pending: Vec<u8> = []
+    /// What arrived before the first `data:` line.
+    plain: str = ""
+    sse: bool = false
 }
 
 /// One server-sent-event line: print its text, keep its usage.
 fn take_line(mut read: Heard, line: str) needs { anyr.Cli } {
-    if !line.starts_with("data:") { return }
+    if !line.starts_with("data:") {
+        if !read.sse {
+            read.plain.push(line)
+            read.plain.push("\n")
+        }
+        return
+    }
+    read.sse = true
     let data = "${line[5..]}"
     let trimmed = "${data.trim()}"
     if trimmed == "[DONE]" {
@@ -174,11 +184,20 @@ fn feed(mut read: Heard, chunk: [u8]) needs { anyr.Cli } fails { anyr.exit.Fail 
     }
 }
 
-/// The last line may have no newline.
+/// The last line may have no newline; a reply with no `data:` line may be one
+/// JSON completion.
 fn finish(mut read: Heard) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    if read.done || read.pending.is_empty() { return }
-    let line = read.pending.clone()
-    emit(mut read, line)?
+    if !read.done && !read.pending.is_empty() {
+        let line = read.pending.clone()
+        emit(mut read, line)?
+    }
+    if read.sse { return }
+    if anyr.chat.completion_line(read.plain) is .Some(answer) {
+        match answer {
+            .Ok(line) => { take_line(mut read, line) }
+            .Err(why) => fail anyr.exit.err(why)
+        }
+    }
 }
 
 /// Streaming call: text goes to stdout as it arrives.
@@ -280,7 +299,8 @@ pub fn run_task(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { 
     let key = ctx.need_key()?
     let default_model = anyr.config.DEFAULT_MODEL.clone()
     if anyr.key.load_config_if_present(anyr.config.path_for(parsed)) is .Some(cfg) {
-        if cfg.profiles.get_cloned(cfg.active_profile) is .Some(p) { default_model = p.default_model_or_default() }
+        let chosen: std.Result<anyr.config.Profile, anyr.exit.Fail> = try anyr.key.active_profile(cfg, parsed.flags)
+        if chosen is .Ok(p) { default_model = p.default_model_or_default() }
     }
     let plan_model = anyr.spawn.catalog_model_id(parsed.flag("plan-model") ?? default_model.clone())
     let do_model = anyr.spawn.catalog_model_id(parsed.flag("do-model") ?? default_model.clone())

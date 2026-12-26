@@ -134,3 +134,35 @@ fn empty_request_is_a_usage_error() {
     let (code, _, err) = run(&base, &["task"], None);
     assert_eq!(code, 2, "{err}");
 }
+
+/// The default model must come from the account the caller picked.
+#[test]
+fn the_default_model_follows_profile_flag_and_env() {
+    let dir = common::unique_temp_dir("anyr-task-profile");
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        "active_profile: main\nprofiles:\n  main:\n    default_model: z/main\n  work:\n    default_model: z/work\n",
+    )
+    .unwrap();
+    let path = config.to_str().unwrap();
+    for (flags, envs) in [
+        (&["--profile", "work"][..], &[][..]),
+        (&[][..], &[("ANYROUTER_PROFILE", "work")][..]),
+    ] {
+        let (base, rx) = serve(vec![
+            (200, PRICE.into()),
+            (200, PRICE.into()),
+            (200, ok("plan")),
+            (200, ok("result")),
+        ]);
+        let mut args = vec!["task", "x", "--yes", "--json", "--config", path];
+        args.extend_from_slice(flags);
+        let (code, out, err) = common::run_with_env(&base, &args, None, envs);
+        assert_eq!(code, 0, "{out}{err}");
+        let v = common::data(&out);
+        assert_eq!(v["plan_model"], "z/work", "{flags:?} {envs:?}");
+        assert_eq!(v["do_model"], "z/work", "{flags:?} {envs:?}");
+        drop(rx);
+    }
+}

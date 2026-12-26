@@ -12,7 +12,7 @@ use crate::chat::stream_reply_usage;
 use crate::cmd::dispatch::{config_path, hint};
 use crate::cmd::view::print_json;
 use crate::http::{format_usd, http_post_json_headers, http_post_stream, join_api};
-use crate::key::load_config_if_present;
+use crate::key::{active_profile, load_config_if_present};
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::spawn::catalog_model_id;
 use crate::term;
@@ -188,7 +188,7 @@ pub(crate) fn run_task(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
     let cfg = load_config_if_present(&config_path(parsed, env));
     let default_model = cfg
         .as_ref()
-        .and_then(|c| c.profiles.get(&c.active_profile))
+        .and_then(|c| active_profile(c, &parsed.flags, env).ok())
         .map(|p| p.default_model().to_string())
         .unwrap_or_else(|| crate::config::DEFAULT_MODEL.to_string());
     let pick = |flag: &str| {
