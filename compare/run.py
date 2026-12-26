@@ -29,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPARE = ROOT / "compare"
 NOT_BINARY = COMPARE / "not-binary-tests.json"
 PARITY = COMPARE / "parity.json"
+# On macOS /tmp is a link, and Blood reports the path behind it.
+TMP = os.path.realpath("/tmp")
 # Variables a test run inherits. Everything else (keys, tokens, ANYR*, agent
 # settings) is dropped, so a run does not depend on the shell that started it.
 KEEP_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL",
@@ -175,7 +177,7 @@ def list_tests(exe: Path, env: dict, cwd: str) -> list[tuple[str, bool]]:
 
 def run_one(job: tuple, manifest_dir: str, timeout: float) -> dict:
     exe, suite, name = job
-    with tempfile.TemporaryDirectory(prefix="anyr-t-", dir="/tmp",
+    with tempfile.TemporaryDirectory(prefix="anyr-t-", dir=TMP,
                                      ignore_cleanup_errors=True) as tmp:
         home = Path(tmp) / "home"
         home.mkdir()
@@ -218,7 +220,7 @@ def run_suite(binary: Path, exes: Path, work: Path, only: set, jobs: int,
             if test["patch"]:
                 exe = work / test["name"]
                 patch_copy(exes / test["name"], exe, baked, str(target))
-            with tempfile.TemporaryDirectory(prefix="anyr-t-", dir="/tmp") as tmp:
+            with tempfile.TemporaryDirectory(prefix="anyr-t-", dir=TMP) as tmp:
                 listed = list_tests(exe, test_env(Path(tmp) / "home", manifest_dir), manifest_dir)
             for name, ignored in listed:
                 if ignored:
@@ -264,7 +266,8 @@ def check_parity(lang: dict, record: dict) -> None:
             die(f"{lang['id']} must pass every applicable test: "
                 f"{record['passed']}/{record['applicable']}")
         return
-    expected = json.loads(PARITY.read_text()).get(lang["id"], 0)
+    # macOS and others compile fewer tests than Linux, where the floor is set.
+    expected = min(json.loads(PARITY.read_text()).get(lang["id"], 0), record["applicable"])
     if record["passed"] < expected:
         die(f"parity dropped: {lang['id']} passes {record['passed']}, "
             f"compare/parity.json expects {expected}")
@@ -310,6 +313,7 @@ def cmd_test(args: argparse.Namespace) -> None:
     record = score(lang["id"], results, set(json.loads(NOT_BINARY.read_text())["tests"]))
     for failure in record["failed"]:
         print(f"{failure['status'].upper():8}{failure['id']}")
+        print("".join(f"        {line[:300]}\n" for line in (failure["output"] or "").splitlines()[-15:]), end="")
     print(f"{lang['id']}: {record['passed']}/{record['applicable']} applicable tests pass "
           f"({record['not_binary']} do not use the binary, {record['ignored']} ignored)")
     write_json(Path(args.out) if args.out else work / "test.json", record)
