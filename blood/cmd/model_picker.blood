@@ -1,0 +1,370 @@
+/// The model picker's rows and columns (src/cmd/model_picker.rs): one row per
+/// catalog id, then one table the TUI lays out by terminal width.
+namespace anyr.cmd.model_picker
+
+enum Tag {
+    /// The catalog bills the model as `free`.
+    Free
+    /// Joined the catalog within `NEW_MODEL_DAYS`.
+    New
+    /// Priced below its list price.
+    Sale
+    /// Runs on this machine: no key, no network.
+    Local
+}
+
+/// Same window as the web catalog's "New" badge.
+const NEW_MODEL_DAYS: i64 = 14
+const GAUGE: u64 = 24
+
+/// One picker row. `.None` means the catalog has no value, and the row shows a
+/// dash.
+struct ModelRow {
+    id: str
+    name: Option<str> = .None
+    pricing: Option<anyr.http.ModelPricing> = .None
+    smart: Option<f64> = .None
+    context: Option<i64> = .None
+    tags: Vec<Tag> = []
+}
+
+/// The Apple system model's row. The catalog does not price what runs here.
+fn apple_row() -> ModelRow {
+    ModelRow {
+        id: anyr.cmd.models.APPLE_MODEL_ID.clone()
+        name: .Some("Apple Intelligence")
+        pricing: .Some(anyr.http.ModelPricing { input: 0.0, output: 0.0, billing: .Some("free") })
+        context: .Some(4096)
+        tags: [.Free, .Local]
+    }
+}
+
+fn row_of(id: str, catalog: anyr.cmd.models.PickerCatalog, now: i64) -> ModelRow {
+    let out = ModelRow { id: id.clone() }
+    for m in catalog.models {
+        let c = anyr.spawn.catalog_model_id(m.id)
+        if c != id && !(anyr.spawn.is_auto_model(id) && anyr.spawn.is_auto_model(c)) { continue }
+        out.pricing = m.pricing.clone()
+        if m.name is .Some(n) {
+            if n != id { out.name = .Some(n.clone()) }
+        }
+        if m.context_length is .Some(n) {
+            if n > 0 { out.context = .Some(n) }
+        }
+        if m.pricing is .Some(p) {
+            if p.billing == .Some("free") { out.tags.push(.Free) }
+        }
+        if m.created is .Some(c) {
+            if now - c >= 0 && now - c <= NEW_MODEL_DAYS * 86_400 { out.tags.push(.New) }
+        }
+        if m.pricing is .Some(p) {
+            let below_input = match p.list_input {
+                .Some(l) => l > p.input
+                .None => false
+            }
+            let below_output = match p.list_output {
+                .Some(l) => l > p.output
+                .None => false
+            }
+            if below_input || below_output { out.tags.push(.Sale) }
+        }
+        break
+    }
+    if catalog.smart.get_cloned(id) is .Some(s) { out.smart = .Some(s) }
+    out
+}
+
+/// `local`: this machine runs the Apple system model, so its row is the local
+/// one.
+fn model_rows(ids: Vec<str>, catalog: anyr.cmd.models.PickerCatalog, now: i64, local: bool) -> Vec<ModelRow> {
+    let out: Vec<ModelRow> = []
+    for id in ids {
+        if local && id == anyr.cmd.models.APPLE_MODEL_ID {
+            out.push(apple_row())
+        } else {
+            out.push(row_of(id, catalog, now))
+        }
+    }
+    out
+}
+
+/// A short price for a column cell. The detail block shows the exact one.
+fn fmt_usd(v: f64) -> str {
+    if v > 0.0 && v < 0.0005 { return "<$$0.001" }
+    let digits: u64 = if v >= 1.0 { 2 } else { 3 }
+    let s = std.text.fmt_f64_fixed_ties_even(v, digits)
+    while s.ends_with("0") { s = "${s[..s.len() - 1]}" }
+    while s.ends_with(".") { s = "${s[..s.len() - 1]}" }
+    let out = "$"
+    out.push(s)
+    out
+}
+
+fn fmt_context(n: i64) -> str {
+    if n >= 1_000_000 {
+        let m = std.text.fmt_f64_fixed_ties_even(n.to_f64() / 1_000_000.0, 1)
+        if m.ends_with(".0") { m = "${m[..m.len() - 2]}" }
+        "${m}M"
+    } else if n >= 999_500 {
+        "1M"
+    } else if n >= 1_000 {
+        let k = (n + 500) / 1_000
+        "${k}K"
+    } else {
+        "$n"
+    }
+}
+
+fn fmt_tokens(n: i64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push("${digits[i..i + 1]}")
+    }
+    "$out tokens"
+}
+
+fn text(t: str, tone: anyr.term.Tone) -> anyr.launcher.Styled { anyr.launcher.one(t, tone) }
+
+fn tag_word(t: Tag) -> (str, anyr.term.Tone) {
+    match t {
+        .Free => ("free", .Good)
+        .New => ("new", .Model)
+        .Sale => ("sale", .Warn)
+        .Local => ("local", .Good)
+    }
+}
+
+/// 3:1 input to output, the blend Artificial Analysis prices with.
+fn blended(row: ModelRow) -> Option<f64> {
+    match row.pricing {
+        .Some(p) => .Some((3.0 * p.input + p.output) / 4.0)
+        .None => .None
+    }
+}
+
+/// Where a price sits among the priced rows, 0 cheapest to 1 priciest.
+fn cost_rank(row: ModelRow, rows: Vec<ModelRow>) -> Option<f64> {
+    let me = blended(row)?
+    let priced: u64 = 0
+    let below: u64 = 0
+    for r in rows {
+        if blended(r) is .Some(p) {
+            priced += 1
+            if p < me { below += 1 }
+        }
+    }
+    .Some(below.to_f64() / (std.num.max(priced, 2) - 1).to_f64())
+}
+
+fn gauge(rank: f64) -> anyr.launcher.Styled {
+    // Rounded to the nearest step.
+    let step = rank * (GAUGE - 1).to_f64() + 0.5
+    let at: u64 = 0
+    while at < GAUGE - 1 && (at + 1).to_f64() <= step { at += 1 }
+    anyr.launcher.line_of([
+        anyr.launcher.piece("cost  ", .Muted)
+        anyr.launcher.piece("low ", .Muted)
+        anyr.launcher.piece(std.text.repeat("━", at), .Good)
+        anyr.launcher.piece("●", .Normal)
+        anyr.launcher.piece(std.text.repeat("─", GAUGE - 1 - at), .Muted)
+        anyr.launcher.piece(" high", .Muted)
+    ])
+}
+
+/// Rust's `Display` for an f64: a whole number has no `.0`.
+fn shown(x: f64) -> str {
+    let out = std.json.encode<f64>(x)
+    if out.ends_with(".0") { "${out[..out.len() - 2]}" } else { out }
+}
+
+fn per_million(v: Option<f64>) -> anyr.launcher.Piece {
+    match v {
+        .Some(x) => {
+            let n = shown(x)
+            let out = "$"
+            out.push(n)
+            out.push(" / 1M")
+            anyr.launcher.piece(out, .Normal)
+        }
+        .None => anyr.launcher.piece("—", .Muted)
+    }
+}
+
+fn detail(row: ModelRow, rows: Vec<ModelRow>) -> Vec<anyr.launcher.Styled> {
+    let head: Vec<anyr.launcher.Piece> = [anyr.launcher.piece(row.id, .Model)]
+    if row.name is .Some(name) { head.push(anyr.launcher.piece("  $name", .Muted)) }
+    let (input, cached, output): (Option<f64>, Option<f64>, Option<f64>) = match row.pricing {
+        .Some(p) => (.Some(p.input), p.cached_input.clone(), .Some(p.output))
+        .None => (.None, .None, .None)
+    }
+    let context: anyr.launcher.Piece = match row.context {
+        .Some(n) => anyr.launcher.piece(fmt_tokens(n), .Normal)
+        .None => anyr.launcher.piece("—", .Muted)
+    }
+    let prices = anyr.launcher.line_of([
+        anyr.launcher.piece("input ", .Muted)
+        per_million(input)
+        anyr.launcher.piece("   cached input ", .Muted)
+        per_million(cached)
+        anyr.launcher.piece("   output ", .Muted)
+        per_million(output)
+        anyr.launcher.piece("   context ", .Muted)
+        move context
+    ])
+    let out: Vec<anyr.launcher.Styled> = [anyr.launcher.line_of(move head), prices]
+    if cost_rank(row, rows) is .Some(rank) { out.push(gauge(rank)) }
+    out
+}
+
+fn column(title: str, right: bool, drop_rank: u64) -> anyr.tui.Column {
+    anyr.tui.Column { title: title.clone(), right, drop_rank }
+}
+
+fn usd_cell(v: Option<f64>) -> Option<anyr.launcher.Styled> {
+    match v {
+        .Some(x) => .Some(text(fmt_usd(x), .Normal))
+        .None => .None
+    }
+}
+
+fn model_table(rows: Vec<ModelRow>) -> anyr.tui.PickTable {
+    let cells: Vec<Vec<Option<anyr.launcher.Styled>>> = []
+    let details: Vec<Vec<anyr.launcher.Styled>> = []
+    let any_local = false
+    for r in rows {
+        let tags: Vec<anyr.launcher.Piece> = []
+        for t in r.tags {
+            let (word, tone) = tag_word(t)
+            let shown: str = if tags.is_empty() { "${word}" } else { " $word" }
+            tags.push(anyr.launcher.piece(shown, tone))
+            if t is .Local { any_local = true }
+        }
+        let (input, output): (Option<f64>, Option<f64>) = match r.pricing {
+            .Some(p) => (.Some(p.input), .Some(p.output))
+            .None => (.None, .None)
+        }
+        let smart: Option<anyr.launcher.Styled> = match r.smart {
+            .Some(s) => .Some(text(std.text.fmt_f64_fixed_ties_even(s, 1), .Normal))
+            .None => .None
+        }
+        let context: Option<anyr.launcher.Styled> = match r.context {
+            .Some(n) => .Some(text(fmt_context(n), .Normal))
+            .None => .None
+        }
+        cells.push([
+            .Some(text(r.id, .Normal))
+            usd_cell(input)
+            usd_cell(output)
+            smart
+            context
+            .Some(anyr.launcher.line_of(move tags))
+        ])
+        details.push(detail(r, rows))
+    }
+    let legend: Vec<anyr.launcher.Piece> = [
+        anyr.launcher.piece("$$ per 1M tokens  ·  smart AA index  ·  ", .Muted)
+        anyr.launcher.piece("free", .Good)
+        anyr.launcher.piece(" $$0  ", .Muted)
+        anyr.launcher.piece("new", .Model)
+        anyr.launcher.piece(" 14 days  ", .Muted)
+        anyr.launcher.piece("sale", .Warn)
+        anyr.launcher.piece(" below list", .Muted)
+    ]
+    if any_local {
+        legend.push(anyr.launcher.piece("  ", .Muted))
+        legend.push(anyr.launcher.piece("local", .Good))
+        legend.push(anyr.launcher.piece(" on this device", .Muted))
+    }
+    anyr.tui.PickTable {
+        columns: [
+            column("model", false, 0)
+            column("input", true, 2)
+            column("output", true, 2)
+            column("smart", true, 4)
+            column("context", true, 3)
+            column("", false, 5)
+        ]
+        cells
+        details
+        legend: anyr.launcher.line_of(move legend)
+    }
+}
+
+/// Where the current model sits in the list.
+fn shown_index(ids: Vec<str>, current: Option<str>) -> Option<u64> {
+    match current {
+        .Some(c) => anyr.cmd.models.shown_index(ids, .Some(c.clone()))
+        .None => .None
+    }
+}
+
+fn state_of(title: str, catalog: anyr.cmd.models.PickerCatalog, current: Option<str>, local: bool) -> anyr.tui.PickerState needs { anyr.Cli } {
+    let ids = anyr.cmd.models.pick_ids(catalog.models, local)
+    let rows = model_rows(ids, catalog, anyr.civil.now_secs(), local)
+    let state = anyr.tui.PickerState.new(title, ids, shown_index(ids, current))
+    state.table = .Some(model_table(rows))
+    state
+}
+
+/// One frame of the picker as text (`models --dump-tui`).
+pub fn dump(catalog: anyr.cmd.models.PickerCatalog, current: Option<str>, local: bool, cols: u64) -> str needs { anyr.Cli } {
+    anyr.tui.dump_picker(state_of("Default model", catalog, current, local), cols)
+}
+
+/// The catalog a picker that opened without one was waiting for. False when
+/// the gateway did not answer with it.
+pub fn fill(mut state: anyr.tui.PickerState, loading: anyr.tui.Loading, got: anyr.http.Fetched) -> bool needs { anyr.Cli } {
+    let reply: anyr.http.Reply = try { anyr.http.fetched_reply(loading.url, loading.key, got)? } catch {
+        anyr.exit.Fail { .. } => return false
+    }
+    if !reply.is_success() { return false }
+    let models: Vec<anyr.http.CatalogModel> = try { anyr.http.parse_models_body(reply.body)? } catch {
+        anyr.exit.Fail { .. } => return false
+    }
+    anyr.launch_cache.store_catalog(loading.dir, loading.base, .Some(loading.key.clone()), models)
+    let catalog = anyr.cmd.models.catalog_from(loading.dir, loading.base, models)
+    let ids = anyr.cmd.models.pick_ids(catalog.models, loading.local)
+    let rows = model_rows(ids, catalog, anyr.civil.now_secs(), loading.local)
+    state.table = .Some(model_table(rows))
+    state.cursor = if state.query.is_empty() { shown_index(ids, loading.current.clone()) ?? 0 } else { 0 }
+    state.items = ids
+    state.header = []
+    state.header_warn = false
+    true
+}
+
+/// Ask for a model. With no cached catalog the picker opens at once over the
+/// preset and fills in when the list arrives. `borrowed` means the caller
+/// already holds the alternate screen.
+pub fn pick_model(dir: str, base: str, key: Option<str>, current: Option<str>, title: str, local: bool, borrowed: bool) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let url = anyr.http.join_api(base, "/v1/models?privacy=0&sort=usage")
+    let typed = anyr.launcher.detect_caps(true, 80, 24).driver == .Line
+    let wait = anyr.cmd.dispatch.catalog_lookup_enabled() && !typed
+        && !anyr.launch_cache.catalog_is_cached(dir, base, key)
+        && !anyr.http.pick_proxy(url, anyr.http.proxy_env()).used.is_some()
+    let loading: Option<anyr.tui.Loading> = .None
+    let state = if wait {
+        loading = .Some(anyr.tui.Loading {
+            url
+            key: match key {
+                .Some(k) => k.clone()
+                .None => ""
+            }
+            gateway: anyr.cmd.models.gateway_host(base)
+            dir: dir.clone()
+            base: base.clone()
+            local
+            current: current.clone()
+        })
+        let empty = anyr.cmd.models.PickerCatalog { models: [], smart: std.BTreeMap.new() }
+        let opening = state_of(title, empty, current, local)
+        opening.header = ["Loading models…"]
+        opening
+    } else {
+        state_of(title, anyr.cmd.models.models_for_picker(dir, base, key), current, local)
+    }
+    let i = anyr.tui.pick_from(mut state, loading, borrowed)?
+    state.items[i].clone()
+}

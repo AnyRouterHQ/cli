@@ -29,20 +29,21 @@ fn hue(tone: anyr.term.Tone) -> anyr.term.Hue {
 /// The background of the cursor row, or empty where the terminal has none.
 fn selected_bg(depth: anyr.term.ColorDepth) -> str {
     match depth {
-        .True => ";48;2;46;46;51"
-        .C256 => ";48;5;236"
+        .True => "\x1b[48;2;46;46;51m"
+        .C256 => "\x1b[48;5;236m"
         .C16 | .None => ""
     }
 }
 
 /// With no color every cell keeps the terminal's own colors; the cursor row is
-/// bold in every mode.
+/// bold in every mode. Each attribute is its own escape, so the color leads
+/// its sequence.
 fn style(tone: anyr.term.Tone, depth: anyr.term.ColorDepth, selected: bool) -> str {
-    let bold: str = if selected { ";1" } else { "" }
-    if depth is .None { return "\x1b[0${bold}m" }
+    let bold: str = if selected { "\x1b[1m" } else { "" }
+    if depth is .None { return "\x1b[0m$bold" }
     let fg = anyr.term.fg_params(hue(tone), depth)
     let bg: str = if selected { selected_bg(depth) } else { "" }
-    "\x1b[0$bold;$fg${bg}m"
+    "\x1b[0m$bold\x1b[${fg}m$bg"
 }
 
 fn draw(frame: Frame, depth: anyr.term.ColorDepth, cols: u64, rows: u64) -> str {

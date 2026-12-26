@@ -1,0 +1,816 @@
+/// The full-screen pickers (src/tui/): a fuzzy list, and a table of aligned
+/// columns with a detail block. `--dump-tui` and the typed-line driver print
+/// the same rows as text.
+namespace anyr.tui
+
+// --- columns ---------------------------------------------------------------------
+
+pub struct Column {
+    title: str
+    right: bool
+    /// When a row does not fit, the column with the highest rank drops first.
+    /// Column 0 (the item name) never drops.
+    drop_rank: u64
+}
+
+pub struct PickTable {
+    columns: Vec<Column>
+    /// One row per picker item, one cell per column. `.None` means no data and
+    /// draws a dim dash.
+    cells: Vec<Vec<Option<anyr.launcher.Styled>>>
+    /// Lines shown under the list for the highlighted item.
+    details: Vec<Vec<anyr.launcher.Styled>>
+    legend: anyr.launcher.Styled
+}
+
+const MISSING: str = "—"
+const GAP: u64 = 2
+const MARKER: u64 = 2
+/// The name column keeps at least this many columns before others drop.
+const NAME_MIN: u64 = 24
+/// The most spare width one column takes on a wide window.
+const MAX_EXTRA: u64 = 6
+
+fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+fn cell_width(cell: Option<anyr.launcher.Styled>) -> u64 {
+    match cell {
+        .Some(c) => c.width()
+        .None => std.text.str_width(MISSING)
+    }
+}
+
+/// Width of each column at this terminal width, `.None` for a dropped column.
+pub fn layout(table: PickTable, width: u64) -> Vec<Option<u64>> {
+    let n = table.columns.len()
+    let natural: Vec<u64> = []
+    for c in 0..n {
+        let w: u64 = 0
+        for row in table.cells {
+            w = std.num.max(w, if c < row.len() { cell_width(row[c].clone()) } else { 1 })
+        }
+        natural.push(std.num.max(w, std.text.str_width(table.columns[c].title)))
+    }
+    let kept: Vec<bool> = []
+    for _ in 0..n { kept.push(true) }
+    let room = less(width, MARKER)
+    let name_min: u64 = if n > 0 { std.num.min(NAME_MIN, natural[0]) } else { 0 }
+    while name_room(room, natural, kept) < name_min {
+        let drop: Option<u64> = .None
+        for c in 1..n {
+            if !kept[c] { continue }
+            let better = match drop {
+                .Some(d) => table.columns[c].drop_rank >= table.columns[d].drop_rank
+                .None => true
+            }
+            if better { drop = .Some(c) }
+        }
+        match drop {
+            .Some(d) => { kept[d] = false }
+            .None => break
+        }
+    }
+    let natural_name: u64 = if n > 0 { natural[0] } else { 0 }
+    let name = std.num.min(natural_name, name_room(room, natural, kept))
+    // WHY: the spare width of a wide window goes between the columns, or they
+    // huddle at the left.
+    let shown: u64 = 0
+    for c in 1..n {
+        if kept[c] { shown += 1 }
+    }
+    let extra = std.num.min(less(name_room(room, natural, kept), natural_name) / std.num.max(shown, 1), MAX_EXTRA)
+    let out: Vec<Option<u64>> = []
+    for c in 0..n {
+        out.push(if c == 0 { .Some(name) } else if kept[c] { .Some(natural[c] + extra) } else { .None })
+    }
+    out
+}
+
+fn name_room(room: u64, natural: Vec<u64>, kept: Vec<bool>) -> u64 {
+    let others: u64 = 0
+    for c in 1..natural.len() {
+        if kept[c] { others += natural[c] + GAP }
+    }
+    less(room, others)
+}
+
+fn plain_of(styled: anyr.launcher.Styled) -> str {
+    let out = ""
+    for p in styled.parts { out.push(p.text) }
+    out
+}
+
+fn spaces(n: u64) -> str { std.text.repeat(" ", n) }
+
+fn padded(cell: anyr.launcher.Styled, width: u64, right: bool) -> anyr.launcher.Styled {
+    let fill = less(width, cell.width())
+    let out: Vec<anyr.launcher.Piece> = []
+    if right && fill > 0 { out.push(anyr.launcher.piece(spaces(fill), .Normal)) }
+    for p in cell.parts { out.push(p.clone()) }
+    if !right && fill > 0 { out.push(anyr.launcher.piece(spaces(fill), .Normal)) }
+    anyr.launcher.line_of(move out)
+}
+
+/// One row as styled pieces, without the selection marker. The first piece is
+/// always the name cell.
+pub fn row(table: PickTable, item: u64, widths: Vec<Option<u64>>) -> anyr.launcher.Styled {
+    let out: Vec<anyr.launcher.Piece> = []
+    for c in 0..widths.len() {
+        let w: u64 = match widths[c] {
+            .Some(w) => w
+            .None => continue
+        }
+        let cells = table.cells[item].clone()
+        let found: Option<anyr.launcher.Styled> = if c < cells.len() { cells[c].clone() } else { .None }
+        let cell: anyr.launcher.Styled = match found {
+            .None => anyr.launcher.one(MISSING, .Muted)
+            .Some(cell) => if c == 0 && !cell.parts.is_empty() {
+                anyr.launcher.one(anyr.term.truncate(plain_of(cell), w), cell.parts[0].tone)
+            } else {
+                cell.clone()
+            }
+        }
+        if c > 0 { out.push(anyr.launcher.piece(spaces(GAP), .Normal)) }
+        for p in padded(cell, w, table.columns[c].right).parts { out.push(p.clone()) }
+    }
+    anyr.launcher.line_of(move out)
+}
+
+/// Column titles laid out like the rows.
+pub fn header_row(table: PickTable, widths: Vec<Option<u64>>) -> str {
+    let out = ""
+    for c in 0..widths.len() {
+        let w: u64 = match widths[c] {
+            .Some(w) => w
+            .None => continue
+        }
+        if c > 0 { out.push(spaces(GAP)) }
+        out.push(plain_of(padded(anyr.launcher.one(table.columns[c].title, .Muted), w, table.columns[c].right)))
+    }
+    "${out.trim_end()}"
+}
+
+/// Cut styled pieces to `width` display columns, ending in `…` when cut.
+pub fn fit(styled: anyr.launcher.Styled, width: u64) -> anyr.launcher.Styled {
+    if styled.width() <= width { return styled.clone() }
+    let out: Vec<anyr.launcher.Piece> = []
+    let left = width
+    for p in styled.parts {
+        let w = std.text.str_width(p.text)
+        if w < left {
+            out.push(p.clone())
+            left -= w
+        } else {
+            let marked = "${p.text}…"
+            out.push(anyr.launcher.piece(anyr.term.truncate(marked, left), p.tone))
+            break
+        }
+    }
+    anyr.launcher.line_of(move out)
+}
+
+// --- state ----------------------------------------------------------------------
+
+pub struct PickerState {
+    title: str
+    header: Vec<str>
+    /// Draw the header lines as a warning instead of muted.
+    header_warn: bool = false
+    items: Vec<str>
+    query: str = ""
+    /// Index into the filtered list.
+    cursor: u64 = 0
+    /// Aligned columns and a detail block per item; `items` stay the search keys.
+    table: Option<PickTable> = .None
+}
+
+pub fn PickerState.new(title: str, items: Vec<str>, current: Option<u64>) -> PickerState {
+    let cursor = std.num.min(current ?? 0, less(items.len(), 1))
+    PickerState { title: title.clone(), header: [], items: items.clone(), cursor }
+}
+
+pub enum Action { Quit, Enter, Up, Down, Backspace, Esc, Char { s: str }, Redraw }
+
+pub enum Outcome { Continue, Selected(u64), Cancelled }
+
+/// The positions of the items the search shows, best first.
+pub fn PickerState.filtered(s: PickerState) -> Vec<u64> {
+    anyr.term.rank(s.query, s.items)
+}
+
+pub fn PickerState.apply(mut s: PickerState, action: Action) -> Outcome {
+    match action {
+        .Quit | .Esc => .Cancelled
+        .Redraw => .Continue
+        .Enter => {
+            let shown = s.filtered()
+            if shown.is_empty() { return .Continue }
+            .Selected(shown[std.num.min(s.cursor, shown.len() - 1)])
+        }
+        .Up => {
+            let n = s.filtered().len()
+            if n > 0 { s.cursor = if s.cursor == 0 { n - 1 } else { s.cursor - 1 } }
+            .Continue
+        }
+        .Down => {
+            let n = s.filtered().len()
+            if n > 0 { s.cursor = (s.cursor + 1) % n }
+            .Continue
+        }
+        .Backspace => {
+            if !s.query.is_empty() {
+                let at = std.text.char_start_before(s.query, s.query.len())
+                s.query = "${s.query[..at]}"
+            }
+            s.cursor = 0
+            .Continue
+        }
+        .Char { s: c } => {
+            for ch in std.text.chars(c) {
+                if ch < 32 || (ch >= 127 && ch < 160) { return .Continue }
+            }
+            s.query.push(c)
+            s.cursor = 0
+            .Continue
+        }
+    }
+}
+
+/// Every printable key types into the search.
+fn action_of(k: anyr.tui.Key) -> Option<Action> {
+    match k {
+        .Ctrl { s } => .Some(if s == "c" || s == "d" { .Quit } else if s == "p" { .Up } else if s == "n" { .Down } else { .Redraw })
+        .Enter => .Some(.Enter)
+        .Esc => .Some(.Esc)
+        .Up | .BackTab => .Some(.Up)
+        .Down | .Tab => .Some(.Down)
+        .Backspace | .Delete => .Some(.Backspace)
+        .Char { s } => .Some(Action.Char { s: s.clone() })
+        .Closed => .Some(.Quit)
+        .Left | .Right => .None
+    }
+}
+
+const HINTS: [str; 3] = [
+    "type to search   ↑↓ move   ↵ select   esc cancel",
+    "↑↓ move   ↵ select   esc cancel",
+    "↵ select   esc cancel",
+]
+const HINTS_ASCII: [str; 3] = [
+    "type to search   up/down move   enter select   esc cancel",
+    "up/down move   enter select   esc cancel",
+    "enter select   esc cancel",
+]
+
+/// The longest keys line that fits `width`; the way out is the last to go.
+pub fn hint(width: u64, ascii: bool) -> str {
+    let lines = if ascii { HINTS_ASCII } else { HINTS }
+    for h in lines {
+        if std.text.str_width(h) <= width { return "${h}" }
+    }
+    "esc cancel"
+}
+
+// --- text frames ------------------------------------------------------------------
+
+const RULE_MAX: u64 = 60
+const DUMP_MIN_COLS: u64 = 20
+
+fn cut(s: str, width: u64) -> str { anyr.term.truncate(s, width) }
+
+/// One frame as plain text, ending in a newline (`--dump-tui`).
+pub fn dump_picker(state: PickerState, cols: u64) -> str {
+    let width = std.num.max(cols, DUMP_MIN_COLS)
+    let lines: Vec<str> = [cut(state.title, width)]
+    for h in state.header { lines.push(cut(h, width)) }
+    let query = state.query.clone()
+    lines.push(cut("search: $query", width))
+    let shown = state.filtered()
+    match state.table {
+        .Some(t) => {
+            lines.push(std.text.repeat("─", width))
+            let widths = layout(t, width)
+            let titles = header_row(t, widths)
+            lines.push(cut("  $titles", width))
+            if shown.is_empty() { lines.push(cut("  no matches", width)) }
+            for i in 0..shown.len() {
+                let marker: str = if i == state.cursor { "❯" } else { " " }
+                let text = plain_of(row(t, shown[i], widths))
+                let trimmed = "${text.trim_end()}"
+                lines.push("$marker $trimmed")
+            }
+            lines.push("")
+            if state.cursor < shown.len() {
+                let item = shown[state.cursor]
+                if item < t.details.len() {
+                    for l in t.details[item] { lines.push(plain_of(fit(l, width))) }
+                }
+                lines.push("")
+            }
+            lines.push(plain_of(fit(t.legend, width)))
+        }
+        .None => {
+            lines.push(std.text.repeat("─", std.num.min(width, RULE_MAX)))
+            if shown.is_empty() { lines.push(cut("  (no matches)", width)) }
+            for i in 0..shown.len() {
+                let marker: str = if i == state.cursor { "❯" } else { " " }
+                let label = state.items[shown[i]].clone()
+                lines.push(cut("$marker $label", width))
+            }
+            lines.push("")
+        }
+    }
+    lines.push(cut(hint(width, false), width))
+    lines.push("")
+    std.text.join(lines, "\n")
+}
+
+const NUMBERED_ROWS: u64 = 20
+
+fn numbered_lines(state: PickerState, set: anyr.launcher.GlyphSet, cols: u64) -> Vec<str> {
+    let width = std.num.max(cols, DUMP_MIN_COLS)
+    let g = set.glyphs()
+    let lines: Vec<str> = [cut(state.title, width)]
+    for h in state.header { lines.push(cut(h, width)) }
+    if !state.query.is_empty() {
+        let query = state.query.clone()
+        lines.push("search: $query")
+    }
+    let shown = state.filtered()
+    if state.table is .Some(t) {
+        let titles = header_row(t, layout(t, width))
+        lines.push(cut("      $titles", width))
+    }
+    if shown.is_empty() { lines.push("  no matches") }
+    for n in 0..std.num.min(shown.len(), NUMBERED_ROWS) {
+        let marker: str = if n == state.cursor { "${g.cursor}" } else { " " }
+        let text: str = match state.table {
+            .Some(t) => {
+                let plain = plain_of(row(t, shown[n], layout(t, width)))
+                "${plain.trim_end()}"
+            }
+            .None => state.items[shown[n]].clone()
+        }
+        let number = n + 1
+        let pad = spaces(less(3, std.text.str_width("$number")))
+        lines.push(cut("$marker$pad$number. $text", width))
+    }
+    if shown.len() > NUMBERED_ROWS {
+        let more = shown.len() - NUMBERED_ROWS
+        let dots = "${g.dots}"
+        lines.push("  $more more$dots type text to narrow the list")
+    }
+    let out: Vec<str> = []
+    for l in lines { out.push(set.fold(l)) }
+    out
+}
+
+fn run_numbered(mut state: PickerState, set: anyr.launcher.GlyphSet) -> Outcome needs { anyr.Cli } {
+    loop {
+        for line in numbered_lines(state, set, 80) { std.sys.Stdio.eprintln(line) }
+        let n = state.filtered().len()
+        try { std.sys.Stdio.write_err_bytes("Pick 1-$n, type to search, q to cancel: ")? } catch { std.sys.IoError { .. } => {} }
+        let line: str = match anyr.launcher.read_line() {
+            .Some(l) => l
+            .None => return .Cancelled
+        }
+        let answer = "${line.trim()}"
+        if std.text.eq_ignore_ascii_case(answer, "q") { return .Cancelled }
+        if answer.is_empty() {
+            let outcome = state.apply(.Enter)
+            if outcome is .Continue { continue }
+            return outcome
+        }
+        let shown = std.num.min(state.filtered().len(), NUMBERED_ROWS)
+        let pick = std.num.parse_u64(answer) ?? 0
+        if pick >= 1 && pick <= shown {
+            state.cursor = pick - 1
+            return state.apply(.Enter)
+        }
+        state.query = answer.clone()
+        state.cursor = 0
+    }
+}
+
+// --- the full screen ---------------------------------------------------------------
+
+/// How one piece of the live screen is drawn.
+@derive(Copy)
+struct Ink {
+    hue: anyr.term.Hue
+    bold: bool = false
+    selected: bool = false
+}
+
+struct Span {
+    text: str
+    ink: Ink
+}
+
+fn span(text: str, ink: Ink) -> Span { Span { text: text.clone(), ink } }
+
+fn white() -> Ink { Ink { hue: .White } }
+fn title_ink() -> Ink { Ink { hue: .White, bold: true } }
+fn muted() -> Ink { Ink { hue: .Muted } }
+fn accent() -> Ink { Ink { hue: .Accent, bold: true } }
+fn warn() -> Ink { Ink { hue: .Accent } }
+fn selected() -> Ink { Ink { hue: .White, bold: true, selected: true } }
+
+fn tone_ink(tone: anyr.term.Tone) -> Ink {
+    match tone {
+        .Normal => white()
+        .Good => Ink { hue: .Success, bold: true }
+        .Model => Ink { hue: .Teal }
+        .Warn => warn()
+        .Muted => muted()
+        .Brand => Ink { hue: .Brand, bold: true }
+    }
+}
+
+struct Chunk {
+    y: u64
+    height: u64
+}
+
+/// Rows of a column of blocks: every block keeps its height while there is
+/// room, and the one at `grow` takes what is left.
+fn split(height: u64, rows: Vec<u64>, grow: u64) -> Vec<Chunk> {
+    let fixed: u64 = 0
+    for h in rows { fixed += h }
+    fixed -= rows[grow]
+    let list = std.num.min(std.num.max(less(height, fixed), rows[grow]), height)
+    let left = height - list
+    let y: u64 = 0
+    let out: Vec<Chunk> = []
+    for i in 0..rows.len() {
+        let h = if i == grow { list } else { std.num.min(rows[i], left) }
+        if i != grow { left -= h }
+        out.push(Chunk { y, height: h })
+        y += h
+    }
+    out
+}
+
+fn put(mut screen: Vec<Vec<Span>>, chunk: Chunk, move lines: Vec<Vec<Span>>) {
+    let i: u64 = 0
+    for line in lines {
+        if i >= chunk.height || chunk.y + i >= screen.len() { break }
+        screen[chunk.y + i] = line.clone()
+        i += 1
+    }
+}
+
+fn head_lines(state: PickerState, width: u64) -> Vec<Vec<Span>> {
+    let out: Vec<Vec<Span>> = [[span(state.title, title_ink())]]
+    let ink = if state.header_warn { warn() } else { muted() }
+    for h in state.header { out.push([span(cut(h, width), ink)]) }
+    out
+}
+
+fn cursor_col(on: bool, set: anyr.launcher.GlyphSet) -> str {
+    if !on { return "  " }
+    let c = "${set.glyphs().cursor}"
+    "$c "
+}
+
+fn search_marks(ascii: bool) -> (str, str) {
+    if ascii { ("/ ", "_") } else { ("⌕ ", "█") }
+}
+
+fn item_icon(label: str) -> str {
+    let l = std.text.ascii_lower_str(label)
+    let stem = "${l}"
+    while stem.ends_with("…") { stem = "${stem[..stem.len() - "…".len()]}" }
+    let stem = "${stem.trim()}"
+    let agent = stem == "agent"
+    for id in anyr.agents.ids() {
+        if id == stem { agent = true }
+    }
+    if label.starts_with("Launch") || agent || l.contains("claude") || l.contains("codex") { "› " } else { "" }
+}
+
+fn icon_ink(label: str) -> Ink {
+    let l = std.text.ascii_lower_str(label)
+    if label.starts_with("Launch") {
+        Ink { hue: .Success, bold: true }
+    } else if l.contains("quit") || l.contains("done") {
+        muted()
+    } else if l.contains("credit") {
+        Ink { hue: .Teal }
+    } else {
+        accent()
+    }
+}
+
+fn list_frame(state: PickerState, set: anyr.launcher.GlyphSet, ascii: bool, width: u64, height: u64) -> Vec<Vec<Span>> {
+    let screen: Vec<Vec<Span>> = []
+    for _ in 0..height { screen.push([]) }
+    let chunks = split(height, [1 + state.header.len(), 1, 1, 1, 1, 1], 3)
+    put(mut screen, chunks[0].clone(), head_lines(state, width))
+    let (lead, block) = search_marks(ascii)
+    put(mut screen, chunks[1].clone(), [[span(lead, accent()), span(state.query, white()), span(block, accent())]])
+    let rule = std.text.repeat("${set.glyphs().rule}", std.num.min(width, RULE_MAX))
+    put(mut screen, chunks[2].clone(), [[span(rule, muted())]])
+
+    let shown = state.filtered()
+    let list: Vec<Vec<Span>> = []
+    let room_rows = chunks[3].height
+    if shown.is_empty() {
+        list.push([span("  no matches", muted())])
+    } else {
+        // Scroll only as far as the selected row needs.
+        let cursor = std.num.min(state.cursor, shown.len() - 1)
+        let start = less(cursor + 1, room_rows)
+        for i in start..shown.len() {
+            if list.len() >= room_rows { break }
+            let on = i == state.cursor
+            let label = state.items[shown[i]].clone()
+            let found = item_icon(label)
+            let icon: str = if ascii && !found.is_empty() { "> " } else { found }
+            let room = less(width, 2 + std.text.str_width(icon))
+            list.push([
+                span(cursor_col(on, set), accent())
+                span(icon, icon_ink(label))
+                span(cut(label, room), if on { selected() } else { white() })
+            ])
+        }
+    }
+    put(mut screen, chunks[3].clone(), move list)
+    put(mut screen, chunks[5].clone(), [[span(cut(hint(width, ascii), width), muted())]])
+    screen
+}
+
+/// The rows a window of `rows` lines shows: the first, how many, and whether
+/// more follow.
+fn table_window(cursor: u64, n: u64, rows: u64) -> (u64, u64, bool) {
+    if n <= rows { return (0, n, false) }
+    let max = std.num.max(less(rows, 1), 1)
+    let visible = std.num.min(n, max)
+    let at = std.num.min(cursor, n - 1)
+    let start = std.num.min(less(at, visible - 1), n - visible)
+    (start, visible, start + visible < n)
+}
+
+fn styled_spans(line: anyr.launcher.Styled) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for p in line.parts { out.push(span(p.text, tone_ink(p.tone))) }
+    out
+}
+
+fn table_frame(state: PickerState, t: PickTable, set: anyr.launcher.GlyphSet, ascii: bool, width: u64, height: u64) -> Vec<Vec<Span>> {
+    let screen: Vec<Vec<Span>> = []
+    for _ in 0..height { screen.push([]) }
+    let head = 1 + state.header.len()
+    let detail_rows: u64 = 0
+    for d in t.details { detail_rows = std.num.max(detail_rows, d.len()) }
+    let full_height = head + 3 + 5 + 1 + detail_rows + 3
+    let detail = height >= full_height
+    let chunks: Vec<Chunk> = if detail {
+        split(height, [head, 1, 1, 1, 5, 1, detail_rows, 1, 1, 1], 4)
+    } else {
+        split(height, [head, 1, 1, 1, 1, 1, 1], 4)
+    }
+    put(mut screen, chunks[0].clone(), head_lines(state, width))
+    let (lead, block) = search_marks(ascii)
+    let search: Vec<Span> = [span(lead, accent())]
+    if state.query.is_empty() {
+        search.push(span(block, accent()))
+        search.push(span(" type to search", muted()))
+    } else {
+        search.push(span(state.query, white()))
+        search.push(span(block, accent()))
+    }
+    put(mut screen, chunks[1].clone(), [search.clone()])
+    put(mut screen, chunks[2].clone(), [[span(std.text.repeat("${set.glyphs().rule}", width), muted())]])
+    let widths = layout(t, width)
+    let titles = header_row(t, widths)
+    put(mut screen, chunks[3].clone(), [[span(cut("  $titles", width), muted())]])
+
+    let shown = state.filtered()
+    let list: Vec<Vec<Span>> = []
+    if shown.is_empty() { list.push([span("  no matches", muted())]) }
+    let (start, visible, more) = table_window(state.cursor, shown.len(), chunks[4].height)
+    for i in start..std.num.min(start + visible, shown.len()) {
+        let on = i == state.cursor
+        let spans: Vec<Span> = [span(cursor_col(on, set), accent())]
+        let cells = row(t, shown[i], widths)
+        for n in 0..cells.parts.len() {
+            let p = cells.parts[n].clone()
+            let ink: Ink = if n == 0 {
+                if on { selected() } else { white() }
+            } else {
+                let base = tone_ink(p.tone)
+                Ink { hue: base.hue, bold: base.bold, selected: on }
+            }
+            spans.push(span(p.text, ink))
+        }
+        list.push(spans.clone())
+    }
+    if more {
+        let down = "${set.glyphs().down}"
+        list.push([span("  $down more below", muted())])
+    }
+    put(mut screen, chunks[4].clone(), move list)
+
+    if detail {
+        if state.cursor < shown.len() {
+            let item = shown[state.cursor]
+            if item < t.details.len() {
+                let rows: Vec<Vec<Span>> = []
+                for l in t.details[item] { rows.push(styled_spans(fit(l, width))) }
+                put(mut screen, chunks[6].clone(), move rows)
+            }
+        }
+        put(mut screen, chunks[8].clone(), [styled_spans(fit(t.legend, width))])
+    }
+    put(mut screen, chunks[chunks.len() - 1].clone(), [[span(cut(hint(width, ascii), width), muted())]])
+    screen
+}
+
+/// Glyphs an ASCII terminal cannot draw, replaced in place.
+fn asciify(text: str) -> str {
+    let out = ""
+    for c in std.text.chars(text) {
+        if c < 128 {
+            out.push_char(c)
+            continue
+        }
+        let one = ""
+        one.push_char(c)
+        if std.text.str_width(one) == 0 { continue }
+        out.push(if one == "…" { "." } else if one == "·" || one == "—" || one == "–" || one == "─" { "-" } else { "?" })
+    }
+    out
+}
+
+/// The part of `text` that fits in `width` columns, without a mark.
+fn clip(text: str, width: u64) -> str {
+    if std.text.str_width(text) <= width { return text.clone() }
+    let out = ""
+    for c in std.text.chars(text) {
+        let next = out.clone()
+        next.push_char(c)
+        if std.text.str_width(next) > width { break }
+        out = next
+    }
+    out
+}
+
+fn style(ink: Ink, depth: anyr.term.ColorDepth) -> str {
+    let bold: str = if ink.bold { "\x1b[1m" } else { "" }
+    if depth is .None { return "\x1b[0m$bold" }
+    let fg = anyr.term.fg_params(ink.hue, depth)
+    let bg: str = if ink.selected {
+        match depth {
+            .True => "\x1b[48;2;46;46;51m"
+            .C256 => "\x1b[48;5;236m"
+            .C16 | .None => ""
+        }
+    } else {
+        ""
+    }
+    "\x1b[0m$bold\x1b[${fg}m$bg"
+}
+
+fn paint(screen: Vec<Vec<Span>>, depth: anyr.term.ColorDepth, ascii: bool, width: u64) -> str {
+    let out = ""
+    for i in 0..screen.len() {
+        let line = i + 1
+        out.push("\x1b[$line;1H\x1b[0m")
+        let left = width
+        for s in screen[i] {
+            if left == 0 { break }
+            let shown = clip(if ascii { asciify(s.text) } else { s.text.clone() }, left)
+            left = less(left, std.text.str_width(shown))
+            out.push(style(s.ink, depth))
+            out.push(shown)
+        }
+        if left > 0 { out.push("\x1b[0m\x1b[K") }
+    }
+    out.push("\x1b[0m")
+    out
+}
+
+/// A list that is still on its way while the picker is open.
+pub struct Loading {
+    url: str
+    key: str
+    /// The gateway's host, for the "can't reach" row.
+    gateway: str
+    dir: str
+    base: str
+    local: bool
+    current: Option<str>
+}
+
+/// How long the picker waits before it says the gateway has not answered.
+const PICKER_WAIT_MS: u64 = 3_000
+
+fn load_models(loading: Option<Loading>, ch: std.sync.Channel<anyr.http.Fetched>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
+    if loading is .Some(l) { let _ = ch.send(anyr.http.worker_get(l.url, l.key, PICKER_WAIT_MS)) }
+}
+
+fn unreachable_line(gateway: str) -> str { "can't reach $gateway  ·  only anyrouter/auto is listed" }
+
+/// Run the picker over the terminal until something is picked or it is left.
+/// `borrowed` means the caller already holds the alternate screen, which stays
+/// held. The state's items are as they are when the pick is made.
+pub fn run_picker(mut state: PickerState, loading: Option<Loading>, borrowed: bool) -> Outcome needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let caps = anyr.launcher.detect_caps(true, 80, 24)
+    if caps.driver == .Line { return run_numbered(mut state, caps.glyphs) }
+    let set = caps.glyphs
+    let ascii = anyr.term.ascii_glyphs()
+    if !borrowed {
+        if !raw_on(1, "\x1b[?1049h\x1b[?25l", "\x1b[?25h\x1b[?1049l") {
+            fail anyr.exit.err("Could not use the terminal: raw mode was refused")
+        }
+    }
+    let ch: std.sync.Channel<anyr.http.Fetched> = std.sync.Channel.unbounded()
+    let outcome: Outcome = .Cancelled
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        let waiting = loading.is_some()
+        if loading.is_some() { tasks.push_linear(fork { load_models(loading, ch) }) }
+        let started = std.sys.Clock.now()
+        let warned = false
+        let input = Input.new()
+        input.drain()
+        let dirty = true
+        let drawn: (u64, u64) = (0, 0)
+        loop {
+            if waiting {
+                if loading is .Some(l) {
+                    let got: std.Result<anyr.http.Fetched, std.sync.TryRecvError> = ch.try_recv()
+                    match move got {
+                        .Ok(reply) => {
+                            waiting = false
+                            if !anyr.cmd.model_picker.fill(mut state, l, reply) {
+                                state.header = [unreachable_line(l.gateway)]
+                                state.header_warn = true
+                            }
+                            dirty = true
+                        }
+                        .Err(_) => {
+                            // A late answer still fills the list in.
+                            if !warned && std.sys.Clock.now() - started >= PICKER_WAIT_MS * 1_000_000 {
+                                warned = true
+                                state.header = [unreachable_line(l.gateway)]
+                                state.header_warn = true
+                                dirty = true
+                            }
+                        }
+                    }
+                }
+            }
+            let size = screen_size()
+            if dirty || size.0 != drawn.0 || size.1 != drawn.1 {
+                let screen = match state.table {
+                    .Some(t) => table_frame(state, t, set, ascii, size.0, size.1)
+                    .None => list_frame(state, set, ascii, size.0, size.1)
+                }
+                anyr.out.text(paint(screen, anyr.term.terminal_color_depth(), ascii, size.0))
+                dirty = false
+                drawn = size
+            }
+            let pressed: Option<anyr.tui.Key> = input.next(50)
+            if pressed is .Some(k) {
+                if action_of(k) is .Some(action) {
+                    dirty = true
+                    let result = state.apply(action)
+                    if !(result is .Continue) {
+                        outcome = result
+                        break
+                    }
+                }
+            }
+        }
+        // Do not wait for a load the user has left.
+        tasks.drain_with({ move t => t.cancel() })
+    }
+    std.sync.Channel.release(move ch)
+    if !borrowed { raw_off(1) }
+    outcome
+}
+
+fn on_terminal() -> bool needs { anyr.Cli } { std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) }
+
+/// Ask for one of the state's items; its index, or "Cancelled.".
+pub fn pick_from(mut state: PickerState, loading: Option<Loading>, borrowed: bool) -> u64 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !on_terminal() { fail anyr.exit.err("Cancelled.") }
+    match run_picker(mut state, loading, borrowed)? {
+        .Selected(i) => i
+        .Cancelled | .Continue => fail anyr.exit.err("Cancelled.")
+    }
+}
+
+/// Interactive fuzzy picker over `items`.
+pub fn pick(title: str, items: Vec<str>, current: Option<u64>) -> u64 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    pick_with_header(title, [], items, current, false)?
+}
+
+pub fn pick_with_header(title: str, header: Vec<str>, items: Vec<str>, current: Option<u64>, borrowed: bool) -> u64 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if items.is_empty() { fail anyr.exit.err("Nothing to pick.") }
+    let state = PickerState.new(title, items, current)
+    state.header = header.clone()
+    pick_from(mut state, .None, borrowed)?
+}

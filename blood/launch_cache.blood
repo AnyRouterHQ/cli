@@ -225,6 +225,11 @@ pub fn catalog_for_list(dir: str, base: str, key: Option<str>, dry_run: bool, qu
     catalog_with(dir, base, key, dry_run, LIST_FETCH_MS)
 }
 
+/// Keep a catalog fetched elsewhere.
+pub fn store_catalog(dir: str, base: str, key: Option<str>, models: Vec<anyr.http.CatalogModel>) needs { anyr.Cli } {
+    save_value(cache_of(dir, CATALOG_FILE, base, key), encode_models(models), now_secs())
+}
+
 /// The model picker's catalog: the cached copy, else fetched within `ms`.
 pub fn catalog_for_picker(dir: str, base: str, key: Option<str>, ms: u64) -> LaunchCatalog needs { anyr.Cli } {
     catalog_with(dir, base, key, false, ms)

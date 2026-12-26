@@ -16,6 +16,7 @@ pub fn feed(mut m: Launcher, mut host: anyr.cmd.menu.Host, move msg: Msg, mut he
                 anyr.tui.raw_off(1)
                 held = false
             }
+            host.borrowed = held
             match host.run(move effect)? {
                 .Exit(code) => .Some(code)
                 .Continue(msgs) => feed_all(mut m, mut host, move msgs, mut held)?
@@ -48,7 +49,7 @@ pub fn gathered(mut host: anyr.cmd.menu.Host, ch: std.sync.Channel<anyr.cmd.menu
 }
 
 /// One line from stdin; `.None` when it ended.
-fn read_line() -> Option<str> needs { anyr.Cli } {
+pub fn read_line() -> Option<str> needs { anyr.Cli } {
     let line = std.bytes.Bytes.new()
     let any = false
     // One byte at a time, so the next line stays in the pipe.

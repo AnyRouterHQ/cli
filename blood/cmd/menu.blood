@@ -122,6 +122,8 @@ struct Pending {
 pub struct Host {
     parsed: anyr.parse.ParsedArgs
     path: str
+    /// The driver holds the alternate screen, so a picker draws over it.
+    borrowed: bool = false
     /// The command for each change made, printed on the way out.
     equivalent: Vec<str>
     jobs: Vec<Job>
@@ -695,6 +697,77 @@ fn has_key(p: anyr.config.Profile) -> bool {
     }
 }
 
+fn capitalized(name: str) -> str {
+    for c in std.text.chars(name) {
+        let first = ""
+        first.push_char(c)
+        let out = std.text.ascii_upper_str(first)
+        out.push("${name[first.len()..]}")
+        return out
+    }
+    ""
+}
+
+fn agent_title(id: str) -> str {
+    for a in anyr.agents.AGENTS {
+        if a.id == id { return "${a.name}" }
+    }
+    id.clone()
+}
+
+fn model_title(setting: Option<anyr.cmd.settings.Setting>) -> str {
+    let s = match setting {
+        .Some(s) => s.clone()
+        .None => return "Default model"
+    }
+    match s {
+        .Model(id) => {
+            let name = agent_title(id)
+            "Model for $name"
+        }
+        .ClaudeTier(_) => {
+            let key = s.key()
+            let parts = std.text.split(key, ".")
+            let name = capitalized(parts[parts.len() - 1])
+            let claude = agent_title("claude")
+            "$name model for $claude"
+        }
+        .AgentRole(id, role) => {
+            let name = capitalized(role.name())
+            let agent = agent_title(id)
+            "$name model for $agent"
+        }
+        _ => "Default model"
+    }
+}
+
+fn Host.pick_model(mut h: Host, setting: Option<anyr.cmd.settings.Setting>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cfg = h.config()?
+    let (key, base) = h.key_and_base(cfg)
+    let shared: Option<str> = match cfg.profiles.get_cloned(cfg.active_profile) {
+        .Some(p) => .Some(p.default_model_or_default())
+        .None => .None
+    }
+    let own: Option<str> = match setting {
+        .Some(s) => anyr.cmd.settings.get(cfg, s)
+        .None => .None
+    }
+    let current: Option<str> = if own.is_some() { own.clone() } else { shared.clone() }
+    let dir = std.path.parent(h.path) ?? "."
+    let id = anyr.cmd.model_picker.pick_model(dir, base, key, current, model_title(setting), false, h.borrowed)?
+    match setting {
+        .Some(s) => h.save(s.key(), s, .Some(id))?
+        .None => {
+            let same = current == .Some(id.clone())
+            let _ = anyr.cmd.models.save_model_slot(.Some(cfg), h.path, "default", id)?
+            if !same {
+                let bin = h.bin()
+                h.record("$bin models use $id")
+            }
+        }
+    }
+}
+
 fn Host.pick_account(mut h: Host, agent: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
     let cfg = h.config()?
     // WHY: an agent bound to an account with no key could not launch, and
@@ -718,7 +791,7 @@ fn Host.pick_account(mut h: Host, agent: str) needs { anyr.Cli } fails { anyr.ex
         labels.push(label ?? name.clone())
         if name == current { at = .Some(i) }
     }
-    let i = anyr.tui.pick("Account for $agent", labels, at)?
+    let i = anyr.tui.pick_with_header("Account for $agent", ["applies only to this agent"], labels, at, h.borrowed)?
     let chosen = names[i].clone()
     h.save("launcher.$agent.account", setting, .Some(chosen))?
 }
@@ -829,7 +902,7 @@ fn Host.act(mut h: Host, move effect: anyr.launcher.Effect, mut out: Vec<anyr.la
             h.record("$bin agents install $agent")
             out.push(anyr.launcher.Msg.Notice("Installed $agent at $resolved"))
         }
-        .PickModel(_) => fail anyr.cmd.dispatch.not_built("the model picker")
+        .PickModel(setting) => h.pick_model(setting)?
         .PickAccount(agent) => h.pick_account(agent)?
         .SuggestTeam(_) => fail anyr.cmd.dispatch.not_built("team suggest")
         .SetTeam(agent, team) => {

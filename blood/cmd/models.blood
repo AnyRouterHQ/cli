@@ -81,6 +81,61 @@ pub fn models_for_picker(dir: str, base: str, key: Option<str>) -> PickerCatalog
     out
 }
 
+/// A picker catalog over models already fetched.
+pub fn catalog_from(dir: str, base: str, models: Vec<anyr.http.CatalogModel>) -> PickerCatalog needs { anyr.Cli } {
+    let out = PickerCatalog { models: [], smart: std.BTreeMap.new() }
+    for m in models {
+        if m.is_routable() { out.models.push(m.clone()) }
+    }
+    out.smart = anyr.launch_cache.scores(dir, base)
+    out
+}
+
+/// `COLUMNS` for a dumped frame, else 80.
+fn dump_cols() -> u64 needs { anyr.Cli } {
+    let n = std.num.parse_u64((std.sys.Env.var("COLUMNS") ?? "").trim()) ?? 0
+    if n >= 20 { n } else { 80 }
+}
+
+/// Which of the Claude model slots to set.
+fn pick_claude_slot(profile: anyr.config.Profile) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let default = anyr.spawn.display_model_id(profile.default_model_or_default())
+    let haiku = profile.claude_haiku_or_default()
+    let sonnet = profile.claude_sonnet_or_default()
+    let opus = profile.claude_opus_or_default()
+    let fable = profile.claude_fable_or_default()
+    let items: Vec<str> = [
+        "Default  ·  $default"
+        "Haiku    ·  $haiku"
+        "Sonnet   ·  $sonnet"
+        "Opus     ·  $opus"
+        "Fable    ·  $fable"
+    ]
+    match anyr.tui.pick("Which Claude model?", items, .Some(0))? {
+        1 => "haiku"
+        2 => "sonnet"
+        3 => "opus"
+        4 => "fable"
+        _ => "default"
+    }
+}
+
+/// Pick the model one agent launches with.
+fn pick_agent_model(path: str, existing: Option<anyr.config.Config>, profile: Option<anyr.config.Profile>, agent: str, base: str, key: Option<str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let own: Option<str> = match existing {
+        .Some(c) => anyr.cmd.settings.get(c, anyr.cmd.settings.Setting.Model("${agent}"))
+        .None => .None
+    }
+    let shared: Option<str> = match profile {
+        .Some(p) => .Some(p.default_model_or_default())
+        .None => .None
+    }
+    let current: Option<str> = if own.is_some() { own.clone() } else { shared.clone() }
+    let dir = std.path.parent(path) ?? "."
+    let id = anyr.cmd.model_picker.pick_model(dir, base, key, current, "$agent model", false, false)?
+    save_agent_model(path, agent, id)?
+}
+
 pub fn set_model_slot(mut profile: anyr.config.Profile, slot: str, id: str) {
     let id = anyr.spawn.catalog_model_id(id)
     match slot {
@@ -172,14 +227,39 @@ pub fn run_models_cli(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fa
     for slot in slots {
         if anyr.parse.string_flag(parsed.flags, slot).is_some() { has_alias_flags = true }
     }
-    if anyr.tui.wants_dump(parsed) { fail anyr.cmd.dispatch.not_built("models --dump-tui") }
+    let dir = std.path.parent(path) ?? "."
+    if anyr.tui.wants_dump(parsed) {
+        let catalog = models_for_picker(dir, base, key)
+        let current: Option<str> = match profile {
+            .Some(p) => .Some(slot_current(p, "default"))
+            .None => .None
+        }
+        anyr.out.text(anyr.cmd.model_picker.dump(catalog, current, false, dump_cols()))
+        return 0
+    }
     // `anyrouter/auto` is a first-class preset: saved without a catalog fetch.
     if use_id && !has_alias_flags && !positional.is_empty() && anyr.spawn.is_auto_model(positional) {
         return save_model_slot(move existing, path, "default", anyr.spawn.display_model_id(positional))?
     }
     let interactive = anyr.term.is_interactive()
-    if parsed.flag_true("pick") && interactive { fail anyr.cmd.dispatch.not_built("models --pick") }
-    if use_id && !has_alias_flags && agent.is_some() && interactive { fail anyr.cmd.dispatch.not_built("models --pick") }
+    if parsed.flag_true("pick") && interactive {
+        if agent is .Some(a) { return pick_agent_model(path, existing, profile, a, base, key)? }
+        let slot = match profile {
+            .Some(p) => pick_claude_slot(p)?
+            .None => "default"
+        }
+        let current: Option<str> = match profile {
+            .Some(p) => .Some(slot_current(p, slot))
+            .None => .None
+        }
+        // The system model can only be the default, and this build does not run it.
+        let id = anyr.cmd.model_picker.pick_model(dir, base, key, current, slot_title(slot), false, false)?
+        return save_model_slot(move existing, path, slot, anyr.spawn.catalog_model_id(id))?
+    }
+    // `models use --agent` with no id: the same picker as `--pick`.
+    if use_id && !has_alias_flags && interactive {
+        if agent is .Some(a) { return pick_agent_model(path, existing, profile, a, base, key)? }
+    }
     // Off a terminal there is no picker: a missing id is a usage error before
     // any request goes out.
     if use_id && !has_alias_flags && !interactive && positional.is_empty() {
@@ -206,7 +286,14 @@ pub fn run_models_cli(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fa
             assigned = true
         }
         if assigned { return 0 }
-        if interactive { fail anyr.cmd.dispatch.not_built("models --pick") }
+        if interactive {
+            let current: Option<str> = match profile {
+                .Some(p) => .Some(slot_current(p, "default"))
+                .None => .None
+            }
+            let id = anyr.cmd.model_picker.pick_model(dir, base, key, current, "Default model", false, false)?
+            return save_model_slot(move existing, path, "default", anyr.spawn.catalog_model_id(id))?
+        }
         fail anyr.cmd.dispatch.hint(SLOT_USE)
     }
     let pinned: Vec<str> = []
