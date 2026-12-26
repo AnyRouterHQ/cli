@@ -99,8 +99,8 @@
     "dir": "blood",
     "status": "experimental",
     "cwd": "blood",
-    "build": "blood build -o ../target/blood/anyr",
-    "build_target": "blood build --target {triple} -o ../target/blood/anyr{exe}",
+    "build": "blood build --opt z -o ../target/blood/anyr",
+    "build_target": "blood build --opt z --target {triple} -o ../target/blood/anyr{exe}",
     "bin": "target/blood/anyr",
     "bin_target": "target/blood/anyr{exe}",
     "test_bin": "target/blood/anyr",
@@ -171,7 +171,7 @@
       "blood/**/*_tests.blood",
       "blood/assets_gen.blood"
     ],
-    "notes": "Experimental. Release build (blood default), BLOOD_CPU=generic. TLS and crypto are unaudited.",
+    "notes": "Experimental. Release build, opt-level z like Rust, BLOOD_CPU=generic. TLS and crypto are unaudited.",
     "touch": "blood/main.blood",
     "fetch": "blood pkg fetch",
     "scratch_env": {

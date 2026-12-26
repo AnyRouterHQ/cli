@@ -10,5 +10,5 @@ time, startup, memory, request latency and how many tests pass. See `../compare`
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.23
 export PATH="$HOME/.blood/bin:$PATH"
-cd blood && blood build -o ../target/blood/anyr
+cd blood && blood build --opt z -o ../target/blood/anyr
 ```
