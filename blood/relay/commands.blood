@@ -84,7 +84,7 @@ pub fn without_ticks(s: str) -> str {
 }
 
 /// Why an on-device model cannot be served right now; None = ready.
-fn detect(model: u64, mut confirmed: Vec<str>) -> Option<str> needs { anyr.Cli, anyr.relay.live.Log } {
+pub fn detect(model: u64, mut confirmed: Vec<str>) -> Option<str> needs { anyr.Cli, anyr.relay.live.Log } {
     let s = anyr.relay.servers.spec(model)
     let mac = anyr.relay.servers.is_mac()
     if s.min_macos > 0 {

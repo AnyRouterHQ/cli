@@ -1,0 +1,204 @@
+/// Request workers: threads that call the local server and queue the reply as
+/// frames. A thread may only reach shareable bindings, so this file uses the raw
+/// `http` package and nothing that needs `anyr.Cli`.
+namespace anyr.relay.worker
+
+pub const COUNT: u64 = 16
+
+/// Serials of the requests the cloud still waits for. The main loop removes one
+/// to cancel it; its worker then hangs up on the local server.
+pub struct Live { set: std.sync.Mutex<std.BTreeMap<u64, bool>> }
+
+pub fn Live.new() -> Live { Live { set: std.sync.Mutex.new(std.BTreeMap.new()) } }
+
+pub fn Live.close(move l: Live) {
+    let Live { set } = move l
+    let _ = set.into_inner()
+}
+
+pub fn Live.add(l: Live, serial: u64) { l.set.with({ m => { let _ = m.insert(serial, true) } }) }
+
+pub fn Live.remove(l: Live, serial: u64) { l.set.with({ m => { let _ = m.remove(serial) } }) }
+
+pub fn Live.has(l: Live, serial: u64) -> bool { l.set.with({ m => m.contains(serial) }) }
+
+/// One thing for a worker to do.
+pub enum Job {
+    /// Forward a request frame to `url`.
+    Request { serial: u64, id: str, url: str, body: str }
+    /// Set this device's `pool_enabled` in the cloud.
+    Pool { url: str, key: str, body: str, on: bool }
+}
+
+/// What a worker tells the main loop.
+pub enum Up {
+    Frame { serial: u64, frame: anyr.relay.route.ClientFrame }
+    Verbose(str)
+    PoolDone { on: bool, error: Option<str> }
+}
+
+fn timeouts(connect_ms: u64, wait_ms: u64) -> http.ClientTimeout {
+    http.ClientTimeout { connect_ms, headers_ms: wait_ms, total_ms: 86_400_000, idle_ms: wait_ms }
+}
+
+fn stream_config() -> http.StreamConfig { http.StreamConfig { allow_http: true, allow_private_ips: true } }
+
+/// Bytes of `b` that end on a character boundary. Invalid bytes are flushed.
+pub fn flush_len(b: std.bytes.Bytes) -> u64 {
+    let n = b.len()
+    let back: u64 = 1
+    while back <= 3 && back <= n {
+        let c = b.view_of()[n - back]
+        if c >= 0xc0 {
+            let want: u64 = if c >= 0xf0 { 4 } else if c >= 0xe0 { 3 } else { 2 }
+            if want > back && c < 0xf5 { return n - back }
+            return n
+        }
+        if c < 0x80 { return n }
+        back += 1
+    }
+    n
+}
+
+/// One request's side of the queue. False once the main loop is gone.
+fn put(up: std.sync.Channel<Up>, serial: u64, move frame: anyr.relay.route.ClientFrame) -> bool needs { std.tasks.Tasks, std.sys.Clock } {
+    up.send(Up.Frame { serial, frame }) is .Ok(_)
+}
+
+fn fail_request(up: std.sync.Channel<Up>, serial: u64, id: str, why: str) needs { std.tasks.Tasks, std.sys.Clock } {
+    let _ = up.send(Up.Verbose("request $id failed: $why"))
+    let _sent = put(up, serial, .Error { id: id.clone(), message: "Local target unreachable: $why" })
+}
+
+fn piece(text: std.bytes.Bytes, from: u64, to: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(text.view_of()[from..to])
+    out.into_str_lossy()
+}
+
+/// Queue `pending[..upto]` as chunks of at most 8 KiB, never splitting a
+/// character.
+fn put_chunks(up: std.sync.Channel<Up>, serial: u64, id: str, pending: std.bytes.Bytes, upto: u64) -> bool needs { std.tasks.Tasks, std.sys.Clock } {
+    let at: u64 = 0
+    while at < upto {
+        let end = std.num.min(at + 8192, upto)
+        if end < upto {
+            let back = end
+            while back > at && pending.view_of()[back] >= 0x80 && pending.view_of()[back] < 0xc0 { back -= 1 }
+            if back > at { end = back }
+        }
+        if !put(up, serial, .Chunk { id: id.clone(), data: piece(pending, at, end) }) { return false }
+        at = end
+    }
+    true
+}
+
+fn forward(serial: u64, id: str, url: str, body: str, cancel: std.tasks.CancelToken, up: std.sync.Channel<Up>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup, std.tasks.Tasks } {
+    try {
+        let c = http.ClientRequest.new(.Post, url).with_header("Content-Type", "application/json")?
+        c.body = http.ClientBody.Bytes { data: std.bytes.of_str(body) }
+        c = (move c).with_timeout(timeouts(15_000, 300_000))
+        let stream = http.HttpStream.open_with_cancel(c, stream_config(), cancel)?
+        let broke: Option<str> = try {
+            relay_reply(serial, id, mut stream, cancel, up)?
+            .None
+        } catch {
+            http.ClientError.Request { kind, .. } => .Some(std.text.show(kind))
+            http.ClientError.Response { status, .. } => .Some("bad response (HTTP $status)")
+        }
+        (move stream).close()
+        if broke is .Some(why) {
+            if !cancel.is_cancelled() { fail_request(up, serial, id, why) }
+        }
+    } catch {
+        http.ClientError.Request { kind, .. } => if !cancel.is_cancelled() { fail_request(up, serial, id, std.text.show(kind)) }
+        http.ClientError.Response { status, .. } => if !cancel.is_cancelled() { fail_request(up, serial, id, "bad response (HTTP $status)") }
+        _ => fail_request(up, serial, id, "invalid header")
+    }
+}
+
+/// Stream the reply back. Non-2xx statuses relay their real status and body.
+fn relay_reply(serial: u64, id: str, mut stream: http.HttpStream, cancel: std.tasks.CancelToken, up: std.sync.Channel<Up>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, std.tasks.Tasks } fails { http.ClientError } {
+    let kind = stream.header("content-type") ?? "application/json"
+    if !put(up, serial, .Head { id: id.clone(), status: stream.status(), content_type: kind }) { return }
+    let pending = std.bytes.Bytes.new()
+    loop {
+        if cancel.is_cancelled() { return }
+        match stream.next_chunk_with_cancel(cancel)? {
+            .Some(chunk) => {
+                pending.push_bytes(chunk)
+                let ready = flush_len(pending)
+                if ready > 0 {
+                    if !put_chunks(up, serial, id, pending, ready) { return }
+                    let rest = std.bytes.Bytes.new()
+                    rest.push_bytes(pending.view_of()[ready..pending.len()])
+                    pending = move rest
+                }
+            }
+            .None => break
+        }
+    }
+    if cancel.is_cancelled() { return }
+    if !pending.is_empty() && !put_chunks(up, serial, id, pending, pending.len()) { return }
+    let _done = put(up, serial, .Done { id: id.clone() })
+}
+
+fn error_message(body: str) -> str {
+    anyr.json.str_at(anyr.relay.state.parse_json(body), "/error/message") ?? "unexpected response"
+}
+
+fn patch_pool(url: str, key: str, body: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+    try {
+        let c = http.ClientRequest.new(.Patch, url).with_header("Content-Type", "application/json")?.with_header("Authorization", "Bearer $key")?
+        c.body = http.ClientBody.Bytes { data: std.bytes.of_str(body) }
+        c = (move c).with_timeout(timeouts(10_000, 30_000))
+        let stream = http.HttpStream.open(c, stream_config())?
+        let status = stream.status()
+        let out: Option<str> = .None
+        if status < 200 || status >= 300 {
+            let msg = error_message(try { stream.read_all_text()? } catch { _ => "" })
+            out = .Some("Could not change pool sharing ($status): $msg")
+        }
+        (move stream).close()
+        out
+    } catch {
+        http.ClientError.Request { kind, .. } => .Some(std.text.show(kind))
+        http.ClientError.Response { status, .. } => .Some("bad response (HTTP $status)")
+        _ => .Some("invalid header")
+    }
+}
+
+/// Forward one request in a child task, and cancel it when the main loop drops
+/// its serial.
+fn handle(serial: u64, id: str, url: str, body: str, up: std.sync.Channel<Up>, live: Live) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup, std.tasks.Tasks } {
+    let done: std.sync.Atomic<u32> = std.sync.Atomic.new(0)
+    scope {
+        let stop = std.tasks.scope_token()
+        let task: std.tasks.Task<(), std.tasks.NoError> = fork {
+            forward(serial, id, url, body, stop, up)
+            done.store(1, std.sync.Ordering.Release)
+        }
+        while done.load(std.sync.Ordering.Acquire) == 0 {
+            if !live.has(serial) {
+                stop.cancel()
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        task.join_ok()
+    }
+}
+
+/// Take jobs until the queue closes.
+pub fn run(jobs: std.sync.Channel<Job>, up: std.sync.Channel<Up>, live: Live) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
+    loop {
+        let job: Job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        match move job {
+            .Request { serial, id, url, body } => handle(serial, id, url, body, up, live)
+            .Pool { url, key, body, on } => {
+                let error = patch_pool(url, key, body)
+                let _ = up.send(Up.PoolDone { on, error })
+            }
+        }
+    }
+}

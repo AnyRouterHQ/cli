@@ -1,0 +1,838 @@
+/// Connect and serve until stopped (the transport half of src/relay/mod.rs).
+/// One thread owns the socket, the counters and the state file; request
+/// workers feed it frames through a bounded queue.
+namespace anyr.relay.conn
+
+/// How long one poll of the socket waits before the queue is checked again.
+const SOCKET_POLL_NS: u64 = 250_000_000
+/// The same while the queue still holds frames.
+const BUSY_POLL_NS: u64 = 1_000_000
+/// And while requests run, so their first chunk is not held a full poll.
+const ACTIVE_POLL_NS: u64 = 5_000_000
+const MODEL_WATCH_NS: u64 = 15_000_000_000
+const SUPERVISE_NS: u64 = 2_000_000_000
+/// Frames workers may queue ahead of the socket.
+const OUTBOUND_QUEUE: u64 = 64
+/// Bytes sent before the cloud must answer a ping. A WebSocket here cannot
+/// shrink the kernel send buffer, so this bounds the backlog that could delay
+/// a pong past the liveness window.
+const PACE_BYTES: u64 = 262_144
+const CONNECT_TIMEOUT_MS: u64 = 15_000
+
+/// Liveness and reconnect timings, in nanoseconds.
+pub struct Timing {
+    ping_every: u64 = 10_000_000_000
+    dead_after: u64 = 25_000_000_000
+    backoff_base: u64 = 1_000_000_000
+    backoff_max: u64 = 30_000_000_000
+    stable_after: u64 = 30_000_000_000
+}
+
+/// `ANYR_RELAY_TIME_SCALE` (0.001 to 1) shrinks every timing, so the hermetic
+/// tests run in seconds.
+pub fn timing() -> Timing needs { anyr.Cli } {
+    let t = Timing {}
+    let raw = match anyr.env("ANYR_RELAY_TIME_SCALE") {
+        .Some(v) => v
+        .None => return t
+    }
+    let k: f64 = try { std.num.parse_f64(raw)? } catch { _ => return t }
+    if k < 0.001 || k > 1.0 { return t }
+    Timing {
+        ping_every: scale(t.ping_every, k)
+        dead_after: scale(t.dead_after, k)
+        backoff_base: scale(t.backoff_base, k)
+        backoff_max: scale(t.backoff_max, k)
+        stable_after: scale(t.stable_after, k)
+    }
+}
+
+fn scale(ns: u64, k: f64) -> u64 {
+    let ms = (ns / 1_000_000).to_f64() * k
+    ms.to_u64() * 1_000_000
+}
+
+/// Everything `relay start` resolved.
+pub struct Foreground {
+    device: str
+    token: str
+    url: Option<str>
+    target: Option<str>
+    max_concurrency: Option<u64>
+    no_launch: bool
+    serve: Vec<u64>
+    pool: bool
+    /// Pool came from a flag or saved pref rather than the default.
+    pool_chosen: bool
+    follow_pool_pref: bool
+    detached: bool
+    quiet: bool
+}
+
+struct Flight { serial: u64, tokens: u64 = 0, reported: bool = false }
+
+/// The run's own state; the main thread is its only user.
+struct Run {
+    stats: anyr.relay.live.Stats
+    meta: anyr.relay.live.Meta
+    paths: anyr.relay.state.Paths
+    /// Requests of the current socket, by id.
+    flights: std.BTreeMap<str, Flight>
+    next_serial: u64 = 1
+    pool_chosen: bool
+    pool_synced: bool = false
+    follow_pool_pref: bool
+    /// The device id the cloud named on this run.
+    device_id: Option<str> = .None
+    /// 0, or the exit status the stop signal asks for.
+    stop: u8 = 0
+    rescan: bool = false
+    detached: bool
+    written_at: u64 = 0
+    prefs_at: u64 = 0
+    supervised_at: u64 = 0
+    pool_url: str
+    pool_key: Option<str> = .None
+    confirmed: Vec<str>
+    signature: str = ""
+}
+
+fn write_snapshot(mut r: Run) needs { anyr.Cli } {
+    let snap = r.stats.snapshot(r.meta, anyr.relay.state.now_secs())
+    // A state file that cannot be written must not stop the relay.
+    try { anyr.relay.state.write_snapshot(r.paths, snap)? } catch { anyr.exit.Fail { .. } => {} }
+}
+
+fn take_signals(mut r: Run, signals: std.sys.SignalWatcher) needs { anyr.Cli } {
+    loop {
+        let got: Option<std.sys.Signal> = try { std.sys.Signals.try_recv(signals)? } catch { std.sys.IoError { .. } => .None }
+        let code: u8 = match got {
+            .None => break
+            .Some(s) => match s {
+                .Int => 130
+                .Hup => if r.detached { continue } else { 1 }
+                _ => 1
+            }
+        }
+        // A second signal does not wait for anything.
+        if r.stop != 0 { std.sys.Process.exit(130) }
+        r.stop = code
+    }
+}
+
+fn sync_pool(mut r: Run, on: bool, jobs: std.sync.Channel<anyr.relay.worker.Job>) needs { anyr.Cli, anyr.relay.live.Log } {
+    let id = match r.device_id {
+        .Some(id) => id.clone()
+        .None => anyr.relay.config.cached_device_id() ?? ""
+    }
+    if id.is_empty() { return }
+    let key = match r.pool_key {
+        .Some(k) => k.clone()
+        .None => {
+            pool_failed(on, "Could not resolve an AnyRouter API key to change pool sharing.")
+            return
+        }
+    }
+    let o = anyr.json.object()
+    o.push("pool_enabled", anyr.json.b(on))
+    let base = r.pool_url.clone()
+    let _sent: bool = jobs.send(anyr.relay.worker.Job.Pool { url: "$base/relay/devices/$id", key, body: anyr.json.compact((move o).finish()), on }) is .Ok(_)
+}
+
+fn pool_failed(on: bool, why: str) needs { anyr.Cli, anyr.relay.live.Log } {
+    let text = if why.starts_with("error: ") { "${why[7..]}" } else { why.clone() }
+    if on {
+        anyr.relay.live.log("could not turn on pool sharing: $text")
+        anyr.relay.live.log("still serving your own requests. Manage it at ${anyr.relay.view.DEVICES_URL}")
+    } else {
+        anyr.relay.live.log("could not confirm pool sharing is off: $text")
+        anyr.relay.live.log("check this device at ${anyr.relay.view.DEVICES_URL}")
+    }
+}
+
+/// The work that goes on whether or not a socket is up: signals, the state
+/// file, the saved pool pref and the servers the relay started.
+fn beat(mut r: Run, signals: std.sys.SignalWatcher, mut supervisor: anyr.relay.servers.Supervisor) needs { anyr.Cli, anyr.relay.live.Log } {
+    take_signals(mut r, signals)
+    let now = std.sys.Clock.now()
+    // `relay pool on|off` from another terminal shows up here.
+    if r.follow_pool_pref && now - r.prefs_at >= 2_000_000_000 {
+        r.prefs_at = now
+        if anyr.relay.state.load_prefs(r.paths).pool is .Some(on) { r.stats.pool = on }
+    }
+    if now - r.written_at >= 1_000_000_000 {
+        r.written_at = now
+        write_snapshot(mut r)
+    }
+    if now - r.supervised_at >= SUPERVISE_NS {
+        r.supervised_at = now
+        if supervisor.tick() { r.rescan = true }
+    }
+}
+
+fn endpoint_rows(router: anyr.relay.route.Router, tags: std.BTreeMap<str, str>) -> Vec<anyr.relay.state.Endpoint> {
+    let out: Vec<anyr.relay.state.Endpoint> = []
+    for t in router.targets {
+        out.push(anyr.relay.state.Endpoint { label: tagged_label(t, tags), base: t.base.clone() })
+    }
+    out
+}
+
+fn tagged_label(t: anyr.relay.route.Target, tags: std.BTreeMap<str, str>) -> str {
+    match tags.get_cloned(t.base) {
+        .Some(tag) => "${t.label} ($tag)"
+        .None => t.label.clone()
+    }
+}
+
+fn show_router(mut r: Run, router: anyr.relay.route.Router, tags: std.BTreeMap<str, str>) {
+    r.stats.models = router.all_models()
+    r.stats.endpoints = endpoint_rows(router, tags)
+}
+
+/// Discover local servers, publish them, and log the endpoint list only when
+/// it changed.
+fn refresh_router(mut r: Run, f: Foreground, tags: std.BTreeMap<str, str>) -> anyr.relay.route.Router needs { anyr.Cli, anyr.relay.live.Log } {
+    let prefs = anyr.relay.state.load_prefs(r.paths)
+    let router = anyr.relay.route.build_router(f.target, f.serve, prefs, mut r.confirmed)
+    let endpoints = endpoint_rows(router, tags)
+    let parts: Vec<str> = []
+    for e in endpoints { parts.push("${e.label} ${e.base}") }
+    for m in router.all_models() { parts.push(m.clone()) }
+    let signature = std.text.join(parts, "\n")
+    if signature != r.signature {
+        for t in router.targets {
+            if t.label == anyr.relay.route.FALLBACK_LABEL && f.target.is_none() {
+                anyr.relay.live.log("no local server detected; trying ${anyr.relay.route.DEFAULT_TARGET}. Start `fm serve`, Ollama or LM Studio, or pass --target <url>.")
+            } else {
+                anyr.relay.live.log("serving ${tagged_label(t, tags)} (${t.kind.name()}) at ${t.base}")
+            }
+        }
+        r.signature = signature
+    }
+    show_router(mut r, router, tags)
+    router
+}
+
+fn pool_line(pool: bool, bin: str) -> str {
+    if pool {
+        "Pool: on. Donating idle capacity to the shared pool and earning credits. Turn off: `$bin relay pool off`. Learn more: ${anyr.relay.view.POOL_URL}"
+    } else {
+        "Pool: off. Only your own account uses this device. Turn on: `$bin relay pool on`."
+    }
+}
+
+fn print_start_summary(router: anyr.relay.route.Router, f: Foreground) needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    let models = router.all_models()
+    let list = if models.is_empty() { "none detected" } else { std.text.join(models, ", ") }
+    anyr.out.line("AnyRouter relay")
+    anyr.out.line("  Account:   ${anyr.relay.config.active_profile_name()}")
+    anyr.out.line("  Models:    $list")
+    anyr.out.line("  ${pool_line(f.pool, bin)}")
+    anyr.out.line("  Dashboard: ${anyr.relay.view.DEVICES_URL}")
+    if !f.detached {
+        anyr.out.line("  Stop with Ctrl-C. Run it in the background: `$bin relay start --detach`")
+    }
+}
+
+/// `https`→`wss`, `http`→`ws`.
+pub fn ws_url(api_base: str) -> str {
+    let ws = if api_base.starts_with("http://") {
+        "ws://${api_base[7..]}"
+    } else if api_base.starts_with("https://") {
+        "wss://${api_base[8..]}"
+    } else {
+        api_base.clone()
+    }
+    "$ws/relay/connect"
+}
+
+fn encode_query(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 0x0f).to_u64()))
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// The query the cloud uses for implicit pairing: `name` labels a new device,
+/// `device=<id>` reconnects as the bound one, `fresh=1` asks for a new one.
+/// A URL that already has a query is left alone.
+pub fn url_with_name(url: str, name: str, device_id: Option<str>) -> str {
+    if url.contains("?") { return url.clone() }
+    let bind = match device_id {
+        .Some(id) => {
+            let e = encode_query(id)
+            "device=$e"
+        }
+        .None => "fresh=1"
+    }
+    let n = encode_query(name)
+    "$url?name=$n&$bind"
+}
+
+/// Why a connect attempt failed. Refused and DeviceLimit do not heal on retry.
+enum ConnectError { Refused(str), DeviceLimit(str), Transient(str) }
+
+enum Dialed { Up(http.WsConn), Failed(ConnectError) }
+
+fn dial(url: str, token: str) -> Dialed from {} needs { anyr.Cli } {
+    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: CONNECT_TIMEOUT_MS }
+    try {
+        .Up(http.WsConn.connect(url, [("Authorization", "Bearer $token")], .None, config)?)
+    } catch {
+        http.WsConnError.Protocol(err) => match err {
+            .BadUpgrade { status, .. } => if status == 401 || status == 403 {
+                .Failed(.Refused("the relay refused this credential ($status). Check the key is valid and allowed to use /api/v1/relay/connect, or pass --token."))
+            } else if status == 409 {
+                .Failed(.DeviceLimit("this account has no free device slot. Remove one at ${anyr.relay.view.DEVICES_URL}"))
+            } else {
+                .Failed(.Transient("HTTP error: $status"))
+            }
+            _ => .Failed(.Transient(std.text.show(err)))
+        }
+        http.WsConnError.Transport(err) => .Failed(.Transient(std.text.show(err)))
+    }
+}
+
+/// Why `serve` returned.
+enum End {
+    /// Socket closed, failed or went silent: reconnect with backoff.
+    Dropped(str)
+    Stop
+    Rescan
+}
+
+struct Pace {
+    sent: u64 = 0
+    /// The pacing ping still waiting for its pong.
+    waiting: bool = false
+    mark: u64 = 0
+}
+
+fn send_frame(mut ws: http.WsConn, frame: anyr.relay.route.ClientFrame, dead_after: u64, mut pace: Pace) -> Option<str> needs { anyr.Cli } {
+    let text = frame.to_json()
+    try {
+        ws.send_text(text, std.sys.Clock.now() + dead_after)?
+        pace.sent += text.len()
+        if pace.sent >= PACE_BYTES && !pace.waiting {
+            pace.sent = 0
+            pace.mark += 1
+            pace.waiting = true
+            ws.send_ping(std.bytes.of_str("pace ${pace.mark}"), std.sys.Clock.now() + dead_after)?
+        }
+        .None
+    } catch {
+        e => {
+            let kind = frame.type_name()
+            let why = std.text.show(e)
+            .Some("send $kind failed: $why")
+        }
+    }
+}
+
+/// Drop every request of a finished socket and return their ids.
+fn abort_flights(mut r: Run, live: anyr.relay.worker.Live) -> Vec<str> {
+    let ids = r.flights.keys_cloned()
+    for id in ids {
+        if r.flights.get_cloned(id) is .Some(f) { live.remove(f.serial) }
+        let _ = r.flights.remove(id)
+    }
+    r.stats.in_flight = 0
+    ids
+}
+
+/// Read one queued message. A frame of a finished or cancelled request is
+/// dropped; a live one comes back to be sent.
+fn take_up(mut r: Run, move up: anyr.relay.worker.Up) -> Option<anyr.relay.route.ClientFrame> needs { anyr.Cli, anyr.relay.live.Log } {
+    match move up {
+        .Frame { serial, frame } => {
+            let id = match frame {
+                .Head { id, .. } => id.clone()
+                .Chunk { id, .. } => id.clone()
+                .Done { id } => id.clone()
+                .Error { id, .. } => id.clone()
+                .Hello { .. } => ""
+            }
+            match r.flights.get_cloned(id) {
+                .Some(f) => if f.serial == serial { .Some(move frame) } else { .None }
+                .None => .None
+            }
+        }
+        .Verbose(msg) => {
+            anyr.relay.live.vlog(msg)
+            .None
+        }
+        .PoolDone { on, error } => {
+            match error {
+                .None => anyr.relay.live.vlog("pool_enabled=$on saved for this device")
+                .Some(why) => pool_failed(on, why)
+            }
+            .None
+        }
+    }
+}
+
+/// Count a frame the socket has taken. A request whose last frame never left
+/// stays in flight, so the next socket reports it as an orphan.
+fn settle(mut r: Run, frame: anyr.relay.route.ClientFrame, live: anyr.relay.worker.Live) {
+    match frame {
+        .Chunk { id, data } => {
+            if anyr.relay.live.total_tokens(data) is .Some(n) {
+                if r.flights.get_cloned(id) is .Some(f) {
+                    let _ = r.flights.insert(id.clone(), Flight { serial: f.serial, tokens: std.num.max(f.tokens, n), reported: true })
+                }
+            }
+        }
+        .Done { id } => {
+            if r.flights.get_cloned(id) is .Some(f) {
+                if f.reported {
+                    r.stats.tokens += f.tokens
+                    r.stats.tokens_seen = true
+                }
+                live.remove(f.serial)
+            }
+            let _ = r.flights.remove(id)
+            r.stats.finish_request(false)
+        }
+        .Error { id, .. } => {
+            if r.flights.get_cloned(id) is .Some(f) { live.remove(f.serial) }
+            let _ = r.flights.remove(id)
+            r.stats.finish_request(true)
+        }
+        _ => {}
+    }
+}
+
+fn on_request(mut r: Run, router: anyr.relay.route.Router, id: str, path: str, body: str, jobs: std.sync.Channel<anyr.relay.worker.Job>, live: anyr.relay.worker.Live) -> Option<anyr.relay.route.ClientFrame> needs { anyr.Cli, anyr.relay.live.Log } {
+    r.stats.requests += 1
+    let target: u64 = 0
+    let send = ""
+    let refusal: Option<str> = .None
+    match router.route(path, body) {
+        .At(i) => match anyr.relay.route.body_for_target(router.targets[i], body) {
+            .Send(b) => {
+                target = i
+                send = b.clone()
+            }
+            .Refused(why) => refusal = .Some(why.clone())
+        }
+        .Refused(why) => refusal = .Some(why.clone())
+    }
+    if refusal is .Some(message) {
+        r.stats.errors += 1
+        anyr.relay.live.vlog("rejected request: $message")
+        return .Some(.Error { id: id.clone(), message: message.clone() })
+    }
+    r.stats.in_flight += 1
+    let base = router.targets[target].base
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
+    let stem = "${base[..end]}"
+    let tail = if path.starts_with("/") { path.clone() } else { "/$path" }
+    let serial = r.next_serial
+    r.next_serial += 1
+    live.add(serial)
+    let job = anyr.relay.worker.Job.Request { serial, id: id.clone(), url: "$stem$tail", body: send }
+    let _old = r.flights.insert(id.clone(), Flight { serial })
+    let _sent: bool = jobs.send(move job) is .Ok(_)
+    .None
+}
+
+fn close_socket(move ws: http.WsConn) needs { anyr.Cli } {
+    ws.close(http.WsClose.normal(), 1_000)
+}
+
+/// Watch local model lists: a model pulled or removed while the relay runs is
+/// advertised again, without dropping the connection.
+fn watch_models(mut r: Run, mut router: anyr.relay.route.Router, tags: std.BTreeMap<str, str>) -> bool needs { anyr.Cli, anyr.relay.live.Log } {
+    let prefs = anyr.relay.state.load_prefs(r.paths)
+    if !anyr.relay.state.effective_auto_detect(prefs) { return false }
+    let outcome = match anyr.relay.route.watch_refresh(router, prefs.local_models) {
+        .Some(o) => o
+        .None => return false
+    }
+    let anyr.relay.route.Refreshed { targets, added, removed } = move outcome
+    router = anyr.relay.route.Router.new(move targets)
+    show_router(mut r, router, tags)
+    let plus = std.text.join(added, ", ")
+    let minus = std.text.join(removed, ", ")
+    anyr.relay.live.log("local models changed (+$plus; -$minus) — re-advertised ${router.all_models().len()} model(s)")
+    true
+}
+
+fn hello(r: Run, router: anyr.relay.route.Router, f: Foreground) -> anyr.relay.route.ClientFrame {
+    let pool: Option<bool> = if r.pool_chosen { .Some(r.stats.pool) } else { .None }
+    anyr.relay.route.ClientFrame.Hello { models: router.all_models(), max_concurrency: f.max_concurrency, pool }
+}
+
+/// One connection: handshake → hello → serve frames until the socket dies or a
+/// stop or rescan is asked for.
+fn serve(
+    mut r: Run,
+    mut ws: http.WsConn,
+    mut router: anyr.relay.route.Router,
+    f: Foreground,
+    t: Timing,
+    mut orphans: Vec<str>,
+    jobs: std.sync.Channel<anyr.relay.worker.Job>,
+    up: std.sync.Channel<anyr.relay.worker.Up>,
+    signals: std.sys.SignalWatcher,
+    mut supervisor: anyr.relay.servers.Supervisor,
+    live: anyr.relay.worker.Live,
+) -> End needs { anyr.Cli, anyr.relay.live.Log } {
+    anyr.relay.live.vlog("connected")
+    let pace = Pace {}
+    // Advertised on every connect, so models added since show up.
+    let models = router.all_models()
+    if send_frame(mut ws, hello(r, router, f), t.dead_after, mut pace) is .Some(e) { return .Dropped(e.clone()) }
+    // Popped only once sent, so a socket that dies here hands the rest on.
+    while !orphans.is_empty() {
+        let id = orphans[orphans.len() - 1].clone()
+        let orphan = anyr.relay.route.ClientFrame.Error { id, message: "relay connection dropped mid-request" }
+        if send_frame(mut ws, orphan, t.dead_after, mut pace) is .Some(e) { return .Dropped(e.clone()) }
+        let _ = orphans.pop() ?? ""
+    }
+    let list = if models.is_empty() { "(none)" } else { std.text.join(models, ", ") }
+    anyr.relay.live.vlog("advertised ${models.len()} model(s): $list")
+
+    let last_heard = std.sys.Clock.now()
+    let last_ping = last_heard
+    let last_watch = last_heard
+    while true {
+        let now = std.sys.Clock.now()
+        if now - last_heard >= t.dead_after {
+            let secs = (t.dead_after + 500_000_000) / 1_000_000_000
+            return .Dropped("no reply from the cloud in ${secs}s")
+        }
+        beat(mut r, signals, mut supervisor)
+        if r.stop != 0 { return .Stop }
+        if r.rescan {
+            r.rescan = false
+            return .Rescan
+        }
+        if now - last_watch >= MODEL_WATCH_NS {
+            last_watch = now
+            if watch_models(mut r, mut router, supervisor.tags()) {
+                if send_frame(mut ws, hello(r, router, f), t.dead_after, mut pace) is .Some(e) { return .Dropped(e.clone()) }
+            }
+        }
+        // 1. Drain worker output first so streamed chunks go out promptly. A
+        //    queue that never empties still yields after one poll interval, so
+        //    pongs and cancels are read.
+        let slice = std.sys.Clock.now()
+        let busy = false
+        while !pace.waiting {
+            if std.sys.Clock.now() - slice >= SOCKET_POLL_NS {
+                busy = true
+                break
+            }
+            let message = match up.try_recv() {
+                .Ok(m) => m
+                .Err(_) => break
+            }
+            if take_up(mut r, move message) is .Some(frame) {
+                if send_frame(mut ws, frame, t.dead_after, mut pace) is .Some(e) { return .Dropped(e.clone()) }
+                settle(mut r, frame, live)
+            }
+        }
+        // 2. Read what the cloud has sent; a timeout goes back to the queue.
+        if std.sys.Clock.now() - last_ping >= t.ping_every {
+            last_ping = std.sys.Clock.now()
+            let failed: Option<str> = try {
+                ws.send_ping(std.bytes.of_str(""), std.sys.Clock.now() + t.dead_after)?
+                .None
+            } catch { e => .Some(std.text.show(e)) }
+            if failed is .Some(e) { return .Dropped("ping failed: $e") }
+        }
+        let wait = if busy { BUSY_POLL_NS } else if r.stats.in_flight > 0 { ACTIVE_POLL_NS } else { SOCKET_POLL_NS }
+        let until = std.sys.Clock.now() + wait
+        while true {
+            let event: Option<http.WsEvent> = try {
+                match ws.next_event(until)? {
+                    .Some(ev) => .Some(move ev)
+                    .None => return .Dropped("the connection closed")
+                }
+            } catch {
+                http.WsConnError.Transport(err) => match err {
+                    .Timeout {} => .None
+                    _ => return .Dropped(lost(mut r, std.text.show(err)))
+                }
+                http.WsConnError.Protocol(err) => return .Dropped(lost(mut r, std.text.show(err)))
+            }
+            let got = match move event {
+                .Some(ev) => ev
+                .None => break
+            }
+            last_heard = std.sys.Clock.now()
+            match got {
+                .Message(m) => if m is .Text(text) {
+                    match anyr.relay.route.parse_server_frame(text) {
+                        .Some(server) => match server {
+                            .Request { id, path, body } => {
+                                if on_request(mut r, router, id, path, body, jobs, live) is .Some(rejected) {
+                                    if send_frame(mut ws, rejected, t.dead_after, mut pace) is .Some(e) { return .Dropped(e.clone()) }
+                                }
+                            }
+                            .Device { id, name } => on_device(mut r, id, name, jobs)
+                            .Cancel(id) => {
+                                if r.flights.get_cloned(id) is .Some(flight) {
+                                    live.remove(flight.serial)
+                                    let _ = r.flights.remove(id)
+                                    r.stats.finish_request(false)
+                                }
+                            }
+                        }
+                        .None => anyr.relay.live.vlog("ignoring malformed frame from cloud")
+                    }
+                }
+                .Pong(payload) => {
+                    let want = "pace ${pace.mark}"
+                    if pace.waiting && payload.len() == want.len() {
+                        pace.waiting = false
+                        break
+                    }
+                }
+                .Closed(_) => return .Dropped("the cloud closed the connection")
+                _ => {}
+            }
+            if std.sys.Clock.now() >= until { break }
+        }
+    }
+    .Stop
+}
+
+fn lost(mut r: Run, why: str) -> str {
+    r.stats.last_error = .Some(why.clone())
+    why.clone()
+}
+
+fn on_device(mut r: Run, id: str, name: str, jobs: std.sync.Channel<anyr.relay.worker.Job>) needs { anyr.Cli, anyr.relay.live.Log } {
+    anyr.relay.live.vlog("bound to device $id (\"$name\")")
+    r.device_id = .Some(id.clone())
+    if (anyr.relay.config.cached_device_id() ?? "") != id {
+        try { anyr.relay.config.write_field(.DeviceId, id)? } catch {
+            anyr.exit.Fail { message, .. } => anyr.relay.live.log("could not save this device's id: $message")
+        }
+    }
+    sync_pool_once(mut r, jobs)
+}
+
+/// Pool is synced once per run: at connect when the device id is known, else
+/// when the cloud's `device` frame names it.
+fn sync_pool_once(mut r: Run, jobs: std.sync.Channel<anyr.relay.worker.Job>) needs { anyr.Cli, anyr.relay.live.Log } {
+    if r.pool_synced { return }
+    r.pool_synced = true
+    sync_pool(mut r, r.stats.pool, jobs)
+}
+
+/// Attempt k waits a random time in [d/2, d], d = base * 2^(k-1), capped.
+fn backoff_delay(attempt: u64, t: Timing) -> u64 needs { anyr.Cli } {
+    let shift = if attempt > 21 { 20 } else { attempt - 1 }
+    let full = std.num.min(t.backoff_base * (1 << shift), t.backoff_max)
+    let unit: u64 = std.sys.Clock.now() % 1_000
+    try {
+        let bytes = std.sys.Random.bytes(2)?
+        unit = (bytes[0].to_u64() * 256 + bytes[1].to_u64()) % 1_000
+    } catch { std.os.Errno { .. } => {} }
+    full / 2 + full / 2000 * unit
+}
+
+fn pause(mut r: Run, delay: u64, up: std.sync.Channel<anyr.relay.worker.Up>, signals: std.sys.SignalWatcher, mut supervisor: anyr.relay.servers.Supervisor) needs { anyr.Cli, anyr.relay.live.Log } {
+    let until = std.sys.Clock.now() + delay
+    while r.stop == 0 && !r.rescan {
+        // Frames of the dropped socket are read and thrown away, so no worker
+        // stays blocked on a full queue.
+        while up.try_recv() is .Ok(m) { let _ = take_up(mut r, move m) }
+        beat(mut r, signals, mut supervisor)
+        let now = std.sys.Clock.now()
+        if now >= until { break }
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(until - now, 100_000_000)))
+    }
+}
+
+/// Connect and serve until stopped. Reconnects with backoff; a refused
+/// credential ends the run.
+pub fn run(parsed: anyr.parse.ParsedArgs, f: Foreground) -> u8 needs { anyr.Cli, anyr.relay.live.Log } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let paths = anyr.relay.state.paths()
+    let started = anyr.relay.state.now_secs()
+    let meta = anyr.relay.live.Meta { pid: std.sys.Process.pid().to_u64(), started_at: started, detached: f.detached, device: f.device.clone() }
+    anyr.relay.state.write_pid(paths, meta.pid)?
+    // Opened before any thread starts, so every thread inherits the mask.
+    let signals = try { std.sys.Signals.open([.Int, .Term, .Hup])? } catch {
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("could not watch for signals: ${anyr.config.io_text(kind)}")
+    }
+    let api = anyr.relay.config.api_base(parsed)
+    let default_ws = ws_url(api)
+    let ws_base = match f.url {
+        .Some(u) => if u.trim().is_empty() { default_ws.clone() } else { u.clone() }
+        .None => default_ws.clone()
+    }
+    let r = Run {
+        stats: anyr.relay.live.Stats { pool: f.pool, conn: .Connecting, models: [], endpoints: [] }
+        meta
+        paths: anyr.relay.state.paths()
+        flights: std.BTreeMap.new()
+        pool_chosen: f.pool_chosen
+        follow_pool_pref: f.follow_pool_pref
+        detached: f.detached
+        pool_url: api.clone()
+        pool_key: anyr.relay.config.sk_ar_key(parsed)
+        confirmed: []
+    }
+    // Find or start the on-device servers before the first discovery. Explicit
+    // --target URLs are the user's own servers.
+    let managed: Vec<u64> = []
+    if f.target.is_none() { managed = f.serve.clone() }
+    let supervisor = anyr.relay.servers.Supervisor.start(managed, f.no_launch, !f.detached)
+    let jobs: std.sync.Channel<anyr.relay.worker.Job> = std.sync.Channel.new(1024)
+    let up: std.sync.Channel<anyr.relay.worker.Up> = std.sync.Channel.new(OUTBOUND_QUEUE)
+    let refused: Option<str> = .None
+    let live = anyr.relay.worker.Live.new()
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for _ in 0..anyr.relay.worker.COUNT {
+            let task: std.tasks.Task<(), std.tasks.NoError> = fork { anyr.relay.worker.run(jobs, up, live) }
+            tasks.push_linear(move task)
+        }
+        refused = session(mut r, f, ws_base, jobs, up, signals, mut supervisor, live)
+        let _ids = abort_flights(mut r, live)
+        jobs.close()
+        up.close()
+        for task in move tasks { task.join_ok() }
+    }
+    jobs.release()
+    up.release()
+    live.close()
+    r.stats.conn = .Stopping
+    write_snapshot(mut r)
+    // Stop only what this relay started; external servers keep running.
+    supervisor.stop_all()
+    anyr.relay.state.clear_if_owned(r.paths, r.meta.pid)
+    try { std.sys.Signals.close(move signals)? } catch { std.sys.IoError { .. } => {} }
+    if refused is .Some(message) { fail anyr.exit.err(message.clone()) }
+    if !f.quiet {
+        let spent = if r.stats.tokens_seen {
+            let t = anyr.relay.view.thousands(r.stats.tokens)
+            ", $t tokens"
+        } else { "" }
+        let now = anyr.relay.state.now_secs()
+        let took = anyr.relay.view.duration(if now > started { now - started } else { 0 })
+        let count = anyr.relay.view.thousands(r.stats.requests)
+        std.sys.Stdio.eprintln("Relay stopped after $took. Served $count request(s)$spent.")
+    }
+    if r.stop == 130 { 130 } else { 0 }
+}
+
+/// The connect loop. Some(text) is the error that ends the run.
+fn session(
+    mut r: Run,
+    f: Foreground,
+    ws_base: str,
+    jobs: std.sync.Channel<anyr.relay.worker.Job>,
+    up: std.sync.Channel<anyr.relay.worker.Up>,
+    signals: std.sys.SignalWatcher,
+    mut supervisor: anyr.relay.servers.Supervisor,
+    live: anyr.relay.worker.Live,
+) -> Option<str> needs { anyr.Cli, anyr.relay.live.Log } {
+    let bin = anyr.help.invoked_bin()
+    let t = timing()
+    let router = refresh_router(mut r, f, supervisor.tags())
+    if !f.quiet { print_start_summary(router, f) }
+    write_snapshot(mut r)
+    let attempt: u64 = 0
+    let orphans: Vec<str> = []
+    // Set while disconnected, for the "back online after" line.
+    let offline_since: Option<u64> = .None
+    let last_err = ""
+    while true {
+        take_signals(mut r, signals)
+        if r.stop != 0 { break }
+        // Built per attempt: the first `device` frame turns `fresh=1` into
+        // this device's own id for every reconnect.
+        let known: Option<str> = match r.device_id {
+            .Some(id) => .Some(id.clone())
+            .None => anyr.relay.config.cached_device_id()
+        }
+        let url = url_with_name(ws_base, f.device, known)
+        anyr.relay.live.vlog("relay url=$url")
+        match dial(url, f.token) {
+            .Up(ws) => {
+                last_err = ""
+                r.stats.conn = .Connected
+                r.stats.last_error = .None
+                match offline_since {
+                    .Some(since) => {
+                        let gone = anyr.relay.view.duration((std.sys.Clock.now() - since) / 1_000_000_000)
+                        anyr.relay.live.log("back online after $gone")
+                    }
+                    .None => anyr.relay.live.log("connected as \"${f.device}\"")
+                }
+                offline_since = .None
+                if known.is_some() { sync_pool_once(mut r, jobs) }
+                r.written_at = 0
+                let up_since = std.sys.Clock.now()
+                let handed = orphans.clone()
+                orphans = []
+                let end = serve(mut r, mut ws, mut router, f, t, mut handed, jobs, up, signals, mut supervisor, live)
+                orphans = handed
+                for id in abort_flights(mut r, live) { orphans.push(id.clone()) }
+                if std.sys.Clock.now() - up_since >= t.stable_after { attempt = 0 }
+                match end {
+                    .Stop => {
+                        close_socket(move ws)
+                        break
+                    }
+                    .Rescan => {
+                        close_socket(move ws)
+                        r.stats.conn = .Connecting
+                        router = refresh_router(mut r, f, supervisor.tags())
+                        continue
+                    }
+                    .Dropped(why) => {
+                        ws.abort()
+                        offline_since = .Some(std.sys.Clock.now())
+                        anyr.relay.live.log("disconnected: $why")
+                    }
+                }
+            }
+            .Failed(error) => match error {
+                .Refused(msg) => return .Some(anyr.relay.view.error("the relay refused this credential", msg, "`$bin login` for a fresh key, or `$bin relay doctor`"))
+                .DeviceLimit(msg) => return .Some(anyr.relay.view.error("this account already has the maximum number of devices", msg, "remove a device in the dashboard (${anyr.relay.view.DEVICES_URL}) or `$bin relay devices rm <id> --yes`, or start the relay with an existing `--name`"))
+                .Transient(why) => {
+                    if offline_since.is_none() { offline_since = .Some(std.sys.Clock.now()) }
+                    if why != last_err {
+                        anyr.relay.live.log("relay connect failed: $why")
+                        last_err = why.clone()
+                    }
+                    r.stats.last_error = .Some(why.clone())
+                }
+            }
+        }
+        attempt += 1
+        let delay = backoff_delay(attempt, t)
+        let ms = delay / 1_000_000
+        r.stats.conn = .Reconnecting { attempt, retry_at: anyr.relay.state.now_secs() + (ms + 999) / 1000 }
+        r.written_at = 0
+        let tenths = (ms + 50) / 100
+        anyr.relay.live.log("reconnecting in ${tenths / 10}.${tenths % 10}s (attempt $attempt)")
+        pause(mut r, delay, up, signals, mut supervisor)
+        if r.stop != 0 { break }
+        r.rescan = false
+        r.stats.conn = .Connecting
+        // Discover again before every reconnect, so no socket sits open and
+        // unread while probes run.
+        router = refresh_router(mut r, f, supervisor.tags())
+    }
+    .None
+}

@@ -1,0 +1,159 @@
+/// `anyr relay start [--detach]`: resolve the flags, the credential, the device
+/// name and which on-device models to serve.
+namespace anyr.relay.start
+
+/// Why each on-device model cannot be served, or empty when it can.
+fn unavailable(launch: bool) -> Vec<str> needs { anyr.Cli, anyr.relay.live.Log } {
+    let out: Vec<str> = []
+    let confirmed: Vec<str> = []
+    for m in 0..anyr.relay.servers.MODELS {
+        let why = anyr.relay.commands.detect(m, mut confirmed)
+        // `start` launches an installed server, so it is not "unavailable".
+        let launchable = launch && why.is_some() && anyr.relay.servers.installed(anyr.relay.servers.spec(m))
+        out.push(match why {
+            .Some(w) => if launchable { "" } else { w.clone() }
+            .None => ""
+        })
+    }
+    out
+}
+
+/// `--model` / `--all`, then the saved choice, else every model. (The Rust
+/// build asks with a checklist at a terminal; that picker is not ported.)
+fn resolve_serve(choice: anyr.relay.route.ModelChoice, paths: anyr.relay.state.Paths, launch: bool) -> Vec<u64> needs { anyr.Cli, anyr.relay.live.Log } {
+    let why = unavailable(launch)
+    for m in 0..why.len() {
+        if !why[m].is_empty() {
+            anyr.relay.live.log("${anyr.relay.servers.spec(m).id} not available: ${why[m]}")
+        }
+    }
+    match choice {
+        .All => anyr.relay.route.all_models_set()
+        .Only(list) => {
+            let out: Vec<u64> = []
+            for m in 0..anyr.relay.servers.MODELS { if list.contains(m) { out.push(m) } }
+            out
+        }
+        .Default => match anyr.relay.state.load_prefs(paths).models {
+            .Some(saved) => anyr.relay.route.model_set(saved)
+            .None => anyr.relay.route.all_models_set()
+        }
+    }
+}
+
+/// flag, env, saved token, then the sk-ar key.
+fn credential(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if non_blank(anyr.parse.string_flag(parsed.flags, "token")) is .Some(t) { return t.clone() }
+    if non_blank(anyr.env("ANYROUTER_RELAY_TOKEN")) is .Some(t) { return t.clone() }
+    if anyr.relay.config.stored_relay_token() is .Some(t) { return t.clone() }
+    if anyr.relay.config.sk_ar_key(parsed) is .Some(k) { return k.clone() }
+    let bin = anyr.help.invoked_bin()
+    // A headless run (cron, CI, pipes) must not sit polling a device code.
+    if !anyr.term.is_interactive() {
+        fail anyr.relay.view.fail_of("no AnyRouter key or relay token", "not at a terminal, so `$bin relay start` cannot open a browser to log in", "`$bin login`, or set ANYROUTER_API_KEY / ANYROUTER_RELAY_TOKEN")
+    }
+    fail anyr.cmd.dispatch.not_built("relay start device login (run `$bin login` first)")
+}
+
+fn non_blank(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => {
+            let t = "${s.trim()}"
+            if t.is_empty() { .None } else { .Some(move t) }
+        }
+        .None => .None
+    }
+}
+
+fn value_of(parsed: anyr.parse.ParsedArgs, name: str) -> Option<str> {
+    match anyr.parse.string_flag(parsed.flags, name) {
+        .Some(v) => .Some(v.clone())
+        .None => .None
+    }
+}
+
+pub fn run(parsed: anyr.parse.ParsedArgs, detach: bool) -> u8 needs { anyr.Cli, anyr.relay.live.Log } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let target = value_of(parsed, "target")
+    let url = value_of(parsed, "url")
+    let flag_name: Option<str> = match value_of(parsed, "name") {
+        .Some(n) => if n.trim().is_empty() { Option.None } else { Option.Some(n.clone()) }
+        .None => .None
+    }
+    let max_concurrency: Option<u64> = match value_of(parsed, "max-concurrency") {
+        .Some(raw) => {
+            let n = (try std.num.parse_u64(raw)).ok() ?? 0
+            if n > 0 && n <= 4_294_967_295 { .Some(n) } else { .None }
+        }
+        .None => .None
+    }
+    let no_launch = parsed.flag_true("no-launch")
+    let pool_flag = anyr.relay.cli.pool_flag(parsed)?
+    let quiet = parsed.flag_true("quiet")
+    anyr.relay.live.Log.setup(quiet, parsed.flag_true("verbose"))
+    let detached_child = (anyr.env("ANYR_RELAY_DETACHED") ?? "") == "1"
+    let paths = anyr.relay.state.paths()
+
+    match anyr.relay.state.running(paths) {
+        .Yes(s) => fail anyr.relay.view.fail_of("a relay is already running (pid ${s.pid})", "one relay runs per AnyRouter config", "`$bin relay status`, or `$bin relay stop` first")
+        .Unresponsive(pid) => fail anyr.relay.view.fail_of("a relay process (pid $pid) is not responding", "", "`$bin relay stop`, then start again")
+        .No => {}
+    }
+
+    let choice = anyr.relay.route.parse_model_choice(value_of(parsed, "model"), parsed.flag_true("all"))?
+    let token = credential(parsed)?
+    let device = anyr.relay.config.resolve_device(flag_name, parsed, quiet || detached_child)
+    let launch = !no_launch && target.is_none()
+    let serve = if detached_child {
+        anyr.relay.route.model_set(comma_list(anyr.env("ANYR_RELAY_SERVE") ?? ""))
+    } else {
+        resolve_serve(choice, paths, launch)
+    }
+    let pool = anyr.relay.state.effective_pool(pool_flag, anyr.relay.state.load_prefs(paths))
+
+    if detach && !detached_child {
+        let args: Vec<str> = ["relay", "start"]
+        if pool_flag is .Some(on) { args.push(if on { "--pool" } else { "--no-pool" }) }
+        push_flag(mut args, "--name", .Some(device.clone()))
+        push_flag(mut args, "--url", url)
+        push_flag(mut args, "--target", target)
+        push_flag(mut args, "--max-concurrency", match max_concurrency {
+            .Some(n) => .Some("$n")
+            .None => .None
+        })
+        if no_launch { args.push("--no-launch") }
+        if parsed.flag_true("verbose") { args.push("--verbose") }
+        let ids: Vec<str> = []
+        for m in serve { ids.push(anyr.relay.servers.spec(m).id.clone()) }
+        let handoff = anyr.relay.daemon.Handoff { args: move args, credential: token, api_key: anyr.relay.config.sk_ar_key(parsed), serve: move ids }
+        return anyr.relay.daemon.spawn(paths, handoff, bin)?
+    }
+
+    anyr.relay.conn.run(parsed, anyr.relay.conn.Foreground {
+        device
+        token
+        url
+        target
+        max_concurrency
+        no_launch
+        serve: move serve
+        pool: pool.0
+        pool_chosen: pool.1 != "default"
+        follow_pool_pref: pool_flag.is_none()
+        detached: detached_child
+        quiet
+    })?
+}
+
+fn comma_list(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in s.split(",") { out.push("${part}") }
+    out
+}
+
+fn push_flag(mut args: Vec<str>, flag: str, value: Option<str>) {
+    if value is .Some(v) {
+        args.push(flag.clone())
+        args.push(v.clone())
+    }
+}

@@ -9,7 +9,7 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
     provide { anyr.relay.live.Log.Live } {
         match cmd {
             .Overview { json } | .Status { json } => anyr.relay.commands.status(parsed, json)
-            .Start { .. } => fail anyr.cmd.dispatch.not_built("relay start")
+            .Start { detach } => anyr.relay.start.run(parsed, detach)?
             .Stop => anyr.relay.daemon.stop(anyr.relay.state.paths(), bin)?
             .Logs { follow, lines } => anyr.relay.daemon.logs(anyr.relay.state.paths(), follow, lines, bin)?
             .Models { json } => anyr.relay.commands.models(json)
