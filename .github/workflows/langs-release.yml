@@ -3,12 +3,8 @@ name: langs-release
 # Adds anyr-<lang>-<os>-<arch> binaries to a stable release, next to the Rust
 # assets. It never uploads a name the installers or `anyr upgrade` look for.
 
+# release-binaries starts this once the checksums are up.
 on:
-  # release-please starts release-binaries with GITHUB_TOKEN, which does not fire
-  # `release: published`; this follows that workflow instead.
-  workflow_run:
-    workflows: [release-binaries]
-    types: [completed]
   workflow_call:
     inputs:
       tag:
@@ -26,7 +22,6 @@ permissions:
 
 jobs:
   plan:
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
@@ -38,8 +33,7 @@ jobs:
           TAG_INPUT: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          # With no input (workflow_run): the latest stable release.
-          tag="${TAG_INPUT:-$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)}"
+          tag="$TAG_INPUT"
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "not a stable release tag: $tag" >&2
             exit 1

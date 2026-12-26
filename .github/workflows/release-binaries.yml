@@ -308,6 +308,21 @@ jobs:
         with:
           subject-path: dist/checksums.txt
 
+  # A run started with GITHUB_TOKEN fires no `workflow_run`, so start the
+  # per-language binaries here. It cannot fail the release.
+  langs:
+    if: ${{ !cancelled() && needs.checksums.result == 'success' }}
+    needs: [checksums]
+    permissions:
+      actions: write
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+        run: gh workflow run langs-release.yml -R "$GITHUB_REPOSITORY" -f tag="$RELEASE_TAG"
+
   notes:
     if: ${{ always() && !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false) }}
     needs: [checksums]
