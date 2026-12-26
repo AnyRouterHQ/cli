@@ -54,7 +54,8 @@ fn create_decision(base: str, key: str, body: std.json.Value) -> std.json.Value 
             .Some(msg) => "Decision request failed (HTTP ${reply.status}): $msg"
             .None => "Decision request failed (HTTP ${reply.status})."
         }
-        fail anyr.exit.Fail { code: anyr.exit.ERROR, message, request_id: reply.request_id.clone() }
+        let code = anyr.exit.for_response(reply.status, reply.body)
+        fail anyr.exit.Fail { code, message, request_id: reply.request_id.clone() }
     }
     try { anyr.json.parse(reply.body)? } catch {
         std.json.Bad { .. } => {

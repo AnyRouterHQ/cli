@@ -915,7 +915,10 @@ pub fn create_decision(
         .map_err(|err| format!("Could not encode decision request: {err}"))?;
     let (status, response) = http_post_model(&url, Some(api_key), &[], Some(&json))?;
     if !(200..300).contains(&status) {
-        return Err(decision_error(status, &response));
+        return Err(crate::exit::tag(
+            crate::exit::for_response(status, &response),
+            decision_error(status, &response),
+        ));
     }
     serde_json::from_str(&response).map_err(|err| format!("Invalid decision response: {err}"))
 }
