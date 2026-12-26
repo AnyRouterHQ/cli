@@ -298,25 +298,42 @@ fn build_view(parsed: anyr.parse.ParsedArgs, path: str) -> StatusView needs { an
     }
     let base_url = anyr.key.resolve_base_url(parsed.flags, .Some(profile.clone()))
 
-    let started = std.sys.Clock.now()
     let me: Option<anyr.http.MeInfo> = .None
     let identity_error: Option<str> = .None
-    try {
-        me = .Some(anyr.http.fetch_me_within(base_url, key, IDENTITY_TIMEOUT_MS)?)
-    } catch {
-        anyr.exit.Fail { message, .. } => identity_error = .Some(message)
-    }
     let info: Option<anyr.http.KeyInfo> = .None
     let key_error: Option<str> = .None
-    // Rust runs the two lookups side by side. A Blood thread cannot reach the
-    // HTTP stack (it reads the environment), so the second lookup gets what is
-    // left of one shared budget: a hung gateway still costs one timeout.
-    try {
-        let spent = (std.sys.Clock.now() - started) / 1_000_000
-        let left = if IDENTITY_TIMEOUT_MS > spent + 500 { IDENTITY_TIMEOUT_MS - spent } else { 500 }
-        info = .Some(anyr.http.fetch_key_within(base_url, key, left)?)
-    } catch {
-        anyr.exit.Fail { message, .. } => key_error = .Some(message)
+    let me_url = anyr.http.join_api(base_url, "/v1/me")
+    let key_url = anyr.http.join_api(base_url, "/v1/key")
+    // The two lookups side by side. A thread cannot read the environment, so
+    // behind a proxy they run one after the other on this one.
+    if anyr.http.pick_proxy(me_url, anyr.http.proxy_env()).used.is_some() {
+        try {
+            me = .Some(anyr.http.fetch_me_within(base_url, key, IDENTITY_TIMEOUT_MS)?)
+        } catch {
+            anyr.exit.Fail { message, .. } => identity_error = .Some(message)
+        }
+        try {
+            info = .Some(anyr.http.fetch_key_within(base_url, key, IDENTITY_TIMEOUT_MS)?)
+        } catch {
+            anyr.exit.Fail { message, .. } => key_error = .Some(message)
+        }
+    } else {
+        let (thread_url, thread_key) = (me_url.clone(), key.clone())
+        let (me_got, key_got) = scope {
+            let task = fork { anyr.http.worker_get(thread_url, thread_key, IDENTITY_TIMEOUT_MS) }
+            let k = anyr.http.worker_get(key_url, key, IDENTITY_TIMEOUT_MS)
+            (task.join_ok(), k)
+        }
+        try {
+            me = .Some(anyr.http.me_from_response(anyr.http.fetched_reply(me_url, key, me_got)?)?)
+        } catch {
+            anyr.exit.Fail { message, .. } => identity_error = .Some(message)
+        }
+        try {
+            info = .Some(anyr.http.key_from_response(anyr.http.fetched_reply(key_url, key, key_got)?)?)
+        } catch {
+            anyr.exit.Fail { message, .. } => key_error = .Some(message)
+        }
     }
 
     let saved = anyr.identity.get(anyr.identity.read(path), account, .Some(key.clone()))

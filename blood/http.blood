@@ -864,6 +864,58 @@ pub fn worker_failure(c: Call, err: http.ClientError) -> str needs { anyr.Cli } 
     client_failure(c.service, c.url, err).message
 }
 
+/// What a GET on a worker thread came back with. The message is built on the
+/// thread that prints it (`fetched_reply`), which may read the environment.
+pub struct Fetched {
+    reply: Option<Reply> = .None
+    error: Option<http.ClientError> = .None
+    /// The request could not be built at all.
+    why: str = ""
+}
+
+fn get_call(url: str, key: str, ms: u64) -> Call {
+    Call { method: .Get, url: url.clone(), key: .Some(key.clone()), limits: Limits.within(ms) }
+}
+
+fn worker_once(c: Call) -> Fetched needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+    try {
+        let reply = worker_send(c)?
+        Fetched { reply: .Some(move reply) }
+    } catch {
+        NoAnswer { message, .. } => Fetched { why: message }
+        e => Fetched { error: .Some(move e) }
+    }
+}
+
+/// `http_get_retrying_within` for a worker thread: no environment, so no
+/// proxy. A 502, 503, 504 or a reset is tried once more.
+pub fn worker_get(url: str, key: str, within_ms: u64) -> Fetched needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+    let start = std.sys.Clock.now()
+    let first = worker_once(get_call(url, key, within_ms))
+    let again = match first.reply {
+        .Some(r) => r.status >= 502 && r.status <= 504
+        .None => match first.error {
+            .Some(e) => {
+                let low = std.text.ascii_lower_str(std.text.show(e))
+                low.contains("reset") || low.contains("aborted")
+            }
+            .None => false
+        }
+    }
+    let spent = (std.sys.Clock.now() - start) / 1_000_000 + RETRY_BACKOFF_MS
+    let left = if within_ms > spent { within_ms - spent } else { 0 }
+    if !again || left < MIN_RETRY_BUDGET_MS { return first }
+    std.sys.Clock.sleep(std.time.millis(RETRY_BACKOFF_MS.to_i64()))
+    worker_once(get_call(url, key, left))
+}
+
+/// The reply a worker got, or the failure as the main thread words it.
+pub fn fetched_reply(url: str, key: str, f: Fetched) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if f.reply is .Some(r) { return r.clone() }
+    if f.error is .Some(e) { fail anyr.exit.err(worker_failure(get_call(url, key, 1), e.clone())) }
+    fail anyr.exit.err(f.why)
+}
+
 /// A JSON-RPC POST to the MCP gateway, which wants both reply forms accepted.
 /// Sent once: a tool call may not be repeatable.
 pub fn http_post_mcp(url: str, key: str, body: str) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
@@ -969,7 +1021,7 @@ fn parse_json(r: Reply, what: str) -> std.json.Value fails { anyr.exit.Fail } {
     }
 }
 
-fn credits_from_response(r: Reply) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+pub fn credits_from_response(r: Reply) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
     if r.status == 401 || r.status == 403 { fail auth_failure(r, "credits") }
     if !r.is_success() { fail r.fail(anyr.exit.for_status(r.status), status_failure("credits", r.status)) }
     parse_json(r, "credits")?
@@ -1037,7 +1089,7 @@ pub fn parse_me(body: str) -> MeInfo fails { anyr.exit.Fail } {
     MeInfo { email: text_field(v, "email"), name: text_field(v, "name"), username: text_field(v, "username"), balance, plan }
 }
 
-fn me_from_response(r: Reply) -> MeInfo needs { anyr.Cli } fails { anyr.exit.Fail } {
+pub fn me_from_response(r: Reply) -> MeInfo needs { anyr.Cli } fails { anyr.exit.Fail } {
     if r.status == 401 || r.status == 403 { fail auth_failure(r, "me") }
     if !r.is_success() { fail r.fail(anyr.exit.ERROR, status_failure("account info", r.status)) }
     parse_me(r.body)?
@@ -1101,6 +1153,10 @@ pub fn parse_key_info(body: str) -> KeyInfo fails { anyr.exit.Fail } {
 /// GET `/v1/key` (the bearer key's own row) with an overall deadline.
 pub fn fetch_key_within(base_url: str, api_key: str, ms: u64) -> KeyInfo needs { anyr.Cli } fails { anyr.exit.Fail } {
     let r = http_get_retrying_within(join_api(base_url, "/v1/key"), .Some(api_key.clone()), ms)?
+    key_from_response(r)?
+}
+
+pub fn key_from_response(r: Reply) -> KeyInfo needs { anyr.Cli } fails { anyr.exit.Fail } {
     if r.status == 401 || r.status == 403 { fail auth_failure(r, "key") }
     if !r.is_success() { fail r.fail(anyr.exit.ERROR, status_failure("key info", r.status)) }
     parse_key_info(r.body)?
