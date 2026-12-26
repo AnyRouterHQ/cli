@@ -1,0 +1,174 @@
+/// serde_json's message for text that is not JSON (`expected value at line 1
+/// column 1`). std.json words its errors differently, and the commands print
+/// this text. Call it only after a parse has failed.
+namespace anyr.cmd.serde_error
+
+/// serde's position (the byte after the fault) and its words.
+struct Fault {
+    at: u64
+    what: str
+}
+
+pub fn message(text: str) -> str {
+    let found: Option<Fault> = match value(text, skip(text, 0), 0) {
+        .Ok(end) => {
+            let rest = skip(text, end)
+            if rest < text.len() { .Some(Fault { at: rest + 1, what: "trailing characters" }) } else { .None }
+        }
+        .Err(f) => .Some(move f)
+    }
+    let fault = match move found {
+        .Some(f) => f
+        .None => return "invalid JSON"
+    }
+    let line: u64 = 1
+    let column: u64 = 0
+    for i in 0..std.num.min(fault.at, text.len()) {
+        if text.byte(i) == '\n' {
+            line += 1
+            column = 0
+        } else {
+            column += 1
+        }
+    }
+    "${fault.what} at line $line column $column"
+}
+
+fn bad(text: str, at: u64, what: str) -> std.Result<u64, Fault> {
+    .Err(Fault { at: std.num.min(at + 1, text.len()), what: what.clone() })
+}
+
+fn skip(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() {
+        let b = text.byte(i)
+        if b != ' ' && b != '\n' && b != '\t' && b != '\r' { break }
+        i += 1
+    }
+    i
+}
+
+fn value(text: str, i: u64, depth: u64) -> std.Result<u64, Fault> {
+    if i >= text.len() { return bad(text, i, "EOF while parsing a value") }
+    let b = text.byte(i)
+    if b == '"' { return string(text, i) }
+    if b == '-' || (b >= '0' && b <= '9') { return number(text, i) }
+    if b == 'n' { return ident(text, i, "null") }
+    if b == 't' { return ident(text, i, "true") }
+    if b == 'f' { return ident(text, i, "false") }
+    if b == '[' || b == '{' {
+        if depth >= 127 { return bad(text, i, "recursion limit exceeded") }
+        return if b == '[' { list(text, i + 1, depth + 1) } else { object(text, i + 1, depth + 1) }
+    }
+    bad(text, i, "expected value")
+}
+
+fn ident(text: str, from: u64, word: str) -> std.Result<u64, Fault> {
+    let i = from
+    for k in 0..word.len() {
+        if i >= text.len() { return bad(text, i, "EOF while parsing a value") }
+        if text.byte(i) != word.byte(k) { return bad(text, i, "expected ident") }
+        i += 1
+    }
+    .Ok(i)
+}
+
+fn digits(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1 }
+    i
+}
+
+fn number(text: str, from: u64) -> std.Result<u64, Fault> {
+    let i = from
+    if text.byte(i) == '-' { i += 1 }
+    if i >= text.len() { return bad(text, i, "EOF while parsing a value") }
+    let first = text.byte(i)
+    if first < '0' || first > '9' { return bad(text, i, "invalid number") }
+    if first == '0' {
+        i += 1
+        if digits(text, i) != i { return bad(text, i, "invalid number") }
+    } else {
+        i = digits(text, i)
+    }
+    if i < text.len() && text.byte(i) == '.' {
+        i += 1
+        let end = digits(text, i)
+        if end == i { return bad(text, i, if i >= text.len() { "EOF while parsing a value" } else { "invalid number" }) }
+        i = end
+    }
+    if i < text.len() && (text.byte(i) == 'e' || text.byte(i) == 'E') {
+        i += 1
+        if i < text.len() && (text.byte(i) == '+' || text.byte(i) == '-') { i += 1 }
+        let end = digits(text, i)
+        if end == i { return bad(text, i, if i >= text.len() { "EOF while parsing a value" } else { "invalid number" }) }
+        i = end
+    }
+    .Ok(i)
+}
+
+fn hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+fn string(text: str, from: u64) -> std.Result<u64, Fault> {
+    let i = from + 1
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '"' { return .Ok(i + 1) }
+        if b < 0x20 { return bad(text, i, "control character (\\u0000-\\u001F) found while parsing a string") }
+        if b == '\\' {
+            i += 1
+            if i >= text.len() { break }
+            let e = text.byte(i)
+            if e == 'u' {
+                for k in 1..5 {
+                    if i + k >= text.len() { return bad(text, text.len(), "EOF while parsing a string") }
+                    if !hex(text.byte(i + k)) { return bad(text, i + k, "invalid escape") }
+                }
+                i += 4
+            } else if e != '"' && e != '\\' && e != '/' && e != 'b' && e != 'f' && e != 'n' && e != 'r' && e != 't' {
+                return bad(text, i, "invalid escape")
+            }
+        }
+        i += 1
+    }
+    bad(text, text.len(), "EOF while parsing a string")
+}
+
+fn list(text: str, from: u64, depth: u64) -> std.Result<u64, Fault> {
+    let i = skip(text, from)
+    if i >= text.len() { return bad(text, i, "EOF while parsing a list") }
+    if text.byte(i) == ']' { return .Ok(i + 1) }
+    while true {
+        i = value(text, i, depth)?
+        i = skip(text, i)
+        if i >= text.len() { return bad(text, i, "EOF while parsing a list") }
+        if text.byte(i) == ']' { return .Ok(i + 1) }
+        if text.byte(i) != ',' { return bad(text, i, "expected `,` or `]`") }
+        i = skip(text, i + 1)
+        if i < text.len() && text.byte(i) == ']' { return bad(text, i, "trailing comma") }
+    }
+    .Ok(i)
+}
+
+fn object(text: str, from: u64, depth: u64) -> std.Result<u64, Fault> {
+    let i = skip(text, from)
+    if i >= text.len() { return bad(text, i, "EOF while parsing an object") }
+    if text.byte(i) == '}' { return .Ok(i + 1) }
+    while true {
+        if i >= text.len() { return bad(text, i, "EOF while parsing a value") }
+        if text.byte(i) != '"' { return bad(text, i, "key must be a string") }
+        i = skip(text, string(text, i)?)
+        if i >= text.len() { return bad(text, i, "EOF while parsing an object") }
+        if text.byte(i) != ':' { return bad(text, i, "expected `:`") }
+        i = value(text, skip(text, i + 1), depth)?
+        i = skip(text, i)
+        if i >= text.len() { return bad(text, i, "EOF while parsing an object") }
+        if text.byte(i) == '}' { return .Ok(i + 1) }
+        if text.byte(i) != ',' { return bad(text, i, "expected `,` or `}`") }
+        i = skip(text, i + 1)
+        if i < text.len() && text.byte(i) == '}' { return bad(text, i, "trailing comma") }
+    }
+    .Ok(i)
+}

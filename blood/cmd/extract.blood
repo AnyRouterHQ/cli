@@ -1,6 +1,186 @@
-/// `anyr extract` (src/cmd/extract.rs). Not in the Blood build yet.
+/// `anyr extract <path>...`: structured data out of text files, with a model
+/// (src/cmd/extract.rs). `POST /v1/chat/completions` in JSON mode, one per file.
 namespace anyr.cmd.extract
 
+const USAGE_LINE: str = "Usage: {bin} extract <path>... [--schema <file.json>|--fields a,b,c] [--prompt <text>] [--model <id>]"
+
+const INSTRUCTION: str = "Extract structured data from the document the user sends. Reply with one JSON object and nothing else. Use null for anything the document does not state. Never invent values."
+
+const FENCE: str = "```"
+
+/// What the reply must look like.
+enum Shape {
+    /// Any JSON object.
+    Free
+    /// A flat object with these keys, each a string or null.
+    Fields(Vec<str>)
+    /// A caller-supplied JSON Schema.
+    Schema(std.json.Value)
+}
+
+fn strings(items: Vec<str>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for i in items { out.push(anyr.json.s(i)) }
+    anyr.json.array(move out)
+}
+
+fn fields_schema(fields: Vec<str>) -> std.json.Value {
+    let props = anyr.json.object()
+    for f in fields {
+        let kind = anyr.json.object()
+        kind.push("type", strings(["string", "null"]))
+        props.push(f, (move kind).finish())
+    }
+    let schema = anyr.json.object()
+    schema.push("type", anyr.json.s("object"))
+    schema.push("properties", (move props).finish())
+    schema.push("required", strings(fields))
+    schema.push("additionalProperties", anyr.json.b(false))
+    (move schema).finish()
+}
+
+fn chat_message(role: str, content: str) -> std.json.Value {
+    let m = anyr.json.object()
+    m.push("role", anyr.json.s(role))
+    m.push("content", anyr.json.s(content))
+    (move m).finish()
+}
+
+fn response_format(shape: Shape) -> std.json.Value {
+    let schema: Option<std.json.Value> = match shape {
+        .Free => .None
+        .Fields(f) => .Some(fields_schema(f))
+        .Schema(s) => .Some(s.clone())
+    }
+    let format = anyr.json.object()
+    match move schema {
+        .None => format.push("type", anyr.json.s("json_object"))
+        .Some(s) => {
+            let named = anyr.json.object()
+            named.push("name", anyr.json.s("extraction"))
+            named.push("schema", s)
+            format.push("type", anyr.json.s("json_schema"))
+            format.push("json_schema", (move named).finish())
+        }
+    }
+    (move format).finish()
+}
+
+fn request_body(model: str, shape: Shape, prompt: Option<str>, text: str) -> std.json.Value {
+    let system = INSTRUCTION.clone()
+    if prompt is .Some(p) {
+        system.push("\n\n")
+        system.push(p)
+    }
+    let body = anyr.json.object()
+    body.push("model", anyr.json.s(model))
+    body.push("messages", anyr.json.array([chat_message("system", system), chat_message("user", text)]))
+    body.push("response_format", response_format(shape))
+    body.push("stream", anyr.json.b(false))
+    (move body).finish()
+}
+
+/// The JSON object in a reply, tolerating a markdown code fence around it.
+fn parse_reply(resp: std.json.Value) -> std.json.Value fails { anyr.exit.Fail } {
+    let content: str = match anyr.json.str_at(resp, "/choices/0/message/content") {
+        .Some(c) => c.clone()
+        .None => fail anyr.exit.err("the model sent no content")
+    }
+    let trimmed = "${content.trim()}"
+    let inner = trimmed.clone()
+    let tagged = "${FENCE}json"
+    let opened: u64 = if trimmed.starts_with(tagged) { 7 } else if trimmed.starts_with(FENCE) { 3 } else { 0 }
+    if opened > 0 && trimmed.len() >= opened + 3 && trimmed.ends_with(FENCE) {
+        let cut = "${trimmed[opened..trimmed.len() - 3]}"
+        inner = "${cut.trim()}"
+    }
+    let parsed: Option<std.json.Value> = (try anyr.json.parse(inner)).ok()
+    let v: std.json.Value = match move parsed {
+        .Some(x) => x
+        .None => {
+            let why = anyr.cmd.serde_error.message(inner)
+            fail anyr.exit.err("the model did not return JSON: $why")
+        }
+    }
+    if !(v is .Object { .. }) { fail anyr.exit.err("the model did not return a JSON object") }
+    v
+}
+
+fn shape_of(parsed: anyr.parse.ParsedArgs) -> Shape needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let schema = parsed.flag("schema")
+    let fields = parsed.flag("fields")
+    if schema.is_some() && fields.is_some() { fail anyr.exit.usage("Use --schema or --fields, not both.") }
+    if schema is .Some(path) {
+        let raw = anyr.api.read_file_capped(path)?
+        let v: std.json.Value = try { anyr.json.parse(raw)? } catch {
+            std.json.Bad { .. } => {
+                let why = anyr.cmd.serde_error.message(raw)
+                fail anyr.exit.err("$path is not valid JSON: $why")
+            }
+        }
+        return .Schema(move v)
+    }
+    if fields is .Some(list) {
+        let names: Vec<str> = []
+        for part in list.split(",") {
+            let name = part.trim()
+            if !name.is_empty() { names.push("$name") }
+        }
+        if names.is_empty() { fail anyr.exit.usage("--fields needs at least one name.") }
+        return .Fields(move names)
+    }
+    .Free
+}
+
+/// The model `anyr chat` would use: the profile's default, else the gateway's.
+fn default_model(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } {
+    let fallback = anyr.config.DEFAULT_MODEL.clone()
+    let cfg: anyr.config.Config = match move anyr.key.load_config_if_present(anyr.config.path_for(parsed)) {
+        .Some(c) => c
+        .None => return fallback
+    }
+    let name: str = match parsed.flag("profile") {
+        .Some(n) => n.clone()
+        .None => anyr.env("ANYROUTER_PROFILE") ?? cfg.active_profile.clone()
+    }
+    match cfg.profiles.get_cloned(name) {
+        .Some(p) => p.default_model_or_default()
+        .None => fallback
+    }
+}
+
 pub fn run_extract(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("extract")
+    if parsed.passthrough.is_empty() { fail anyr.cmd.dispatch.hint(USAGE_LINE) }
+    let shape = shape_of(parsed)?
+    let prompt = parsed.flag("prompt")
+    // Read every file before the first request: a typo costs nothing.
+    let texts: Vec<str> = []
+    for p in parsed.passthrough { texts.push(anyr.api.read_file_capped(p)?) }
+    let ctx = anyr.api.context(parsed)
+    let _key = ctx.need_key()?
+    let wanted: str = match parsed.flag("model") {
+        .Some(m) => m.clone()
+        .None => default_model(parsed)
+    }
+    let model = anyr.spawn.catalog_model_id(wanted)
+    let results: Vec<(str, std.json.Value)> = []
+    for i in 0..parsed.passthrough.len() {
+        let path = parsed.passthrough[i].clone()
+        let body = anyr.json.compact(request_body(model, shape, prompt, texts[i]))
+        let data: std.json.Value = try {
+            let resp = anyr.api.send(ctx, "POST", "/v1/chat/completions", .Some(body.clone()), true)?
+            parse_reply(resp)?
+        } catch {
+            anyr.exit.Fail { code, message, request_id } => fail anyr.exit.Fail { code, message: "$path: $message", request_id }
+        }
+        results.push((move path, move data))
+    }
+    if results.len() == 1 {
+        anyr.cmd.view.print_json(results[0].1.clone())
+    } else {
+        let all = anyr.json.object()
+        for r in results { all.push(r.0, r.1.clone()) }
+        anyr.cmd.view.print_json((move all).finish())
+    }
+    0
 }

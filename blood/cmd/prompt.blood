@@ -1,6 +1,221 @@
-/// `anyr prompt` (src/cmd/prompt.rs). Not in the Blood build yet.
+/// `anyr prompt <search|get|vote|comment|review>` (src/cmd/prompt.rs): the prompt
+/// library at anyrouter.dev/prompts.
+///
+/// Reading is public. A vote, a comment and a review take the login or API key,
+/// or a management key with `write:prompts`.
 namespace anyr.cmd.prompt
 
+fn is_control(c: u32) -> bool { c < 0x20 || (c >= 0x7f && c <= 0x9f) }
+
+/// Text a server or another user wrote, safe to print in a table cell.
+fn cell(v: std.json.Value, key: str) -> str {
+    let clean = anyr.term.strip_ansi(anyr.cmd.cells.text(v, key))
+    let out = ""
+    for c in std.text.chars(clean) {
+        if is_control(c) { out.push(" ") } else { out.push_char(c) }
+    }
+    out
+}
+
+fn path(slug: str, tail: str) -> str {
+    // A slug is one path segment; `encode` keeps slashes.
+    let one = std.text.replace(anyr.api.encode(slug), "/", "%2F")
+    "/v1/community-prompts/$one$tail"
+}
+
+/// The key every write sends: the login or API key, else the management key.
+fn writer(c: anyr.api.Ctx) -> anyr.api.Ctx {
+    let key: Option<str> = if c.key.is_some() { c.key.clone() } else { c.management_key.clone() }
+    anyr.api.Ctx { base: c.base.clone(), key, management_key: .None, json: c.json }
+}
+
+/// Public reads send no key, so a bad or expired one cannot break them.
+fn no_key(c: anyr.api.Ctx) -> anyr.api.Ctx {
+    anyr.api.Ctx { base: c.base.clone(), key: .None, management_key: .None, json: c.json }
+}
+
+fn usage_line() -> anyr.exit.Fail needs { anyr.Cli } {
+    anyr.cmd.dispatch.hint("Usage: {bin} prompt search <words> | get <slug> | vote <slug> up|down | comment <slug> <text|-> | review <slug> --rating 1-5 <text|->")
+}
+
 pub fn run_prompt(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("prompt")
+    let ctx = writer(anyr.api.context(parsed))
+    let words = parsed.passthrough.clone()
+    if words.is_empty() {
+        anyr.out.text(anyr.help.command_help("prompt") ?? "")
+        return 0
+    }
+    let verb = words[0].clone()
+    let rest: Vec<str> = []
+    for i in 2..words.len() { rest.push(words[i].clone()) }
+    let n = words.len()
+    if verb == "search" && n >= 2 {
+        let tail: Vec<str> = []
+        for i in 1..n { tail.push(words[i].clone()) }
+        let query = std.text.join(tail, " ")
+        return search(ctx, parsed, query)?
+    }
+    if verb == "get" && n == 2 { return show(ctx, words[1])? }
+    if verb == "vote" && n == 3 {
+        if words[2] == "up" { return vote(ctx, words[1], 1)? }
+        if words[2] == "down" { return vote(ctx, words[1], -1)? }
+    }
+    if verb == "comment" && n >= 2 {
+        let slug = words[1].clone()
+        let text = comment_body(parsed, rest, "comment")?
+        let sent = anyr.json.object()
+        sent.push("body", anyr.json.s(text))
+        sent.push("source", anyr.json.s("cli"))
+        let data = post_comment(ctx, slug, (move sent).finish())?
+        return done(ctx, move data, "Commented on $slug.")
+    }
+    if verb == "review" && n >= 2 {
+        let slug = words[1].clone()
+        let rating = std.num.parse_u64(parsed.flag("rating") ?? "") ?? 0
+        if rating < 1 || rating > 5 { fail anyr.cmd.dispatch.hint("review needs --rating, a whole number from 1 to 5.") }
+        let text = comment_body(parsed, rest, "review")?
+        let sent = anyr.json.object()
+        sent.push("kind", anyr.json.s("review"))
+        sent.push("rating", anyr.json.n(rating))
+        sent.push("body", anyr.json.s(text))
+        sent.push("source", anyr.json.s("cli"))
+        let data = post_comment(ctx, slug, (move sent).finish())?
+        return done(ctx, move data, "Reviewed $slug: $rating/5.")
+    }
+    fail usage_line()
+}
+
+/// The comment text: the words, `--file <path>`, or stdin when the only word is `-`.
+fn comment_body(parsed: anyr.parse.ParsedArgs, words: Vec<str>, verb: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let raw: str = match parsed.flag("file") {
+        .Some(file) => {
+            if !words.is_empty() { fail anyr.cmd.dispatch.hint("Pass the text or --file, not both.") }
+            anyr.api.read_file_capped(file)?
+        }
+        .None => if words.len() == 1 && words[0] == "-" { anyr.api.read_stdin()? } else { std.text.join(words, " ") }
+    }
+    let body = "${raw.trim()}"
+    if body.is_empty() {
+        fail anyr.cmd.dispatch.hint("Usage: {bin} prompt $verb <slug> <text>, or --file <path>, or - to read stdin")
+    }
+    body
+}
+
+fn done(ctx: anyr.api.Ctx, move data: std.json.Value, line: str) -> u8 needs { anyr.Cli } {
+    if ctx.json {
+        anyr.cmd.view.print_json(move data)
+    } else {
+        anyr.out.line(line)
+    }
+    0
+}
+
+fn data_of(v: std.json.Value) -> std.json.Value {
+    match anyr.cmd.cells.field(v, "data") {
+        .Some(d) => d.clone()
+        .None => v.clone()
+    }
+}
+
+fn search(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs, words: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let limit = anyr.cmd.view.parse_limit(parsed.flag("limit"), 100)?
+    let page: u64 = 1
+    if parsed.flag("page") is .Some(p) {
+        page = std.num.parse_u64(p) ?? 0
+        if page == 0 || page > 4_294_967_295 { fail anyr.cmd.dispatch.hint("--page must be a whole number from 1.") }
+    }
+    let size = limit ?? 20
+    let query = anyr.api.encode(words)
+    let found = anyr.api.get(no_key(ctx), "/v1/community-prompts?search=$query&page=$page&limit=$size", false)?
+    if ctx.json {
+        anyr.cmd.view.print_json(move found)
+        return 0
+    }
+    let prompts = anyr.api.rows(found)
+    if prompts.is_empty() {
+        std.sys.Stdio.eprintln("No prompts found.")
+        return 0
+    }
+    let table: Vec<Vec<str>> = []
+    for p in prompts { table.push([cell(p, "id"), cell(p, "title"), cell(p, "category"), cell(p, "upvotes")]) }
+    anyr.cmd.view.print_table(["slug", "title", "category", "votes"], table)
+    let total: u64 = match found.get_view("total") {
+        .Some(t) => t.as_u64() ?? 0
+        .None => 0
+    }
+    if total > page * size {
+        let next = page + 1
+        std.sys.Stdio.eprintln("$total found. Next: --page $next")
+    }
+    0
+}
+
+/// A stranger wrote the prompt: keep its lines and tabs, drop codes a terminal would obey.
+fn printable(body: str) -> str {
+    let out = ""
+    for c in std.text.chars(anyr.term.strip_ansi(body)) {
+        if !is_control(c) || c == '\n' || c == '\t' { out.push_char(c) }
+    }
+    out
+}
+
+/// Only the prompt text on stdout, so it can be piped into an agent.
+fn show(ctx: anyr.api.Ctx, slug: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let prompt = data_of(anyr.api.get(no_key(ctx), path(slug, ""), false)?)
+    if ctx.json {
+        anyr.cmd.view.print_json(move prompt)
+        return 0
+    }
+    let body: str = match anyr.cmd.cells.string(prompt, "body") {
+        .Some(b) => b.clone()
+        .None => fail anyr.exit.err("The server sent a prompt with no text.")
+    }
+    let text = printable(body)
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '\n' { end -= 1 }
+    anyr.out.line("${text[..end]}")
+    0
+}
+
+fn vote(ctx: anyr.api.Ctx, slug: str, value: i64) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let sent = anyr.json.object()
+    sent.push("vote", anyr.json.i(value))
+    sent.push("source", anyr.json.s("cli"))
+    let got = post(ctx, path(slug, "/vote"), (move sent).finish())?
+    let up = count(got, "upvotes")
+    let down = count(got, "downvotes")
+    let counted: Option<std.json.Value> = anyr.cmd.cells.field(got, "counted")
+    let counts = match counted {
+        .Some(v) => !(v is .Bool(false))
+        .None => true
+    }
+    let note = if counts { "" } else { "\nYour vote is saved. It counts after your first request or top-up; then vote again." }
+    let way = if value > 0 { "up" } else { "down" }
+    done(ctx, move got, "Voted $way $slug: $up up, $down down.$note")
+}
+
+fn count(v: std.json.Value, key: str) -> i64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_i64() ?? 0
+        .None => 0
+    }
+}
+
+fn post_comment(ctx: anyr.api.Ctx, slug: str, sent: std.json.Value) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    data_of(post(ctx, path(slug, "/comments"), sent)?)
+}
+
+fn post(ctx: anyr.api.Ctx, route: str, sent: std.json.Value) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let body = anyr.json.compact(sent)
+    try { anyr.api.send(ctx, "POST", route, .Some(body.clone()), true)? } catch {
+        anyr.exit.Fail { code, message, request_id } => {
+            // The server says why it refused. The generic 403 hint names a key
+            // scope after the URL path, which is wrong here.
+            if code == anyr.exit.AUTH && message.contains("HTTP 403") {
+                let first: str = message.lines().get_cloned(0) ?? ""
+                fail anyr.exit.Fail { code, message: move first, request_id }
+            }
+            fail anyr.exit.Fail { code, message, request_id }
+        }
+    }
 }

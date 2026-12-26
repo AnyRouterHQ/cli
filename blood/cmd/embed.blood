@@ -1,6 +1,157 @@
-/// `anyr embed` (src/cmd/embed.rs). Not in the Blood build yet.
+/// `anyr embed`: embeddings from the terminal, `POST /v1/embeddings`
+/// (src/cmd/embed.rs).
 namespace anyr.cmd.embed
 
+const USAGE_LINE: str = "Usage: {bin} embed [--model <id>] [--dimensions N] [--file <path>] [--json] <text...|->"
+const PREVIEW: u64 = 8
+
+/// One input per non-empty line.
+fn push_lines(mut out: Vec<str>, text: str) {
+    for l in text.lines() {
+        let t = l.trim()
+        if !t.is_empty() { out.push("$t") }
+    }
+}
+
+/// Gather inputs: words as given, `-` reads stdin lines, `--file` adds file lines.
+fn collect_inputs(words: Vec<str>, file: Option<str>) -> Vec<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let out: Vec<str> = []
+    for w in words {
+        if w == "-" {
+            let text = anyr.api.read_stdin()?
+            push_lines(mut out, text)
+        } else {
+            out.push(w.clone())
+        }
+    }
+    if file is .Some(path) {
+        let text = anyr.api.read_file_capped(path)?
+        push_lines(mut out, text)
+    }
+    if out.is_empty() { fail anyr.cmd.dispatch.hint(USAGE_LINE) }
+    out
+}
+
+fn request_body(model: str, inputs: Vec<str>, dimensions: Option<u64>) -> std.json.Value {
+    let input: Vec<std.json.Value> = []
+    for i in inputs { input.push(anyr.json.s(i)) }
+    let body = anyr.json.object()
+    body.push("model", anyr.json.s(model))
+    body.push("input", anyr.json.array(move input))
+    if dimensions is .Some(d) { body.push("dimensions", anyr.json.n(d)) }
+    (move body).finish()
+}
+
+/// First embedding model, preferring ones not billed to the caller's own key.
+fn default_embedding_model(catalog: std.json.Value) -> Option<str> {
+    let first: Option<std.json.Value> = .None
+    let own: Option<std.json.Value> = .None
+    for m in anyr.api.rows(catalog) {
+        if (anyr.cmd.cells.string(m, "category") ?? "") != "embedding" { continue }
+        if own.is_none() { own = .Some(m.clone()) }
+        if first.is_none() && (anyr.json.str_at(m, "/pricing/billing") ?? "") != "byok" { first = .Some(m.clone()) }
+    }
+    let chosen: Option<std.json.Value> = if first.is_some() { first } else { own }
+    match chosen {
+        .Some(m) => anyr.cmd.cells.string(m, "id")
+        .None => .None
+    }
+}
+
+fn preview(vector: std.json.Value) -> str {
+    let all = anyr.api.rows(vector)
+    let head: Vec<str> = []
+    for i in 0..std.num.min(all.len(), PREVIEW) {
+        let n = all[i].as_f64() ?? 0.0
+        head.push(std.text.fmt_f64_fixed_ties_even(n, 4))
+    }
+    let joined = std.text.join(head, ", ")
+    let more = if all.len() > PREVIEW { ", …" } else { "" }
+    "[$joined$more]"
+}
+
+fn first_chars(s: str, n: u64) -> str {
+    let out = ""
+    let taken: u64 = 0
+    for c in std.text.chars(s) {
+        if taken == n { break }
+        out.push_char(c)
+        taken += 1
+    }
+    out
+}
+
+fn vector_of(item: std.json.Value) -> Option<std.json.Value> {
+    match anyr.cmd.cells.field(item, "embedding") {
+        .Some(v) => if v is .List(_) { .Some(v.clone()) } else { .None }
+        .None => .None
+    }
+}
+
+fn render(resp: std.json.Value, inputs: Vec<str>) -> str needs { anyr.Cli } {
+    let data = anyr.cmd.cells.list(resp, "data")
+    let dims: u64 = 0
+    if data.len() > 0 {
+        if vector_of(data[0]) is .Some(v) { dims = anyr.api.rows(v).len() }
+    }
+    let model_label = anyr.term.dim("model     ")
+    let model = anyr.cmd.cells.string(resp, "model") ?? "-"
+    let inputs_label = anyr.term.dim("inputs    ")
+    let dims_label = anyr.term.dim("dimensions")
+    let out = "$model_label $model\n$inputs_label ${inputs.len()}\n$dims_label $dims\n"
+    if anyr.json.at(resp, "/usage/total_tokens") is .Some(t) {
+        if t.as_u64() is .Some(n) {
+            let label = anyr.term.dim("tokens    ")
+            out.push("$label $n\n")
+        }
+    }
+    let found = anyr.json.at(resp, "/usage/cost")
+    let cost: Option<std.json.Value> = if found.is_some() { found } else { anyr.json.at(resp, "/usage/cost_usd") }
+    if cost is .Some(c) {
+        if c.as_f64() is .Some(n) {
+            let label = anyr.term.dim("cost      ")
+            let shown = anyr.http.format_usd(n)
+            out.push("$label $shown\n")
+        }
+    }
+    for i in 0..data.len() {
+        let vector: str = match vector_of(data[i]) {
+            .Some(v) => preview(v)
+            .None => "-"
+        }
+        let label: str = if i < inputs.len() { first_chars(inputs[i], 40) } else { "" }
+        let index = anyr.term.dim("#$i")
+        out.push("\n$index $label\n  $vector\n")
+    }
+    out
+}
+
 pub fn run_embed(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("embed")
+    let dimensions: Option<u64> = .None
+    if parsed.flag("dimensions") is .Some(raw) {
+        let n = std.num.parse_u64(raw) ?? 0
+        if n == 0 || n > 4_294_967_295 { fail anyr.exit.usage("--dimensions must be a positive number.") }
+        dimensions = .Some(n)
+    }
+    let inputs = collect_inputs(parsed.passthrough, parsed.flag("file"))?
+    let ctx = anyr.api.context(parsed)
+    let _key = ctx.need_key()?
+    let model: str = match parsed.flag("model") {
+        .Some(m) => m.clone()
+        .None => {
+            let catalog = anyr.api.get(ctx, "/v1/models", false)?
+            match default_embedding_model(catalog) {
+                .Some(m) => m.clone()
+                .None => fail anyr.exit.err("no embedding model in the catalog; pass --model <id>")
+            }
+        }
+    }
+    let body = anyr.json.compact(request_body(model, inputs, dimensions))
+    let resp = anyr.api.send(ctx, "POST", "/v1/embeddings", .Some(body.clone()), true)?
+    if ctx.json {
+        anyr.cmd.view.print_json(move resp)
+    } else {
+        anyr.out.text(render(resp, inputs))
+    }
+    0
 }
