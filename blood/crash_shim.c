@@ -8,6 +8,8 @@
  * call passes straight through, and a normal exit() never reaches this _exit.
  *
  * Windows traps take another path (WriteFile, UCRT): nothing is captured there.
+ *
+ * The end of the file is a macOS fix that also has to run before Blood does.
  */
 #undef _FORTIFY_SOURCE
 #include <stdatomic.h>
@@ -134,5 +136,19 @@ void _exit(int status) {
     }
     _Exit(status);
 }
+
+
+#ifdef __APPLE__
+#include <signal.h>
+
+/* macOS keeps the SA_SIGINFO flag of a default signal across exec. Blood reads
+ * such a signal as handled by someone else, so it does not give the terminal
+ * back on it. signal() clears the flag; an ignored signal stays ignored. */
+__attribute__((constructor)) static void clear_inherited_signal_flags(void) {
+    static const int fatal[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
+    for (size_t i = 0; i < sizeof fatal / sizeof *fatal; i++)
+        if (signal(fatal[i], SIG_DFL) == SIG_IGN) signal(fatal[i], SIG_IGN);
+}
+#endif
 
 #endif
