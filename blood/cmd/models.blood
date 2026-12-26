@@ -1,9 +1,199 @@
-/// `anyr models` (src/cmd/models.rs). Not in the Blood build yet. The agent
-/// binding helpers below are real: `account` and `keys` use them, keep them.
+/// `anyr models` (src/cmd/models.rs). The full screen model picker waits on
+/// the table view in `anyr.tui`.
 namespace anyr.cmd.models
 
+const AGENT_USE: str = "Usage: {bin} models use <id> --agent <claude|codex|grok|opencode|pi|pool>"
+
+const SLOT_USE: str = "Usage: {bin} models use <id>   or   {bin} models use --haiku|--sonnet|--opus <id>"
+
+pub fn set_model_slot(mut profile: anyr.config.Profile, slot: str, id: str) {
+    let id = anyr.spawn.catalog_model_id(id)
+    match slot {
+        "haiku" => { profile.claude_haiku = .Some(id.clone()) }
+        "sonnet" => { profile.claude_sonnet = .Some(id.clone()) }
+        "opus" => { profile.claude_opus = .Some(id.clone()) }
+        "fable" => { profile.claude_fable = .Some(id.clone()) }
+        _ => { profile.default_model = .Some(anyr.spawn.display_model_id(id)) }
+    }
+}
+
+pub fn known_model_id(models: Vec<anyr.http.CatalogModel>, id: str) -> bool {
+    let id = anyr.spawn.catalog_model_id(id)
+    if anyr.spawn.is_auto_model(id) { return true }
+    for m in models {
+        if anyr.spawn.catalog_model_id(m.id) == id { return true }
+    }
+    false
+}
+
+pub fn save_model_slot(move existing: Option<anyr.config.Config>, path: str, slot: str, id: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let name: Option<str> = match existing {
+        .Some(c) => .Some(c.active_profile.clone())
+        .None => .None
+    }
+    save_profile_model_slot(move existing, path, name, slot, id)?
+}
+
+/// Save a model slot into the named profile (`.None`: not signed in).
+pub fn save_profile_model_slot(move existing: Option<anyr.config.Config>, path: str, profile: Option<str>, slot: str, id: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cfg = match move existing {
+        .Some(c) => c
+        .None => fail anyr.key.no_key_error()
+    }
+    let name = match profile {
+        .Some(n) => n.clone()
+        .None => fail anyr.key.no_key_error()
+    }
+    let p = match cfg.profiles.get_cloned(name) {
+        .Some(found) => found
+        .None => fail anyr.key.no_key_error()
+    }
+    set_model_slot(mut p, slot, id)
+    let _ = cfg.profiles.insert(name, move p)
+    anyr.config.write_config(cfg, path)?
+    let label: str = if anyr.one_of(slot, ["haiku", "sonnet", "opus", "fable"]) { slot.clone() } else { "default model" }
+    let mark = anyr.term.ok("Saved")
+    let shown = anyr.term.model_id(anyr.spawn.display_model_id(id))
+    anyr.out.line("$mark  $label  $shown")
+    0
+}
+
+fn save_agent_model(path: str, name: str, id: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let agent = known_agent(name)?
+    let cfg = existing_config(path)?
+    let setting = anyr.cmd.settings.Setting.Model(agent.clone())
+    anyr.cmd.settings.set(mut cfg, setting.key(), setting, .Some(id.clone()))?
+    anyr.config.write_config(cfg, path)?
+    let mark = anyr.term.ok("Saved")
+    let shown = anyr.term.model_id(anyr.spawn.display_model_id(id))
+    anyr.out.line("$mark  $agent model  $shown")
+    0
+}
+
 pub fn run_models_cli(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("models")
+    let path = anyr.config.path_for(parsed)
+    let existing = anyr.key.load_config_if_present(path)
+    let profile: Option<anyr.config.Profile> = match existing {
+        .Some(c) => c.profiles.get_cloned(c.active_profile)
+        .None => .None
+    }
+    let sub: str = if parsed.passthrough.is_empty() { "" } else { parsed.passthrough[0].clone() }
+    if !parsed.passthrough.is_empty() && !anyr.one_of(sub, ["list", "ls", "use", "show"]) {
+        fail anyr.cmd.dispatch.hint("Unknown models command \"$sub\". Use: {bin} models [list|ls|show <id>|use <id>]")
+    }
+    if sub == "show" { return anyr.cmd.catalog.run_show(parsed)? }
+    if sub != "use" && anyr.cmd.catalog.is_filter_set(parsed) { return anyr.cmd.catalog.run_list(parsed)? }
+    let agent = flag_agent(parsed)
+    let positional: str = if parsed.passthrough.len() > 1 { parsed.passthrough[1].clone() } else { "" }
+    let use_id = sub == "use"
+    // Pinning a caller-supplied id to an agent does not need the catalog.
+    if agent is .Some(a) {
+        if use_id && !positional.is_empty() { return save_agent_model(path, a, positional)? }
+    }
+    let key = anyr.key.resolve_api_key(parsed.flags, profile)
+    let base = anyr.key.resolve_base_url(parsed.flags, profile)
+    let slots: Vec<str> = ["haiku", "sonnet", "opus", "fable"]
+    let has_alias_flags = false
+    for slot in slots {
+        if anyr.parse.string_flag(parsed.flags, slot).is_some() { has_alias_flags = true }
+    }
+    if anyr.tui.wants_dump(parsed) { fail anyr.cmd.dispatch.not_built("models --dump-tui") }
+    // `anyrouter/auto` is a first-class preset: saved without a catalog fetch.
+    if use_id && !has_alias_flags && !positional.is_empty() && anyr.spawn.is_auto_model(positional) {
+        return save_model_slot(move existing, path, "default", anyr.spawn.display_model_id(positional))?
+    }
+    let interactive = anyr.term.is_interactive()
+    if parsed.flag_true("pick") && interactive { fail anyr.cmd.dispatch.not_built("models --pick") }
+    if use_id && !has_alias_flags && agent.is_some() && interactive { fail anyr.cmd.dispatch.not_built("models --pick") }
+    // Off a terminal there is no picker: a missing id is a usage error before
+    // any request goes out.
+    if use_id && !has_alias_flags && !interactive && positional.is_empty() {
+        fail anyr.cmd.dispatch.hint(if agent.is_some() { AGENT_USE } else { SLOT_USE })
+    }
+    let models = anyr.http.fetch_models(base, key)?
+    if use_id || has_alias_flags {
+        if agent.is_some() { fail anyr.cmd.dispatch.hint(AGENT_USE) }
+        let assigned = false
+        for slot in slots {
+            let id = match anyr.parse.string_flag(parsed.flags, slot) {
+                .Some(v) => v.clone()
+                .None => continue
+            }
+            if !known_model_id(models, id) { fail anyr.cmd.dispatch.hint("Unknown model \"$id\". Run: {bin} models") }
+            let _ = save_model_slot(anyr.key.load_config_if_present(path), path, slot, anyr.spawn.catalog_model_id(id))?
+            assigned = true
+        }
+        if !positional.is_empty() {
+            if !known_model_id(models, positional) { fail anyr.cmd.dispatch.hint("Unknown model \"$positional\". Run: {bin} models") }
+            let _ = save_model_slot(anyr.key.load_config_if_present(path), path, "default", anyr.spawn.catalog_model_id(positional))?
+            assigned = true
+        }
+        if assigned { return 0 }
+        if interactive { fail anyr.cmd.dispatch.not_built("models --pick") }
+        fail anyr.cmd.dispatch.hint(SLOT_USE)
+    }
+    let pinned: Vec<str> = []
+    let preset: Option<str> = .None
+    if profile is .Some(p) {
+        pinned.push(anyr.spawn.display_model_id(p.default_model_or_default()))
+        preset = .Some(p.pinned_preset_or_default())
+    }
+    let json = parsed.flag_true("json")
+    // Piped: bare TSV rows like `anyr api`, no header or footer hints.
+    if !json && !std.sys.Stdio.is_tty(1) {
+        anyr.out.text(anyr.http.format_models_tsv(models, pinned))
+        return 0
+    }
+    let listed = anyr.http.format_models_list(models, pinned, preset, json)
+    anyr.out.text(listed.0)
+    if !json {
+        let bin = anyr.help.invoked_bin()
+        if !pinned.is_empty() {
+            let mark = anyr.term.dim("$$ $bin models use")
+            anyr.out.line("$mark  ${pinned[0]}")
+        }
+        if key is .Some(k) {
+            try {
+                let credits = anyr.http.fetch_credits(base, k)?
+                anyr.out.text(format_usage_compact(credits, bin))
+            } catch {
+                _ => {}
+            }
+        }
+    }
+    0
+}
+
+fn format_usage_compact(credits: std.json.Value, bin: str) -> str needs { anyr.Cli } {
+    let remaining: str = match anyr.json.at(credits, "/balance") {
+        .Some(v) => match v.as_f64() {
+            .Some(n) => anyr.http.format_usd(n)
+            .None => "-"
+        }
+        .None => "-"
+    }
+    let day: Option<std.json.Value> = anyr.json.at(credits, "/last_24h")
+    if day.is_none() { day = anyr.json.at(credits, "/usage/day") }
+    if day.is_none() { day = anyr.json.at(credits, "/today") }
+    let top: Option<std.json.Value> = anyr.json.at(credits, "/most_used_model")
+    if top.is_none() { top = anyr.json.at(credits, "/top_model") }
+    let mark = anyr.term.dim("$$ $bin usage")
+    let left = anyr.term.ok(remaining)
+    let out = "  $mark    remaining  $left"
+    if day is .Some(v) {
+        if v.as_f64() is .Some(n) {
+            let spent = anyr.http.format_usd(n)
+            out.push("    24h  $spent")
+        }
+    }
+    if top is .Some(v) {
+        if v.as_str() is .Some(name) {
+            let shown = anyr.term.model_id(name)
+            out.push("    top  $shown")
+        }
+    }
+    out.push("\n")
+    out
 }
 
 /// The id the on-device Apple model launches as.

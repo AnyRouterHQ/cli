@@ -1,0 +1,302 @@
+/// `anyr models --free/--type/--owner/--search/--sort` and `anyr models show <id>`
+/// (src/cmd/catalog.rs).
+namespace anyr.cmd.catalog
+
+const FILTER_FLAGS: [str; 5] = ["free", "type", "owner", "search", "sort"]
+
+pub struct Filter {
+    free: bool = false
+    kind: Option<str> = .None
+    owner: Option<str> = .None
+    search: Option<str> = .None
+    sort: Option<str> = .None
+}
+
+fn choice(parsed: anyr.parse.ParsedArgs, flag: str, allowed: [str]) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let v = match anyr.parse.string_flag(parsed.flags, flag) {
+        .Some(x) => x.clone()
+        .None => return .None
+    }
+    for a in allowed {
+        if a == v { return .Some(v) }
+    }
+    let names: Vec<str> = []
+    for a in allowed { names.push(a.clone()) }
+    let all = std.text.join(names, ", ")
+    fail anyr.exit.usage("--$flag must be one of: $all.")
+}
+
+pub fn filter_from_args(parsed: anyr.parse.ParsedArgs) -> Filter needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let kind = choice(parsed, "type", ["chat", "embedding", "decision"])?
+    let sort = choice(parsed, "sort", ["price", "context", "new"])?
+    Filter {
+        free: parsed.flag_true("free")
+        kind
+        owner: anyr.parse.string_flag(parsed.flags, "owner")
+        search: anyr.parse.string_flag(parsed.flags, "search")
+        sort
+    }
+}
+
+pub fn is_filter_set(parsed: anyr.parse.ParsedArgs) -> bool {
+    for i in 0..5 {
+        if parsed.flags.contains(FILTER_FLAGS[i]) { return true }
+    }
+    false
+}
+
+fn has_capability(m: std.json.Value, c: str) -> bool {
+    if anyr.json.at_view(m, "/capabilities") is .Some(list) {
+        if list is .List(items) {
+            for i in 0..items.len() {
+                if items[i] is .Str(x) {
+                    if x == c { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `chat`, `embedding` or `decision` (what the catalog calls `systemone`).
+fn model_type(m: std.json.Value) -> str {
+    let category: str = anyr.json.str_at(m, "/category") ?? ""
+    if category == "embedding" { "embedding" }
+    else if has_capability(m, "systemone") || has_capability(m, "decision") { "decision" }
+    else if category == "rerank" { "rerank" }
+    else { "chat" }
+}
+
+fn number(m: std.json.Value, pointer: str) -> Option<f64> {
+    match anyr.json.at_view(m, pointer) {
+        .Some(x) => x.as_f64()
+        .None => .None
+    }
+}
+
+fn integer(m: std.json.Value, key: str) -> Option<i64> {
+    match anyr.json.at_view(m, key) {
+        .Some(x) => x.as_i64()
+        .None => .None
+    }
+}
+
+fn price(m: std.json.Value, side: str) -> Option<f64> { number(m, "/pricing/$side") }
+
+/// Free means an explicit $$0 price on a platform route; BYOK list prices never count.
+fn is_free(m: std.json.Value) -> bool {
+    let billing: str = anyr.json.str_at(m, "/pricing/billing") ?? ""
+    billing != "byok" && price(m, "input_per_1m") == .Some(0.0) && price(m, "output_per_1m") == .Some(0.0)
+}
+
+fn str_of(m: std.json.Value, key: str) -> str { anyr.json.str_at(m, "/$key") ?? "" }
+
+fn matches(m: std.json.Value, f: Filter) -> bool {
+    if f.free && !is_free(m) { return false }
+    if f.kind is .Some(k) {
+        if model_type(m) != k { return false }
+    }
+    if f.owner is .Some(o) {
+        let owner = o.lower()
+        if !str_of(m, "id").lower().starts_with("$owner/") && str_of(m, "owned_by").lower() != owner { return false }
+    }
+    if f.search is .Some(s) {
+        let needle = s.lower()
+        if !str_of(m, "id").lower().contains(needle) && !str_of(m, "name").lower().contains(needle) { return false }
+    }
+    true
+}
+
+/// The position of each shown model in `models`, in the order asked for.
+fn apply(models: Vec<std.json.Value>, f: Filter) -> Vec<std.json.Value> {
+    let kept: Vec<u64> = []
+    for i in 0..models.len() {
+        if matches(models[i], f) { kept.push(i) }
+    }
+    let sort: str = f.sort ?? ""
+    // `(key, key, position)`: the position keeps equal rows in catalog order.
+    let keys: Vec<(f64, f64, u64)> = []
+    for i in kept {
+        let m = models[i].clone()
+        match sort {
+            "price" => keys.push((price(m, "input_per_1m") ?? std.f64.MAX, price(m, "output_per_1m") ?? std.f64.MAX, i))
+            "context" => keys.push((0.0 - (integer(m, "/context_length") ?? 0).to_f64(), 0.0, i))
+            "new" => keys.push((0.0 - (integer(m, "/created") ?? 0).to_f64(), 0.0, i))
+            _ => keys.push((0.0, 0.0, i))
+        }
+    }
+    keys.sort_by({ a, b =>
+        if a.0 < b.0 { std.Ordering.Less }
+        else if a.0 > b.0 { std.Ordering.Greater }
+        else if a.1 < b.1 { std.Ordering.Less }
+        else if a.1 > b.1 { std.Ordering.Greater }
+        else { a.2.cmp(b.2) }
+    })
+    let out: Vec<std.json.Value> = []
+    for k in keys { out.push(models[k.2].clone()) }
+    out
+}
+
+/// Rust's `{}` of an f64: no exponent, and no `.0` on a whole number.
+pub fn float_text(v: f64) -> str {
+    let s = "$v"
+    let sign = if s.starts_with("-") { "-" } else { "" }
+    let body = "${s[sign.len()..]}"
+    let split: std.Result<u64, std.NotFound> = try std.text.find(body, "e")
+    if split is .Ok(at) {
+        let mantissa = "${body[..at]}"
+        let exp = std.num.parse_i64(body[at + 1..]) ?? 0
+        let whole = "${mantissa}"
+        let point = mantissa.len()
+        let dot: std.Result<u64, std.NotFound> = try std.text.find(mantissa, ".")
+        if dot is .Ok(d) {
+            point = d
+            whole = "${mantissa[..d]}${mantissa[d + 1..]}"
+        }
+        let shifted = point.to_i64() + exp
+        let out = "$sign"
+        if shifted <= 0 {
+            out.push("0.")
+            for _ in shifted..0 { out.push("0") }
+            out.push(whole)
+            while out.ends_with("0") { out = "${out[..out.len() - 1]}" }
+        } else {
+            out.push(whole)
+            for _ in whole.len().to_i64()..shifted { out.push("0") }
+        }
+        return out
+    }
+    if body.ends_with(".0") { return "$sign${body[..body.len() - 2]}" }
+    s
+}
+
+fn usd_per_m(n: Option<f64>) -> str {
+    match n {
+        .Some(v) => {
+            let out = "$"
+            out.push(float_text(v))
+            out
+        }
+        .None => "-"
+    }
+}
+
+fn context_label(n: Option<i64>) -> str {
+    let n = match n {
+        .Some(x) => x
+        .None => return "-"
+    }
+    if n >= 1_000_000 && n % 1_000_000 == 0 {
+        let m = n / 1_000_000
+        "${m}M"
+    } else if n >= 1000 {
+        let k = n / 1000
+        "${k}K"
+    } else {
+        "$n"
+    }
+}
+
+fn field(m: std.json.Value, pointer: str) -> str { anyr.cmd.view.text(anyr.json.at(m, pointer)) }
+
+fn table_rows(models: Vec<std.json.Value>) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for m in models {
+        let free = if is_free(m) { "free" } else { "" }
+        out.push([field(m, "/id"), model_type(m), context_label(integer(m, "/context_length")), usd_per_m(price(m, "input_per_1m")), usd_per_m(price(m, "output_per_1m")), free])
+    }
+    out
+}
+
+pub fn run_list(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let filter = filter_from_args(parsed)?
+    let ctx = anyr.api.context(parsed)
+    let body = anyr.api.get(ctx, "/v1/models", false)?
+    let shown = apply(anyr.api.rows(body), filter)
+    if ctx.json {
+        let out = anyr.json.object()
+        out.push("object", anyr.json.s("list"))
+        out.push("data", anyr.json.array(move shown))
+        anyr.cmd.view.print_json((move out).finish())
+    } else if shown.is_empty() {
+        std.sys.Stdio.eprintln("(none)")
+    } else {
+        anyr.cmd.view.print_table(["id", "type", "context", "$$/1M in", "$$/1M out", "free"], table_rows(shown))
+    }
+    0
+}
+
+pub fn run_show(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let id: str = if parsed.passthrough.len() > 1 { parsed.passthrough[1].clone() } else { "" }
+    if id.is_empty() { fail anyr.cmd.dispatch.hint("Usage: {bin} models show <id> [--json]") }
+    let ctx = anyr.api.context(parsed)
+    let model = fetch_one(ctx, id)?
+    if ctx.json { anyr.cmd.view.print_json(move model) } else { anyr.out.text(render_detail(model)) }
+    0
+}
+
+fn fetch_one(ctx: anyr.api.Ctx, id: str) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.api.encode(id)
+    try {
+        anyr.api.get(ctx, "/v1/models/$path", false)?
+    } catch {
+        e => {
+            if e.message.contains("HTTP 404") {
+                let bin = anyr.help.invoked_bin()
+                fail anyr.exit.tag(anyr.exit.NOT_FOUND, "unknown model \"$id\"; list ids with `$bin models`")
+            }
+            fail e
+        }
+    }
+}
+
+fn line(mut out: str, key: str, value: str) needs { anyr.Cli } {
+    let label = anyr.term.dim(anyr.help.pad(key, 10))
+    out.push("$label  $value\n")
+}
+
+fn modalities(m: std.json.Value, key: str) -> str {
+    let names: Vec<str> = []
+    if anyr.json.at(m, "/architecture/$key") is .Some(list) {
+        if list is .List(_) {
+            for x in anyr.api.rows(list) {
+                if x is .Str(s) { names.push(s.clone()) }
+            }
+        }
+    }
+    std.text.join(names, ", ")
+}
+
+fn render_detail(m: std.json.Value) -> str needs { anyr.Cli } {
+    let out = ""
+    line(mut out, "id", field(m, "/id"))
+    line(mut out, "name", field(m, "/name"))
+    line(mut out, "type", model_type(m))
+    line(mut out, "owner", field(m, "/owned_by"))
+    line(mut out, "context", context_label(integer(m, "/context_length")))
+    let input = modalities(m, "input_modalities")
+    let output = modalities(m, "output_modalities")
+    line(mut out, "modalities", "$input -> $output")
+    let price_in = usd_per_m(price(m, "input_per_1m"))
+    let price_out = usd_per_m(price(m, "output_per_1m"))
+    line(mut out, "price", "$price_in in / $price_out out per 1M tokens")
+    let billing: str = anyr.json.str_at(m, "/pricing/billing") ?? ""
+    if billing == "byok" { line(mut out, "billing", "your own provider key (BYOK); price is the provider list price") }
+    let free_route = if !is_free(m) { "no" } else if anyr.json.at(m, "/free_route_status").is_some() { "free route currently unavailable" } else { "yes" }
+    line(mut out, "free route", free_route)
+    if anyr.json.at(m, "/per_upstream") is .Some(hops) {
+        if hops is .List(_) {
+            let title = anyr.term.dim("providers (in order)")
+            out.push("$title\n")
+            for h in anyr.api.rows(hops) {
+                let hop_billing: str = anyr.json.str_at(h, "/billing") ?? ""
+                let tag = if hop_billing == "byok" { " (byok)" } else { "" }
+                let backend = field(h, "/backend")
+                let hop_in = usd_per_m(number(h, "/pricing/input_per_1m"))
+                let hop_out = usd_per_m(number(h, "/pricing/output_per_1m"))
+                out.push("  $backend$tag  $hop_in in / $hop_out out\n")
+            }
+        }
+    }
+    out
+}
