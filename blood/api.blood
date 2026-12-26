@@ -1,0 +1,44 @@
+/// `anyr api` (src/api.rs). STUB: help and completion tables are real; `run`
+/// is not ported.
+namespace anyr.api
+
+pub fn flags() -> Vec<str> {
+    ["profile", "base-url", "config", "json", "key", "yes", "limit", "model", "status", "type", "name", "data", "method", "idempotency-key"]
+}
+
+pub fn resources() -> Vec<(str, str)> {
+    [("me", "Profile: id, email, balance"), ("credits", "Balance and transactions"), ("keys", "API keys: list, get, create, update, revoke"), ("logs", "Request logs and sessions"), ("presets", "Routing presets (needs a management key)"), ("aliases", "Claude Code model aliases (local)"), ("models", "Model catalog"), ("providers", "Upstream providers"), ("dashboard", "Dashboard overview"), ("hubs", "Skill and prompt hubs"), ("connections", "MCP gateway connections")]
+}
+
+pub fn verbs(resource: str) -> Vec<(str, str)> {
+    match resource {
+        "me" | "profile" => [("get", "Show profile")]
+        "credits" => [("get", "Show balance"), ("transactions", "List transactions")]
+        "keys" => [("list", "List keys"), ("get", "Show one key"), ("create", "Create a key (secret shown once)"), ("update", "Update fields: name=… disabled=true limit=…"), ("revoke", "Delete a key")]
+        "logs" => [("list", "Recent requests"), ("get", "One request"), ("sessions", "Grouped by session")]
+        "presets" => [("list", "List presets"), ("get", "Show one preset"), ("create", "Create: <slug> --name … --data '<config json>'"), ("update", "Update: <slug> name=… or --data '<config json>'"), ("delete", "Delete a preset")]
+        "aliases" => [("list", "Show alias slots"), ("set", "set <slot> <model-id>")]
+        "models" | "providers" | "hubs" | "connections" => [("list", "List"), ("get", "Show one")]
+        "dashboard" => [("get", "Overview")]
+        _ => []
+    }
+}
+
+pub fn help() -> str needs { anyr.Cli } {
+    let out = anyr.help.page("api")
+    for r in resources() {
+        let names: Vec<str> = []
+        for v in verbs(r.0) { names.push(v.0.clone()) }
+        out.push("  ")
+        out.push(anyr.help.pad(r.0, 12))
+        out.push(r.1)
+        let all = std.text.join(names, " ")
+        out.push("  [$all]\n")
+    }
+    out.push(anyr.assets.doc("api_flags") ?? "")
+    out
+}
+
+pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("api")
+}

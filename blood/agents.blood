@@ -1,0 +1,200 @@
+/// Every coding agent anyr launches, one row each (src/agents.rs).
+namespace anyr.agents
+
+/// How an agent is told about the gateway's MCP server (src/mcp_wiring.rs).
+pub enum Strategy {
+    ClaudeInline
+    CodexOverrides
+    OpencodeInline
+    PiPrivate
+    GrokManaged
+    QwenDefaults
+    CrushPrivate
+    Unsupported(str)
+}
+
+@derive(Copy, Eq)
+pub enum Tint {
+    Orange
+    Green
+    White
+    Blue
+    Teal
+    Magenta
+}
+
+pub struct Wire {
+    base_url_env: str
+    auth_env: str
+    model_env: Option<str>
+    base_suffix: str
+    shadow_env: Option<str>
+    gateway_discovery: bool
+}
+
+pub struct Agent {
+    /// Canonical id, also the command: `anyr <id>`.
+    id: str
+    name: str
+    aliases: Vec<str>
+    /// Default executable.
+    bin: str
+    /// Variable that points anyr at a binary off PATH.
+    path_env: str
+    install: str
+    docs: str
+    /// Built-in tool settings; `tools.<id>.*` in config.yaml overrides them.
+    wire: Wire
+    mcp: Strategy
+    /// An agent flag shown in `anyr <id> --help`.
+    help_example: str
+    tint: Tint
+}
+
+/// In display order.
+pub fn all() -> Vec<Agent> {
+    [
+        Agent {
+            id: "claude", name: "Claude Code", aliases: ["cc"], bin: "claude",
+            path_env: "ANYROUTER_CLAUDE_PATH",
+            install: "npm install -g @anthropic-ai/claude-code",
+            docs: "https://docs.claude.com/en/docs/claude-code",
+            wire: Wire { base_url_env: "ANTHROPIC_BASE_URL", auth_env: "ANTHROPIC_AUTH_TOKEN", model_env: .Some("ANTHROPIC_MODEL"), base_suffix: "", shadow_env: .Some("ANTHROPIC_API_KEY"), gateway_discovery: false },
+            mcp: .ClaudeInline,
+            help_example: "--verbose",
+            tint: .Orange,
+        }
+        Agent {
+            id: "codex", name: "Codex", aliases: [], bin: "codex",
+            path_env: "ANYROUTER_CODEX_PATH",
+            install: "npm install -g @openai/codex",
+            docs: "https://github.com/openai/codex",
+            wire: Wire { base_url_env: "OPENAI_BASE_URL", auth_env: "OPENAI_API_KEY", model_env: .Some("OPENAI_MODEL"), base_suffix: "/v1", shadow_env: .Some("OPENAI_API_KEY"), gateway_discovery: false },
+            mcp: .CodexOverrides,
+            help_example: "--search",
+            tint: .Green,
+        }
+        Agent {
+            id: "opencode", name: "OpenCode", aliases: [], bin: "opencode",
+            path_env: "ANYROUTER_OPENCODE_PATH",
+            install: "npm install -g opencode-ai",
+            docs: "https://opencode.ai/docs",
+            wire: Wire { base_url_env: "OPENAI_BASE_URL", auth_env: "OPENAI_API_KEY", model_env: .Some("OPENAI_MODEL"), base_suffix: "/v1", shadow_env: .None, gateway_discovery: false },
+            mcp: .OpencodeInline,
+            help_example: "--print-logs",
+            tint: .Blue,
+        }
+        Agent {
+            id: "pi", name: "Pi", aliases: [], bin: "pi",
+            path_env: "ANYROUTER_PI_PATH",
+            install: "npm install -g @earendil-works/pi-coding-agent",
+            docs: "https://github.com/earendil-works/pi",
+            wire: Wire { base_url_env: "OPENAI_BASE_URL", auth_env: "ANYROUTER_API_KEY", model_env: .None, base_suffix: "/v1", shadow_env: .None, gateway_discovery: false },
+            mcp: .PiPrivate,
+            help_example: "--tools read,grep",
+            tint: .Teal,
+        }
+        Agent {
+            id: "fx", name: "fx", aliases: [], bin: "fx",
+            path_env: "ANYROUTER_FX_PATH",
+            install: "curl -fsSL https://fx.sh/setup.sh | bash",
+            docs: "https://fx.sh/docs",
+            wire: Wire { base_url_env: "ANYROUTER_BASE_URL", auth_env: "ANYROUTER_API_KEY", model_env: .Some("FX_MODEL"), base_suffix: "/v1", shadow_env: .None, gateway_discovery: false },
+            mcp: .Unsupported("fx reads MCP servers from ~/.fx/mcp.json; add one with `fx mcp add`"),
+            help_example: "--verbose",
+            tint: .White,
+        }
+        Agent {
+            id: "grok", name: "Grok Build", aliases: [], bin: "grok",
+            path_env: "ANYROUTER_GROK_PATH",
+            install: "curl -fsSL https://x.ai/cli/install.sh | bash",
+            docs: "https://docs.x.ai/build/overview",
+            wire: Wire { base_url_env: "GROK_MODELS_BASE_URL", auth_env: "GROK_CODE_XAI_API_KEY", model_env: .None, base_suffix: "/v1", shadow_env: .None, gateway_discovery: false },
+            mcp: .GrokManaged,
+            help_example: "--no-plan",
+            tint: .White,
+        }
+        Agent {
+            id: "pool", name: "Poolside", aliases: ["poolside"], bin: "pool",
+            path_env: "ANYROUTER_POOL_PATH",
+            install: "curl -fsSL https://downloads.poolside.ai/pool/install.sh | sh",
+            docs: "https://docs.poolside.ai/cli/install",
+            wire: Wire { base_url_env: "POOLSIDE_STANDALONE_BASE_URL", auth_env: "POOLSIDE_API_KEY", model_env: .Some("POOLSIDE_STANDALONE_MODEL"), base_suffix: "/v1", shadow_env: .Some("OPENAI_API_KEY"), gateway_discovery: false },
+            mcp: .Unsupported("Poolside only reads MCP servers from its global settings.yaml; add one with `pool mcp add`"),
+            help_example: "--worktree",
+            tint: .Magenta,
+        }
+        Agent {
+            id: "qwen", name: "Qwen Code", aliases: [], bin: "qwen",
+            path_env: "ANYROUTER_QWEN_PATH",
+            install: "npm install -g @qwen-code/qwen-code",
+            docs: "https://github.com/QwenLM/qwen-code",
+            wire: Wire { base_url_env: "OPENAI_BASE_URL", auth_env: "OPENAI_API_KEY", model_env: .Some("OPENAI_MODEL"), base_suffix: "/v1", shadow_env: .None, gateway_discovery: false },
+            mcp: .QwenDefaults,
+            help_example: "--debug",
+            tint: .Blue,
+        }
+        Agent {
+            id: "goose", name: "Goose", aliases: [], bin: "goose",
+            path_env: "ANYROUTER_GOOSE_PATH",
+            install: "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+            docs: "https://goose-docs.ai/docs/getting-started/installation",
+            wire: Wire { base_url_env: "OPENAI_HOST", auth_env: "OPENAI_API_KEY", model_env: .Some("GOOSE_MODEL"), base_suffix: "", shadow_env: .None, gateway_discovery: false },
+            mcp: .Unsupported("Goose takes MCP servers as extensions in its config.yaml; add one with `goose configure`"),
+            help_example: "session --name work",
+            tint: .Green,
+        }
+        Agent {
+            id: "aider", name: "Aider", aliases: [], bin: "aider",
+            path_env: "ANYROUTER_AIDER_PATH",
+            install: "curl -LsSf https://aider.chat/install.sh | sh",
+            docs: "https://aider.chat/docs/install.html",
+            wire: Wire { base_url_env: "AIDER_OPENAI_API_BASE", auth_env: "AIDER_OPENAI_API_KEY", model_env: .Some("AIDER_MODEL"), base_suffix: "/v1", shadow_env: .None, gateway_discovery: false },
+            mcp: .Unsupported("Aider has no MCP support"),
+            help_example: "--architect",
+            tint: .Green,
+        }
+        Agent {
+            id: "crush", name: "Crush", aliases: [], bin: "crush",
+            path_env: "ANYROUTER_CRUSH_PATH",
+            install: "npm install -g @charmland/crush",
+            docs: "https://github.com/charmbracelet/crush",
+            wire: Wire { base_url_env: "ANYROUTER_BASE_URL", auth_env: "ANYROUTER_API_KEY", model_env: .None, base_suffix: "/v1", shadow_env: .None, gateway_discovery: false },
+            mcp: .CrushPrivate,
+            help_example: "--debug",
+            tint: .Magenta,
+        }
+        Agent {
+            id: "kilo", name: "Kilo Code", aliases: [], bin: "kilo",
+            path_env: "ANYROUTER_KILO_PATH",
+            install: "npm install -g @kilocode/cli",
+            docs: "https://kilo.ai/docs/code-with-ai/platforms/cli",
+            wire: Wire { base_url_env: "OPENAI_BASE_URL", auth_env: "ANYROUTER_API_KEY", model_env: .Some("OPENAI_MODEL"), base_suffix: "/v1", shadow_env: .None, gateway_discovery: false },
+            mcp: .OpencodeInline,
+            help_example: "--print-logs",
+            tint: .Blue,
+        }
+    ]
+}
+
+/// Every id, in display order.
+pub fn ids() -> Vec<str> {
+    ["claude", "codex", "opencode", "pi", "fx", "grok", "pool", "qwen", "goose", "aider", "crush", "kilo"]
+}
+
+/// The canonical id of this id or alias.
+pub fn canonical_id(name: str) -> Option<str> {
+    for a in all() {
+        if a.id == name || a.aliases.contains(name) { return .Some(a.id.clone()) }
+    }
+    .None
+}
+
+/// The agent with this id or alias.
+pub fn agent(name: str) -> Option<Agent> {
+    let rows = all()
+    while (try rows.pop()).ok() is .Some(a) {
+        if a.id == name || a.aliases.contains(name) { return .Some(move a) }
+    }
+    .None
+}

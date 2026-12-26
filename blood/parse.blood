@@ -1,0 +1,192 @@
+/// Command line words into a command, flags and passthrough (src/parse.rs).
+namespace anyr.parse
+
+pub const VALUE_FLAGS: str = " model effort footer max-turns schema fields prompt preset key args profile base-url config command-path claude-path timeout system plan-model do-model to from limit period days range cursor status type hub source tool connection data-mode agent channel fixture haiku sonnet opus fable think code fast target token url name description max-concurrency lines state questions data method idempotency-key visibility light title id label file owner search rating page sort reset endpoints expires dimensions prompts max-tokens concurrency provider gpu max-hours idle-stop region out "
+
+pub enum FlagValue {
+    Bool(bool)
+    Value(str)
+}
+
+pub struct ParsedArgs {
+    command: str
+    flags: Map<str, FlagValue>
+    passthrough: Vec<str>
+    /// Index in `passthrough` where the tokens after `--` start.
+    raw_from: Option<u64> = .None
+}
+
+/// Rust's `parsed.flag_true(name)`.
+pub fn ParsedArgs.flag_true(p: ParsedArgs, name: str) -> bool {
+    match p.flags.get_view(name) {
+        .Some(v) => v is .Bool(true)
+        .None => false
+    }
+}
+
+/// Rust's `get_string_flag(&parsed.flags, name)`: a non-empty value.
+pub fn ParsedArgs.flag(p: ParsedArgs, name: str) -> Option<str> {
+    string_flag(p.flags, name)
+}
+
+pub fn ParsedArgs.has_flag(p: ParsedArgs, name: str) -> bool {
+    p.flags.contains(name)
+}
+
+/// `--yes` or `--ok` skip confirmation prompts.
+pub fn ParsedArgs.skip_confirm(p: ParsedArgs) -> bool {
+    p.flag_true("yes") || p.flag_true("ok")
+}
+
+pub fn ParsedArgs.set_value(mut p: ParsedArgs, name: str, value: str) {
+    p.flags.insert(name.clone(), .Value(value.clone()))
+}
+
+/// A copy, for a command that edits its arguments before passing them on.
+pub fn ParsedArgs.copy_of(p: ParsedArgs) -> ParsedArgs {
+    let flags: Map<str, FlagValue> = Map.new()
+    for name in p.flags.keys_view() {
+        match p.flags.get_view(name) {
+            .Some(v) => match v {
+                .Bool(x) => flags.insert(name.clone(), .Bool(x))
+                .Value(x) => flags.insert(name.clone(), .Value(x.clone()))
+            }
+            .None => {}
+        }
+    }
+    ParsedArgs { command: p.command.clone(), flags: move flags, passthrough: p.passthrough.clone(), raw_from: p.raw_from }
+}
+
+/// Rust's `shift_passthrough`: the same run without its first positional.
+pub fn ParsedArgs.shifted(p: ParsedArgs) -> ParsedArgs {
+    let next = p.copy_of()
+    if !next.passthrough.is_empty() {
+        let rest: Vec<str> = []
+        for i in 1..next.passthrough.len() { rest.push(next.passthrough[i].clone()) }
+        next.passthrough = move rest
+        match next.raw_from {
+            .Some(r) => { next.raw_from = .Some(if r > 0 { r - 1 } else { 0 }) }
+            .None => {}
+        }
+    }
+    next
+}
+
+pub fn string_flag(flags: Map<str, FlagValue>, name: str) -> Option<str> {
+    match flags.get_view(name) {
+        .Some(v) => match v {
+            .Value(x) => if x.is_empty() { .None } else { .Some(x.clone()) }
+            .Bool(_) => .None
+        }
+        .None => .None
+    }
+}
+
+/// `--target` may repeat, and so may `relay --model`; `update --status` is a switch.
+pub fn takes_value(command: str, name: str) -> bool {
+    VALUE_FLAGS.contains(" $name ")
+        && !(name == "status" && (command == "update" || command == "upgrade"))
+        && !(command == "agents unset" && anyr.one_of(name, ["model", "profile", "key", "args"]))
+        && !(command == "report" && name == "file")
+}
+
+fn insert_value_flag(mut flags: Map<str, FlagValue>, command: str, name: str, value: str) {
+    if name == "target" || (command == "relay" && name == "model") {
+        match string_flag(flags, name) {
+            .Some(prev) => {
+                flags.insert(name.clone(), .Value("$prev,$value"))
+                return
+            }
+            .None => {}
+        }
+    }
+    flags.insert(name.clone(), .Value(value.clone()))
+}
+
+fn parse_bool_flag(name: str, raw: str) -> bool fails { anyr.exit.Fail } {
+    let t = std.text.ascii_lower_str(raw.trim())
+    if t == "" || t == "1" || t == "true" || t == "yes" || t == "on" { return true }
+    if t == "0" || t == "false" || t == "no" || t == "off" { return false }
+    // The value may be a pasted key.
+    let shown = anyr.key.mask_secrets(raw)
+    fail anyr.exit.err("Flag --$name does not take a value ($shown).")
+}
+
+/// Does a launcher keep `--name` / `--name=value` for itself? `--help` and
+/// `--json` are always anyr's.
+fn owns(owned: Vec<str>, arg: str) -> bool {
+    let name: view str = arg[2..]
+    let name = try { name[..name.find("=")?].clone() } catch { std.NotFound => name.to_owned() }
+    owned.contains(name) || name == "help" || name == "json"
+}
+
+pub fn parse_cli_args(tokens: [str]) -> ParsedArgs fails { anyr.exit.Fail } {
+    let command = if tokens.len() == 0 { "help" } else { tokens[0].clone() }
+    let rest: Vec<str> = []
+    for i in 1..tokens.len() { rest.push(tokens[i].clone()) }
+    let launcher = anyr.cmd.dispatch.launch_flags(command)
+    // `agents unset <id> --model` names a field to clear; it takes no value.
+    let verb = ""
+    for i in 0..rest.len() {
+        if rest[i].starts_with("--") { continue }
+        if i > 0 && rest[i - 1].starts_with("--") && !rest[i - 1].contains("=") && takes_value(command, rest[i - 1][2..].clone()) { continue }
+        verb = rest[i].clone()
+        break
+    }
+    let value_cmd = if command == "agents" && verb == "unset" { "agents unset" } else { command.clone() }
+    let flags: Map<str, FlagValue> = Map.new()
+    let passthrough: Vec<str> = []
+    let after_separator = false
+    let raw_from: Option<u64> = .None
+    let i: u64 = 0
+    while i < rest.len() {
+        let arg = rest[i].clone()
+        if after_separator {
+            passthrough.push(move arg)
+            i += 1
+            continue
+        }
+        if arg == "--" {
+            after_separator = true
+            raw_from = .Some(passthrough.len())
+            i += 1
+            continue
+        }
+        let agents_own = match launcher {
+            .Some(owned) => arg.starts_with("--") && !owns(owned, arg)
+            .None => false
+        }
+        if !arg.starts_with("--") || agents_own {
+            passthrough.push(move arg)
+            i += 1
+            continue
+        }
+        let body: view str = arg[2..]
+        let eq: Option<u64> = try body.find("=")
+        if eq is .Some(at) {
+            let eq_name = body[..at].clone()
+            let eq_value = body[at + 1..].clone()
+            if takes_value(value_cmd, eq_name) {
+                if eq_value.is_empty() { fail anyr.exit.err("Flag --$eq_name requires a value.") }
+                insert_value_flag(mut flags, command, eq_name, eq_value)
+            } else {
+                let on = parse_bool_flag(eq_name, eq_value)?
+                flags.insert(move eq_name, .Bool(on))
+            }
+            i += 1
+            continue
+        }
+        let name = body.to_owned()
+        if takes_value(value_cmd, name) {
+            if i + 1 >= rest.len() || rest[i + 1].starts_with("--") {
+                fail anyr.exit.err("Flag --$name requires a value.")
+            }
+            insert_value_flag(mut flags, command, name, rest[i + 1])
+            i += 2
+        } else {
+            flags.insert(move name, .Bool(true))
+            i += 1
+        }
+    }
+    ParsedArgs { command, flags: move flags, passthrough: move passthrough, raw_from }
+}

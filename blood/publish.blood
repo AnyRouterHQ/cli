@@ -1,0 +1,39 @@
+/// `anyr publish` and `anyr apps` (src/publish.rs). STUB: help, flags and verbs
+/// are real; the commands are not ported.
+namespace anyr.publish
+
+pub fn publish_flags() -> Vec<str> {
+    ["profile", "base-url", "config", "key", "json", "yes", "visibility", "dry-run", "light"]
+}
+
+pub fn apps_flags() -> Vec<str> {
+    ["profile", "base-url", "config", "key", "json", "yes", "if-exists"]
+}
+
+pub fn visibilities() -> Vec<str> { ["unlisted", "private", "public"] }
+
+pub fn apps_verbs() -> Vec<(str, str)> {
+    [("schema", "Print an app's JSON Schema, instructions and example"), ("ls", "List your submissions: <app>"), ("rm", "Delete a submission: <app> <id>"), ("visibility", "Change who can see it: <app> <id> private|unlisted|public")]
+}
+
+pub fn publish_help() -> str needs { anyr.Cli } { anyr.help.page("publish") }
+
+pub fn apps_help() -> str needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    let out = "$bin apps — inspect and manage what you published\n\nUsage:\n  $bin apps <verb> <app> [id] [--json]\n\nVerbs\n"
+    for v in apps_verbs() {
+        out.push("  ")
+        out.push(anyr.help.pad(v.0, 11))
+        out.push(" ${v.1}\n")
+    }
+    out.push("\nExamples\n  $$ $bin apps schema explain\n  $$ $bin apps ls explain\n  $$ $bin apps visibility explain k3f9a2 private\n  $$ $bin apps rm explain k3f9a2 --yes\n")
+    out
+}
+
+pub fn run_publish(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("publish")
+}
+
+pub fn run_apps(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("apps")
+}

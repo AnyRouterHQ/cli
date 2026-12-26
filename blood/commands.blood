@@ -1,0 +1,275 @@
+/// One run of the CLI: global flags, help, checks, then `dispatch`
+/// (src/commands.rs). The only place a failure is printed.
+namespace anyr.commands
+
+/// `anyr --json whoami` reads like `anyr whoami --json`: the global output
+/// flags may lead. With no command after them the run is `help`.
+fn hoist_global_flags(raw: Vec<str>) -> Vec<str> {
+    let lead: u64 = 0
+    while lead < raw.len() && (raw[lead] == "--json" || raw[lead] == "--quiet") { lead += 1 }
+    if lead == 0 { return raw.clone() }
+    let rest: Vec<str> = []
+    for i in lead..raw.len() { rest.push(raw[i].clone()) }
+    if rest.is_empty() { rest.push("help") }
+    let at = rest.len()
+    for i in 0..rest.len() {
+        if rest[i] == "--" {
+            at = i
+            break
+        }
+    }
+    let out: Vec<str> = []
+    for i in 0..at { out.push(rest[i].clone()) }
+    for i in 0..lead { out.push(raw[i].clone()) }
+    for i in at..rest.len() { out.push(rest[i].clone()) }
+    out
+}
+
+pub fn run(argv: Vec<str>) -> u8 needs { anyr.Cli } {
+    let code = run_inner(argv)
+    // Counts this run locally; a no-op while telemetry is off.
+    anyr.telemetry.on_exit(code)
+    code
+}
+
+fn run_inner(argv: Vec<str>) -> u8 needs { anyr.Cli } {
+    let first: u64 = if argv.len() > 0 && argv[0] == "--" { 1 } else { 0 }
+    // `--no-input` is global: it is read here, before any command sees its
+    // flags, and everything after a bare `--` belongs to the agent.
+    let stop = argv.len()
+    for i in first..argv.len() {
+        if argv[i] == "--" {
+            stop = i
+            break
+        }
+    }
+    let no_input = (anyr.env("ANYR_NO_INPUT") ?? "").trim() == "1"
+    let kept: Vec<str> = []
+    for i in first..argv.len() {
+        if i < stop && argv[i] == "--no-input" {
+            no_input = true
+            continue
+        }
+        kept.push(argv[i].clone())
+    }
+    anyr.term.set_no_input(no_input)
+    let raw = hoist_global_flags(kept)
+    // Completion runs before parsing: partial words like `--model` with no
+    // value must not error, and nothing may hit the network.
+    if raw.len() > 0 && raw[0] == "__complete" {
+        let words: Vec<str> = []
+        for i in 1..raw.len() { words.push(raw[i].clone()) }
+        for line in anyr.completion.complete(words) { anyr.out.line(line) }
+        return 0
+    }
+    // The detached telemetry sender; no startup hook may run here.
+    if raw.len() > 0 && raw[0] == "__telemetry-daily" {
+        anyr.telemetry.send_from_stdin()
+        return 0
+    }
+    // An app starts its agent through this, so no startup hook runs.
+    if raw.len() > 0 && raw[0] == anyr.hosted.COMMAND {
+        let rest: Vec<str> = []
+        for i in 1..raw.len() { rest.push(raw[i].clone()) }
+        return try {
+            let parsed = anyr.parse.parse_cli_args(rest)?
+            apply_env_base_url(mut parsed)
+            anyr.hosted.run(parsed)?
+        } catch { anyr.exit.Fail { code, message, request_id } => report(anyr.exit.Fail { code, message, request_id }) }
+    }
+    let argv0: Option<str> = match std.os.argv0_bytes() {
+        .Some(b) => (try b.to_str()).ok()
+        .None => .None
+    }
+    anyr.help.set_invoked_bin(anyr.help.resolve_bin(argv0, anyr.env("ANYR_DISPLAY_BIN")))
+    anyr.help.set_invoked_args(raw)
+
+    let outcome: Result<anyr.parse.ParsedArgs, anyr.exit.Fail> = try anyr.parse.parse_cli_args(raw)
+    let parsed = match outcome {
+        .Ok(p) => p
+        .Err(e) => {
+            anyr.counters.start(if raw.len() > 0 { raw[0].clone() } else { "" })
+            anyr.exit.set_json_errors(raw.contains("--json") || env_says_json())
+            anyr.exit.print(anyr.exit.usage(e.message))
+            return anyr.exit.USAGE
+        }
+    }
+    let json_mode = parsed.flag_true("json") || env_says_json()
+    anyr.exit.set_json_errors(json_mode)
+    if json_mode && !parsed.has_flag("json") { parsed.flags.insert("json", .Bool(true)) }
+    apply_env_base_url(mut parsed)
+
+    let command = parsed.command.clone()
+    if command == "--version" || command == "-v" || command == "-V" || command == "version" {
+        let built = anyr.buildinfo.display_time()
+        if json_mode {
+            let o = anyr.json.object()
+            o.push("version", anyr.json.s(anyr.VERSION))
+            o.push("built", anyr.json.s(built))
+            anyr.out.line(anyr.json.compact((move o).finish()))
+        } else {
+            anyr.out.line("${anyr.VERSION} (built $built)")
+        }
+        return 0
+    }
+
+    // An empty argv parses to "help", so check emptiness first: a real
+    // terminal gets the launcher, and so does dump mode.
+    anyr.counters.start(if raw.is_empty() { "menu" } else { command.clone() })
+    if raw.is_empty() && (anyr.term.is_interactive() || anyr.tui.wants_dump(parsed)) {
+        anyr.autoupdate.on_startup("menu", parsed)
+        let empty = parsed.copy_of()
+        empty.command = "menu"
+        empty.passthrough = []
+        empty.raw_from = .None
+        return try { anyr.cmd.menu.run_menu(empty)? } catch {
+            anyr.exit.Fail { code, message, request_id } => report(anyr.exit.Fail { code, message, request_id })
+        }
+    }
+    anyr.autoupdate.on_startup(command, parsed)
+
+    let code = try { route(raw, mut parsed, json_mode)? } catch {
+        anyr.exit.Fail { code, message, request_id } => report(anyr.exit.Fail { code, message, request_id })
+    }
+    code
+}
+
+/// Everything after the startup hooks: help, the unknown-command answer, flag
+/// checks and the command itself.
+fn route(raw: Vec<str>, mut parsed: anyr.parse.ParsedArgs, json_mode: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let command = parsed.command.clone()
+    if raw.is_empty() || command == "help" || command == "--help" || command == "-h" {
+        match unknown_help_topic(parsed.passthrough) {
+            .Some(bad) => fail help_topic_fail(bad)
+            .None => {}
+        }
+        let topic: str = if parsed.passthrough.len() > 0 { parsed.passthrough[0].clone() } else { "" }
+        let listing = topic == "commands" || topic == "help" || topic == "all"
+        if json_mode && (parsed.passthrough.is_empty() || listing) {
+            anyr.out.line(anyr.registry.tree_json())
+        } else if topic == "agents" {
+            anyr.out.text(anyr.registry.agents_guide())
+        } else if parsed.flag_true("all") || listing {
+            anyr.out.text(anyr.help.commands_help())
+        } else {
+            match topic_help(parsed.passthrough) {
+                .Some(help) => anyr.out.text(help)
+                .None => anyr.out.text(anyr.help.root_help())
+            }
+        }
+        return 0
+    }
+    if !anyr.cmd.dispatch.known_command(command) {
+        let bin = anyr.help.invoked_bin()
+        let flag = command.starts_with("-")
+        let what = if flag { "flag" } else { "command" }
+        let near: Option<str> = if flag { .None } else { anyr.cmd.dispatch.suggest_command(command) }
+        let next = match near {
+            .Some(n) => "did you mean `$bin $n`?"
+            .None => "run `$bin --help`"
+        }
+        let error = anyr.term.err("error:")
+        let mark = anyr.term.dim("hint:")
+        fail anyr.exit.usage("$error unknown $what \"$command\"\n$mark $next")
+    }
+    let canonical = anyr.cmd.dispatch.canonical_command(command)
+    let bare = parsed.passthrough.is_empty() && anyr.registry.bare_is_help(canonical)
+    if json_mode && (anyr.cmd.dispatch.wants_help(parsed) || bare) {
+        match anyr.registry.command_entry(command) {
+            .Some(entry) => {
+                anyr.exit.print_data(entry.clone())
+                return 0
+            }
+            .None => {}
+        }
+    }
+    if anyr.cmd.dispatch.wants_help(parsed) {
+        let topic = anyr.cmd.dispatch.help_topic(parsed)
+        let help = anyr.help.command_help(topic)
+        if help.is_none() && command == "auth" { help = anyr.help.command_help("auth") }
+        match help {
+            .Some(text) => {
+                anyr.out.text(text)
+                return 0
+            }
+            .None => {}
+        }
+    }
+    match anyr.cmd.dispatch.allowed_flags(command) {
+        .Some(allowed) => anyr.cmd.dispatch.assert_known_flags(command, parsed.flags, allowed)?
+        .None => {}
+    }
+    // `--key-stdin` on a sign-in is `--key -`: one line from stdin, so no
+    // secret is in argv. `byok` keeps its own `--key-stdin` (a provider key).
+    let sign_in = canonical == "login" || canonical == "setup" || canonical == "auth" || canonical == "account"
+    if sign_in && parsed.flag_true("key-stdin") {
+        parsed.flags.remove("key-stdin")
+        parsed.set_value("key", "-")
+    }
+    // Login handles `--key` itself; `auth login` is the same.
+    let auth_login = canonical == "auth" && parsed.passthrough.len() > 0 && (parsed.passthrough[0] == "login" || parsed.passthrough[0] == "setup")
+    if !(canonical == "login" || canonical == "setup" || auth_login) {
+        // JSON mode keeps stderr to error objects, so the `--key` advice is
+        // dropped there.
+        anyr.key.normalize_key_flag(mut parsed, !json_mode)?
+    }
+    anyr.cmd.dispatch.dispatch(canonical, parsed)?
+}
+
+/// `ANYROUTER_BASE_URL` points anyr at another gateway. `--base-url` wins over
+/// it, and it wins over the account's `base_url`. anyr exports it to some agents
+/// with `/v1` on the end, so that suffix is not part of the base.
+fn apply_env_base_url(mut parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } {
+    let raw = anyr.env("ANYROUTER_BASE_URL") ?? ""
+    let url = raw.trim()
+    let end = url.len()
+    while end > 0 && url[..end].ends_with("/") { end -= 1 }
+    if url[..end].ends_with("/v1") { end -= 3 }
+    while end > 0 && url[..end].ends_with("/") { end -= 1 }
+    if end > 0 { parsed.set_value(anyr.key.ENV_BASE_URL_FLAG, "${url[..end]}") }
+}
+
+/// `ANYR_OUTPUT=json` turns on `--json` for every command.
+fn env_says_json() -> bool needs { anyr.Cli } {
+    std.text.eq_ignore_ascii_case((anyr.env("ANYR_OUTPUT") ?? "").trim(), "json")
+}
+
+/// Print a failed command's error once and return its exit number.
+fn report(f: anyr.exit.Fail) -> u8 needs { anyr.Cli } {
+    let code = anyr.exit.refine(f.code, f.message)
+    anyr.exit.print(anyr.exit.Fail { code, message: f.message.clone(), request_id: f.request_id.clone() })
+    anyr.exit.number(code)
+}
+
+/// The first word of `help <words>` that is not a real topic, if any.
+fn unknown_help_topic(words: Vec<str>) -> Option<str> needs { anyr.Cli } {
+    if words.is_empty() { return .None }
+    if !known_topic(words[0]) { return .Some(words[0].clone()) }
+    if words[0] == "auth" && words.len() > 1 && !known_topic(words[1]) { return .Some(words[1].clone()) }
+    .None
+}
+
+fn known_topic(w: str) -> bool needs { anyr.Cli } {
+    w == "agents" || w == "all" || anyr.cmd.dispatch.known_command(w) || anyr.help.command_help(w).is_some()
+}
+
+/// Help for `help <topic>` / `help auth <sub>`; None falls back to root help.
+fn topic_help(words: Vec<str>) -> Option<str> needs { anyr.Cli } {
+    if words.is_empty() { return .None }
+    if words[0] == "auth" && words.len() > 1 {
+        let help = anyr.help.command_help(words[1])
+        if help.is_some() { return help }
+    }
+    anyr.help.command_help(words[0])
+}
+
+fn help_topic_fail(topic: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    let next = match anyr.cmd.dispatch.suggest_command(topic) {
+        .Some(near) => "did you mean `$bin help $near`?"
+        .None => "run `$bin --help`"
+    }
+    let error = anyr.term.err("error:")
+    let mark = anyr.term.dim("hint:")
+    anyr.exit.usage("$error unknown help topic \"$topic\"\n$mark $next")
+}

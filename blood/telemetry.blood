@@ -1,0 +1,9 @@
+/// Anonymous usage pings (src/telemetry.rs). STUB: the Blood build counts and
+/// sends nothing.
+namespace anyr.telemetry
+
+/// Runs once at process exit.
+pub fn on_exit(code: u8) needs { anyr.Cli } {}
+
+/// The detached daily sender (`__telemetry-daily`).
+pub fn send_from_stdin() needs { anyr.Cli } {}

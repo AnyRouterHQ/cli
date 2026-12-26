@@ -1,0 +1,266 @@
+/// Exit codes and the one place errors are printed (src/exit.rs).
+///
+/// Every command `fails { anyr.exit.Fail }`; `commands.run` prints it once
+/// (text, or one JSON line in JSON mode) and exits with its number.
+namespace anyr.exit
+
+pub const OK: u8 = 0
+pub const ERROR: u8 = 1
+pub const USAGE: u8 = 2
+/// No key, a rejected key, or a key without the scope.
+pub const AUTH: u8 = 3
+/// HTTP 402.
+pub const PAYMENT_REQUIRED: u8 = 4
+/// HTTP 403 for a model that needs the caller's own provider key.
+pub const BYOK_REQUIRED: u8 = 5
+pub const RATE_LIMITED: u8 = 6
+pub const AGENT_NOT_INSTALLED: u8 = 7
+pub const NETWORK: u8 = 8
+/// Kinds that share another kind's exit number; `number` maps them.
+pub const NOT_FOUND: u8 = 9
+pub const CONFIRM_REQUIRED: u8 = 10
+
+/// Ends the message of a command the Blood build has not ported.
+pub const NOT_BUILT: str = "not in the Blood build yet"
+
+/// A failed command. `request_id` is the failed HTTP reply's, if there was one;
+/// copy it when wrapping (`Fail { message: "...", ..e }`), which also keeps the code.
+pub struct Fail {
+    code: u8
+    message: str
+    request_id: str = ""
+}
+
+/// A plain failure, exit 1.
+pub fn err(message: str) -> Fail { Fail { code: ERROR, message: message.clone() } }
+
+/// Bad flag, argument or subcommand, exit 2.
+pub fn usage(message: str) -> Fail { Fail { code: USAGE, message: message.clone() } }
+
+/// Rust's `exit::tag(code, message)`.
+pub fn tag(code: u8, message: str) -> Fail { Fail { code, message: message.clone() } }
+
+pub struct Code { code: u8, name: str, meaning: str }
+
+/// The table `anyr commands --json` and `anyr help agents` print.
+pub fn codes() -> Vec<Code> {
+    [
+        Code { code: OK, name: "ok", meaning: "success" },
+        Code { code: ERROR, name: "failed", meaning: "the request or command failed; a missing model, key or id reads code not_found" },
+        Code { code: USAGE, name: "bad_usage", meaning: "bad flag, argument or subcommand, or --no-input needed a value; nothing was sent" },
+        Code { code: AUTH, name: "not_signed_in", meaning: "no key, a rejected key, or a key without the scope" },
+        Code { code: PAYMENT_REQUIRED, name: "credits_exhausted", meaning: "HTTP 402; add credits or change plan" },
+        Code { code: BYOK_REQUIRED, name: "byok_required", meaning: "HTTP 403; the model needs your own provider key" },
+        Code { code: RATE_LIMITED, name: "rate_limited", meaning: "HTTP 429; retry later" },
+        Code { code: AGENT_NOT_INSTALLED, name: "agent_not_installed", meaning: "the agent binary is not installed" },
+        Code { code: NETWORK, name: "gateway_unreachable", meaning: "no answer: DNS, TLS, connect or timeout; retry reads freely, writes only if idempotent" },
+        Code { code: 130, name: "interrupted", meaning: "stopped by a signal (Ctrl-C)" },
+    ]
+}
+
+/// The exit number a kind publishes: not_found exits 1, confirm_required 2.
+pub fn number(kind: u8) -> u8 {
+    if kind == NOT_FOUND { ERROR } else if kind == CONFIRM_REQUIRED { USAGE } else { kind }
+}
+
+/// Codes worth retrying unchanged after a pause.
+pub fn retryable(code: u8) -> bool { code == RATE_LIMITED || code == NETWORK }
+
+pub fn set_json_errors(on: bool) needs { anyr.Cli } { anyr.state.Session.set_json_errors(on) }
+pub fn json_errors() -> bool needs { anyr.Cli } { anyr.state.Session.json_errors() }
+
+/// Exit code for an HTTP status that is not 2xx.
+pub fn for_status(status: u16) -> u8 {
+    if status == 401 || status == 403 { AUTH }
+    else if status == 402 { PAYMENT_REQUIRED }
+    else if status == 404 { NOT_FOUND }
+    else if status == 429 { RATE_LIMITED }
+    else { ERROR }
+}
+
+/// `for_status`, reading the gateway's error code from the body: a 403 is a
+/// rejected key, or a model that needs the caller's own provider key.
+pub fn for_response(status: u16, body: str) -> u8 {
+    if status != 403 { return for_status(status) }
+    let v = anyr.json.parse(body) ?? .Null
+    match anyr.json.str_at(v, "/error/code") {
+        .Some(code) => {
+            let rejected: Vec<str> = ["invalid_api_key", "missing_api_key", "unauthorized", "auth_failed"]
+            if rejected.contains(code) { AUTH } else { BYOK_REQUIRED }
+        }
+        .None => AUTH
+    }
+}
+
+/// A plain error that says the server never answered is a network failure;
+/// one naming a restricted key is an auth failure.
+pub fn refine(code: u8, message: str) -> u8 {
+    if code != ERROR { return code }
+    if message.contains(anyr.http.SCOPE_ERROR) || message.contains(anyr.http.KEY_REJECTED) { return AUTH }
+    if message.contains(anyr.http.UNREACHABLE) && !message.contains("HTTP ") { return NETWORK }
+    code
+}
+
+/// The failure for a command that would ask `question` but cannot.
+pub fn confirm_required(question: str) -> Fail needs { anyr.Cli } {
+    let hint = anyr.term.dim("hint:")
+    let again = anyr.help.rerun_with_yes()
+    tag(CONFIRM_REQUIRED, "$question Pass --yes to confirm in a script.\n$hint $again")
+}
+
+fn name(code: u8) -> str {
+    if code == NOT_FOUND { return "not_found" }
+    if code == CONFIRM_REQUIRED { return "confirm_required" }
+    for c in codes() {
+        if c.code == code { return c.name.clone() }
+    }
+    "error"
+}
+
+/// Print a failure once: `error: <message>` on stderr, and in JSON mode the
+/// envelope `{"ok":false,"error":{…}}` on stdout.
+pub fn print(f: Fail) needs { anyr.Cli } {
+    let message = with_next_step(f.message)
+    if message.trim().is_empty() { return }
+    anyr.counters.note_error(f.code, message)
+    if json_errors() {
+        anyr.out.line(json_line(f.code, message, f.request_id))
+    }
+    let message = anyr.key.mask_secrets(message)
+    if has_prefix(message) || message.ends_with(NOT_BUILT) || (f.code == USAGE && !is_single_sentence(message)) {
+        std.sys.Stdio.eprintln(message)
+    } else {
+        let prefix = anyr.term.err("error:")
+        std.sys.Stdio.eprintln("$prefix $message")
+    }
+}
+
+/// A one-line message ending in `Run: x`, `Try: x` or `Use: x` becomes the
+/// message plus a `hint:` line.
+fn with_next_step(message: str) -> str needs { anyr.Cli } {
+    let t = ""
+    t.push(message.trim_end())
+    if t.contains("\n") || has_prefix(t) { return message.clone() }
+    for pair in [(". Run: ", "run `", "`"), (". Try: ", "one of ", ""), (". Use: ", "usage: ", "")] {
+        let at = try { t.find(pair.0)? } catch { std.NotFound => continue }
+        let head = ""
+        head.push(t[..at])
+        let rest = ""
+        rest.push(t[at + pair.0.len()..])
+        let mark = anyr.term.dim("hint:")
+        let tail = rest.trim()
+        return "$head\n$mark ${pair.1}$tail${pair.2}"
+    }
+    message.clone()
+}
+
+/// Plain sentences get the `error:` prefix. Usage lines and multi-line help
+/// text print as they are.
+fn is_single_sentence(message: str) -> bool {
+    let first = message.trim_start()
+    !message.trim_end().contains("\n") && !first.starts_with("Usage") && !first.starts_with("usage")
+}
+
+fn has_prefix(message: str) -> bool {
+    let at = try { message.find("error:")? } catch { std.NotFound => return false }
+    at < 12
+}
+
+/// One-line JSON error envelope (ANSI and the `error:` prefix removed; `hint:`
+/// lines move to `hint`).
+pub fn json_line(code: u8, message: str, request_id: str) -> str {
+    let plain = strip_ansi(anyr.key.mask_secrets(message))
+    let text: Vec<str> = []
+    let hints: Vec<str> = []
+    let url: Option<str> = .None
+    let retry_after: Option<u64> = .None
+    for line in plain.lines() {
+        let t = line.trim()
+        if t.starts_with("hint:") {
+            hints.push(t[5..].trim())
+        } else if t.starts_with("url:") {
+            url = .Some(t[4..].trim().clone())
+        } else if t.starts_with("retry_after_s:") {
+            let n = std.num.parse_u64(t[14..].trim()) ?? std.u64.MAX
+            retry_after = if n == std.u64.MAX { .None } else { .Some(n) }
+        } else {
+            text.push(line.trim_end().clone())
+        }
+    }
+    let msg = std.text.join(text, "\n").trim().clone()
+    if msg.starts_with("error:") { msg = msg[6..].trim_start().clone() }
+    let err = anyr.json.object()
+    err.push("code", anyr.json.s(name(code)))
+    err.push("exit", anyr.json.n(number(code).to_u64()))
+    err.push("message", anyr.json.s(msg))
+    err.push("retryable", anyr.json.b(retryable(code)))
+    let status = http_status(plain)
+    if status is .Some(n) { err.push("status", anyr.json.n(n)) }
+    if url is .Some(u) { err.push("url", anyr.json.s(u)) }
+    if retry_after is .Some(n) { err.push("retry_after_s", anyr.json.n(n)) }
+    if !hints.is_empty() { err.push("hint", anyr.json.s(std.text.join(hints, "\n"))) }
+    // Only an error from an HTTP reply gets the id.
+    if !request_id.is_empty() && code != USAGE && code != CONFIRM_REQUIRED && code != NETWORK && plain.contains("HTTP ") {
+        err.push("request_id", anyr.json.s(request_id))
+    }
+    let top = anyr.json.object()
+    top.push("ok", anyr.json.b(false))
+    top.push("error", (move err).finish())
+    anyr.json.compact((move top).finish())
+}
+
+/// The three digits after the first "HTTP ".
+fn http_status(plain: str) -> Option<u64> {
+    let at = try { plain.find("HTTP ")? } catch { std.NotFound => return .None }
+    if at + 8 > plain.len() || !plain.is_char_boundary(at + 8) { return .None }
+    let n = std.num.parse_u64(plain[at + 5..at + 8]) ?? 0
+    if n > 0 { .Some(n) } else { .None }
+}
+
+/// The success envelope every `--json` answer is wrapped in.
+pub fn ok_envelope(move data: std.json.Value) -> std.json.Value {
+    let top = anyr.json.object()
+    top.push("ok", anyr.json.b(true))
+    top.push("data", data)
+    (move top).finish()
+}
+
+/// Print a `--json` answer: the success envelope, pretty, on stdout.
+pub fn print_data(move data: std.json.Value) needs { anyr.Cli } {
+    anyr.out.line(anyr.json.pretty(ok_envelope(move data)))
+}
+
+/// Drop ANSI CSI and OSC (hyperlink) sequences.
+pub fn strip_ansi(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) != 0x1b {
+            out.push_byte(s.byte(i))
+            i += 1
+            continue
+        }
+        if i + 1 >= n { break }
+        let kind = s.byte(i + 1)
+        i += 2
+        if kind == '[' {
+            while i < n {
+                let c = s.byte(i)
+                i += 1
+                if c >= '@' && c <= '~' { break }
+            }
+        } else if kind == ']' {
+            while i < n {
+                let c = s.byte(i)
+                i += 1
+                if c == 0x07 { break }
+                if c == 0x1b {
+                    i += 1
+                    break
+                }
+            }
+        }
+    }
+    out.to_str() ?? ""
+}

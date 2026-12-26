@@ -1,0 +1,156 @@
+/// API keys: validation, masking, and which key, account and gateway a run
+/// uses (src/key.rs).
+namespace anyr.key
+
+/// Test fixtures that once overwrote a real key: treat them like "no key".
+/// Where `ANYROUTER_BASE_URL` rides among the parsed flags, so every command
+/// that resolves a base URL sees it. Not a flag a command lists.
+pub const ENV_BASE_URL_FLAG: str = "env-base-url"
+
+/// `--key -` reads one line from stdin. A literal `--key sk-…` still works but
+/// lands in argv (`ps`, shell history), so it warns. Returns the key and whether
+/// it came from stdin; None for an empty flag.
+pub fn key_from_flag(raw: str, warn: bool) -> Option<(str, bool)> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let trimmed = raw.trim()
+    if trimmed == "-" {
+        let key = anyr.term.prompt("")?
+        if key.is_empty() { fail anyr.exit.err("No key on stdin (expected `--key -` to read one line).") }
+        return .Some((key, true))
+    }
+    if trimmed.is_empty() { return .None }
+    if warn {
+        std.sys.Stdio.eprintln("warning: --key puts the secret in your process list and shell history; prefer `--key -` (stdin), ANYROUTER_API_KEY, or --paste.")
+    }
+    .Some((trimmed.clone(), false))
+}
+
+/// Resolve `--key -` once, up front, for commands that read the flag through
+/// `resolve_api_key` (stdin can only be read once). A literal key warns once
+/// here. Login-family commands handle the flag themselves.
+pub fn normalize_key_flag(mut parsed: anyr.parse.ParsedArgs, warn: bool) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let raw = match anyr.parse.string_flag(parsed.flags, "key") {
+        .Some(v) => v.clone()
+        .None => return
+    }
+    match key_from_flag(raw, warn)? {
+        .Some(found) => parsed.set_value("key", found.0)
+        .None => { let _ = parsed.flags.remove("key") }
+    }
+}
+
+pub fn is_dummy_key(value: str) -> bool {
+    let t = std.text.ascii_lower_str(value.trim())
+    t == "sk-ar-v1-test" || t == "sk-ar-v1-testkey" || t == "sk-ar-v1-test-key"
+}
+
+pub fn is_token_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+/// Reject anything that is not a whole AnyRouter API key before it is stored.
+/// The message never repeats the input.
+pub fn validate_api_key(key: str) fails { anyr.exit.Fail } {
+    if !key.starts_with("sk-ar-v1-") {
+        fail anyr.exit.err("That is not an AnyRouter API key. Copy the whole key, which starts with sk-ar-v1.")
+    }
+    let body: view str = key[9..]
+    let well_formed = body.len() >= 16 && body.len() <= 128 && !body.contains("sk-ar-v1")
+    for i in 0..body.len() {
+        if !is_token_char(body.byte(i)) { well_formed = false }
+    }
+    if !well_formed || is_dummy_key(key) {
+        fail anyr.exit.err("That API key looks cut off or malformed. Copy the whole key and try again.")
+    }
+}
+
+/// The first `n` characters of `s`.
+fn head_chars(s: str, n: u64) -> str {
+    let out = ""
+    let k: u64 = 0
+    for c in s.chars() {
+        if k == n { break }
+        out.push_char(c)
+        k += 1
+    }
+    out
+}
+
+fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+/// `sk-ar-v1-abcde…wxyz`; `<none>` for no key.
+pub fn mask_api_key(key: Option<str>) -> str {
+    let k: str = match key {
+        .Some(v) => v.trim().clone()
+        .None => ""
+    }
+    if k.is_empty() { return "<none>" }
+    let prefix_len: u64 = if k.starts_with("sk-ar-v1-") { 14 } else { 8 }
+    let count = char_count(k)
+    // Too short to show a prefix and a suffix without showing most of it.
+    if count <= prefix_len + 8 {
+        return if k.starts_with("sk-ar-v1-") { "sk-ar-v1-…" } else if k.starts_with("ak_") { "ak_…" } else { "…" }
+    }
+    let out = head_chars(k, prefix_len)
+    out.push("…")
+    let n: u64 = 0
+    for c in k.chars() {
+        if n >= count - 4 { out.push_char(c) }
+        n += 1
+    }
+    out
+}
+
+/// True when the bytes before `at` are a `%XX` escape or a literal `\n`, `\t`, `\r`.
+fn after_escape(s: str, at: u64) -> bool {
+    let pct = at >= 3 && s.byte(at - 3) == '%' && is_hex(s.byte(at - 2)) && is_hex(s.byte(at - 1))
+    let esc = at >= 2 && s.byte(at - 2) == '\\' && (s.byte(at - 1) == 'n' || s.byte(at - 1) == 't' || s.byte(at - 1) == 'r')
+    pct || esc
+}
+
+fn is_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+/// Mask every `sk-ar-v1-…` and `ak_…` token in free text. The short `ak_`
+/// must not be glued to a word character before it, except after an escape.
+pub fn mask_secrets(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let prev_word = false
+    while i < text.len() {
+        let c = text.byte(i)
+        let long = c == 's' && at_marker(text, i, "sk-ar-v1-")
+        let short = c == 'a' && at_marker(text, i, "ak_") && (!prev_word || after_escape(text, i))
+        if long || short {
+            let end = i
+            while end < text.len() && is_token_char(text.byte(end)) { end += 1 }
+            let token: view str = text[i..end]
+            let prefix_len: u64 = if long { 14 } else { 8 }
+            if token.len() > prefix_len + 4 {
+                out.push_str(mask_api_key(.Some(token.to_owned())))
+            } else {
+                out.push_str(head_chars(token.clone(), prefix_len))
+                out.push_str("…")
+            }
+            i = end
+            prev_word = true
+            continue
+        }
+        prev_word = is_token_char(c)
+        out.push_byte(c)
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+fn at_marker(text: str, at: u64, marker: str) -> bool {
+    if at + marker.len() > text.len() { return false }
+    for j in 0..marker.len() {
+        if text.byte(at + j) != marker.byte(j) { return false }
+    }
+    true
+}

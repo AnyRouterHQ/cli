@@ -1,0 +1,6 @@
+/// `anyr extract` (src/cmd/extract.rs). Not in the Blood build yet.
+namespace anyr.cmd.extract
+
+pub fn run_extract(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("extract")
+}

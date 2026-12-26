@@ -1,0 +1,637 @@
+/// The command tree as data: `commands --json`, `schema` and the agent guide
+/// (src/registry.rs).
+namespace anyr.registry
+
+/// `canonical_command` plus the aliases only this map folds in.
+fn canonical_of(name: str) -> str {
+    match name {
+        "status" => "whoami"
+        "setup" => "login"
+        _ => anyr.cmd.dispatch.canonical_command(name)
+    }
+}
+
+/// Group (id, title), in the order `help --all` prints them.
+pub fn groups() -> Vec<(str, str)> {
+    [("auth", "Sign in"), ("chat", "Chat and models"), ("launch", "Launch"), ("relay", "Relay"), ("publish", "Publish"), ("account", "Account"), ("setup", "Setup and help")]
+}
+
+/// The everyday commands the short `anyr --help` shows.
+fn everyday() -> Vec<str> { ["login", "chat", "models", "claude", "relay", "artifact", "usage"] }
+
+fn global_flags() -> Vec<(str, str)> {
+    [("json", "{ok,data} on stdout where the command has a JSON form; errors as {ok:false,error} on stdout, text on stderr"), ("quiet", "No update notices or background update check"), ("help", "Help for this command")]
+}
+
+fn env_vars() -> Vec<(str, str)> {
+    [("ANYROUTER_API_KEY", "Inference key (sk-ar-v1-…); wins over the saved login"), ("ANYROUTER_MANAGEMENT_KEY", "Management key (ak_…) for presets, byok, keys rotate, stats and device removal"), ("ANYROUTER_PROFILE", "Use another saved account"), ("ANYR_OUTPUT", "json: same as --json on every command"), ("ANYR_QUIET", "1: same as --quiet"), ("NO_COLOR", "Plain text, no ANSI colour")]
+}
+
+pub fn group(canonical: str) -> str {
+    match canonical {
+        "login" | "logout" | "auth" | "whoami" | "account" => "auth"
+        "chat" | "models" | "embed" | "extract" | "eval" | "decision" | "task" | "delegate" | "prompt" => "chat"
+        "agents" | "sandbox" | "acp" | "t3" => "launch"
+        "relay" => "relay"
+        "artifact" | "publish" | "apps" => "publish"
+        "usage" | "credits" | "stats" | "keys" | "byok" | "presets" | "logs" | "generation" | "transactions" | "mcp" | "api" => "account"
+        _ => if anyr.agents.ids().contains(canonical) { "launch" } else { "setup" }
+    }
+}
+
+pub fn subcommands(canonical: str) -> Vec<str> {
+    match canonical {
+        "auth" => ["login", "logout", "status", "switch", "token", "list", "add", "rename", "remove"]
+        "account" => ["list", "use", "add", "rename", "remove"]
+        "agents" => ["list", "get", "show", "set", "unset", "install"]
+        "models" => ["list", "show", "use"]
+        "keys" => ["list", "create", "set", "unset", "show", "update", "audit", "rotate", "revoke"]
+        "byok" => ["list", "add", "rm", "test", "providers"]
+        "presets" => ["list", "show", "create", "edit", "rm"]
+        "prompt" => ["search", "get", "vote", "comment", "review"]
+        "mcp" => ["tools", "call", "url", "add", "connections"]
+        "logs" => ["sessions"]
+        "credits" => ["balance", "history"]
+        "stats" => ["summary", "usage", "keys", "models", "burn"]
+        "config" => ["get", "set", "unset", "path", "edit", "open", "use"]
+        "relay" => ["start", "stop", "status", "logs", "models", "devices", "pool", "pair", "rename", "unpair", "doctor"]
+        "artifact" => ["publish", "ls", "rm", "visibility", "data", "connection"]
+        "apps" => ["schema", "ls", "rm", "visibility"]
+        "pool" => ["stats", "providers", "free", "relay"]
+        "api" => ["me", "credits", "keys", "logs", "presets", "aliases", "models", "providers", "dashboard", "hubs", "connections"]
+        "onboard" => ["impl", "plan", "fix", "deploy", "cp"]
+        "completion" => anyr.completion.shells()
+        "telemetry" => ["status", "on", "off", "reset"]
+        "sandbox" => anyr.sandbox.cli.subcommands()
+        _ => []
+    }
+}
+
+/// Does `--json` print JSON on stdout (not only JSON errors)?
+fn has_json_output(canonical: str) -> bool {
+    if anyr.agents.ids().contains(canonical) && canonical != "pool" { return false }
+    if canonical == "commands" || canonical == "help" || canonical == "schema" { return true }
+    match anyr.cmd.dispatch.allowed_flags(canonical) {
+        .Some(f) => f.contains("json")
+        .None => false
+    }
+}
+
+/// Canonical commands in `commands()` order (aliases folded in).
+pub fn canonical_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for c in anyr.cmd.dispatch.commands() {
+        if canonical_of(c.0) == c.0 && !out.contains(c.0) { out.push(c.0.clone()) }
+    }
+    out
+}
+
+pub fn summary(name: str) -> str {
+    for c in anyr.cmd.dispatch.commands() {
+        if c.0 == name { return c.1.clone() }
+    }
+    ""
+}
+
+pub fn aliases(canonical: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in anyr.cmd.dispatch.commands() {
+        if c.0 != canonical && canonical_of(c.0) == canonical { out.push(c.0.clone()) }
+    }
+    out
+}
+
+fn flags(canonical: str) -> Vec<str> {
+    let out: Vec<str> = []
+    match anyr.cmd.dispatch.allowed_flags(canonical) {
+        .Some(all) => for f in all {
+            if f != "json" && f != "quiet" && f != "help" && f != "dump-tui" { out.push(f.clone()) }
+        }
+        .None => {}
+    }
+    out.sort()
+    out
+}
+
+/// `anyr impl|plan|fix|deploy|cp` are shortcuts for `anyr onboard <mode>`.
+pub fn is_shortcut(canonical: str) -> bool {
+    subcommands("onboard").contains(canonical)
+}
+
+/// Commands that print their help when run with no subcommand.
+pub fn bare_is_help(canonical: str) -> bool {
+    canonical == "api" || canonical == "apps" || canonical == "auth" || canonical == "prompt"
+}
+
+fn strings(items: Vec<str>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for x in items { out.push(anyr.json.s(x)) }
+    anyr.json.array(move out)
+}
+
+fn found(name: str) -> Option<str> {
+    let want = canonical_of(name)
+    for n in canonical_names() {
+        if n == want { return .Some(n.clone()) }
+    }
+    .None
+}
+
+/// One command's entry, as in `commands --json` (`--help --json` prints it).
+pub fn command_entry(name: str) -> Option<std.json.Value> {
+    let canonical = match found(name) {
+        .Some(n) => n.clone()
+        .None => return .None
+    }
+    let o = anyr.json.object()
+    o.push("name", anyr.json.s(canonical))
+    o.push("summary", anyr.json.s(summary(canonical)))
+    o.push("group", anyr.json.s(group(canonical)))
+    o.push("everyday", anyr.json.b(everyday().contains(canonical)))
+    o.push("aliases", strings(aliases(canonical)))
+    o.push("subcommands", strings(subcommands(canonical)))
+    o.push("flags", strings(flags(canonical)))
+    o.push("json", anyr.json.b(has_json_output(canonical)))
+    .Some((move o).finish())
+}
+
+fn named_rows(rows: Vec<(str, str)>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for r in rows {
+        let o = anyr.json.object()
+        o.push("name", anyr.json.s(r.0))
+        o.push("summary", anyr.json.s(r.1))
+        out.push((move o).finish())
+    }
+    anyr.json.array(move out)
+}
+
+fn exit_codes() -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for c in anyr.exit.codes() {
+        let o = anyr.json.object()
+        o.push("code", anyr.json.n(c.code.to_u64()))
+        o.push("name", anyr.json.s(c.name))
+        o.push("meaning", anyr.json.s(c.meaning))
+        out.push((move o).finish())
+    }
+    anyr.json.array(move out)
+}
+
+/// The whole command tree, one JSON document, pretty.
+pub fn tree_json() -> str needs { anyr.Cli } {
+    let commands: Vec<std.json.Value> = []
+    for n in canonical_names() {
+        match command_entry(n) {
+            .Some(e) => commands.push(e.clone())
+            .None => {}
+        }
+    }
+    let group_rows: Vec<std.json.Value> = []
+    for g in groups() {
+        let o = anyr.json.object()
+        o.push("id", anyr.json.s(g.0))
+        o.push("title", anyr.json.s(g.1))
+        group_rows.push((move o).finish())
+    }
+    let bin = anyr.help.invoked_bin()
+    let top = anyr.json.object()
+    top.push("schema", anyr.json.s("anyr.commands/v1"))
+    top.push("version", anyr.json.s(anyr.VERSION))
+    top.push("bin", anyr.json.s(bin))
+    top.push("usage", anyr.json.s("$bin <command> [subcommand] [args] [--flags]"))
+    top.push("global_flags", named_rows(global_flags()))
+    top.push("env", named_rows(env_vars()))
+    top.push("exit_codes", exit_codes())
+    top.push("groups", anyr.json.array(move group_rows))
+    top.push("commands", anyr.json.array(move commands))
+    anyr.json.pretty((move top).finish())
+}
+
+/// The credential a command path sends: none, an inference key or a
+/// management key.
+@derive(Copy, Eq)
+pub enum Auth {
+    None
+    Sk
+    Ak
+}
+
+/// What a command path needs and does. A subcommand without a row inherits
+/// its command's row.
+pub struct Spec {
+    path: str
+    auth: Auth = .None
+    network: bool = false
+    mutating: bool = false
+    /// Asks before acting; off a terminal it needs `--yes`.
+    confirms: bool = false
+    args: Vec<str>
+}
+
+/// Runs on this machine only and changes nothing.
+fn local_row(path: str, args: Vec<str>) -> Spec {
+    Spec { path: path.clone(), args: args.clone() }
+}
+
+/// Changes local state without a request.
+fn edit_row(path: str, args: Vec<str>) -> Spec {
+    Spec { path: path.clone(), mutating: true, args: args.clone() }
+}
+
+/// Reads from the API.
+fn read_row(path: str, auth: Auth, args: Vec<str>) -> Spec {
+    Spec { path: path.clone(), auth, network: true, args: args.clone() }
+}
+
+/// Creates or changes something through the API.
+fn write_row(path: str, auth: Auth, args: Vec<str>) -> Spec {
+    Spec { path: path.clone(), auth, network: true, mutating: true, args: args.clone() }
+}
+
+/// A write that asks first.
+fn guarded_row(path: str, auth: Auth, args: Vec<str>) -> Spec {
+    Spec { path: path.clone(), auth, network: true, mutating: true, confirms: true, args: args.clone() }
+}
+
+/// One row per command (launchers share one) and per subcommand that differs.
+fn specs() -> Vec<Spec> {
+    [
+        write_row("login", .None, [])
+        edit_row("logout", [])
+        read_row("whoami", .Sk, [])
+        read_row("api", .Sk, ["<resource|METHOD>", "[verb|path]", "[id]"])
+        guarded_row("api keys", .Sk, ["[verb]", "[id]"])
+        guarded_row("api presets", .Ak, ["[verb]", "[slug]"])
+        guarded_row("publish", .Sk, ["<app>", "[file|-]"])
+        read_row("apps", .Sk, [])
+        read_row("apps schema", .Sk, ["<app>"])
+        read_row("apps ls", .Sk, ["<app>"])
+        guarded_row("apps rm", .Sk, ["<app>", "<id>"])
+        write_row("apps visibility", .Sk, ["<app>", "<id>", "<visibility>"])
+        read_row("decision", .Sk, [])
+        read_row("models", .None, [])
+        read_row("models show", .None, ["<model>"])
+        edit_row("models use", ["<model>"])
+        read_row("usage", .Sk, [])
+        read_row("logs", .Sk, [])
+        read_row("generation", .Sk, ["<id>"])
+        read_row("presets", .Ak, [])
+        read_row("presets show", .Ak, ["<slug>"])
+        write_row("presets create", .Ak, ["<slug>"])
+        write_row("presets edit", .Ak, ["<slug>"])
+        guarded_row("presets rm", .Ak, ["<slug>"])
+        read_row("prompt", .None, ["<subcommand>"])
+        read_row("prompt search", .None, ["<words>"])
+        read_row("prompt get", .None, ["<slug>"])
+        write_row("prompt vote", .Sk, ["<slug>", "up|down"])
+        write_row("prompt comment", .Sk, ["<slug>", "[text|-]"])
+        write_row("prompt review", .Sk, ["<slug>", "[text|-]"])
+        read_row("mcp", .Sk, [])
+        read_row("mcp tools", .Sk, ["[query]"])
+        guarded_row("mcp call", .Sk, ["<tool>", "[json|-|@file]"])
+        local_row("mcp url", [])
+        edit_row("mcp add", ["<agent>"])
+        read_row("transactions", .Sk, [])
+        read_row("credits", .Sk, ["[balance|history]"])
+        read_row("stats", .Ak, ["[report]"])
+        read_row("stats models", .None, [])
+        read_row("stats burn", .None, [])
+        read_row("chat", .Sk, ["[prompt|-]"])
+        read_row("embed", .Sk, ["[text…]"])
+        read_row("extract", .Sk, ["<path>…"])
+        read_row("eval", .Sk, ["[prompt]"])
+        guarded_row("task", .Sk, ["<request>"])
+        write_row("delegate", .Sk, ["<task>"])
+        read_row("acp", .Sk, ["[agent]"])
+        write_row("t3", .Sk, [])
+        read_row("keys", .Sk, [])
+        write_row("keys create", .Sk, ["[name]"])
+        write_row("keys set", .Sk, ["<agent>"])
+        edit_row("keys unset", ["<agent>"])
+        read_row("keys show", .Sk, ["<last4|id|hash>"])
+        write_row("keys update", .Sk, ["<last4|id|hash>"])
+        guarded_row("keys rotate", .Ak, ["<last4|id|hash>"])
+        guarded_row("keys revoke", .Sk, ["<last4|id|hash>"])
+        read_row("byok", .Ak, [])
+        guarded_row("byok add", .Ak, ["<provider>"])
+        guarded_row("byok rm", .Ak, ["<provider>"])
+        read_row("byok test", .Ak, ["[provider]"])
+        read_row("artifact", .Sk, [])
+        guarded_row("artifact publish", .Sk, ["<file|dir>"])
+        guarded_row("artifact rm", .Sk, ["<id>"])
+        guarded_row("artifact visibility", .Sk, ["<id>", "<visibility>"])
+        guarded_row("artifact data", .Sk, ["<id>"])
+        write_row("artifact connection", .Ak, ["tools", "<connection>", "<tool>"])
+        local_row("account", [])
+        edit_row("account use", ["<name>"])
+        write_row("account add", .None, ["[name]"])
+        edit_row("account rename", ["<old>", "<new>"])
+        edit_row("account remove", ["<name>"])
+        local_row("agents", [])
+        local_row("agents list", [])
+        local_row("agents get", ["<agent>"])
+        edit_row("agents set", ["<agent>"])
+        edit_row("agents unset", ["<agent>"])
+        Spec { path: "agents install", args: ["<agent>"], network: true, mutating: true, confirms: true }
+        local_row("auth", [])
+        write_row("auth login", .None, [])
+        edit_row("auth logout", [])
+        read_row("auth status", .Sk, [])
+        edit_row("auth switch", ["[name]"])
+        local_row("auth list", [])
+        write_row("auth add", .None, ["[name]"])
+        edit_row("auth rename", ["<old>", "<new>"])
+        edit_row("auth remove", ["<name>"])
+        local_row("config", [])
+        edit_row("config edit", [])
+        local_row("config open", [])
+        edit_row("config use", ["<name>"])
+        local_row("menu", [])
+        local_row("onboard", [])
+        local_row("impl", [])
+        local_row("plan", [])
+        local_row("fix", [])
+        local_row("deploy", [])
+        local_row("cp", [])
+        read_row("relay", .Sk, [])
+        write_row("relay start", .Sk, [])
+        edit_row("relay stop", [])
+        local_row("relay status", [])
+        local_row("relay logs", [])
+        local_row("relay models", [])
+        guarded_row("relay devices", .Sk, ["[ls|rename|pool|rm]", "[id]"])
+        write_row("relay pool", .Sk, ["[on|off]"])
+        write_row("relay pair", .Sk, [])
+        write_row("relay rename", .Sk, ["<name>"])
+        guarded_row("relay unpair", .Sk, [])
+        read_row("pool stats", .None, [])
+        read_row("pool providers", .None, [])
+        read_row("pool free", .None, [])
+        read_row("pool relay", .None, [])
+        write_row("upgrade", .None, [])
+        local_row("completion", ["<shell>"])
+        local_row("commands", [])
+        local_row("schema", ["[command…]"])
+        Spec { path: "sandbox", args: [], network: true }
+        guarded_row("sandbox up", .None, [])
+        write_row("sandbox attach", .None, ["<id>"])
+        write_row("sandbox pull", .None, ["<id>"])
+        write_row("sandbox down", .None, ["<id>"])
+        read_row("sandbox ls", .None, [])
+        local_row("telemetry", [])
+        local_row("telemetry status", [])
+        edit_row("telemetry on", [])
+        edit_row("telemetry off", [])
+        edit_row("telemetry reset", [])
+        Spec { path: "report", args: [], confirms: true }
+        local_row("help", ["[topic]"])
+    ]
+}
+
+fn flag_enum(command: str, flag: str) -> Option<Vec<str>> {
+    if flag == "effort" { return .Some(anyr.spawn.reasoning_levels()) }
+    if command == "upgrade" && flag == "channel" { return .Some(["stable", "beta"]) }
+    if command == "publish" && flag == "visibility" { return .Some(anyr.publish.visibilities()) }
+    if command == "artifact" && flag == "visibility" { return .Some(anyr.artifact.visibilities()) }
+    if command == "artifact" && flag == "data-mode" { return .Some(anyr.artifact.data_modes()) }
+    if command == "stats" && flag == "range" { return .Some(["3m", "12m", "all"]) }
+    .None
+}
+
+fn flag_env(flag: str) -> Option<str> {
+    match flag {
+        "key" => .Some("ANYROUTER_API_KEY")
+        "profile" => .Some("ANYROUTER_PROFILE")
+        "json" => .Some("ANYR_OUTPUT")
+        "quiet" => .Some("ANYR_QUIET")
+        _ => .None
+    }
+}
+
+/// Value flags whose value is a whole number.
+fn is_int_flag(flag: str) -> bool {
+    anyr.one_of(flag, ["limit", "page", "rating", "days", "timeout", "lines", "max-concurrency", "max-tokens", "concurrency", "dimensions"])
+}
+
+/// `{name, type, required, enum?, env?}` for one flag of `command` on `path`.
+fn typed_flag(command: str, path: str, flag: str, summary: Option<str>) -> std.json.Value {
+    let choices = flag_enum(command, flag)
+    let kind = if !anyr.parse.takes_value(path, flag) { "bool" }
+        else if choices.is_some() { "enum" }
+        else if is_int_flag(flag) { "int" }
+        else { "string" }
+    let o = anyr.json.object()
+    o.push("name", anyr.json.s(flag))
+    o.push("type", anyr.json.s(kind))
+    o.push("required", anyr.json.b(false))
+    match choices {
+        .Some(c) => o.push("enum", strings(c))
+        .None => {}
+    }
+    match flag_env(flag) {
+        .Some(env) => { if kind != "bool" || flag != "key" { o.push("env", anyr.json.s(env)) } }
+        .None => {}
+    }
+    match summary {
+        .Some(s) => o.push("summary", anyr.json.s(s))
+        .None => {}
+    }
+    (move o).finish()
+}
+
+fn row_of(rows: Vec<Spec>, path: str) -> Option<u64> {
+    for i in 0..rows.len() {
+        if rows[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+/// The row for `path` (`keys create`), falling back to its command's row. A
+/// subcommand inherits what its command needs and does, not its args.
+fn spec(rows: Vec<Spec>, path: str) -> Spec {
+    match row_of(rows, path) {
+        .Some(i) => return copy_spec(rows[i], true)
+        .None => {}
+    }
+    let parts = path.split(" ")
+    let sub = parts.len() > 1
+    match row_of(rows, parts[0].clone()) {
+        .Some(i) => copy_spec(rows[i], !sub)
+        // Every launcher without a row of its own: a headless run asks first.
+        .None => Spec { path: "", auth: .Sk, network: true, confirms: true, args: if sub { [] } else { ["[agent args…]"] } }
+    }
+}
+
+fn copy_spec(s: Spec, args: bool) -> Spec {
+    Spec { path: s.path.clone(), auth: s.auth, network: s.network, mutating: s.mutating, confirms: s.confirms, args: if args { s.args.clone() } else { [] } }
+}
+
+/// Exit codes a path can return, from what it does.
+fn exits(command: str, s: Spec) -> std.json.Value {
+    let codes: Vec<u8> = [anyr.exit.OK, anyr.exit.ERROR, anyr.exit.USAGE]
+    if s.network {
+        codes.push(anyr.exit.NOT_FOUND)
+        codes.push(anyr.exit.RATE_LIMITED)
+        codes.push(anyr.exit.NETWORK)
+    }
+    if !(s.auth == .None) {
+        codes.push(anyr.exit.AUTH)
+        codes.push(anyr.exit.PAYMENT_REQUIRED)
+    }
+    if s.confirms { codes.push(anyr.exit.CONFIRM_REQUIRED) }
+    let agent = anyr.agents.ids().contains(command)
+    if agent { codes.push(anyr.exit.BYOK_REQUIRED) }
+    if agent || command == "acp" || command == "t3" { codes.push(anyr.exit.AGENT_NOT_INSTALLED) }
+    let numbers: Vec<u8> = []
+    for c in codes { numbers.push(anyr.exit.number(c)) }
+    numbers.sort()
+    let out: Vec<std.json.Value> = []
+    let last: u8 = 255
+    for c in numbers {
+        if c != last { out.push(anyr.json.n(c.to_u64())) }
+        last = c
+    }
+    anyr.json.array(move out)
+}
+
+fn auth_name(a: Auth) -> str {
+    match a {
+        .None => "none"
+        .Sk => "sk"
+        .Ak => "ak"
+    }
+}
+
+/// Mutating paths that are safe to repeat.
+fn idempotent() -> Vec<str> {
+    ["logout", "models use", "keys set", "keys unset", "keys update", "mcp add", "artifact visibility", "artifact data", "artifact connection", "apps visibility", "account use", "auth logout", "auth switch", "config use", "agents set", "agents unset", "agents install", "t3", "telemetry on", "telemetry off", "relay stop", "relay pool"]
+}
+
+/// `schema` with the shared `$$defs` it reaches, so one entry validates on its own.
+fn with_defs(schema: std.json.Value, defs: std.json.Value) -> std.json.Value {
+    let used = anyr.json.object()
+    let names: Vec<str> = []
+    let text = anyr.json.compact(schema)
+    if defs is .Object { keys, values } {
+        loop {
+            let before = names.len()
+            for i in 0..keys.len() {
+                let name = keys[i].clone()
+                if !names.contains(name) && text.contains("#/$$defs/$name\"") {
+                    text.push(anyr.json.compact(values[i]))
+                    used.push(name, values[i].clone())
+                    names.push(name)
+                }
+            }
+            if names.len() == before { break }
+        }
+    }
+    if names.is_empty() { return schema.clone() }
+    let out = anyr.json.object()
+    if schema is .Object { keys, values } {
+        for i in 0..keys.len() { out.push(keys[i].clone(), values[i].clone()) }
+    }
+    out.push("$$defs", (move used).finish())
+    (move out).finish()
+}
+
+/// One `anyr schema` entry: a command (`keys`) or a subcommand (`keys create`).
+fn schema_entry(command: str, sub: Option<str>, out: std.json.Value, rows: Vec<Spec>, version: Option<str>) -> std.json.Value needs { anyr.Cli } {
+    let path = match sub {
+        .Some(s) => "$command $s"
+        .None => command.clone()
+    }
+    let s = spec(rows, path)
+    let text = match sub {
+        .None => summary(command)
+        .Some(name) => {
+            let found = ""
+            for r in anyr.completion.subcommands(command) {
+                if r.0 == name { found = r.1.clone() }
+            }
+            found
+        }
+    }
+    let flag_rows: Vec<std.json.Value> = []
+    for f in flags(command) { flag_rows.push(typed_flag(command, path, f, .None)) }
+    let o = anyr.json.object()
+    o.push("name", anyr.json.s(path))
+    o.push("summary", anyr.json.s(text))
+    o.push("aliases", strings(if sub.is_none() { aliases(command) } else { [] }))
+    o.push("subcommands", strings(if sub.is_none() { subcommands(command) } else { [] }))
+    o.push("flags", anyr.json.array(move flag_rows))
+    o.push("args", strings(s.args))
+    o.push("auth", anyr.json.s(auth_name(s.auth)))
+    o.push("mutating", anyr.json.b(s.mutating))
+    o.push("idempotent", anyr.json.b(!s.mutating || idempotent().contains(path)))
+    o.push("json", anyr.json.b(has_json_output(command)))
+    o.push("exits", exits(command, s))
+    let defs = anyr.json.at(out, "/$$defs") ?? .Null
+    match anyr.json.at(out, "/commands") {
+        .Some(all) => match all.get_view(path) {
+            .Some(schema) => o.push("output", with_defs(schema, defs))
+            .None => match anyr.json.at(out, "/passthrough") {
+                .Some(list) => {
+                    if list is .List(items) {
+                        for i in 0..items.len() {
+                            if items[i].as_str() == .Some(path.clone()) { o.push("output_passthrough", anyr.json.b(true)) }
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    match version {
+        .Some(v) => o.push("schema", anyr.json.s(v))
+        .None => {}
+    }
+    (move o).finish()
+}
+
+/// `anyr schema [command [subcommand]]`: the whole map, or one entry.
+pub fn schema(path: Vec<str>) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let outputs = anyr.json.parse(anyr.help.doc("outputs")) ?? .Null
+    let rows = specs()
+    if path.is_empty() {
+        let global: Vec<std.json.Value> = []
+        for g in global_flags() { global.push(typed_flag("", "", g.0, .Some(g.1.clone()))) }
+        let entries: Vec<std.json.Value> = []
+        for name in canonical_names() {
+            entries.push(schema_entry(name, .None, outputs, rows, .None))
+            for sub in subcommands(name) {
+                entries.push(schema_entry(name, .Some(sub.clone()), outputs, rows, .None))
+            }
+        }
+        let top = anyr.json.object()
+        top.push("schema", anyr.json.s("anyr.schema/v2"))
+        top.push("version", anyr.json.s(anyr.VERSION))
+        top.push("bin", anyr.json.s(anyr.help.invoked_bin()))
+        top.push("global_flags", anyr.json.array(move global))
+        top.push("exit_codes", exit_codes())
+        top.push("commands", anyr.json.array(move entries))
+        return (move top).finish()
+    }
+    let words = std.text.join(path, " ")
+    let bin = anyr.help.invoked_bin()
+    let unknown = "No command \"$words\". Run: $bin schema"
+    let command = match found(path[0]) {
+        .Some(c) => c.clone()
+        .None => fail anyr.exit.tag(anyr.exit.NOT_FOUND, unknown)
+    }
+    let sub: Option<str> = .None
+    if path.len() > 2 { fail anyr.exit.tag(anyr.exit.NOT_FOUND, unknown) }
+    if path.len() == 2 {
+        if !subcommands(command).contains(path[1]) { fail anyr.exit.tag(anyr.exit.NOT_FOUND, unknown) }
+        sub = .Some(path[1].clone())
+    }
+    schema_entry(command, sub, outputs, rows, .Some("anyr.schema/v2"))
+}
+
+/// `anyr help agents`: how a coding agent should drive the CLI.
+pub fn agents_guide() -> str needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    anyr.help.doc("agents").replace("anyr ", "$bin ")
+}

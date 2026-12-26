@@ -1,0 +1,57 @@
+/// What the Rust CLI keeps in thread-locals and statics, as one stateful
+/// service. See "State" in AGENTS.md.
+namespace anyr.state
+
+pub struct Run {
+    json: bool = false
+    no_input: bool = false
+    bin: str = "anyr"
+    args: Vec<str> = []
+}
+
+pub service Session default Session.Live {
+    fn json_errors() -> bool;
+    fn set_json_errors(on: bool);
+    fn no_input() -> bool;
+    fn set_no_input(on: bool);
+    fn invoked_bin() -> str;
+    fn set_invoked_bin(name: str);
+    fn invoked_args() -> Vec<str>;
+    fn set_invoked_args(args: Vec<str>);
+}
+
+pub layer Session.Live: Session {
+    let cell: std.sync.Mutex<Run> = std.sync.Mutex.new(Run {})
+    fn json_errors() -> bool { cell.with({ r => r.json }) }
+    fn set_json_errors(on: bool) { cell.with({ r => { r.json = on } }) }
+    fn no_input() -> bool { cell.with({ r => r.no_input }) }
+    fn set_no_input(on: bool) { cell.with({ r => { r.no_input = on } }) }
+    fn invoked_bin() -> str { cell.with({ r => r.bin.clone() }) }
+    fn set_invoked_bin(name: str) { cell.with({ r => { r.bin = name.clone() } }) }
+    fn invoked_args() -> Vec<str> { cell.with({ r => r.args.clone() }) }
+    fn set_invoked_args(args: Vec<str>) { cell.with({ r => { r.args = args.clone() } }) }
+}
+
+namespace anyr
+
+/// Everything a command may do: the machine, TLS, DNS and this run's state.
+/// `main` provides it once; a test does the same with a temp ANYROUTER_HOME.
+/// Is `x` one of `list`? A literal list has no `.contains` of its own.
+pub fn one_of(x: str, list: Vec<str>) -> bool { list.contains(x) }
+
+pub bundle Cli = { std.sys.Host, anyr.state.Session.Live, http.tls.Live, http.DnsLookup }
+
+/// An environment variable, if it is set and UTF-8.
+pub fn env(name: str) -> Option<str> needs { std.sys.Env } {
+    (try std.os.env(name)).ok()
+}
+
+/// A flag-like variable: `1`/`true`/`yes` or `0`/`false`/`no`, else `default`
+/// (`bool_env` in src/tui/mod.rs).
+pub fn bool_env(name: str, default: bool) -> bool needs { std.sys.Env } {
+    let v = env(name) ?? ""
+    let t = std.text.ascii_lower_str(v.trim())
+    if t == "1" || t == "true" || t == "yes" { true }
+    else if t == "0" || t == "false" || t == "no" { false }
+    else { default }
+}

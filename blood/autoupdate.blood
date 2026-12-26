@@ -1,0 +1,5 @@
+/// Update notices and the background check (src/autoupdate.rs). STUB: the Blood
+/// build never checks for updates.
+namespace anyr.autoupdate
+
+pub fn on_startup(command: str, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } {}

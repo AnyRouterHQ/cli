@@ -1,0 +1,7 @@
+/// The full screen views (src/tui/). Only the dump switch is here so far.
+namespace anyr.tui
+
+/// `--dump-tui` / `ANYR_TUI_DUMP=1`: print one frame and exit.
+pub fn wants_dump(parsed: anyr.parse.ParsedArgs) -> bool needs { anyr.Cli } {
+    parsed.flag_true("dump-tui") || anyr.bool_env("ANYR_TUI_DUMP", false)
+}

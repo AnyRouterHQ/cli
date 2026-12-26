@@ -1,0 +1,124 @@
+/// Shell completion (src/completion.rs). One engine (`anyr __complete`)
+/// answers every shell.
+namespace anyr.completion
+
+pub fn shells() -> Vec<str> { ["bash", "zsh", "fish", "powershell"] }
+
+/// Subcommands per command, shared with help, schema and dispatch.
+pub fn subcommands(command: str) -> Vec<(str, str)> {
+    match command {
+        "auth" => [("login", "Sign in"), ("logout", "Remove the stored key"), ("status", "Show the signed-in account"), ("token", "Print the active API key"), ("switch", "Switch the active account"), ("list", "List saved accounts"), ("add", "Sign in to another account"), ("rename", "Rename an account"), ("remove", "Remove an account")]
+        "agents" => [("list", "Every agent: installed, model, account, key source"), ("get", "One agent's settings"), ("show", "Alias of get"), ("set", "Bind a model, account, key (stdin) or args"), ("unset", "Clear a model, account, key or args"), ("install", "Run the agent's installer")]
+        "account" => [("list", "List accounts"), ("use", "Switch the active account"), ("add", "Sign in to another account"), ("rename", "Rename an account"), ("remove", "Remove an account")]
+        "keys" => [("list", "List API keys"), ("create", "Create an API key"), ("set", "Give a coding agent its own key"), ("unset", "Remove a coding agent's own key"), ("show", "Limit, spent, endpoints and expiry of a key"), ("update", "Change a key's limit, endpoints, expiry or state"), ("audit", "List keys that look unused"), ("rotate", "New secret for a key; the old one stops working"), ("revoke", "Revoke an API key")]
+        "logs" => [("sessions", "List agent sessions")]
+        "credits" => [("balance", "Credits remaining (same as usage)"), ("history", "Credit ledger (same as transactions)")]
+        "stats" => [("summary", "Your requests, tokens, cost and latency"), ("usage", "Your spend and tokens per day"), ("keys", "Requests and spend per API key"), ("models", "Top models across the platform (public)"), ("burn", "Tokens per day across the platform (public)")]
+        "config" => [("get", "Print current settings"), ("set", "Change a setting"), ("unset", "Clear a setting"), ("path", "Print the config file path"), ("edit", "Edit the config file in your editor"), ("open", "Open the config file with the system opener"), ("use", "Switch the active account")]
+        "sandbox" => [("up", "Create a sandbox, sync the repo, start the model and agent"), ("attach", "Reattach the agent to a running sandbox"), ("pull", "Bring the sandbox changes back as a patch"), ("down", "Pull the patch, then destroy the sandbox"), ("ls", "List running sandboxes")]
+        "telemetry" => [("status", "On or off, why, and the next payload"), ("on", "Turn anonymous usage pings on"), ("off", "Turn anonymous usage pings off"), ("reset", "Rotate the random install id")]
+        "completion" => [("bash", "Bash completion script"), ("zsh", "Zsh completion script"), ("fish", "Fish completion script"), ("powershell", "PowerShell completion script")]
+        "models" => [("list", "List catalog model ids"), ("ls", "Alias of list"), ("show", "Show one model"), ("use", "Set the default model")]
+        "byok" => [("list", "List provider keys with BYOK / DONATED badges"), ("add", "Add a provider key (--donate shares it with the pool)"), ("rm", "Delete a saved provider key"), ("test", "Check a saved key (or --key-stdin before saving)"), ("providers", "Providers that accept BYOK, with your badge")]
+        "mcp" => [("tools", "List or search the MCP tools your key may use"), ("call", "Run one MCP tool"), ("url", "Print the MCP endpoint URL"), ("add", "Wire it into claude, codex, opencode or cursor"), ("connections", "List upstream MCP connections")]
+        "presets" => [("list", "List presets"), ("show", "Show one preset"), ("create", "Create a preset from --model a,b"), ("edit", "Change models, fallback, sort or name"), ("rm", "Delete a preset")]
+        "prompt" => [("search", "Find prompts by words"), ("get", "Print a prompt's text"), ("vote", "Vote up or down"), ("comment", "Add a comment"), ("review", "Rate a prompt, 1 to 5")]
+        "pool" => [("stats", "Providers, keys, donors, free coverage"), ("providers", "Per provider: keys and donors"), ("free", "Backends the pool serves for free now"), ("relay", "On-device relay pool availability")]
+        "relay" => [("start", "Serve local models (--detach for background)"), ("stop", "Stop the running relay"), ("status", "Show whether it runs and what it serves"), ("logs", "Show the background relay log"), ("models", "List local models; enable or disable them"), ("devices", "List, rename, pool or remove paired devices"), ("pool", "Show or set pool sharing (on|off)"), ("pair", "Pair this device"), ("rename", "Rename a paired device"), ("unpair", "Remove this device from your account"), ("doctor", "Check macOS, fm serve, Decider, network, auth")]
+        "onboard" => [("impl", "Prompt to implement"), ("plan", "Prompt to plan"), ("fix", "Prompt to fix"), ("deploy", "Prompt to deploy"), ("cp", "Prompt to commit and push")]
+        "api" => anyr.api.resources()
+        "apps" => anyr.publish.apps_verbs()
+        "artifact" => anyr.artifact.verbs()
+        _ => []
+    }
+}
+
+fn prefixed(current: str, items: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for it in items {
+        if !it.0.starts_with(current) { continue }
+        if it.1.is_empty() { out.push(it.0.clone()) } else { out.push("${it.0}\t${it.1}") }
+    }
+    out
+}
+
+fn bare(values: Vec<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for v in values { out.push((v.clone(), "")) }
+    out
+}
+
+fn command_rows(skip: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for c in anyr.cmd.dispatch.commands() {
+        if c.0 != skip { out.push((c.0.clone(), c.1.clone())) }
+    }
+    out
+}
+
+/// Candidates for the word being completed. `words` excludes the binary name;
+/// the last one is the (possibly empty) partial word.
+pub fn complete(words: Vec<str>) -> Vec<str> needs { anyr.Cli } {
+    let n = words.len()
+    let current: str = if n == 0 { "" } else { words[n - 1].clone() }
+    let before: Vec<str> = []
+    for i in 0..(if n == 0 { 0 } else { n - 1 }) { before.push(words[i].clone()) }
+
+    // After `--` everything belongs to the wrapped agent.
+    if before.contains("--") { return [] }
+    if before.is_empty() { return prefixed(current, command_rows("")) }
+    let command = before[0].clone()
+
+    // Value for the previous `--flag`.
+    let last = before[before.len() - 1].clone()
+    if last.starts_with("--") {
+        let flag = last[2..].clone()
+        if before.len() > 1 && anyr.parse.VALUE_FLAGS.contains(" $flag ") {
+            return prefixed(current, bare(anyr.cmd.dispatch.value_choices(flag)))
+        }
+    }
+
+    let canonical = anyr.cmd.dispatch.canonical_command(command)
+    if current.starts_with("-") {
+        let flags: Vec<str> = []
+        match anyr.cmd.dispatch.allowed_flags(canonical) {
+            .Some(all) => for f in all { flags.push("--$f") }
+            .None => {}
+        }
+        if anyr.cmd.dispatch.launch_flags(canonical) is .Some(_) {
+            for name in anyr.cmd.portable.names() {
+                let flag = "--$name"
+                if !flags.contains(flag) { flags.push(move flag) }
+            }
+        }
+        flags.push("--help")
+        return prefixed(current, bare(flags))
+    }
+
+    let positional: Vec<str> = []
+    for i in 1..before.len() {
+        if !before[i].starts_with("-") { positional.push(before[i].clone()) }
+    }
+    let count = positional.len()
+    if canonical == "api" && count == 1 { return prefixed(current, anyr.api.verbs(positional[0])) }
+    if (canonical == "account" || canonical == "config" || canonical == "auth") && count == 1 && (positional[0] == "use" || positional[0] == "switch") {
+        return prefixed(current, bare(anyr.cmd.dispatch.value_choices("profile")))
+    }
+    if canonical == "schema" && count == 0 { return prefixed(current, command_rows("schema")) }
+    if canonical == "schema" && count == 1 {
+        return prefixed(current, subcommands(anyr.cmd.dispatch.canonical_command(positional[0])))
+    }
+    if count == 0 { return prefixed(current, subcommands(canonical)) }
+    []
+}
+
+/// The shell script that wires `<bin> __complete` into `shell`.
+pub fn script(shell: str, bin: str) -> Option<str> {
+    let body = match shell {
+        "bash" | "zsh" | "fish" | "powershell" => anyr.assets.doc("completion_$shell") ?? ""
+        "pwsh" => anyr.assets.doc("completion_powershell") ?? ""
+        _ => return .None
+    }
+    let func = bin.replace("-", "_").replace(".", "_")
+    .Some(body.replace("{bin}", bin).replace("{func}", func))
+}

@@ -1,0 +1,7 @@
+/// Local run counters (src/counters.rs). STUB.
+namespace anyr.counters
+
+/// Called right after argument parsing.
+pub fn start(command: str) needs { anyr.Cli } {}
+
+pub fn note_error(code: u8, message: str) needs { anyr.Cli } {}

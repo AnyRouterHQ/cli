@@ -1,0 +1,10 @@
+/// `anyr usage` and `anyr credits` (src/cmd/usage.rs).
+namespace anyr.cmd.usage
+
+pub fn run_usage(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("usage")
+}
+
+pub fn run_credits(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("credits")
+}

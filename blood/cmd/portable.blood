@@ -1,0 +1,174 @@
+/// Portable launcher flags (src/cmd/portable.rs). Owned by the launcher port.
+///
+/// STUB: `help_lines` is text captured from the Rust CLI's `<agent> --help`
+/// (0.1.58). Replace it with the ALIASES table when launching is ported, and
+/// keep these two signatures.
+namespace anyr.cmd.portable
+
+/// The alias names, for completion.
+pub fn names() -> Vec<str> {
+    ["yolo", "effort", "print", "continue", "resume", "system", "append-system", "add-dir", "cwd", "max-turns", "no-tools", "no-skills"]
+}
+
+/// The portable-flag lines of `anyr <agent> --help`.
+pub fn help_lines(agent: str) -> str {
+    match agent {
+        "claude" => r#"  --yolo                Skip permission prompts; passes --dangerously-skip-permissions
+  --effort <level>      Reasoning effort: minimal | low | medium | high | xhigh | max; sets MAX_THINKING_TOKENS
+  --print               Answer the prompt that follows it without the UI, then exit; passes -p
+  --continue            Continue the most recent session; passes --continue
+  --resume [<id>]       Resume a session by id; with no id, the agent's own picker or latest; passes --resume <id>
+  --system <text>       Replace the system prompt; passes --system-prompt <text>
+  --append-system <text> Add text to the default system prompt; passes --append-system-prompt <text>
+  --add-dir <path>      Let the agent use one more directory (repeatable); passes --add-dir <path>
+  --cwd <path>          No effect: Claude Code has no working-directory flag
+  --max-turns <n>       Stop after this many agent turns; passes --max-turns <n> (hidden from --help)
+  --no-tools, --tools-off Start with every built-in tool off; passes --tools=
+  --no-skills, --skills-off Do not load skills; passes --disable-slash-commands
+"#
+        "codex" => r#"  --yolo                Skip permission prompts; passes --dangerously-bypass-approvals-and-sandbox
+  --effort <level>      Reasoning effort: minimal | low | medium | high | xhigh | max; passes -c model_reasoning_effort="<level>"
+  --print               Answer the prompt that follows it without the UI, then exit; passes exec
+  --continue            Continue the most recent session; passes resume --last
+  --resume [<id>]       Resume a session by id; with no id, the agent's own picker or latest; passes resume <id>
+  --system <text>       No effect: Codex has no system-prompt flag
+  --append-system <text> No effect: Codex has no system-prompt flag
+  --add-dir <path>      Let the agent use one more directory (repeatable); passes --add-dir <path>
+  --cwd <path>          Working directory for the session; passes --cd <path>
+  --max-turns <n>       No effect: Codex has no turn-limit flag
+  --no-tools, --tools-off No effect: Codex has no tools switch
+  --no-skills, --skills-off No effect: Codex has no skills switch
+"#
+        "opencode" => r#"  --yolo                Skip permission prompts; passes --auto
+  --effort <level>      No effect: opencode has no reasoning-effort flag
+  --print               Answer the prompt that follows it without the UI, then exit; passes run
+  --continue            Continue the most recent session; passes --continue
+  --resume [<id>]       Resume a session by id; with no id, the agent's own picker or latest; passes --session <id>
+  --system <text>       No effect: opencode has no system-prompt flag
+  --append-system <text> No effect: opencode has no system-prompt flag
+  --add-dir <path>      No effect: opencode has no flag to add a directory
+  --cwd <path>          No effect: opencode has no working-directory flag
+  --max-turns <n>       No effect: opencode has no turn-limit flag
+  --no-tools, --tools-off No effect: opencode has no tools switch
+  --no-skills, --skills-off Leave out AnyRouter's skills
+"#
+        "pi" => r#"  --yolo                No effect: Pi has no flag to skip permission prompts
+  --effort <level>      Reasoning effort: minimal | low | medium | high | xhigh | max; passes --thinking <level>
+  --print               Answer the prompt that follows it without the UI, then exit; passes -p
+  --continue            Continue the most recent session; passes --continue
+  --resume [<id>]       Resume a session by id; with no id, the agent's own picker or latest; passes --session <id>
+  --system <text>       Replace the system prompt; passes --system-prompt <text>
+  --append-system <text> Add text to the default system prompt; passes --append-system-prompt <text>
+  --add-dir <path>      No effect: Pi has no flag to add a directory
+  --cwd <path>          No effect: Pi has no working-directory flag
+  --max-turns <n>       No effect: Pi has no turn-limit flag
+  --no-tools, --tools-off Start with every built-in tool off; passes --no-tools
+  --no-skills, --skills-off Do not load skills; passes --no-skills
+"#
+        "fx" => r#"  --yolo                Skip permission prompts; sets FX_PERMISSION_MODE=full-access
+  --effort <level>      No effect: fx has no reasoning effort over a custom connection
+  --print               Answer the prompt that follows it without the UI, then exit; passes ask
+  --continue            Continue the most recent session; passes --continue
+  --resume [<id>]       Resume a session by id; with no id, the agent's own picker or latest; passes --resume <id>
+  --system <text>       Replace the system prompt; passes --system <text>
+  --append-system <text> No effect: fx has no flag to append to the system prompt
+  --add-dir <path>      Let the agent use one more directory (repeatable); passes --add-dir <path>
+  --cwd <path>          No effect: fx has no working-directory flag
+  --max-turns <n>       No effect: fx has no turn-limit flag
+  --no-tools, --tools-off No effect: fx has no tools switch
+  --no-skills, --skills-off No effect: fx has no skills switch
+"#
+        "grok" => r#"  --yolo                Skip permission prompts; passes --always-approve
+  --effort <level>      Reasoning effort: minimal | low | medium | high | xhigh | max; passes --reasoning-effort <level>
+  --print               Answer the prompt that follows it without the UI, then exit; passes --single
+  --continue            Continue the most recent session; passes --continue
+  --resume [<id>]       Resume a session by id; with no id, the agent's own picker or latest; passes --resume <id>
+  --system <text>       Replace the system prompt; passes --system-prompt-override <text>
+  --append-system <text> Add text to the default system prompt; passes --rules <text>
+  --add-dir <path>      No effect: Grok Build has no flag to add a directory
+  --cwd <path>          Working directory for the session; passes --cwd <path>
+  --max-turns <n>       Stop after this many agent turns; passes --max-turns <n>
+  --no-tools, --tools-off No effect: Grok Build has no tools switch
+  --no-skills, --skills-off Leave out AnyRouter's skills
+"#
+        "pool" => r#"  --yolo                Skip permission prompts; passes --mode always-allow (from docs, unverified)
+  --effort <level>      No effect: Poolside has no reasoning-effort flag
+  --print               No effect: Poolside has no one-shot flag that takes the prompt as an argument
+  --continue            No effect: Poolside has no flag to continue an interactive session
+  --resume [<id>]       Resume a session by id; with no id, the agent's own picker or latest; passes --resume <id> (from docs, unverified)
+  --system <text>       No effect: Poolside has no system-prompt flag
+  --append-system <text> No effect: Poolside has no system-prompt flag
+  --add-dir <path>      No effect: Poolside has no flag to add a directory
+  --cwd <path>          Working directory for the session; passes --directory <path> (from docs, unverified)
+  --max-turns <n>       No effect: Poolside has no turn-limit flag
+  --no-tools, --tools-off No effect: Poolside has no tools switch
+  --no-skills, --skills-off No effect: Poolside has no skills switch
+"#
+        "qwen" => r#"  --yolo                Skip permission prompts; passes --approval-mode yolo
+  --effort <level>      No effect: Qwen Code has no reasoning-effort flag
+  --print               Answer the prompt that follows it without the UI, then exit; passes -p
+  --continue            Continue the most recent session; passes --continue
+  --resume [<id>]       Resume a session by id; with no id, the agent's own picker or latest; passes --resume <id>
+  --system <text>       Replace the system prompt; passes --system-prompt <text>
+  --append-system <text> Add text to the default system prompt; passes --append-system-prompt <text>
+  --add-dir <path>      Let the agent use one more directory (repeatable); passes --add-dir=<path>
+  --cwd <path>          No effect: Qwen Code has no working-directory flag
+  --max-turns <n>       Stop after this many agent turns; passes --max-session-turns <n>
+  --no-tools, --tools-off No effect: Qwen Code has no tools switch
+  --no-skills, --skills-off No effect: Qwen Code has no skills switch
+"#
+        "goose" => r#"  --yolo                Skip permission prompts; sets GOOSE_MODE=auto
+  --effort <level>      No effect: Goose has no reasoning-effort flag
+  --print               No effect: Goose has no flag that takes the prompt as an argument
+  --continue            No effect: Goose has no flag to continue without naming a subcommand
+  --resume [<id>]       Resume a session by id; with no id, the agent's own picker or latest; passes --resume --session-id <id>
+  --system <text>       Replace the system prompt; passes --system <text>
+  --append-system <text> Add text to the default system prompt; passes --system <text>
+  --add-dir <path>      No effect: Goose has no flag to add a directory
+  --cwd <path>          No effect: Goose has no working-directory flag
+  --max-turns <n>       Stop after this many agent turns; passes --max-turns <n>
+  --no-tools, --tools-off No effect: Goose has no tools switch
+  --no-skills, --skills-off No effect: Goose has no skills switch
+"#
+        "aider" => r#"  --yolo                Skip permission prompts; passes --yes-always
+  --effort <level>      Reasoning effort: minimal | low | medium | high | xhigh | max; passes --reasoning-effort <level>
+  --print               Answer the prompt that follows it without the UI, then exit; passes --message
+  --continue            Continue the most recent session; passes --restore-chat-history
+  --resume [<id>]       No effect: Aider has no flag to resume a session by id
+  --system <text>       No effect: Aider has no system-prompt flag
+  --append-system <text> No effect: Aider has no system-prompt flag
+  --add-dir <path>      No effect: Aider has no flag to add a directory
+  --cwd <path>          No effect: Aider has no working-directory flag
+  --max-turns <n>       No effect: Aider has no turn-limit flag
+  --no-tools, --tools-off No effect: Aider has no tools switch
+  --no-skills, --skills-off No effect: Aider has no skills switch
+"#
+        "crush" => r#"  --yolo                Skip permission prompts; passes -y
+  --effort <level>      No effect: Crush has a reasoning-effort flag only on `crush run`
+  --print               Answer the prompt that follows it without the UI, then exit; passes run
+  --continue            Continue the most recent session; passes --continue
+  --resume [<id>]       Resume a session by id; with no id, the agent's own picker or latest; passes --session <id>
+  --system <text>       No effect: Crush has no system-prompt flag
+  --append-system <text> No effect: Crush has no system-prompt flag
+  --add-dir <path>      No effect: Crush has no flag to add a directory
+  --cwd <path>          Working directory for the session; passes --cwd <path>
+  --max-turns <n>       No effect: Crush has no turn-limit flag
+  --no-tools, --tools-off No effect: Crush has no tools switch
+  --no-skills, --skills-off Leave out AnyRouter's skills
+"#
+        "kilo" => r#"  --yolo                Skip permission prompts; passes --auto
+  --effort <level>      No effect: Kilo Code has a reasoning-effort flag only on `kilo run`
+  --print               Answer the prompt that follows it without the UI, then exit; passes run
+  --continue            Continue the most recent session; passes --continue
+  --resume [<id>]       Resume a session by id; with no id, the agent's own picker or latest; passes --session <id>
+  --system <text>       No effect: Kilo Code has no system-prompt flag
+  --append-system <text> No effect: Kilo Code has no system-prompt flag
+  --add-dir <path>      No effect: Kilo Code has no flag to add a directory
+  --cwd <path>          No effect: Kilo Code has no working-directory flag
+  --max-turns <n>       No effect: Kilo Code has no turn-limit flag
+  --no-tools, --tools-off No effect: Kilo Code has no tools switch
+  --no-skills, --skills-off Leave out AnyRouter's skills
+"#
+        _ => ""
+    }
+}

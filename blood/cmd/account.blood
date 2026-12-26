@@ -1,0 +1,10 @@
+/// `anyr account` and `anyr logout` (src/cmd/account.rs).
+namespace anyr.cmd.account
+
+pub fn run_account(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("account")
+}
+
+pub fn run_logout(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("logout")
+}

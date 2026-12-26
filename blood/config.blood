@@ -1,0 +1,4 @@
+/// `~/.anyrouter/config.yaml` (src/config.rs).
+namespace anyr.config
+
+pub fn profile_names() -> Vec<str> needs { anyr.Cli } { [] }

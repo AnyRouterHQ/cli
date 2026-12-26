@@ -1,0 +1,17 @@
+/// Stdout. A closed pipe ends the run quietly, as SIGPIPE ends the Rust one.
+namespace anyr.out
+
+/// Rust's `print!`.
+pub fn text(s: str) needs { anyr.Cli } {
+    try {
+        if std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(s))? { return }
+        std.sys.Process.exit(141)
+    } catch { std.sys.IoError { .. } => std.sys.Process.exit(1) }
+}
+
+/// Rust's `println!`.
+pub fn line(s: str) needs { anyr.Cli } {
+    let l = s.clone()
+    l.push("\n")
+    text(l)
+}

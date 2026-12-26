@@ -1,0 +1,9 @@
+/// The gateway's HTTP helpers (src/http.rs).
+namespace anyr.http
+
+/// Marker in errors from a restricted key.
+pub const SCOPE_ERROR: str = "this key lacks scope"
+/// Marker in errors from a key the gateway refused outright (HTTP 401).
+pub const KEY_REJECTED: str = "this key was rejected"
+/// How every request that got no HTTP answer starts.
+pub const UNREACHABLE: str = "Could not reach "

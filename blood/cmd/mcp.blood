@@ -1,0 +1,6 @@
+/// `anyr mcp` (src/cmd/mcp.rs). Not in the Blood build yet.
+namespace anyr.cmd.mcp
+
+pub fn run_mcp(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("mcp")
+}

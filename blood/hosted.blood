@@ -1,0 +1,8 @@
+/// The `__agent` entry apps start their agent through (src/hosted.rs). Not in the\n/// Blood build yet.
+namespace anyr.hosted
+
+pub const COMMAND: str = "__agent"
+
+pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("__agent")
+}

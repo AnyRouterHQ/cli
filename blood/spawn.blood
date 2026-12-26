@@ -1,0 +1,14 @@
+/// Agent names and tool settings (src/spawn.rs). Launching itself is not ported.
+namespace anyr.spawn
+
+/// Reasoning effort levels, lowest first.
+pub fn reasoning_levels() -> Vec<str> { ["minimal", "low", "medium", "high", "xhigh", "max"] }
+
+/// The registry id for an agent name or alias; `status` reads as `whoami`.
+pub fn canonical_tool(name: str) -> str {
+    if name == "status" { return "whoami" }
+    match anyr.agents.agent(name) {
+        .Some(a) => a.id.clone()
+        .None => name.clone()
+    }
+}

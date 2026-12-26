@@ -1,0 +1,6 @@
+/// When this binary was built (src/buildinfo.rs).
+namespace anyr.buildinfo
+
+/// STUB: Blood has no build script to stamp a time, so this reads as the Rust
+/// fallback does.
+pub fn display_time() -> str { "unknown" }

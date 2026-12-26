@@ -24,10 +24,31 @@ stdout and stderr, same exit codes, same files on disk. When the two differ, Blo
 - Unit tests go in `<name>_tests.blood` beside the file. Port a Rust unit test when it pins a rule
   that the integration suite does not reach.
 
+## Who owns what
+
+- `cmd/<name>.blood` (and `chat.blood`, `relay/`, `sandbox/`, `launcher/`, `upgrade.blood`, `api.blood`,
+  `publish.blood`, `artifact.blood`, `onboard.blood`): one porter each. Replace the stub body and keep the
+  signature: `dispatch` already calls it. Add files under your own directory freely.
+- Everything else is shared base. `cmd/dispatch.blood` already holds every command, alias and flag, and
+  `registry.blood` / `completion.blood` / `help.blood` already match Rust, so porting a command does not
+  touch them.
+
+## State
+
+Rust's thread-locals and statics (`--json` errors, `--no-input`, the invoked binary name and args) live in
+one stateful service, `anyr.state.Session` (`state.blood`). There is no other global state and no `Ctx`
+argument. A function that prints, reads the environment or touches files says `needs { anyr.Cli }`, the one
+bundle `main` provides. Read the environment with `anyr.env(name)`, never through a passed-in map.
+
+- The request id of a failed call is not state: it rides on `anyr.exit.Fail.request_id`.
+- A thread cannot use a stateful service, `std.sys.Env` or `std.sys.Tty`. Code that runs on a thread takes
+  what it needs as arguments and returns its result; only the caller prints.
+
 ## Checks
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
+python3 gen-assets.py                              # after ../assets, ../docs/agents.md or the version changes
 blood check && blood lint && blood test            # in blood/
 blood build -o ../target/blood/anyr                # release build
 python3 ../compare/run.py test blood --only keys   # the Rust integration tests, on the Blood binary

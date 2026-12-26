@@ -1,0 +1,6 @@
+/// `anyr logs` (src/cmd/logs.rs). Not in the Blood build yet.
+namespace anyr.cmd.logs
+
+pub fn run_logs(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("logs")
+}

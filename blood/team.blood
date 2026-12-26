@@ -1,0 +1,26 @@
+/// Which team roles an agent has a place for (src/team.rs). The rest of
+/// team.rs belongs to whoever ports the launcher.
+namespace anyr.team
+
+@derive(Copy)
+pub enum Role {
+    Think
+    Code
+    Fast
+}
+
+pub fn Role.name(r: Role) -> str {
+    match r {
+        .Think => "think"
+        .Code => "code"
+        .Fast => "fast"
+    }
+}
+
+pub fn roles(agent: str) -> Vec<Role> {
+    if anyr.one_of(agent, ["claude", "codex", "grok", "opencode", "kilo"]) { [.Think, .Code, .Fast] }
+    else if agent == "crush" { [.Fast] }
+    else { [] }
+}
+
+pub fn supports(agent: str) -> bool { !roles(agent).is_empty() }

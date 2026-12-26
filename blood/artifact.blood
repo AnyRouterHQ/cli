@@ -1,0 +1,18 @@
+/// `anyr artifact` (src/artifact.rs). STUB: flags and verbs are real; the
+/// command is not ported.
+namespace anyr.artifact
+
+pub fn flags() -> Vec<str> {
+    ["profile", "base-url", "config", "key", "json", "yes", "title", "visibility", "id", "label", "limit", "cursor", "all", "show-author", "no-show-author", "owner-data", "no-owner-data", "connection", "tool", "data-mode", "if-exists"]
+}
+
+pub fn visibilities() -> Vec<str> { ["private", "unlisted", "public"] }
+pub fn data_modes() -> Vec<str> { ["owner", "viewer", "both"] }
+
+pub fn verbs() -> Vec<(str, str)> {
+    [("publish", "Publish a file or folder, print its URL"), ("ls", "List your artifacts"), ("rm", "Delete an artifact"), ("visibility", "Set private, unlisted or public, and whether your name shows"), ("data", "Change whose data a dashboard shows (owner, viewer, both)"), ("connection", "Choose the MCP tools a connection lets artifacts call")]
+}
+
+pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("artifact")
+}

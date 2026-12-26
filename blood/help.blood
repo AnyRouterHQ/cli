@@ -1,0 +1,294 @@
+/// Help pages and the name the binary was run as (src/help.rs).
+namespace anyr.help
+
+/// The words after the binary name, for `rerun_with_yes`.
+pub fn set_invoked_args(args: Vec<str>) needs { anyr.Cli } {
+    anyr.state.Session.set_invoked_args(args)
+}
+
+pub fn set_invoked_bin(name: str) needs { anyr.Cli } {
+    anyr.state.Session.set_invoked_bin(name)
+}
+
+/// The name users type: `anyr`, `ar`, `anyrouter` or `npx @anyr/cli`.
+pub fn invoked_bin() -> str needs { anyr.Cli } {
+    anyr.state.Session.invoked_bin()
+}
+
+/// `template` with `{bin}` replaced by the name this binary was run as.
+pub fn with_bin(template: str) -> str needs { anyr.Cli } {
+    let bin = invoked_bin()
+    template.replace("{bin}", bin)
+}
+
+/// This run's command line with `--yes` added (before a `--`), quoted for a
+/// POSIX shell. A secret on it becomes `"$ANYROUTER_API_KEY"`.
+pub fn rerun_with_yes() -> str needs { anyr.Cli } {
+    let key_ref = "\"$$ANYROUTER_API_KEY\""
+    let args = anyr.state.Session.invoked_args()
+    let sep = args.len()
+    for i in 0..args.len() {
+        if args[i] == "--" {
+            sep = i
+            break
+        }
+    }
+    let needs_yes = true
+    for i in 0..sep {
+        if args[i] == "--yes" { needs_yes = false }
+    }
+    let words: Vec<str> = []
+    let secret_next: Option<str> = .None
+    for i in 0..args.len() {
+        let a = args[i].clone()
+        if i == sep && needs_yes { words.push("--yes") }
+        let replacement = secret_next.clone()
+        secret_next = .None
+        if replacement is .Some(r) && a != "-" {
+            words.push(r.clone())
+            continue
+        }
+        if i < sep {
+            if a.starts_with("--key=") && a != "--key=-" {
+                words.push("--key=$key_ref")
+                continue
+            }
+            if a == "--key" {
+                secret_next = .Some(key_ref.clone())
+            } else if a == "-H" && i + 1 < args.len() && std.text.ascii_lower_str(args[i + 1]).starts_with("authorization") {
+                secret_next = .Some("\"Authorization: Bearer $$ANYROUTER_API_KEY\"")
+            }
+        }
+        words.push(shell_quote(a))
+    }
+    if sep == args.len() && needs_yes { words.push("--yes") }
+    let out = invoked_bin()
+    for w in words {
+        out.push(" ")
+        out.push(w)
+    }
+    out
+}
+
+fn shell_quote(word: str) -> str {
+    let plain = !word.is_empty() && !word.starts_with("=")
+    let control = false
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        let safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || "-_./:=@,+%".contains(word[i..i + 1])
+        if !safe { plain = false }
+        if c < 0x20 || c == 0x7f { control = true }
+    }
+    if plain { return word.clone() }
+    if control {
+        // `$'…'` keeps a newline inside one line, so the hint stays one line.
+        let out = "$$'"
+        for c in std.text.chars(word) {
+            let n: u32 = c
+            if n == '\\' { out.push("\\\\") }
+            else if n == '\'' { out.push("\\'") }
+            else if n == '\n' { out.push("\\n") }
+            else if n == '\t' { out.push("\\t") }
+            else if n < 0x20 || (n >= 0x7f && n <= 0x9f) {
+                out.push("\\x")
+                out.push(hex2(n))
+            } else { out.push_char(c) }
+        }
+        out.push("'")
+        return out
+    }
+    let escaped = word.replace("'", "'\\''")
+    "'$escaped'"
+}
+
+fn hex2(n: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let hi = ((n >> 4) & 15).to_u64()
+    let lo = (n & 15).to_u64()
+    out.push(digits[hi..hi + 1])
+    out.push(digits[lo..lo + 1])
+    out
+}
+
+/// Map argv0 or the npm shim name to the command users should type.
+pub fn display_bin(argv0: str) -> str {
+    let name = argv0.clone()
+    if !argv0.starts_with("npx @anyr/cli") {
+        let parts = argv0.split("/")
+        if parts.len() > 0 { name = parts[parts.len() - 1].clone() }
+    }
+    if name.ends_with(".exe") { name = name[..name.len() - 4].clone() }
+    if name == "ar" || name == "anyrouter" || name == "anyr" { name }
+    else if name == "cli" || name == "npx-anyr" || name == "npx-anyr.js" || argv0.starts_with("npx @anyr/cli") { "npx @anyr/cli" }
+    else { "anyr" }
+}
+
+/// The help command name from `ANYR_DISPLAY_BIN` or argv0.
+pub fn resolve_bin(argv0: Option<str>, display_env: Option<str>) -> str {
+    match display_env {
+        .Some(v) => {
+            if !v.trim().is_empty() { return display_bin(v.trim().clone()) }
+        }
+        .None => {}
+    }
+    match argv0 {
+        .Some(a) => display_bin(a)
+        .None => "anyr"
+    }
+}
+
+/// Short `--help`: the everyday commands and three examples.
+pub fn root_help() -> str needs { anyr.Cli } {
+    let bin = invoked_bin()
+    let head = anyr.term.accent(bin)
+    "$head – point any coding agent at AnyRouter\n\nEveryday\n  $bin login                     Sign in (browser; --device on a server)\n  $bin chat \"<prompt>\"           Ask a model; --json for scripts\n  $bin models                    Browse models; `models use <id>` sets the default\n  $bin claude                    Launch Claude Code (also codex, grok, opencode, pi, pool)\n  $bin relay                     Serve this machine's local models\n  $bin artifact publish <file>   Publish a page or folder to a URL\n  $bin usage                     Credits remaining\n\nExamples\n  $$ $bin claude --model anyrouter/free[1m]\n  $$ git diff | $bin chat \"Review this\" -\n  $$ $bin models --free\n\nMore\n  $bin help --all        every command, grouped\n  $bin help agents       for scripts and agents: --json, exit codes\n  $bin <command> --help\n"
+}
+
+/// `s` padded with spaces to `n` characters (Rust's `{:<n}`).
+pub fn pad(s: str, n: u64) -> str {
+    let out = s.clone()
+    let count = std.text.char_count(s)
+    while count < n {
+        out.push(" ")
+        count += 1
+    }
+    out
+}
+
+/// Full command map, grouped, from `anyr.registry`.
+pub fn commands_help() -> str needs { anyr.Cli } {
+    let bin = invoked_bin()
+    let title = anyr.term.bold("AnyRouter CLI v${anyr.VERSION}")
+    let site = anyr.term.link("https://anyrouter.dev")
+    let first = "$title  $site"
+    let second = anyr.term.dim("One key. Every coding agent.")
+    let header = anyr.term.brand_chip([first, second])
+    let names = anyr.registry.canonical_names()
+    let out = "$header\nUSAGE\n  $bin <command> [subcommand] [flags]\n  $bin <command> --help\n  $bin commands --json      this map as JSON\n"
+    for g in anyr.registry.groups() {
+        let rows: Vec<(str, str)> = []
+        for n in names {
+            if anyr.registry.group(n) != g.0 || anyr.registry.is_shortcut(n) { continue }
+            let aliases = anyr.registry.aliases(n)
+            let summary = anyr.registry.summary(n)
+            let subs = anyr.registry.subcommands(n)
+            if !subs.is_empty() && g.0 != "launch" {
+                let all = std.text.join(subs, " ")
+                summary = "$summary [$all]"
+            }
+            if g.0 != "launch" && !aliases.is_empty() {
+                let all = std.text.join(aliases, ", ")
+                summary = "$summary (alias: $all)"
+            }
+            rows.push((n.clone(), summary))
+            if g.0 == "launch" {
+                for a in aliases { rows.push((a.clone(), "Alias of $n")) }
+            }
+        }
+        if rows.is_empty() { continue }
+        let heading = std.text.ascii_upper_str(g.1)
+        out.push("\n$heading\n")
+        for row in rows {
+            let label = "${row.0}:"
+            out.push("  ")
+            out.push(pad(label, 14))
+            out.push(row.1)
+            out.push("\n")
+        }
+    }
+    out.push("\nMORE\n  $bin help agents      using $bin from scripts and coding agents\n  $bin                  on a terminal: confirm account / model / agent, then launch\n")
+    out
+}
+
+/// Lines tagged `@claude ` in the body only apply to Claude Code, and `@team `
+/// to the agents that have a place for that role.
+fn launch_help(bin: str, agent: anyr.agents.Agent) -> str {
+    let id = agent.id.clone()
+    // The opencode page has always named the agent in lower case.
+    let label = if id == "opencode" { id.clone() } else { agent.name.clone() }
+    let body = ""
+    for line in doc("launch_help_body").lines() {
+        if line.starts_with("@claude ") {
+            if id != "claude" { continue }
+            body.push(line[8..].clone())
+        } else if line.starts_with("@team ") {
+            let rest = line[6..].clone()
+            let has = false
+            for r in anyr.team.roles(id) {
+                let flag = "--${r.name()} "
+                if rest.contains(flag) { has = true }
+            }
+            if !has { continue }
+            body.push(rest)
+        } else {
+            body.push(line)
+        }
+        body.push("\n")
+    }
+    let lines = anyr.cmd.portable.help_lines(id)
+    let body = body.replace("{portable}", lines).replace("{bin}", bin).replace("{id}", id).replace("{example}", agent.help_example)
+    "$bin $id — launch $label through AnyRouter\n\nUsage:\n  $bin $id [options] [$id flags and args] [-- <raw $id args>]\n\n$body"
+}
+
+fn fill(bin: str, template: str) -> str {
+    template.replace("{bin}", bin)
+}
+
+/// A long text page from `assets/help/<name>.txt`, a skill, the agents guide
+/// or the output schemas.
+pub fn doc(name: str) -> str {
+    anyr.assets.doc(name) ?? ""
+}
+
+pub fn page(name: str) -> str needs { anyr.Cli } {
+    let bin = invoked_bin()
+    fill(bin, doc(name))
+}
+
+/// Help topics printed straight from `assets/help/<topic>.txt`.
+fn is_page(topic: str) -> bool {
+    anyr.one_of(topic, ["auth", "login", "token", "switch", "usage", "decision", "whoami", "account", "logs", "generation", "presets", "prompt", "mcp", "models", "config", "chat", "relay", "byok", "artifact", "task", "delegate", "acp", "t3", "keys", "logout", "upgrade", "transactions", "credits", "stats", "embed", "extract", "eval", "schema", "telemetry", "sandbox", "report", "completion"])
+}
+
+pub fn command_help(command: str) -> Option<str> needs { anyr.Cli } {
+    let bin = invoked_bin()
+    let canonical = match command {
+        "update" => "upgrade"
+        "setup" => "login"
+        "implement" => "impl"
+        "decisions" | "systemone" => "decision"
+        "gen" => "generation"
+        "artifacts" => "artifact"
+        "profile" => "account"
+        _ => anyr.spawn.canonical_tool(command)
+    }
+    if is_page(canonical) { return .Some(page(canonical)) }
+    let text = match canonical {
+        // `agents` is the agent guide's page name (`help agents`).
+        "agents" => page("agents_cmd")
+        "skills" => "$bin skills — not yet in the native CLI (coming later).\n"
+        "audit" => "$bin audit — not yet in the native CLI (coming later).\n"
+        "menu" => "$bin menu — fullscreen launcher (default on a TTY)\n\nUsage:\n  $bin                 Same as `$bin menu` on a TTY\n  $bin menu [--dump-tui]\n\nHome lists every agent with the model it launches with. ↵ launches, m picks a\nmodel, c configures the agent, a shows the account, s opens settings, l signs\nin, ? lists every key. Signed out, ↵ signs in first and then launches.\nANYR_TUI=0 or TERM=dumb uses numbered lines instead. NO_COLOR turns color off\nand ANYR_ASCII=1 draws plain ASCII.\n\nOff a terminal, `$bin menu` prints the agent list as plain text.\n`--dump-tui` / ANYR_TUI_DUMP=1 prints one plain frame and exits.\nANYR_TUI_SCREEN=home|agent:<id>|account|settings|login picks the screen.\n"
+        "commands" => commands_help()
+        "api" => anyr.api.help()
+        "publish" => anyr.publish.publish_help()
+        "apps" => anyr.publish.apps_help()
+        "onboard" | "impl" | "plan" | "fix" | "deploy" | "cp" => anyr.onboard.usage_hint(bin)
+        "pool" => match anyr.agents.agent("pool") {
+            .Some(a) => {
+                let head = page("pool")
+                let tail = launch_help(bin, a)
+                "$head\n$tail"
+            }
+            .None => return .None
+        }
+        "cursor" | "cline" | "windsurf" => "$bin $canonical — not a launch target yet.\nPrint a key with `$bin auth token` and the base URL with `$bin onboard impl`.\n"
+        _ => match anyr.agents.agent(canonical) {
+            .Some(a) => launch_help(bin, a)
+            .None => return .None
+        }
+    }
+    .Some(text)
+}

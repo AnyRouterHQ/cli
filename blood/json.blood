@@ -1,0 +1,121 @@
+/// Dynamic JSON whose bytes equal serde_json's: keys sorted, the last duplicate
+/// wins, numbers as i64, u64 or f64. Build with `object()`, `s`, `n`, `b`; read
+/// with std's `v.get_view("key")`, `v.as_str()`, `v.as_u64()`; write only with
+/// `compact` and `pretty`, never with std's encoder.
+namespace anyr.json
+
+pub fn parse(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(text)?
+}
+
+pub fn object() -> std.json.ObjectBuilder { std.json.object() }
+pub fn s(v: str) -> std.json.Value { .Str(v.clone()) }
+pub fn b(v: bool) -> std.json.Value { .Bool(v) }
+pub fn n(v: u64) -> std.json.Value { std.json.Value.from_u64(v) }
+pub fn i(v: i64) -> std.json.Value { std.json.Value.from_i64(v) }
+pub fn f(v: f64) -> std.json.Value { std.json.Value.from_f64(v) }
+pub fn null() -> std.json.Value { .Null }
+
+/// `null` for `.None`.
+pub fn opt_s(v: Option<str>) -> std.json.Value {
+    match v {
+        .Some(x) => .Str(x.clone())
+        .None => .Null
+    }
+}
+
+pub fn array(move items: Vec<std.json.Value>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new()
+    items.reverse()
+    while (try items.pop()).ok() is .Some(x) { std.buf.push(mut out, move x) }
+    .List(move out)
+}
+
+/// The value at a serde pointer such as `/error/code`; a segment of digits
+/// also indexes a list.
+pub fn at(v: std.json.Value, pointer: str) -> Option<std.json.Value> {
+    let cur = v.clone()
+    for part in pointer.split("/") {
+        if part.is_empty() { continue }
+        let next: Option<std.json.Value> = if cur is .List(_) {
+            let i = std.num.parse_u64(part) ?? std.u64.MAX
+            match cur.at_view(i) {
+                .Some(x) => .Some(x.to_owned())
+                .None => .None
+            }
+        } else {
+            match cur.get_view(part.clone()) {
+                .Some(x) => .Some(x.to_owned())
+                .None => .None
+            }
+        }
+        match move next {
+            .Some(x) => { cur = move x }
+            .None => return .None
+        }
+    }
+    .Some(move cur)
+}
+
+pub fn str_at(v: std.json.Value, pointer: str) -> Option<str> {
+    match at(v, pointer) {
+        .Some(x) => x.as_str()
+        .None => .None
+    }
+}
+
+/// serde's spelling of one number's text.
+fn number_text(text: str) -> str {
+    let integral = !text.contains(".") && !text.contains("e") && !text.contains("E") && text != "-0"
+    if integral {
+        if text.starts_with("-") {
+            let fits: Option<i64> = try std.num.parse_i64(text)
+            if fits.is_some() { return text.clone() }
+        } else {
+            let fits: Option<u64> = try std.num.parse_u64(text)
+            if fits.is_some() { return text.clone() }
+        }
+    }
+    let v: f64 = std.num.parse_f64(text) ?? 0.0
+    std.json.encode<f64>(v)
+}
+
+/// The value as serde_json holds it: sorted keys, one of each.
+pub fn canonical(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Null => .Null
+        .Bool(x) => .Bool(x)
+        .Number(x) => .Number(std.json.Number { text: number_text(x.text) })
+        .Str(x) => .Str(x.clone())
+        .List(items) => {
+            let out: buf<std.json.Value> = std.buf.new()
+            for i in 0..items.len() { std.buf.push(mut out, canonical(items[i])) }
+            .List(move out)
+        }
+        .Object { keys, values } => {
+            let order: Vec<(str, u64)> = []
+            for i in 0..std.num.min(keys.len(), values.len()) { order.push((keys[i].clone(), i)) }
+            order.sort_by({ a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } })
+            let ks: buf<str> = std.buf.new()
+            let vs: buf<std.json.Value> = std.buf.new()
+            for j in 0..order.len() {
+                // Of equal keys only the last written is kept.
+                if j + 1 < order.len() && order[j + 1].0 == order[j].0 { continue }
+                std.buf.push(mut ks, order[j].0.clone())
+                std.buf.push(mut vs, canonical(values[order[j].1]))
+            }
+            .Object { keys: move ks, values: move vs }
+        }
+    }
+}
+
+/// `serde_json::to_string`.
+pub fn compact(v: std.json.Value) -> str {
+    std.json.encode(canonical(v))
+}
+
+/// `serde_json::to_string_pretty`.
+pub fn pretty(v: std.json.Value) -> str {
+    let c = compact(v)
+    std.json.format_pretty(c) ?? c.clone()
+}

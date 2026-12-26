@@ -1,0 +1,14 @@
+/// `anyr pool <subcommand>` (src/cmd/pool.rs). The subcommands are not in the
+/// Blood build yet.
+namespace anyr.cmd.pool
+
+pub fn subcommands() -> Vec<str> { ["stats", "providers", "free", "relay"] }
+
+/// `anyr pool stats` reads pool health; a bare `anyr pool` launches Poolside.
+pub fn is_pool_subcommand(parsed: anyr.parse.ParsedArgs) -> bool {
+    parsed.passthrough.len() > 0 && subcommands().contains(parsed.passthrough[0])
+}
+
+pub fn run_pool(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("pool")
+}

@@ -1,0 +1,6 @@
+/// `anyr login` (src/cmd/login.rs). Not in the Blood build yet.
+namespace anyr.cmd.login
+
+pub fn run_login(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("login")
+}

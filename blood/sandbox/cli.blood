@@ -1,0 +1,12 @@
+/// `anyr sandbox` (src/sandbox/cli.rs). STUB.
+namespace anyr.sandbox.cli
+
+pub fn flags() -> Vec<str> {
+    ["provider", "gpu", "model", "agent", "max-hours", "idle-stop", "region", "yes", "ok", "dry-run", "json", "apply", "out", "no-pull", "open-egress", "include-env"]
+}
+
+pub fn subcommands() -> Vec<str> { ["up", "attach", "pull", "down", "ls"] }
+
+pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("sandbox")
+}
