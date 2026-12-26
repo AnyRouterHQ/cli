@@ -1,10 +1,12 @@
 /// The update state file, staged builds, rollback and the background check
-/// (src/autoupdate.rs). The state file is the one the Rust CLI uses.
+/// (src/autoupdate.rs). Every file here carries a Blood-only name, so a Blood and
+/// a Rust build installed side by side never touch each other's updates. Only
+/// `update.lock` is shared.
 namespace anyr.autoupdate
 
 pub const ENV_AUTO_CHILD: str = "ANYR_AUTO_CHILD"
 pub const ENV_UPDATE_BASE_URL: str = "ANYR_UPDATE_BASE_URL"
-const STATE_FILE: str = "update-state.json"
+pub const STATE_FILE: str = "blood-update-state.json"
 const DEFAULT_INTERVAL_SECS: u64 = 24 * 60 * 60
 const MAX_BAD_VERSIONS: u64 = 8
 const HEALTH_TIMEOUT_NS: u64 = 10_000_000_000
@@ -271,12 +273,12 @@ fn remove_prefixed(dest: str, prefix: str, holding: str) needs { anyr.Cli } {
 
 pub fn clean_trash(dest: str) needs { anyr.Cli } {
     let name = base_name(dest)
-    remove_prefixed(dest, "..$name.", ".trash-")
+    remove_prefixed(dest, "..$name.", ".blood-trash-")
 }
 
 pub fn clear_stale_downloads(dest: str) needs { anyr.Cli } {
     let name = base_name(dest)
-    remove_prefixed(dest, ".$name.download", "")
+    remove_prefixed(dest, ".$name.blood-download", "")
 }
 
 pub fn remove_own_pending(dest: str, pending: str) needs { anyr.Cli } {

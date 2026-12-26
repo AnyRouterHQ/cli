@@ -418,7 +418,7 @@ fn version_or_null(v: std.json.Value, key: str) -> std.json.Value {
 }
 
 fn update_block(dir: str) -> std.json.Value needs { anyr.Cli } {
-    let state: std.json.Value = read(std.path.join(dir, "update-state.json")) ?? .Null
+    let state: std.json.Value = read(std.path.join(dir, anyr.autoupdate.STATE_FILE)) ?? .Null
     let o = anyr.json.object()
     let channel: str = str_of(state, "channel") ?? ""
     o.push("channel", if channel == "stable" || channel == "beta" { anyr.json.s(channel) } else { .Null })
