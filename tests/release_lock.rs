@@ -188,7 +188,7 @@ fn workflow_files_exist_and_do_not_auto_merge() {
     );
     // A public binary without its checksum makes the installer stop, so only
     // the last job publishes, and the checksums go first.
-    let (builds, publish) = binaries.split_once("\n  checksums:\n").unwrap();
+    let (builds, publish) = binaries.split_once("  checksums:").unwrap();
     assert!(
         !builds.contains("gh release upload"),
         "build jobs must hand their binary to the checksums job"
