@@ -125,6 +125,12 @@ integration tests faster, build them once and reuse them:
 - `std.sys.Fs.lock_path` / `try_lock_path` lock a sibling `.<name>.lock`, not the file: to share a lock with the Rust build, open the file and `std.sys.Fs.lock` the fd.
 - `run_capture_batch` cuts output at 128 MB: check `truncated`, or have the child write a file.
 
+- `std.os.args()` has no program name: put it first before `std.sys.exec_replace`, or the new image loses an argument.
+- `std.sys.Fs.lock_path` locks a sibling file. To share a lock with Rust, use `anyr.lu.lock_file` (flock on the file).
+- `fork { f(x) }` borrows `x`: make a task's own copy inside the block, `fork { f(copy_env(env)) }`.
+- The running program is `std.sys.Process.self_path()`, the host name `std.sys.Env.hostname()`; never read `/proc`.
+- A trap exits 101 and prints `blood trap: …`; nothing in the process can catch it, so this build writes no crash file.
+
 ## Rules
 
 - Never run a Blood build of `anyr` against the real home: always set `ANYROUTER_HOME` to a temp
