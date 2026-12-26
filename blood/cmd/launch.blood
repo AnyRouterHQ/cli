@@ -239,55 +239,6 @@ fn valid_slug(slug: str) -> bool {
 
 fn copy_parsed(p: anyr.parse.ParsedArgs) -> anyr.parse.ParsedArgs { p.copy_of() }
 
-/// `--preset <slug>` launches with the model id `@preset/<slug>`.
-fn preset_args(parsed: anyr.parse.ParsedArgs) -> (anyr.parse.ParsedArgs, Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let slug = match anyr.parse.string_flag(parsed.flags, "preset") {
-        .Some(s) => s.clone()
-        .None => return (copy_parsed(parsed), .None)
-    }
-    if anyr.parse.string_flag(parsed.flags, "model").is_some() {
-        fail anyr.cmd.dispatch.hint("--preset and --model cannot be combined: a preset already chooses the models. Use one of them.")
-    }
-    if !valid_slug(slug) {
-        fail anyr.cmd.dispatch.hint("Invalid preset slug \"$slug\": use lowercase letters, digits and dashes, starting with a letter or digit.")
-    }
-    let next = copy_parsed(parsed)
-    let _ = next.flags.remove("preset")
-    next.flags.insert("model", .Value("@preset/$slug"))
-    (move next, .Some(slug))
-}
-
-fn verify_preset(parsed: anyr.parse.ParsedArgs, base: str, api_key: str, slug: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let ctx = anyr.api.context(parsed)
-    let has_management = ctx.management_key.is_some()
-    let key: str = ctx.management_key.clone() ?? api_key.clone()
-    let path = anyr.api.encode(slug)
-    let url = anyr.http.join_api(base, "/v1/presets/$path")
-    let status: u16 = 0
-    try {
-        let reply = anyr.http.http_get_timeout(url, .Some(key.clone()), anyr.launch_cache.LOOKUP_CAP_MS)?
-        status = reply.status
-    } catch {
-        // A gateway that does not answer is no reason to hold the launch.
-        anyr.exit.Fail { message, .. } => {
-            std.sys.Stdio.eprintln("${anyr.term.dim("note:")} could not check preset \"$slug\" ($message); launching anyway. A missing preset fails on the first request.")
-            return
-        }
-    }
-    let bin = anyr.help.invoked_bin()
-    if status >= 200 && status <= 299 { return }
-    if status == 404 {
-        fail anyr.exit.tag(anyr.exit.NOT_FOUND, "${anyr.term.err("error:")} preset \"$slug\" not found. Nothing was launched.\n${anyr.term.dim("hint:")} list yours with `$bin presets`, or create it: `$bin presets create $slug --model <a,b>`")
-    }
-    // An inference key cannot read /presets, but the gateway still resolves
-    // `@preset/<slug>` for it.
-    if (status == 401 || status == 403) && !has_management {
-        std.sys.Stdio.eprintln("${anyr.term.dim("note:")} could not check preset \"$slug\" without a management key (ak_…); launching anyway. A missing preset fails on the first request.")
-        return
-    }
-    fail anyr.exit.err("${anyr.term.err("error:")} could not verify preset \"$slug\" (HTTP $status). Nothing was launched.")
-}
-
 /// Spawn the agent. When it fails right away, name a forwarded flag its
 /// `--help` does not list.
 fn run_agent(tool_name: str, resolved: str, args: Vec<str>, env: std.BTreeMap<str, str>, env_map: std.BTreeMap<str, str>, unset: Vec<str>, forwarded: Vec<str>, raw_from: u64) -> u8 needs { anyr.Cli } {
@@ -476,9 +427,12 @@ fn not_empty(v: str) -> Option<str> { if v.is_empty() { .None } else { .Some(v.c
 
 pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Headless>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     let env = process_env()
-    let preset = preset_args(given)?
-    let preset_slug: Option<str> = preset.1.clone()
-    let parsed = preset.0.copy_of()
+    let preset_slug: Option<str> = .None
+    let parsed = given.copy_of()
+    if anyr.cmd.presets.launch_args(given)? is .Some(found) {
+        preset_slug = .Some(found.1.clone())
+        parsed = found.0.copy_of()
+    }
     let path = anyr.config.path_for(parsed)
     let existing = load(path)?
     // Reject a known Decisions model before acquiring a key.
@@ -574,7 +528,7 @@ pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Hea
     let no_preflight: str = env.get_cloned("ANYR_NO_PREFLIGHT") ?? ""
     let probe = !dry_run && preset_slug.is_none() && catalog_lookup_enabled(env) && (no_preflight.is_empty() || no_preflight == "0") && !anyr.spawn.is_auto_model(requested_id)
     if probe { anyr.preflight.probe(base, key, tool_name, requested_id)? }
-    if preset_slug is .Some(slug) { verify_preset(parsed, base, key, slug)? }
+    if preset_slug is .Some(slug) { anyr.cmd.presets.verify_for_launch(parsed, base, key, slug)? }
     let resolved = resolve_session_model(requested_id, base, key, env, spot, lists_models(tool_name))
     let mcp_auto: Option<bool> = match existing {
         .Some(c) => c.mcp_auto

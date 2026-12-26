@@ -437,5 +437,394 @@ pub fn show(c: Ctx, value: std.json.Value) -> u8 needs { anyr.Cli } {
 }
 
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("api")
+    let args = parsed.passthrough.clone()
+    if args.is_empty() {
+        anyr.out.text(help())
+        return 0
+    }
+    let ctx = context(parsed)
+
+    // Raw: `api /path …` or `api METHOD /path …`.
+    let method_word = args[0].upper()
+    let is_method = anyr.one_of(method_word, ["GET", "POST", "PATCH", "PUT", "DELETE"])
+    if args[0].starts_with("/") || (is_method && args.len() > 1 && args[1].starts_with("/")) {
+        let first: u64 = if is_method { 1 } else { 0 }
+        let method: str = if is_method { method_word.clone() } else { (anyr.parse.string_flag(parsed.flags, "method") ?? "GET").upper() }
+        let path = args[first].clone()
+        let split = split_headers(args, first + 1)?
+        let headers = split.0.clone()
+        if anyr.parse.string_flag(parsed.flags, "idempotency-key") is .Some(k) {
+            headers.push(("Idempotency-Key", k.clone()))
+        }
+        let body = body_from(parsed, split.1)?
+        if method == "GET" && body.is_some() { method = "POST" }
+        return raw(ctx, method, path, body, headers)?
+    }
+
+    let resource: str = if args[0] == "profile" || args[0] == "whoami" { "me" } else { args[0].clone() }
+    let table = verbs(resource)
+    if table.is_empty() {
+        let names: Vec<str> = []
+        for r in resources() { names.push(r.0.clone()) }
+        fail unknown("resource", args[0], names)
+    }
+    let typed: str = if args.len() > 1 { args[1].clone() } else { table[0].0.clone() }
+    let verb: str = if typed == "ls" { "list" }
+        else if typed == "show" { "get" }
+        else if (typed == "rm" || typed == "delete") && resource == "keys" { "revoke" }
+        else if (typed == "rm" || typed == "revoke") && resource == "presets" { "delete" }
+        else if typed == "rm" { "delete" }
+        else if typed == "new" || typed == "add" { "create" }
+        else { typed.clone() }
+    let known: Vec<str> = []
+    for v in table { known.push(v.0.clone()) }
+    if !known.contains(verb) { fail unknown("verb for `api $resource`", verb, known) }
+    let rest: Vec<str> = []
+    for i in 2..args.len() { rest.push(args[i].clone()) }
+    let ask = Ask { resource: resource.clone(), verb: verb.clone(), rest: rest.clone() }
+
+    match resource {
+        "me" => show(ctx, get(ctx, "/v1/me", true)?)
+        "credits" => {
+            if verb == "get" { return show(ctx, get(ctx, "/v1/credits", true)?) }
+            let q = query(parsed, ["limit", "type"])
+            list(ctx, get(ctx, "/v1/credits/transactions$q", true)?, ["created_at", "type", "amount", "balance_after", "description"])
+        }
+        "keys" => keys_resource(ctx, parsed, ask)?
+        "logs" => {
+            if verb == "get" {
+                let id = ask.arg("id")?
+                return show(ctx, get(ctx, "/v1/logs/$id", true)?)
+            }
+            if verb == "sessions" {
+                let q = query(parsed, ["limit"])
+                return list(ctx, get(ctx, "/v1/logs/sessions$q", true)?, ["session_id", "requests", "errors", "cost_usd", "last_seen"])
+            }
+            let q = query(parsed, ["limit", "model", "status"])
+            list(ctx, get(ctx, "/v1/logs$q", true)?, ["created_at", "model", "status", "total_tokens", "cost", "id"])
+        }
+        "presets" => presets(ctx, parsed, ask)?
+        "aliases" => aliases(parsed, ask)?
+        "models" => {
+            if verb == "get" {
+                let id = ask.arg("model-id")?
+                return show(ctx, get(ctx, "/v1/models/$id", false)?)
+            }
+            list(ctx, get(ctx, "/v1/models", false)?, ["id", "name", "context_length"])
+        }
+        "providers" => {
+            if verb == "get" {
+                let id = ask.arg("provider-id")?
+                let all = get(ctx, "/v1/providers", false)?
+                for p in rows(all) {
+                    if anyr.json.str_at(p, "/id") is .Some(found) {
+                        if found == id { return show(ctx, p) }
+                    }
+                }
+                fail anyr.exit.err("provider \"$id\" not found")
+            }
+            list(ctx, get(ctx, "/v1/providers", false)?, ["id", "name", "status", "model_count"])
+        }
+        "dashboard" => show(ctx, get(ctx, "/v1/dashboard/overview", true)?)
+        "hubs" => {
+            if verb == "get" {
+                let slug = ask.arg("slug")?
+                return show(ctx, get(ctx, "/v1/hubs/$slug", true)?)
+            }
+            list(ctx, get(ctx, "/v1/hubs", true)?, ["slug", "name", "visibility", "updated_at"])
+        }
+        _ => {
+            if verb == "get" {
+                let id = ask.arg("id")?
+                return show(ctx, get(ctx, "/v1/connections/$id", true)?)
+            }
+            list(ctx, get(ctx, "/v1/connections", true)?, ["id", "name", "server_url", "status", "calls"])
+        }
+    }
+}
+
+/// The words of one curated call.
+struct Ask {
+    resource: str
+    verb: str
+    rest: Vec<str>
+}
+
+fn Ask.arg(a: Ask, what: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if a.rest.len() > 0 { return a.rest[0].clone() }
+    let mark = anyr.term.err("error:")
+    let usage = anyr.term.dim("usage:")
+    let bin = anyr.help.invoked_bin()
+    fail anyr.exit.err("$mark missing <$what>\n$usage $bin api ${a.resource} ${a.verb} <$what>")
+}
+
+fn Ask.slug(a: Ask) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if a.rest.len() > 0 { return a.rest[0].clone() }
+    let bin = anyr.help.invoked_bin()
+    fail anyr.exit.err("missing <slug>: $bin api presets ${a.verb} <slug>")
+}
+
+fn unknown(what: str, got: str, options: Vec<str>) -> anyr.exit.Fail needs { anyr.Cli } {
+    let mark = anyr.term.err("error:")
+    let hint = anyr.term.dim("hint:")
+    let all = std.text.join(options, ", ")
+    anyr.exit.usage("$mark unknown $what \"$got\"\n$hint one of: $all")
+}
+
+fn keys_resource(ctx: Ctx, parsed: anyr.parse.ParsedArgs, ask: Ask) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match ask.verb {
+        "get" => {
+            let hash = ask.arg("hash")?
+            show(ctx, get(ctx, "/v1/keys/$hash", true)?)
+        }
+        "create" => {
+            let name: str = match anyr.parse.string_flag(parsed.flags, "name") {
+                .Some(n) => n.clone()
+                .None => if ask.rest.len() > 0 { ask.rest[0].clone() } else { "anyr-cli" }
+            }
+            let words: Vec<str> = []
+            for i in 1..ask.rest.len() { words.push(ask.rest[i].clone()) }
+            let body = fields(words)?
+            let _ = body.insert("name", anyr.json.s(name))
+            let out = send(ctx, "POST", "/v1/keys", .Some(object_text(body)), true)?
+            if !ctx.json {
+                if anyr.json.str_at(out, "/key") is .Some(secret) {
+                    anyr.out.line(secret)
+                    let mark = anyr.term.ok("✓")
+                    std.sys.Stdio.eprintln("$mark key created. The secret above is shown once; store it now.")
+                    return 0
+                }
+            }
+            show(ctx, out)
+        }
+        "update" => {
+            let hash = ask.arg("hash")?
+            let words: Vec<str> = []
+            for i in 1..ask.rest.len() { words.push(ask.rest[i].clone()) }
+            let body = match body_from(parsed, words)? {
+                .Some(b) => b.clone()
+                .None => fail anyr.exit.err("nothing to update: pass field=value")
+            }
+            let mctx = management_ctx(ctx, "key updates", "write:llm-keys")?
+            show(mctx, send_key_mutation(mctx, "PATCH", "/v1/keys/$hash", .Some(body), "Key update")?)
+        }
+        "revoke" => {
+            let hash = ask.arg("hash")?
+            confirm(parsed, "Revoke key $hash?")?
+            let mctx = management_ctx(ctx, "key revocation", "write:llm-keys")?
+            let _ = send_key_mutation(mctx, "DELETE", "/v1/keys/$hash", .None, "Key revocation")?
+            let mark = anyr.term.ok("✓")
+            std.sys.Stdio.eprintln("$mark revoked $hash")
+            0
+        }
+        _ => list(ctx, get(ctx, "/v1/keys", true)?, ["hash", "name", "label", "disabled", "usage", "limit", "created_at"])
+    }
+}
+
+fn presets(ctx: Ctx, parsed: anyr.parse.ParsedArgs, ask: Ask) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let mctx = management_ctx(ctx, "presets", "read:presets and write:presets")?
+    let words: Vec<str> = []
+    for i in 1..ask.rest.len() { words.push(ask.rest[i].clone()) }
+    match ask.verb {
+        "get" => {
+            let slug = ask.slug()?
+            show(mctx, get(mctx, "/v1/presets/$slug", true)?)
+        }
+        "create" => {
+            let slug = ask.slug()?
+            let body = fields(words)?
+            let _ = body.insert("slug", anyr.json.s(slug))
+            if body.get_cloned("name").is_none() {
+                let name: str = anyr.parse.string_flag(parsed.flags, "name") ?? slug.clone()
+                let _ = body.insert("name", anyr.json.s(name))
+            }
+            if data_flag(parsed)? is .Some(data) { let _ = body.insert("config", data.clone()) }
+            if body.get_cloned("config").is_none() {
+                fail anyr.exit.err("presets create needs --data '<config json>', e.g. --data '{\"model\":\"anyrouter/auto\"}'")
+            }
+            show(mctx, send(mctx, "POST", "/v1/presets", .Some(object_text(body)), true)?)
+        }
+        "update" => {
+            let slug = ask.slug()?
+            let body = fields(words)?
+            if data_flag(parsed)? is .Some(data) { let _ = body.insert("config", data.clone()) }
+            if anyr.parse.string_flag(parsed.flags, "name") is .Some(n) { let _ = body.insert("name", anyr.json.s(n)) }
+            if body.len() == 0 { fail anyr.exit.err("nothing to update: pass name=… or --data '<config json>'") }
+            show(mctx, send(mctx, "PATCH", "/v1/presets/$slug", .Some(object_text(body)), true)?)
+        }
+        "delete" => {
+            let slug = ask.slug()?
+            confirm(parsed, "Delete preset $slug?")?
+            let _ = send(mctx, "DELETE", "/v1/presets/$slug", .None, true)?
+            let mark = anyr.term.ok("✓")
+            std.sys.Stdio.eprintln("$mark deleted preset $slug")
+            0
+        }
+        _ => list(mctx, get(mctx, "/v1/presets", true)?, ["slug", "name", "description", "updated_at"])
+    }
+}
+
+/// Claude Code alias slots live in the local profile; the server has no alias API.
+fn aliases(parsed: anyr.parse.ParsedArgs, ask: Ask) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let slots: Vec<str> = ["haiku", "sonnet", "opus", "fable"]
+    if ask.verb == "set" {
+        if ask.rest.len() < 2 {
+            let bin = anyr.help.invoked_bin()
+            fail anyr.exit.err("usage: $bin api aliases set <haiku|sonnet|opus|fable> <model-id>")
+        }
+        let slot = ask.rest[0].clone()
+        if !slots.contains(slot) { fail unknown("alias slot", slot, slots) }
+        // Reuse `models --<slot>` so persistence has one code path.
+        let next = parsed.copy_of()
+        next.command = "models"
+        next.passthrough.clear()
+        let _ = next.flags.remove("json")
+        next.set_value(slot, ask.rest[1])
+        return anyr.cmd.models.run_models_cli(next)?
+    }
+    let path = anyr.config.path_for(parsed)
+    let cfg = anyr.key.load_config_if_present(path) ?? anyr.config.Config.empty()
+    let name: str = match anyr.parse.string_flag(parsed.flags, "profile") {
+        .Some(p) => p.clone()
+        .None => anyr.env("ANYROUTER_PROFILE") ?? cfg.active_profile.clone()
+    }
+    let p = cfg.profiles.get_cloned(name) ?? anyr.config.Profile.empty()
+    let values: Vec<str> = [p.claude_haiku_or_default(), p.claude_sonnet_or_default(), p.claude_opus_or_default(), p.claude_fable_or_default()]
+    if parsed.flag_true("json") {
+        let obj = anyr.json.object()
+        for i in 0..slots.len() { obj.push(slots[i], anyr.json.s(values[i])) }
+        anyr.cmd.view.print_json((move obj).finish())
+    } else {
+        for i in 0..slots.len() {
+            let slot = anyr.help.pad(slots[i], 8)
+            anyr.out.line("$slot${values[i]}")
+        }
+    }
+    0
+}
+
+fn raw(ctx: Ctx, method: str, path: str, body: Option<str>, headers: Vec<(str, str)>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let full: str = if path.starts_with("/v1/") || path == "/v1" { path.clone() } else { "/v1$path" }
+    let reply = request_with(ctx, method, full, body, ctx.key.clone(), headers)?
+    let text = reply.body.clone()
+    if std.sys.Stdio.is_tty(1) {
+        try {
+            text = anyr.json.pretty(anyr.json.parse(reply.body)?)
+        } catch {
+            std.json.Bad { .. } => {}
+        }
+    }
+    if !text.is_empty() { anyr.out.line(text) }
+    if reply.is_success() { return 0 }
+    let code = anyr.exit.for_status(reply.status)
+    anyr.exit.print(anyr.exit.Fail { code, message: "HTTP ${reply.status} $method $full", request_id: reply.request_id.clone() })
+    anyr.exit.number(code)
+}
+
+/// `--data '<json>'`, `--data @file` or `--data -` (stdin) wins; otherwise
+/// `k=v` words become a JSON object.
+fn body_from(parsed: anyr.parse.ParsedArgs, words: Vec<str>) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if data_flag(parsed)? is .Some(data) { return .Some(anyr.json.compact(data)) }
+    let map = fields(words)?
+    if map.len() == 0 { return .None }
+    .Some(object_text(map))
+}
+
+fn object_text(map: std.BTreeMap<str, std.json.Value>) -> str {
+    let out = anyr.json.object()
+    for k in map.keys_cloned() { out.push(k, map.get_cloned(k) ?? anyr.json.null()) }
+    anyr.json.compact((move out).finish())
+}
+
+/// `k=v` → string, `k:=json` → raw JSON (httpie convention).
+fn fields(words: Vec<str>) -> std.BTreeMap<str, std.json.Value> fails { anyr.exit.Fail } {
+    let map: std.BTreeMap<str, std.json.Value> = std.BTreeMap.new()
+    for w in words {
+        let raw: std.Result<u64, std.NotFound> = try std.text.find(w, ":=")
+        if raw is .Ok(at) {
+            let _ = map.insert("${w[..at]}", parse_json("${w[at + 2..]}")?)
+            continue
+        }
+        let eq: std.Result<u64, std.NotFound> = try std.text.find(w, "=")
+        if eq is .Ok(at) {
+            let v = "${w[at + 1..]}"
+            let value: std.json.Value = if v == "true" { anyr.json.b(true) } else if v == "false" { anyr.json.b(false) } else { number_or_text(v) }
+            let _ = map.insert("${w[..at]}", value)
+            continue
+        }
+        fail anyr.exit.err("expected field=value, got \"$w\"")
+    }
+    map
+}
+
+fn number_or_text(v: str) -> std.json.Value {
+    let parsed: std.Result<f64, std.Malformed> = try std.num.parse_f64(v)
+    if parsed is .Ok(x) {
+        let finite = x - x == 0.0
+        if finite && (!v.starts_with("0") || v == "0" || v.starts_with("0.")) { return anyr.json.f(x) }
+    }
+    anyr.json.s(v)
+}
+
+/// The `--data` value as JSON, reading `@file` or `-` (stdin) when asked.
+fn data_flag(parsed: anyr.parse.ParsedArgs) -> Option<std.json.Value> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let spec = match anyr.parse.string_flag(parsed.flags, "data") {
+        .Some(s) => s.clone()
+        .None => return .None
+    }
+    let text: str = if spec == "-" {
+        read_stdin()?
+    } else if spec.starts_with("@") {
+        read_file_capped("${spec[1..]}")?
+    } else {
+        spec.clone()
+    }
+    .Some(parse_json(text)?)
+}
+
+/// Pull `-H key:value` pairs (repeatable) out of the positional words.
+fn split_headers(words: Vec<str>, from: u64) -> (Vec<(str, str)>, Vec<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let headers: Vec<(str, str)> = []
+    let rest: Vec<str> = []
+    let i = from
+    while i < words.len() {
+        if words[i] != "-H" {
+            rest.push(words[i].clone())
+            i += 1
+            continue
+        }
+        if i + 1 >= words.len() { fail anyr.exit.usage("-H needs a header, e.g. -H 'X-Trace: 1'") }
+        let raw = words[i + 1].clone()
+        let colon: std.Result<u64, std.NotFound> = try std.text.find(raw, ":")
+        let pair: Option<(str, str)> = match colon {
+            .Ok(at) => if raw[..at].trim().is_empty() { .None } else { .Some(("${raw[..at].trim()}", "${raw[at + 1..].trim()}")) }
+            .Err(_) => .None
+        }
+        match pair {
+            .Some(p) => headers.push((p.0.clone(), p.1.clone()))
+            .None => fail anyr.exit.usage("header must look like key:value, got \"$raw\"")
+        }
+        i += 2
+    }
+    (headers, rest)
+}
+
+fn parse_json(s: str) -> std.json.Value fails { anyr.exit.Fail } {
+    try {
+        anyr.json.parse(s)?
+    } catch {
+        std.json.Bad { at, expected, .. } => {
+            let line: u64 = 1
+            let column: u64 = 1
+            for i in 0..std.num.min(at, s.len()) {
+                if s.byte(i) == '\n' {
+                    line += 1
+                    column = 1
+                } else {
+                    column += 1
+                }
+            }
+            fail anyr.exit.err("invalid JSON (expected $expected at line $line column $column): $s")
+        }
+    }
 }

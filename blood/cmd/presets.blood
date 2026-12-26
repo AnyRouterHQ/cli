@@ -1,17 +1,354 @@
-/// `anyr presets` (src/cmd/presets.rs). Not in the Blood build yet.
+/// `anyr presets <list|show|create|edit|rm>` and `--preset <slug>` on launch
+/// commands (src/cmd/presets.rs). At launch a preset is just a model id,
+/// `@preset/<slug>`.
 namespace anyr.cmd.presets
 
+const SCOPES: str = "read:presets and write:presets"
+
+const USAGE_LINE: str = "Usage: {bin} presets [list|show <slug>|create <slug> --model a,b|edit <slug>|rm <slug> --yes] [--json]"
+
+fn path_for(slug: str) -> str {
+    let part = anyr.api.encode(slug)
+    "/v1/presets/$part"
+}
+
+/// Same rule as the API (`[a-z0-9][a-z0-9-]*`).
+pub fn valid_slug(slug: str) -> bool {
+    if slug.is_empty() { return false }
+    for i in 0..slug.len() {
+        let c = slug.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if !plain && (i == 0 || c != '-') { return false }
+    }
+    true
+}
+
+fn check_slug(slug: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !valid_slug(slug) {
+        fail anyr.cmd.dispatch.hint("Invalid preset slug \"$slug\": use lowercase letters, digits and dashes, starting with a letter or digit.")
+    }
+}
+
+/// Model ids from `--model a,b,c`: trimmed, empty entries dropped, duplicates removed.
+fn parse_models(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(",") {
+        let m = "${part.trim()}"
+        if !m.is_empty() && !out.contains(m) { out.push(m) }
+    }
+    out
+}
+
+/// What the flags change in a preset config. `.None` leaves a field alone.
+struct Changes {
+    models: Option<Vec<str>> = .None
+    paid_fallback: Option<bool> = .None
+    sort: Option<str> = .None
+}
+
+fn changes_from_flags(parsed: anyr.parse.ParsedArgs) -> Changes needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let out = Changes {}
+    if anyr.parse.string_flag(parsed.flags, "model") is .Some(raw) {
+        let list = parse_models(raw)
+        if list.is_empty() { fail anyr.cmd.dispatch.hint("--model needs at least one model id: --model a,b") }
+        out.models = .Some(move list)
+    }
+    let sort = anyr.parse.string_flag(parsed.flags, "sort")
+    if sort is .Some(s) {
+        if !anyr.one_of(s, ["price", "throughput", "latency", "exacto"]) {
+            fail anyr.cmd.dispatch.hint("--sort must be one of: price, throughput, latency, exacto (got \"$s\")")
+        }
+        out.sort = .Some(s.clone())
+    }
+    if parsed.flags.get_view("fallback") is .Some(v) {
+        out.paid_fallback = match v {
+            .Bool(on) => if on { .Some(true) } else { .None }
+            .Value(x) => if x == "true" { .Some(true) } else if x == "false" { .Some(false) } else { .None }
+        }
+    }
+    out
+}
+
+fn Changes.is_empty(c: Changes) -> bool { c.models.is_none() && c.paid_fallback.is_none() && c.sort.is_none() }
+
+/// Overlay onto an existing config. Setting models drops v2 graph keys so a
+/// stale `branches` list cannot keep routing to the old models.
+fn Changes.apply(c: Changes, mut config: std.BTreeMap<str, std.json.Value>) {
+    if c.models is .Some(models) {
+        for k in ["version", "mode", "branches", "ui"] {
+            let _ = config.remove(k)
+        }
+        let _ = config.insert("model", anyr.json.s(models[0]))
+        if models.len() > 1 {
+            let all: Vec<std.json.Value> = []
+            for m in models { all.push(anyr.json.s(m)) }
+            let _ = config.insert("models", anyr.json.array(move all))
+        } else {
+            let _ = config.remove("models")
+        }
+    }
+    if c.paid_fallback is .Some(on) {
+        let _ = config.insert("paid_fallback", anyr.json.b(on))
+    }
+    if c.sort is .Some(sort) {
+        let provider: std.json.Value = config.get_cloned("provider") ?? anyr.json.object().finish()
+        if provider is .Object { .. } {
+            let _ = config.insert("provider", anyr.json.with(provider, "sort", anyr.json.s(sort)))
+        } else {
+            let _ = config.insert("provider", provider.clone())
+        }
+    }
+}
+
+fn models_of(preset: std.json.Value) -> Vec<str> {
+    let cfg: std.json.Value = anyr.json.at(preset, "/config") ?? anyr.json.null()
+    let out: Vec<str> = []
+    if anyr.json.str_at(cfg, "/model") is .Some(m) { out.push(m.clone()) }
+    if anyr.json.at(cfg, "/models") is .Some(list) {
+        for item in anyr.api.rows(list) {
+            if item is .Str(m) {
+                if !out.contains(m) { out.push(m.clone()) }
+            }
+        }
+    }
+    if !out.is_empty() { return out }
+    if anyr.json.at(cfg, "/branches") is .Some(branches) {
+        if branches is .List(_) {
+            let found: Vec<(i64, str)> = []
+            for branch in anyr.api.rows(branches) {
+                if anyr.json.str_at(branch, "/route/model_id") is .Some(id) {
+                    let priority: i64 = match anyr.json.at(branch, "/priority") {
+                        .Some(p) => p.as_i64() ?? 0
+                        .None => 0
+                    }
+                    found.push((priority, id.clone()))
+                }
+            }
+            found.sort_by({ a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } })
+            for f in found { out.push(f.1.clone()) }
+        }
+    }
+    out
+}
+
+fn routing_of(preset: std.json.Value) -> str {
+    let cfg: std.json.Value = anyr.json.at(preset, "/config") ?? anyr.json.null()
+    let parts: Vec<str> = []
+    if models_of(preset).len() > 1 {
+        let mode: str = anyr.json.str_at(cfg, "/mode") ?? "fallback"
+        parts.push(mode)
+    }
+    if anyr.json.at(cfg, "/paid_fallback") is .Some(v) {
+        if v.as_bool() == .Some(true) { parts.push("paid-fallback") }
+    }
+    if anyr.json.at(cfg, "/provider/sort") is .Some(sort) {
+        let s: Option<str> = match sort {
+            .Str(x) => .Some(x.clone())
+            _ => anyr.json.str_at(sort, "/by")
+        }
+        if s is .Some(found) { parts.push("sort=$found") }
+    }
+    if parts.is_empty() { "-" } else { std.text.join(parts, ", ") }
+}
+
+fn rows_of(body: std.json.Value) -> Vec<std.json.Value> { anyr.api.rows(body) }
+
+fn field(p: std.json.Value, name: str) -> str { anyr.cmd.view.text(anyr.json.at(p, "/$name")) }
+
+fn joined_models(p: std.json.Value) -> str {
+    let models = models_of(p)
+    if models.is_empty() { "-" } else { std.text.join(models, ", ") }
+}
+
+fn list_rows(body: std.json.Value) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for p in rows_of(body) { out.push([field(p, "slug"), field(p, "name"), joined_models(p), routing_of(p)]) }
+    out
+}
+
+fn print_detail(p: std.json.Value) needs { anyr.Cli } {
+    let lines: Vec<(str, str)> = [("slug", field(p, "slug")), ("name", field(p, "name")), ("description", field(p, "description")), ("models", joined_models(p)), ("routing", routing_of(p)), ("source", field(p, "source")), ("updated", field(p, "updated_at"))]
+    for l in lines {
+        let label = anyr.help.pad(l.0, 13)
+        anyr.out.line("$label${l.1}")
+    }
+}
+
+fn one_slug(verb: str, rest: Vec<str>) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if rest.len() != 1 { fail anyr.cmd.dispatch.hint("Usage: {bin} presets $verb <slug>") }
+    check_slug(rest[0])?
+    rest[0].clone()
+}
+
 pub fn run_presets(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("presets")
+    let verb: str = if parsed.passthrough.is_empty() { "list" } else { parsed.passthrough[0].clone() }
+    let rest: Vec<str> = []
+    for i in 1..parsed.passthrough.len() { rest.push(parsed.passthrough[i].clone()) }
+    if !anyr.one_of(verb, ["list", "ls", "show", "create", "edit", "rm"]) {
+        fail anyr.cmd.dispatch.hint("$USAGE_LINE\nunknown presets subcommand \"$verb\"")
+    }
+    let ctx = anyr.api.context(parsed)
+    // `--key ak_…` is a management key too.
+    if ctx.management_key.is_none() {
+        if ctx.key is .Some(k) {
+            if k.starts_with("ak_") { ctx.management_key = .Some(k.clone()) }
+        }
+    }
+    // Flags are validated before any network call or key check.
+    let changes: Changes = if verb == "create" || verb == "edit" { changes_from_flags(parsed)? } else { Changes {} }
+    let name_flag = anyr.parse.string_flag(parsed.flags, "name")
+    let description = anyr.parse.string_flag(parsed.flags, "description")
+    if (verb == "list" || verb == "ls") && !rest.is_empty() { fail anyr.cmd.dispatch.hint("Usage: {bin} presets [list] [--json]") }
+    if verb == "create" {
+        let _ = one_slug(verb, rest)?
+        if changes.models.is_none() { fail anyr.cmd.dispatch.hint("presets create needs --model <a,b>: {bin} presets create coding --model a,b --fallback --sort price") }
+    }
+    if verb == "edit" {
+        let _ = one_slug(verb, rest)?
+        if changes.is_empty() && name_flag.is_none() && description.is_none() {
+            fail anyr.cmd.dispatch.hint("nothing to change: pass --model, --fallback, --sort, --name or --description")
+        }
+    }
+    if verb == "show" || verb == "rm" { let _ = one_slug(verb, rest)? }
+    let mctx = anyr.api.management_ctx(ctx, "presets", SCOPES)?
+    match verb {
+        "list" | "ls" => {
+            let body = anyr.api.get(mctx, "/v1/presets", true)?
+            if mctx.json {
+                anyr.cmd.view.print_json(move body)
+            } else if rows_of(body).is_empty() {
+                std.sys.Stdio.eprintln(anyr.term.dim("(none)"))
+            } else {
+                anyr.cmd.view.print_table(["slug", "name", "models", "routing"], list_rows(body))
+            }
+        }
+        "show" => {
+            let body = anyr.api.get(mctx, path_for(one_slug(verb, rest)?), true)?
+            if mctx.json { anyr.cmd.view.print_json(move body) } else { print_detail(body) }
+        }
+        "create" => {
+            let slug = one_slug(verb, rest)?
+            let config: std.BTreeMap<str, std.json.Value> = std.BTreeMap.new()
+            changes.apply(mut config)
+            let body = anyr.json.object()
+            body.push("slug", anyr.json.s(slug))
+            let name: str = name_flag ?? slug.clone()
+            body.push("name", anyr.json.s(name))
+            body.push("config", object_of(config))
+            if description is .Some(d) { body.push("description", anyr.json.s(d)) }
+            let text = anyr.json.compact((move body).finish())
+            let out = anyr.api.send(mctx, "POST", "/v1/presets", .Some(text), true)?
+            finish(mctx, move out, "created preset $slug")
+        }
+        "edit" => {
+            let slug = one_slug(verb, rest)?
+            let current = anyr.api.get(mctx, path_for(slug), true)?
+            let config: std.BTreeMap<str, std.json.Value> = std.BTreeMap.new()
+            if anyr.json.at(current, "/config") is .Some(found) {
+                if found is .Object { keys, values } {
+                    for i in 0..std.buf.len(keys) {
+                        let _ = config.insert(std.buf.view_of(keys)[i].clone(), std.buf.view_of(values)[i].clone())
+                    }
+                }
+            }
+            changes.apply(mut config)
+            let body = anyr.json.object()
+            body.push("config", object_of(config))
+            if name_flag is .Some(n) { body.push("name", anyr.json.s(n)) }
+            if description is .Some(d) { body.push("description", anyr.json.s(d)) }
+            let text = anyr.json.compact((move body).finish())
+            let out = anyr.api.send(mctx, "PATCH", path_for(slug), .Some(text), true)?
+            finish(mctx, move out, "updated preset $slug")
+        }
+        _ => {
+            let slug = one_slug(verb, rest)?
+            anyr.api.confirm(parsed, "Delete preset $slug?")?
+            try {
+                let out = anyr.api.send(mctx, "DELETE", path_for(slug), .None, true)?
+                if mctx.json {
+                    anyr.cmd.view.print_json(move out)
+                } else {
+                    let mark = anyr.term.ok("✓")
+                    std.sys.Stdio.eprintln("$mark deleted preset $slug")
+                }
+            } catch {
+                e => {
+                    if !anyr.api.absent_ok(parsed, e, "preset", slug) { fail e }
+                }
+            }
+        }
+    }
+    0
 }
 
-/// `--preset <slug>` on a launch command: args that carry the model id
-/// `@preset/<slug>`, or `.None` without the flag. Called by launch.
+fn object_of(map: std.BTreeMap<str, std.json.Value>) -> std.json.Value {
+    let out = anyr.json.object()
+    for k in map.keys_cloned() { out.push(k, map.get_cloned(k) ?? anyr.json.null()) }
+    (move out).finish()
+}
+
+fn finish(ctx: anyr.api.Ctx, move body: std.json.Value, done: str) needs { anyr.Cli } {
+    if ctx.json {
+        anyr.cmd.view.print_json(move body)
+    } else {
+        let mark = anyr.term.ok("✓")
+        std.sys.Stdio.eprintln("$mark $done")
+        print_detail(body)
+    }
+}
+
+/// `--preset <slug>` on a launch command: rejects `--model`, and returns args
+/// that carry the model id `@preset/<slug>` (and no `--preset`, which login also
+/// reads).
 pub fn launch_args(parsed: anyr.parse.ParsedArgs) -> Option<(anyr.parse.ParsedArgs, str)> needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("presets")
+    let slug = match anyr.parse.string_flag(parsed.flags, "preset") {
+        .Some(s) => s.clone()
+        .None => return .None
+    }
+    if anyr.parse.string_flag(parsed.flags, "model").is_some() {
+        fail anyr.cmd.dispatch.hint("--preset and --model cannot be combined: a preset already chooses the models. Use one of them.")
+    }
+    check_slug(slug)?
+    let next = parsed.copy_of()
+    let _ = next.flags.remove("preset")
+    next.flags.insert("model", .Value("@preset/$slug"))
+    .Some((move next, slug))
 }
 
-/// Fail before the agent starts when the preset does not exist. Called by launch.
+/// Fail before the agent starts when the preset does not exist. Prefers the
+/// management key, falls back to the launch API key; when that key may not read
+/// presets, launch without the check.
 pub fn verify_for_launch(parsed: anyr.parse.ParsedArgs, base: str, api_key: str, slug: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("presets")
+    let ctx = anyr.api.context(parsed)
+    let has_management = ctx.management_key.is_some()
+    let key: str = ctx.management_key.clone() ?? api_key.clone()
+    let url = anyr.http.join_api(base, path_for(slug))
+    let status: u16 = 0
+    try {
+        let reply = anyr.http.http_get_timeout(url, .Some(key.clone()), anyr.launch_cache.LOOKUP_CAP_MS)?
+        status = reply.status
+    } catch {
+        // A gateway that does not answer is no reason to hold the launch.
+        anyr.exit.Fail { message, .. } => {
+            let note = anyr.term.dim("note:")
+            std.sys.Stdio.eprintln("$note could not check preset \"$slug\" ($message); launching anyway. A missing preset fails on the first request.")
+            return
+        }
+    }
+    if status >= 200 && status <= 299 { return }
+    let bin = anyr.help.invoked_bin()
+    if status == 404 {
+        let mark = anyr.term.err("error:")
+        let hint = anyr.term.dim("hint:")
+        fail anyr.exit.tag(anyr.exit.NOT_FOUND, "$mark preset \"$slug\" not found. Nothing was launched.\n$hint list yours with `$bin presets`, or create it: `$bin presets create $slug --model <a,b>`")
+    }
+    // An inference key cannot read /presets, but the gateway still resolves
+    // `@preset/<slug>` for it.
+    if (status == 401 || status == 403) && !has_management {
+        let note = anyr.term.dim("note:")
+        std.sys.Stdio.eprintln("$note could not check preset \"$slug\" without a management key (ak_…); launching anyway. A missing preset fails on the first request.")
+        return
+    }
+    let mark = anyr.term.err("error:")
+    fail anyr.exit.err("$mark could not verify preset \"$slug\" (HTTP $status). Nothing was launched.")
 }

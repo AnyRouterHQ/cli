@@ -1,5 +1,6 @@
-/// `anyr pool <subcommand>` (src/cmd/pool.rs). The subcommands are not in the
-/// Blood build yet.
+/// `anyr pool <stats|providers|free|relay>`: shared-pool health from the public
+/// endpoints (src/cmd/pool.rs). Bare `anyr pool` still launches Poolside; the
+/// dispatcher only sends here when the first word is one of `subcommands`.
 namespace anyr.cmd.pool
 
 pub fn subcommands() -> Vec<str> { ["stats", "providers", "free", "relay"] }
@@ -10,5 +11,146 @@ pub fn is_pool_subcommand(parsed: anyr.parse.ParsedArgs) -> bool {
 }
 
 pub fn run_pool(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("pool")
+    if parsed.passthrough.len() != 1 { fail anyr.cmd.dispatch.hint("Usage: {bin} pool <stats|providers|free|relay> [--json]") }
+    // All four endpoints are public: a key is sent when present, never required.
+    let ctx = anyr.api.context(parsed)
+    match parsed.passthrough[0] {
+        "stats" => {
+            let stats = anyr.api.get(ctx, "/v1/pool/stats", false)?
+            let providers = anyr.api.get(ctx, "/v1/pool/providers", false)?
+            let free = anyr.api.get(ctx, "/v1/pool/free-coverage", false)?
+            if ctx.json {
+                let all = anyr.json.object()
+                all.push("stats", stats.clone())
+                all.push("providers", providers.clone())
+                all.push("free_coverage", free.clone())
+                anyr.cmd.view.print_json((move all).finish())
+            } else {
+                anyr.out.text(summary_text(stats, providers, free))
+            }
+        }
+        "providers" => {
+            let body = anyr.api.get(ctx, "/v1/pool/providers", false)?
+            if ctx.json {
+                anyr.cmd.view.print_json(move body)
+            } else {
+                let rows = provider_rows(body)
+                if rows.is_empty() {
+                    anyr.out.line(pool_off_note(body))
+                } else {
+                    anyr.cmd.view.print_table(["provider", "keys", "donors", "recent donors"], rows)
+                }
+            }
+        }
+        "free" => {
+            let body = anyr.api.get(ctx, "/v1/pool/free-coverage", false)?
+            if ctx.json { anyr.cmd.view.print_json(move body) } else { anyr.out.text(free_text(body)) }
+        }
+        _ => {
+            let body = anyr.api.get(ctx, "/v1/relay/pool/availability", false)?
+            if ctx.json { anyr.cmd.view.print_json(move body) } else { anyr.out.text(relay_text(body)) }
+        }
+    }
+    0
+}
+
+fn num(v: std.json.Value, k: str) -> u64 {
+    match anyr.json.at(v, "/$k") {
+        .Some(x) => x.as_u64() ?? 0
+        .None => 0
+    }
+}
+
+fn enabled(v: std.json.Value) -> bool {
+    match anyr.json.at(v, "/pool_enabled") {
+        .Some(x) => x.as_bool() == .Some(true)
+        .None => false
+    }
+}
+
+/// The array member `k`, empty when it is missing or not an array.
+fn list_of(v: std.json.Value, k: str) -> Vec<std.json.Value> {
+    match anyr.json.at(v, "/$k") {
+        .Some(x) => if x is .List(_) { anyr.api.rows(x) } else { [] }
+        .None => []
+    }
+}
+
+fn strings(items: Vec<std.json.Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        if item is .Str(s) { out.push(s.clone()) }
+    }
+    out
+}
+
+fn pool_off_note(body: std.json.Value) -> str {
+    if enabled(body) { "No donated keys in the pool yet." } else { "The pool is off in this environment." }
+}
+
+/// Table rows, empty when there is nothing to list.
+fn provider_rows(body: std.json.Value) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for p in list_of(body, "providers") {
+        let donors = std.text.join(strings(list_of(p, "donors_masked")), ", ")
+        if donors.is_empty() { donors = "-" }
+        out.push([anyr.cmd.view.text(anyr.json.at(p, "/provider")), "${num(p, "key_count")}", "${num(p, "donor_count")}", donors])
+    }
+    out
+}
+
+fn joined(v: Vec<str>) -> str { if v.is_empty() { "-" } else { std.text.join(v, ", ") } }
+
+fn row(label: str, value: str, width: u64) -> str {
+    let head = anyr.help.pad(label, width)
+    "$head$value\n"
+}
+
+fn summary_text(stats: std.json.Value, providers: std.json.Value, free: std.json.Value) -> str {
+    if !enabled(stats) { return "The pool is off in this environment.\n" }
+    let keys: u64 = 0
+    let names: Vec<str> = []
+    for p in list_of(providers, "providers") {
+        keys += num(p, "key_count")
+        if anyr.json.str_at(p, "/provider") is .Some(n) { names.push(n.clone()) }
+    }
+    let covered = strings(list_of(free, "backends"))
+    let credits: f64 = match anyr.json.at(stats, "/credits_rewarded_total") {
+        .Some(x) => x.as_f64() ?? 0.0
+        .None => 0.0
+    }
+    let out = ""
+    out.push(row("providers", "${num(stats, "eligible_provider_count")}", 18))
+    let listed = joined(names)
+    out.push(row("keys in pool", "$keys ($listed)", 18))
+    out.push(row("donated keys", "${num(stats, "active_donors")}", 18))
+    out.push(row("requests today", "${num(stats, "requests_today")}", 18))
+    out.push(row("credits rewarded", anyr.http.format_usd(credits), 18))
+    let serving = joined(covered)
+    out.push(row("free coverage", "${covered.len()} ($serving)", 18))
+    out
+}
+
+fn free_text(body: std.json.Value) -> str {
+    let covered = strings(list_of(body, "backends"))
+    if covered.is_empty() { return "No donated key can serve free models right now.\n" }
+    let out = "Backends the pool can serve for free now (${covered.len()}):\n"
+    for b in covered { out.push("  $b\n") }
+    out
+}
+
+fn relay_text(body: std.json.Value) -> str {
+    if !enabled(body) { return "The relay pool is off in this environment.\n" }
+    let totals: std.json.Value = anyr.json.at(body, "/totals") ?? anyr.json.null()
+    let out = row("online devices", "${num(totals, "online_clients")}", 16)
+    out.push(row("models served", "${num(totals, "models_served")}", 16))
+    let models = list_of(body, "models")
+    if !models.is_empty() {
+        out.push("\n")
+        for m in models {
+            let name = anyr.help.pad(anyr.cmd.view.text(anyr.json.at(m, "/model")), 40)
+            out.push("  $name${num(m, "device_count")} device(s)\n")
+        }
+    }
+    out
 }
