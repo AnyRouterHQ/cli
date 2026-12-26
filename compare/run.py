@@ -1,0 +1,705 @@
+#!/usr/bin/env python3
+"""Build, test, bench and compare the implementations in compare/langs.json.
+
+Standard library only. Run `run.py <command> --help` for the options.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import math
+import os
+import platform
+import re
+import statistics
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPARE = ROOT / "compare"
+NOT_BINARY = COMPARE / "not-binary-tests.json"
+PARITY = COMPARE / "parity.json"
+# Variables a test run inherits. Everything else (keys, tokens, ANYR*, agent
+# settings) is dropped, so a run does not depend on the shell that started it.
+KEEP_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL",
+            "CI", "ANYR_PTY_REQUIRE_SHELLS")
+
+
+def die(message: str) -> None:
+    sys.exit(f"run.py: {message}")
+
+
+def load_langs() -> dict:
+    return {lang["id"]: lang for lang in json.loads((COMPARE / "langs.json").read_text())}
+
+
+def get_lang(name: str) -> dict:
+    langs = load_langs()
+    if name not in langs:
+        die(f"unknown language {name!r}; known: {', '.join(langs)}")
+    return langs[name]
+
+
+def write_json(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def strip_debug(path: Path) -> None:
+    flag = "-S" if sys.platform == "darwin" else "--strip-debug"
+    subprocess.run(["strip", flag, str(path)], check=True)
+
+
+def codesign(path: Path) -> None:
+    if sys.platform == "darwin":
+        subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
+
+
+# ---------------------------------------------------------------- prepare
+
+# A test file that reaches the binary through env! or the shared runner.
+USES_BINARY = re.compile(r"CARGO_BIN_EXE_anyr|common::(run\b|run_with_env|\{[^}]*\brun)")
+
+
+def cargo_test_artifacts() -> tuple[str, list[dict]]:
+    """Build the tests; return the baked binary path and the test targets."""
+    cmd = ["cargo", "test", "--locked", "--no-run", "--message-format=json"]
+    out = subprocess.run(cmd, cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout
+    binary, tests = None, []
+    for line in out.splitlines():
+        msg = json.loads(line)
+        if msg.get("reason") != "compiler-artifact" or not msg.get("executable"):
+            continue
+        kind = msg["target"]["kind"]
+        if kind == ["test"]:
+            tests.append(msg)
+        elif kind == ["bin"] and msg["target"]["name"] == "anyr" and not msg["profile"]["test"]:
+            binary = msg["executable"]
+    if not binary or not tests:
+        die("cargo test --no-run reported no anyr binary or no test executables")
+    return binary, tests
+
+
+def prepare(out: Path) -> None:
+    """Copy the integration test executables into `out`, with a manifest."""
+    binary, tests = cargo_test_artifacts()
+    out.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for msg in sorted(tests, key=lambda m: m["target"]["name"]):
+        name, source = msg["target"]["name"], Path(msg["target"]["src_path"])
+        exe = out / name
+        shutil.copyfile(msg["executable"], exe)
+        exe.chmod(0o755)
+        strip_debug(exe)
+        codesign(exe)
+        uses = bool(USES_BINARY.search(source.read_text()))
+        baked = binary.encode() in exe.read_bytes()
+        if uses and not baked:
+            die(f"{name} uses the anyr binary but its executable does not hold {binary}")
+        entries.append({"name": name, "source": str(source.relative_to(ROOT)), "patch": baked})
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, stdout=subprocess.PIPE,
+                            text=True).stdout.strip()
+    write_json(out / "manifest.json",
+               {"binary": binary, "root": str(ROOT), "commit": commit, "tests": entries})
+    print(f"prepared {len(entries)} test executables in {out}")
+
+
+# ---------------------------------------------------------------- test
+
+def same_length_path(baked: str) -> Path:
+    """A new /tmp/anyr-<random>/anyr exactly as long as `baked`."""
+    head, tail = "/tmp/anyr-", "/anyr"
+    size = len(baked) - len(head) - len(tail)
+    if size < 6:
+        die(f"baked path {baked} is too short to replace")
+    token = (secrets.token_hex(8) + "_" * size)[:min(size, 200)]
+    if len(token) != size:
+        die(f"baked path {baked} is too long to replace")
+    return Path(head + token + tail)
+
+
+def patch_copy(source: Path, dest: Path, old: str, new: str) -> None:
+    data = source.read_bytes()
+    dest.write_bytes(data.replace(old.encode(), new.encode()))
+    dest.chmod(0o755)
+    codesign(dest)
+
+
+def test_env(home: Path, manifest_dir: str) -> dict:
+    env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
+    # Drop PATH entries under the real home: installed agents would change results.
+    real_home = os.path.expanduser("~") + os.sep
+    env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep)
+                                  if not p.startswith(real_home))
+    env.update(HOME=str(home), USERPROFILE=str(home), ANYROUTER_HOME=str(home / ".anyrouter"),
+               TMPDIR=str(home.parent), ANYR_NO_UPDATE="1", CARGO_MANIFEST_DIR=manifest_dir)
+    return env
+
+
+def run_process(argv: list[str], env: dict, cwd: str, log: Path, timeout: float) -> int | None:
+    """Run in its own process group; None on timeout. The group is always killed."""
+    with open(log, "wb") as out:
+        proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            return proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            proc.wait()
+
+
+def list_tests(exe: Path, env: dict, cwd: str) -> list[tuple[str, bool]]:
+    """(test name, ignored) for every test in `exe`."""
+    def names(*extra: str) -> list[str]:
+        out = subprocess.run([str(exe), "--list", "--format", "terse", *extra], env=env, cwd=cwd,
+                             check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout
+        return [line[:-len(": test")] for line in out.splitlines() if line.endswith(": test")]
+    ignored = set(names("--ignored"))
+    return [(name, name in ignored) for name in names()]
+
+
+def run_one(job: tuple, manifest_dir: str, timeout: float) -> dict:
+    exe, suite, name = job
+    with tempfile.TemporaryDirectory(prefix="anyr-t-", dir="/tmp",
+                                     ignore_cleanup_errors=True) as tmp:
+        home = Path(tmp) / "home"
+        home.mkdir()
+        log = Path(tmp) / "log"
+        code = run_process([str(exe), "--exact", name, "--test-threads=1", "--nocapture"],
+                           test_env(home, manifest_dir), manifest_dir, log, timeout)
+        output = log.read_bytes().decode(errors="replace")
+    if code is None:
+        status = "timeout"
+    elif code == 0 and "test result: ok. 1 passed" in output:
+        status = "pass"
+    else:
+        status = "fail"
+    result = {"id": f"{suite}::{name}", "status": status}
+    if status != "pass":
+        result["output"] = output[-3000:]
+    return result
+
+
+def run_suite(binary: Path, exes: Path, work: Path, only: set, jobs: int,
+              timeout: float) -> list[dict]:
+    """Run the prepared tests against `binary`; one result per test."""
+    manifest = json.loads((exes / "manifest.json").read_text())
+    baked, manifest_dir = manifest["binary"], manifest["root"]
+    wanted = [t for t in manifest["tests"] if not only or t["name"] in only]
+    unknown = only - {t["name"] for t in manifest["tests"]}
+    if unknown:
+        die(f"no test executable named {', '.join(sorted(unknown))}")
+    target = same_length_path(baked)
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        target.parent.mkdir(mode=0o700)
+        # A copy, not a symlink: the binary may be rebuilt during the run.
+        shutil.copyfile(binary, target)
+        target.chmod(0o755)
+        codesign(target)
+        queue, results = [], []
+        for test in wanted:
+            exe = exes / test["name"]
+            if test["patch"]:
+                exe = work / test["name"]
+                patch_copy(exes / test["name"], exe, baked, str(target))
+            with tempfile.TemporaryDirectory(prefix="anyr-t-", dir="/tmp") as tmp:
+                listed = list_tests(exe, test_env(Path(tmp) / "home", manifest_dir), manifest_dir)
+            for name, ignored in listed:
+                if ignored:
+                    results.append({"id": f"{test['name']}::{name}", "status": "ignored"})
+                else:
+                    queue.append((exe, test["name"], name))
+        with ThreadPoolExecutor(jobs) as pool:
+            results += pool.map(lambda job: run_one(job, manifest_dir, timeout), queue)
+    finally:
+        shutil.rmtree(target.parent, ignore_errors=True)
+        for test in wanted:
+            (work / test["name"]).unlink(missing_ok=True)
+    return sorted(results, key=lambda r: r["id"])
+
+
+def score(lang_id: str, results: list[dict], not_binary: set) -> dict:
+    ran = [r for r in results if r["status"] != "ignored"]
+    applicable = [r for r in ran if r["id"] not in not_binary]
+    failed = [r for r in applicable if r["status"] != "pass"]
+    return {"kind": "test", "lang": lang_id, "total": len(results),
+            "ignored": len(results) - len(ran), "not_binary": len(ran) - len(applicable),
+            "applicable": len(applicable), "passed": len(applicable) - len(failed),
+            "failed": [{"id": r["id"], "status": r["status"], "output": r["output"]}
+                       for r in failed]}
+
+
+def stub_binary(dest: Path) -> Path:
+    """The control: prints nothing, exits 97."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("#!/bin/sh\nexit 97\n")
+    dest.chmod(0o755)
+    return dest
+
+
+def check_parity(lang: dict, record: dict) -> None:
+    if lang["status"] == "shipping":
+        if record["passed"] != record["applicable"]:
+            die(f"{lang['id']} must pass every applicable test: "
+                f"{record['passed']}/{record['applicable']}")
+        return
+    expected = json.loads(PARITY.read_text()).get(lang["id"], 0)
+    if record["passed"] < expected:
+        die(f"parity dropped: {lang['id']} passes {record['passed']}, "
+            f"compare/parity.json expects {expected}")
+    if record["passed"] > expected:
+        print(f"parity rose: raise {lang['id']} in compare/parity.json to {record['passed']}")
+
+
+def cmd_test(args: argparse.Namespace) -> None:
+    lang = None if args.control else get_lang(args.lang or die("test needs a language"))
+    label = "control" if args.control else lang["id"]
+    name = args.name or f"{label}-{os.getpid()}"
+    work = ROOT / "target" / "conformance" / name
+    only = {n for n in (args.only or "").split(",") if n}
+    if args.control:
+        binary = stub_binary(work / "stub")
+    else:
+        if not (args.bin or lang["test_bin"]):
+            die(f"{lang['id']} has no binary")
+        binary = Path(args.bin) if args.bin else ROOT / lang["test_bin"]
+    if not binary.is_file():
+        die(f"no binary at {binary}; build it first or pass --bin")
+    exes = args.exes or os.environ.get("ANYR_TEST_EXES")
+    if exes:
+        exes = Path(exes).resolve()
+    else:
+        exes = work / "exes"
+        prepare(exes)
+    if not (exes / "manifest.json").is_file():
+        die(f"{exes} has no manifest.json; make it with `run.py prepare --out {exes}`")
+    results = run_suite(binary.resolve(), exes, work, only, args.jobs, args.timeout)
+    if args.control:
+        passing = [r["id"] for r in results if r["status"] == "pass"]
+        ran = sum(r["status"] != "ignored" for r in results)
+        print(f"control: {len(passing)} of {ran} tests pass without a real binary")
+        if not only:
+            write_json(NOT_BINARY, {"generated_by": "compare/run.py test --control",
+                                    "tests": passing})
+        return
+    if not NOT_BINARY.is_file():
+        die("compare/not-binary-tests.json is missing; run `run.py test --control` first")
+    record = score(lang["id"], results, set(json.loads(NOT_BINARY.read_text())["tests"]))
+    for failure in record["failed"]:
+        print(f"{failure['status'].upper():8}{failure['id']}")
+    print(f"{lang['id']}: {record['passed']}/{record['applicable']} applicable tests pass "
+          f"({record['not_binary']} do not use the binary, {record['ignored']} ignored)")
+    write_json(Path(args.out) if args.out else work / "test.json", record)
+    if args.check_parity:
+        check_parity(lang, record)
+
+
+# ---------------------------------------------------------------- build
+
+def cpu_name() -> str:
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    if sys.platform == "darwin":
+        return command_line(["sysctl", "-n", "machdep.cpu.brand_string"], ROOT)
+    return platform.processor() or platform.machine()
+
+
+def machine() -> dict:
+    return {"os": f"{platform.system()} {platform.machine()}", "cpu": cpu_name(),
+            "cores": os.cpu_count()}
+
+
+def command_line(argv: list[str], cwd: Path) -> str:
+    """First line of a command's output, or "unknown"."""
+    try:
+        out = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return out.strip().splitlines()[0] if out.strip() else "unknown"
+
+
+def measured_run(command: str, cwd: Path, env: dict) -> dict:
+    """Wall time, CPU time and peak RSS of a command and its children."""
+    start = time.perf_counter()
+    proc = subprocess.Popen(command, shell=True, cwd=cwd, env=env)
+    cpu_ms = rss = None
+    if hasattr(os, "wait4"):
+        _, status, usage = os.wait4(proc.pid, 0)
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        cpu_ms = round((usage.ru_utime + usage.ru_stime) * 1000)
+        # The largest single process of the build, not the sum.
+        rss = usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+    else:
+        proc.wait()
+    if proc.returncode != 0:
+        die(f"`{command}` failed with exit {proc.returncode}")
+    return {"wall_ms": round((time.perf_counter() - start) * 1000), "cpu_ms": cpu_ms,
+            "peak_rss_bytes": rss}
+
+
+def copy_sources(dest: Path) -> None:
+    """The working tree without ignored files, so a build starts from nothing."""
+    out = subprocess.run(["git", "ls-files", "-z", "-co", "--exclude-standard"], cwd=ROOT,
+                         check=True, stdout=subprocess.PIPE).stdout
+    for name in out.decode().split("\0"):
+        if name and (ROOT / name).is_file():
+            (dest / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, dest / name)
+
+
+def find_target(lang: dict, name: str | None) -> dict:
+    if not name:
+        return {}
+    for target in lang["targets"]:
+        if target["target"] == name:
+            return target
+    die(f"{lang['id']} has no target {name}")
+
+
+def cmd_build(args: argparse.Namespace) -> None:
+    lang = get_lang(args.lang)
+    if not lang["build"]:
+        die(f"{lang['id']} has nothing to build")
+    target = find_target(lang, args.target)
+    values = {"triple": target.get("triple", ""),
+              "exe": ".exe" if target.get("target", "").startswith("windows") else ""}
+    cross = target.get("cross", False)
+    command = (lang["build_target"] if cross else lang["build"]).format(**values)
+    bin_rel = (lang["bin_target"] if cross else lang["bin"]).format(**values)
+    if os.name == "nt" and not bin_rel.endswith(".exe"):
+        bin_rel += ".exe"
+    with tempfile.TemporaryDirectory(prefix="anyr-build-", ignore_cleanup_errors=True) as tmp:
+        scratch = Path(tmp)
+        src = scratch / "src"
+        copy_sources(src)
+        env = dict(os.environ)
+        env.pop("CARGO_TARGET_DIR", None)
+        env.update(lang["env"])
+        env.update(target.get("env", {}))
+        env.update({k: v.format(scratch=scratch) for k, v in lang["scratch_env"].items()})
+        cwd = src / lang["cwd"]
+        if lang["fetch"]:
+            subprocess.run(lang["fetch"], shell=True, cwd=cwd, env=env, check=True)
+        clean = measured_run(command, cwd, env)
+        with open(src / lang["touch"], "a", encoding="utf-8") as f:
+            f.write("\n// rebuild probe\n")
+        warm = measured_run(command, cwd, env)
+        # The probe must not stay in the published binary.
+        shutil.copy2(ROOT / lang["touch"], src / lang["touch"])
+        measured_run(command, cwd, env)
+        dest = ROOT / bin_rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src / bin_rel, dest)
+    if os.name != "nt":
+        subprocess.run(["strip", str(dest)], check=False)
+        codesign(dest)
+    record = {"kind": "build", "lang": lang["id"], "target": args.target or "local",
+              "clean": clean, "warm": warm, "bytes": dest.stat().st_size,
+              "compiler": command_line(lang["version_cmd"].split(), ROOT), "command": command,
+              **machine()}
+    write_json(Path(args.out) if args.out else
+               ROOT / "target" / "compare" / "results" / f"build-{lang['id']}-{record['target']}.json",
+               record)
+    print(json.dumps(record, indent=2))
+    print(f"binary: {dest}")
+
+
+# ---------------------------------------------------------------- bench
+
+API_KEY = "sk-ar-v1-benchbenchbenchbenchbench0000"
+MGMT_KEY = "ak_benchbenchbenchbenchbench0000"
+BENCH_COMMANDS = (["--version"], ["--help"], ["schema"], ["account", "--json"],
+                  ["claude", "--dry-run", "--json"], ["whoami", "--json"],
+                  ["keys", "list", "--json"], ["usage", "--json"], ["logs", "--json"],
+                  ["credits", "--json"], ["stats", "--json"])
+
+
+def start_mock(work: Path, env: dict) -> tuple[subprocess.Popen, int]:
+    port_file = work / "port"
+    with open(work / "mock.log", "wb") as log:
+        proc = subprocess.Popen([sys.executable, str(ROOT / "scripts" / "smoke_mock.py"),
+                                 str(port_file)], env=env, stdout=log, stderr=log)
+    for _ in range(200):
+        if port_file.exists() and port_file.read_text():
+            return proc, int(port_file.read_text())
+        if proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    proc.kill()
+    die("the mock API did not start")
+
+
+def timed(argv: list[str], env: dict, cwd: str) -> tuple[float, int]:
+    start = time.perf_counter()
+    try:
+        code = subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=30).returncode
+    except subprocess.TimeoutExpired:
+        code = -1
+    return (time.perf_counter() - start) * 1000, code
+
+
+def peak_rss(argv: list[str], env: dict, work: Path) -> int | None:
+    """Via /usr/bin/time: a child of Python would inherit Python's own peak."""
+    if not os.path.exists("/usr/bin/time"):
+        return None
+    log = work / "rss"
+    flags = ["-l"] if sys.platform == "darwin" else ["-f", "%M"]
+    with open(log, "wb") as err:
+        subprocess.run(["/usr/bin/time", *flags, *argv], env=env, cwd=work, stderr=err,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=60)
+    text = log.read_text(errors="replace")
+    if sys.platform == "darwin":
+        found = re.search(r"(\d+)\s+maximum resident set size", text)
+        return int(found.group(1)) if found else None
+    lines = text.split()
+    return int(lines[-1]) * 1024 if lines and lines[-1].isdigit() else None
+
+
+def summarize(samples: list[float], rss: list) -> dict:
+    ordered = sorted(samples)
+    p95 = ordered[max(0, math.ceil(0.95 * len(ordered)) - 1)]
+    known = [r for r in rss if r]
+    return {"median_ms": round(statistics.median(ordered), 2), "min_ms": round(ordered[0], 2),
+            "p95_ms": round(p95, 2),
+            "peak_rss_bytes": int(statistics.median(known)) if known else None}
+
+
+def bench_commands(bins: dict, env: dict, work: Path, rounds: int) -> list[dict]:
+    rows, live = [], []
+    for command in BENCH_COMMANDS:
+        codes = {lang: timed([path, *command], env, str(work))[1] for lang, path in bins.items()}
+        row = {"command": " ".join(command)}
+        rows.append(row)
+        failed = [f"{lang} exits {code}" for lang, code in codes.items() if code != 0]
+        if failed:
+            row["skipped"] = ", ".join(failed)
+        else:
+            live.append((row, command))
+    samples = {(row["command"], lang): [] for row, _ in live for lang in bins}
+    rss = {key: [] for key in samples}
+    for number in range(rounds):
+        # Alternate who goes first, so neither side always runs on a warm cache.
+        order = list(bins) if number % 2 == 0 else list(bins)[::-1]
+        for row, command in live:
+            for lang in order:
+                ms, code = timed([bins[lang], *command], env, str(work))
+                if code != 0:
+                    die(f"{lang} `{row['command']}` exited {code} in round {number}")
+                samples[(row["command"], lang)].append(ms)
+                if number < 3:
+                    rss[(row["command"], lang)].append(
+                        peak_rss([bins[lang], *command], env, work))
+    first, second = bins
+    for row, _ in live:
+        for lang in bins:
+            row[lang] = summarize(samples[(row["command"], lang)], rss[(row["command"], lang)])
+        row["ratio"] = round(row[second]["median_ms"] / row[first]["median_ms"], 2)
+    return rows
+
+
+def cmd_bench(args: argparse.Namespace) -> None:
+    bins = {}
+    for name, override in ((args.a, args.bin_a), (args.b, args.bin_b)):
+        lang = get_lang(name)
+        path = Path(override) if override else ROOT / (lang["bin"] or "none")
+        if not path.is_file():
+            die(f"no {name} binary at {path}")
+        bins[name] = str(path.resolve())
+    if len(bins) != 2:
+        die("bench needs two different languages")
+    with tempfile.TemporaryDirectory(prefix="anyr-bench-") as tmp:
+        work = Path(tmp)
+        env = test_env(work / "home", str(ROOT))
+        env.update(TMPDIR=tmp, ANYR_NO_CATALOG="1", ANYR_TELEMETRY="0", ANYR_NO_TELEMETRY="1",
+                   DO_NOT_TRACK="1", NO_COLOR="1")
+        config = work / "home" / ".anyrouter"
+        config.mkdir(parents=True)
+        # The mock gets the real environment: a python shim may read HOME.
+        mock, port = start_mock(work, dict(os.environ))
+        try:
+            (config / "config.yaml").write_text(
+                f"active_profile: default\nprofiles:\n  default:\n    api_key: {API_KEY}\n"
+                f"    base_url: http://127.0.0.1:{port}/api\n    management_key: {MGMT_KEY}\n")
+            rows = bench_commands(bins, env, work, args.rounds)
+        finally:
+            mock.kill()
+            mock.wait()
+    record = {"kind": "bench", "langs": list(bins), "rounds": args.rounds, "commands": rows,
+              **machine()}
+    write_json(Path(args.out) if args.out else
+               ROOT / "target" / "compare" / "results" / "bench.json", record)
+    print("\n".join(bench_table(record)))
+
+
+# ---------------------------------------------------------------- report
+
+def count_loc(lang: dict) -> int:
+    """Non-blank lines of the sources; comments and inline unit tests count."""
+    files = {p for pattern in lang["sources"] for p in ROOT.glob(pattern) if p.is_file()}
+    files -= {p for pattern in lang["exclude"] for p in ROOT.glob(pattern)}
+    return sum(1 for f in files for line in f.read_text(errors="replace").splitlines()
+               if line.strip())
+
+
+def mib(n: int | None) -> str:
+    return "-" if n is None else f"{n / 1048576:.2f} MiB"
+
+
+def seconds(ms: int | None) -> str:
+    return "-" if ms is None else f"{ms / 1000:.1f} s"
+
+
+def table(head: list[str], rows: list[list]) -> list[str]:
+    return ["| " + " | ".join(head) + " |", "|" + " --- |" * len(head),
+            *("| " + " | ".join(str(c) for c in row) + " |" for row in rows)]
+
+
+def bench_table(bench: dict) -> list[str]:
+    first, second = bench["langs"]
+    head = ["Command", f"{first} median / p95 ms", f"{second} median / p95 ms",
+            f"{second}/{first}", f"{first} RSS", f"{second} RSS"]
+    rows, skipped = [], []
+    for row in bench["commands"]:
+        if "skipped" in row:
+            skipped.append(f"- `{row['command']}` skipped: {row['skipped']}")
+            continue
+        a, b = row[first], row[second]
+        rows.append([f"`{row['command']}`", f"{a['median_ms']} / {a['p95_ms']}",
+                     f"{b['median_ms']} / {b['p95_ms']}", f"{row['ratio']}x",
+                     mib(a["peak_rss_bytes"]), mib(b["peak_rss_bytes"])])
+    lines = [f"{bench['rounds']} interleaved rounds on {bench['cpu']}. Runner times are noisy: "
+             "read the ratio.", ""]
+    if rows:
+        lines += table(head, rows) + [""]
+    return lines + skipped
+
+
+def markdown(record: dict) -> str:
+    langs = record["langs"]
+    summary, builds = [], []
+    for lang_id, lang in langs.items():
+        test = lang.get("test")
+        size = lang["builds"].get("linux-x86_64", {}).get("bytes")
+        passed = f"{test['passed']}/{test['applicable']}" if test else "-"
+        summary.append([lang["name"], lang["status"], mib(size), passed, lang["loc"],
+                        lang["notes"]])
+        for target, b in sorted(lang["builds"].items()):
+            builds.append([lang["name"], target, mib(b["bytes"]), seconds(b["clean"]["wall_ms"]),
+                           seconds(b["clean"]["cpu_ms"]), seconds(b["warm"]["wall_ms"]),
+                           mib(b["clean"]["peak_rss_bytes"]), b["compiler"]])
+    lines = ["## anyr by language", "", f"Commit {record['commit'][:9]}, {record['date']}.", "",
+             "Size is next to parity on purpose: a smaller binary that does less is not a win.",
+             "Size is the stripped linux x86_64 release binary. Tests are the Rust integration",
+             "tests that need the binary.", ""]
+    lines += table(["Language", "Status", "Size", "Tests passed", "LOC", "Notes"], summary)
+    if builds:
+        lines += ["", "### Build", ""]
+        lines += table(["Language", "Target", "Size", "Clean", "Clean CPU", "Warm", "Peak RSS",
+                        "Compiler"], builds)
+        lines += ["", "Warm is a rebuild after appending a comment to one source file. Peak RSS "
+                      "is the largest single process."]
+    if record["bench"]:
+        lines += ["", "### Startup and latency", ""] + bench_table(record["bench"])
+    return "\n".join(lines) + "\n"
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, stdout=subprocess.PIPE,
+                            text=True, check=True).stdout.strip()
+    record = {"date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+              "commit": commit, **machine(), "bench": None, "langs": {}}
+    for lang_id, lang in load_langs().items():
+        record["langs"][lang_id] = {"name": lang["name"], "status": lang["status"],
+                                    "notes": lang["notes"], "loc": count_loc(lang), "builds": {}}
+    for path in sorted(Path(args.input).rglob("*.json")):
+        data = json.loads(path.read_text())
+        kind = data.get("kind") if isinstance(data, dict) else None
+        if kind == "build":
+            record["langs"][data["lang"]]["builds"][data["target"]] = data
+        elif kind == "test":
+            failed = [f["id"] for f in data["failed"]]
+            record["langs"][data["lang"]]["test"] = {**data, "failed": failed}
+        elif kind == "bench":
+            record["bench"] = data
+            record["os"], record["cpu"] = data["os"], data["cpu"]
+    out = Path(args.out)
+    write_json(out / "record.json", record)
+    text = markdown(record)
+    (out / "report.md").write_text(text)
+    print(text)
+
+
+# ---------------------------------------------------------------- main
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(description=__doc__)
+    sub = top.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("prepare", help="copy the test executables to a folder")
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=lambda a: prepare(Path(a.out).resolve()))
+
+    p = sub.add_parser("test", help="run tests/*.rs against a language's binary")
+    p.add_argument("lang", nargs="?")
+    p.add_argument("--bin", help="binary under test (default: test_bin from langs.json)")
+    p.add_argument("--exes", help="folder from `prepare`; skips cargo (env ANYR_TEST_EXES)")
+    p.add_argument("--only", help="comma separated test targets, e.g. keys,cli")
+    p.add_argument("--out", help="write the score as JSON")
+    p.add_argument("--name", help="work folder under target/conformance")
+    p.add_argument("--jobs", type=int, default=8)
+    p.add_argument("--timeout", type=float, default=60, help="seconds per test")
+    p.add_argument("--control", action="store_true",
+                   help="run against a stub; write not-binary-tests.json")
+    p.add_argument("--check-parity", action="store_true")
+    p.set_defaults(func=cmd_test)
+
+    p = sub.add_parser("build", help="clean and warm build with timings")
+    p.add_argument("lang")
+    p.add_argument("--target", help="a target from langs.json (default: this host)")
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_build)
+
+    p = sub.add_parser("bench", help="interleaved startup and latency of two binaries")
+    p.add_argument("a")
+    p.add_argument("b")
+    p.add_argument("--rounds", type=int, default=15)
+    p.add_argument("--bin-a")
+    p.add_argument("--bin-b")
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_bench)
+
+    p = sub.add_parser("report", help="merge result JSON into record.json and report.md")
+    p.add_argument("--in", dest="input", required=True)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_report)
+    return top
+
+
+def main() -> None:
+    args = parser().parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

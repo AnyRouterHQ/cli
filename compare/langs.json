@@ -1,0 +1,206 @@
+[
+  {
+    "id": "rust",
+    "name": "Rust",
+    "dir": ".",
+    "status": "shipping",
+    "cwd": ".",
+    "build": "cargo build --release --locked",
+    "build_target": "cargo build --release --locked --target {triple}",
+    "bin": "target/release/anyr",
+    "bin_target": "target/{triple}/release/anyr{exe}",
+    "test_bin": "target/debug/anyr",
+    "version_cmd": "rustc --version",
+    "env": {},
+    "targets": [
+      {
+        "target": "linux-x86_64",
+        "triple": "x86_64-unknown-linux-gnu",
+        "runner": "ubuntu-latest",
+        "blocking": true,
+        "run": true,
+        "cross": false,
+        "asset": "anyr-rust-linux-x86_64"
+      },
+      {
+        "target": "linux-arm64",
+        "triple": "aarch64-unknown-linux-gnu",
+        "runner": "ubuntu-24.04-arm",
+        "blocking": true,
+        "run": true,
+        "cross": false,
+        "asset": "anyr-rust-linux-arm64"
+      },
+      {
+        "target": "linux-x86_64-musl",
+        "triple": "x86_64-unknown-linux-musl",
+        "runner": "ubuntu-latest",
+        "blocking": true,
+        "run": true,
+        "cross": true,
+        "env": {
+          "CC_x86_64_unknown_linux_musl": "musl-gcc"
+        },
+        "asset": "anyr-rust-linux-x86_64-musl"
+      },
+      {
+        "target": "linux-arm64-musl",
+        "triple": "aarch64-unknown-linux-musl",
+        "runner": "ubuntu-24.04-arm",
+        "blocking": true,
+        "run": true,
+        "cross": true,
+        "env": {
+          "CC_aarch64_unknown_linux_musl": "musl-gcc"
+        },
+        "asset": "anyr-rust-linux-arm64-musl"
+      },
+      {
+        "target": "darwin-arm64",
+        "triple": "aarch64-apple-darwin",
+        "runner": "macos-latest",
+        "blocking": true,
+        "run": true,
+        "cross": false,
+        "asset": "anyr-rust-darwin-arm64"
+      },
+      {
+        "target": "darwin-x86_64",
+        "triple": "x86_64-apple-darwin",
+        "runner": "macos-latest",
+        "blocking": true,
+        "run": false,
+        "cross": true,
+        "asset": "anyr-rust-darwin-x86_64"
+      },
+      {
+        "target": "windows-x86_64",
+        "triple": "x86_64-pc-windows-msvc",
+        "runner": "windows-latest",
+        "blocking": true,
+        "run": true,
+        "cross": false,
+        "asset": "anyr-rust-windows-x86_64.exe"
+      }
+    ],
+    "sources": [
+      "src/**/*.rs",
+      "build.rs"
+    ],
+    "exclude": [],
+    "notes": "Shipping CLI and the reference. opt-level z, fat LTO, 1 codegen unit, stripped, panic=abort.",
+    "touch": "src/main.rs",
+    "fetch": "cargo fetch --locked",
+    "scratch_env": {}
+  },
+  {
+    "id": "blood",
+    "name": "Blood",
+    "dir": "blood",
+    "status": "experimental",
+    "cwd": "blood",
+    "build": "blood build -o ../target/blood/anyr",
+    "build_target": "blood build --target {triple} -o ../target/blood/anyr{exe}",
+    "bin": "target/blood/anyr",
+    "bin_target": "target/blood/anyr{exe}",
+    "test_bin": "target/blood/anyr",
+    "version_cmd": "blood --version",
+    "env": {
+      "BLOOD_CPU": "generic"
+    },
+    "targets": [
+      {
+        "target": "linux-x86_64",
+        "triple": "x86_64-unknown-linux-gnu",
+        "runner": "ubuntu-latest",
+        "blocking": true,
+        "run": true,
+        "cross": false,
+        "asset": "anyr-blood-linux-x86_64"
+      },
+      {
+        "target": "linux-arm64",
+        "triple": "aarch64-unknown-linux-gnu",
+        "runner": "ubuntu-24.04-arm",
+        "blocking": true,
+        "run": true,
+        "cross": false,
+        "asset": "anyr-blood-linux-arm64"
+      },
+      {
+        "target": "darwin-arm64",
+        "triple": "aarch64-apple-darwin",
+        "runner": "macos-latest",
+        "blocking": true,
+        "run": true,
+        "cross": false,
+        "asset": "anyr-blood-darwin-arm64"
+      },
+      {
+        "target": "linux-x86_64-musl",
+        "triple": "x86_64-unknown-linux-musl",
+        "runner": "ubuntu-latest",
+        "blocking": false,
+        "run": true,
+        "cross": true,
+        "asset": "anyr-blood-linux-x86_64-musl"
+      },
+      {
+        "target": "darwin-x86_64",
+        "triple": "x86_64-apple-darwin",
+        "runner": "macos-latest",
+        "blocking": false,
+        "run": false,
+        "cross": true,
+        "asset": "anyr-blood-darwin-x86_64"
+      },
+      {
+        "target": "windows-x86_64",
+        "triple": "x86_64-pc-windows-msvc",
+        "runner": "windows-latest",
+        "blocking": false,
+        "run": true,
+        "cross": false,
+        "asset": "anyr-blood-windows-x86_64.exe"
+      }
+    ],
+    "sources": [
+      "blood/**/*.blood"
+    ],
+    "exclude": [
+      "blood/**/*_tests.blood",
+      "blood/assets_gen.blood"
+    ],
+    "notes": "Experimental. Release build (blood default), BLOOD_CPU=generic. TLS and crypto are unaudited.",
+    "touch": "blood/main.blood",
+    "fetch": null,
+    "scratch_env": {
+      "BLOOD_CACHE_DIR": "{scratch}/cache"
+    }
+  },
+  {
+    "id": "rattle",
+    "name": "Rattle",
+    "dir": "rattle",
+    "status": "partial",
+    "cwd": "rattle",
+    "build": null,
+    "build_target": null,
+    "bin": null,
+    "bin_target": null,
+    "test_bin": null,
+    "version_cmd": null,
+    "env": {},
+    "targets": [],
+    "sources": [
+      "rattle/*/src/**/*.rt"
+    ],
+    "exclude": [
+      "rattle/bench/**"
+    ],
+    "notes": "Library modules only (args, civil, redact, sort), no CLI.",
+    "touch": null,
+    "fetch": null,
+    "scratch_env": {}
+  }
+]
