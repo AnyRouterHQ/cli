@@ -663,7 +663,8 @@ def cmd_report(args: argparse.Namespace) -> None:
               "commit": commit, **machine(), "bench": None, "langs": {}}
     for lang_id, lang in load_langs().items():
         record["langs"][lang_id] = {"name": lang["name"], "status": lang["status"],
-                                    "notes": lang["notes"], "loc": count_loc(lang), "builds": {}}
+                                    "notes": lang["notes"], "loc": count_loc(lang), "builds": {},
+                                    "on_purpose": lang.get("on_purpose")}
     for path in sorted(Path(args.input).rglob("*.json")):
         data = json.loads(path.read_text())
         kind = data.get("kind") if isinstance(data, dict) else None

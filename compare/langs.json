@@ -163,6 +163,10 @@
       "blood/assets_gen.blood"
     ],
     "notes": "Experimental. Release build, opt-level z like Rust, BLOOD_CPU=generic. No Intel Mac build: Blood supports macOS on Apple silicon only. TLS and crypto are unaudited.",
+    "on_purpose": {
+      "why": "A Blood build only installs anyr-blood-* files, under its own state file, so it can never replace a Rust install. These tests serve the Rust names. With the Rust names put back in a scratch build they pass.",
+      "tests": ["self_update::", "launcher_update::", "cli::upgrade_auto_with_fixture_would_update"]
+    },
     "touch": "blood/main.blood",
     "fetch": "blood pkg fetch",
     "scratch_env": {
