@@ -697,7 +697,6 @@ fn pause(mut r: Run, delay: u64, jobs: std.sync.Channel<anyr.relay.worker.Job>, 
 /// Connect and serve until stopped. Reconnects with backoff; a refused
 /// credential ends the run.
 pub fn run(parsed: anyr.parse.ParsedArgs, f: Foreground) -> u8 needs { anyr.Cli, anyr.relay.live.Log } fails { anyr.exit.Fail } {
-    let bin = anyr.help.invoked_bin()
     let paths = anyr.relay.state.paths()
     let started = anyr.relay.state.now_secs()
     let meta = anyr.relay.live.Meta { pid: std.sys.Process.pid().to_u64(), started_at: started, detached: f.detached, device: f.device.clone() }
@@ -818,8 +817,7 @@ fn session(
                 if known.is_some() { sync_pool_once(mut r, jobs) }
                 r.written_at = 0
                 let up_since = std.sys.Clock.now()
-                let handed = orphans.clone()
-                orphans = []
+                let handed = std.mem.take(mut orphans)
                 let end = serve(mut r, mut ws, mut router, f, t, mut handed, jobs, up, signals, mut supervisor, live)
                 orphans = handed
                 for id in abort_flights(mut r, live) { orphans.push(id.clone()) }
