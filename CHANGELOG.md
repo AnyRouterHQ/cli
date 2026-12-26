@@ -10,6 +10,35 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.59](https://github.com/AnyRouterHQ/cli/compare/v0.1.58...v0.1.59) (2026-12-26)
+
+
+### Features
+
+* **blood:** save a crash report when the Blood build crashes ([4b59b53](https://github.com/AnyRouterHQ/cli/commit/4b59b53fb5073cb3ffb1e0f94678f1f387677a5c))
+* **compare:** keep the tracking issue up to date from every run ([00fe6a0](https://github.com/AnyRouterHQ/cli/commit/00fe6a0ca8c3150cce8114a924207e8a8c24a617))
+* **compare:** run daily and refresh the public report by itself ([58dc878](https://github.com/AnyRouterHQ/cli/commit/58dc8785e36a7552319d4c7b52029d29bd99b280))
+
+
+### Bug Fixes
+
+* **chat:** print the reply when a stream request gets plain JSON ([89b1d89](https://github.com/AnyRouterHQ/cli/commit/89b1d89c39150fd1fc59c5d84ebedc46340921c9))
+* **cli:** keep the launch threads whenever a lookup may reach the gateway ([fa3217f](https://github.com/AnyRouterHQ/cli/commit/fa3217f45cdfc67a733285506c48c34fc2b679d9))
+* **decision:** exit with the documented codes on HTTP errors ([39e1735](https://github.com/AnyRouterHQ/cli/commit/39e17357844ac1e4a21cce361a81084c726a201f))
+* **logs:** reject --status and --model on logs sessions ([10b1244](https://github.com/AnyRouterHQ/cli/commit/10b1244fdca2f177f4e15d3b5897823ce67caef1))
+* **models:** keep every alias flag when several are saved ([8177965](https://github.com/AnyRouterHQ/cli/commit/81779653c71104bc623477ecd7ea7bbfeba90bf7))
+* **task:** take the default model from the chosen profile ([647cd49](https://github.com/AnyRouterHQ/cli/commit/647cd49027cb4d4acdafc519a7d606ba483c4bd9))
+* **term:** exit when the terminal goes away without a hangup signal ([2655558](https://github.com/AnyRouterHQ/cli/commit/26555580f856b0fc6b110c590930838540704f67))
+* **term:** notice a closed terminal on macOS every time ([b10b796](https://github.com/AnyRouterHQ/cli/commit/b10b796befa360bc192edf98868824f2298bd333))
+* use the merged MCP tools and report missing models clearly ([#584](https://github.com/AnyRouterHQ/cli/issues/584)) ([c289b01](https://github.com/AnyRouterHQ/cli/commit/c289b01c8aebbf7e69bcf8aa33fd7508d0058ba8))
+
+
+### Performance Improvements
+
+* **cli:** build the schema map without deep copies ([b73ab7b](https://github.com/AnyRouterHQ/cli/commit/b73ab7b64675de3645c9306c6999516a3dfb30d7))
+* **cli:** read the output schemas without unpacking the help pages ([97a6b11](https://github.com/AnyRouterHQ/cli/commit/97a6b1166ba36285a1c8048bfbd4759e52ba2055))
+* **cli:** start launch threads only when there is something to wait for ([782d836](https://github.com/AnyRouterHQ/cli/commit/782d836ae8d1b7af0cb7e88de8484458de14b3ed))
+
 ## [0.1.58](https://github.com/AnyRouterHQ/cli/compare/v0.1.57...v0.1.58) (2026-12-25)
 
 
