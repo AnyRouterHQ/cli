@@ -129,6 +129,20 @@ pub(crate) fn both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B)
     (a(), b())
 }
 
+/// `both`, but in turn on this thread when `a` has nothing to wait for: a
+/// thread costs more than the work it would take.
+fn both_if<A: Send, B: Send>(
+    wait: bool,
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    if wait {
+        both(a, b)
+    } else {
+        (a(), b())
+    }
+}
+
 pub(crate) fn resolve_session_model(
     requested: &str,
     base: &str,
@@ -742,7 +756,8 @@ pub(crate) fn launch(
             .get("ANYR_NO_PREFLIGHT")
             .is_none_or(|v| v.is_empty() || v == "0")
         && !is_auto_model(&probe_model);
-    let (probed, (verified, (mut resolved, mcp_decision))) = both(
+    let (probed, (verified, (mut resolved, mcp_decision))) = both_if(
+        probe,
         || -> Result<(), String> {
             if !probe {
                 return Ok(());
@@ -753,7 +768,8 @@ pub(crate) fn launch(
             Ok(())
         },
         || {
-            both(
+            both_if(
+                preset_slug.is_some(),
                 || match &preset_slug {
                     Some(slug) => {
                         crate::cmd::presets::verify_for_launch(parsed, env, &base, &key, slug)
@@ -761,7 +777,9 @@ pub(crate) fn launch(
                     None => Ok(()),
                 },
                 || {
-                    both(
+                    // A dry run reads both from the caches on disk.
+                    both_if(
+                        !spot.dry_run,
                         || {
                             resolve_session_model(
                                 &requested,
