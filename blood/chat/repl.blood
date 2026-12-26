@@ -278,6 +278,13 @@ pub fn read_with_editor(mut editor: anyr.chat.line.Editor) -> Input needs { anyr
     }
     let got = edit(mut editor)
     say("\x1b[?25h")
+    // Restoring discards unread input too: keep the rest of a paste.
+    while anyr.chat.stdin_has_pending() {
+        match read_byte() {
+            .Some(b) => editor.queued.push(b)
+            .None => break
+        }
+    }
     try { std.sys.Tty.restore(stdin, mode)? } catch { std.sys.IoError { .. } => {} }
     got
 }

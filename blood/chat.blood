@@ -403,6 +403,19 @@ fn Live.flush_line(mut l: Live, mut pending: std.bytes.Bytes) -> Option<str> nee
     .None
 }
 
+/// Why a live stream broke, without the client's enum around it.
+fn broken(e: http.ClientError) -> str {
+    match e {
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => "timed out"
+            .Transport { detail } => detail.clone()
+            .Tls { detail, .. } => detail.clone()
+            other => std.text.show(other)
+        }
+        .Response { status, .. } => "bad response (HTTP $status)"
+    }
+}
+
 /// While this is open, Ctrl-C stops the reply instead of ending the process.
 fn watch_interrupt(cancellable: bool) -> Option<std.sys.SignalWatcher> needs { anyr.Cli } {
     if !cancellable { return .None }
@@ -428,7 +441,7 @@ struct RoundEnd {
 }
 
 /// POST one streamed round and print the reply as it arrives.
-fn Session.round(s: Session, key: str, show_reasoning: bool) -> RoundEnd needs { anyr.Cli } fails { anyr.exit.Fail } {
+fn Session.round(s: Session, key: str, show_reasoning: bool, watcher: Option<std.sys.SignalWatcher>) -> RoundEnd needs { anyr.Cli } fails { anyr.exit.Fail } {
     let body = anyr.json.compact(s.request_body(true))
     let start = std.sys.Clock.now()
     let sent = anyr.http.http_post_stream_headers(s.url, key, body)?
@@ -450,7 +463,6 @@ fn Session.round(s: Session, key: str, show_reasoning: bool) -> RoundEnd needs {
             }
         }
         .Some(stream) => {
-            let watcher = watch_interrupt(s.cancellable)
             loop {
                 if watcher is .Some(w) {
                     if stopped(w) {
@@ -460,7 +472,7 @@ fn Session.round(s: Session, key: str, show_reasoning: bool) -> RoundEnd needs {
                 }
                 let chunk: Option<Vec<u8>> = try { stream.next_chunk()? } catch {
                     e => {
-                        let why = std.text.show(e)
+                        let why = broken(e)
                         failure = .Some("Stream interrupted: ${why}")
                         break
                     }
@@ -483,10 +495,6 @@ fn Session.round(s: Session, key: str, show_reasoning: bool) -> RoundEnd needs {
                         }
                     }
                 }
-            }
-            match move watcher {
-                .Some(w) => unwatch(move w)
-                .None => {}
             }
             stream.close()
         }
@@ -514,11 +522,27 @@ fn add_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
+/// `turn_watched` with Ctrl-C armed for the whole turn, when cancellable.
+fn Session.turn(mut s: Session, user: str) -> Option<(u64, u64)> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let watcher = watch_interrupt(s.cancellable)
+    let done: std.Result<Option<(u64, u64)>, anyr.exit.Fail> = try { .Ok(s.turn_watched(user, watcher)?) } catch {
+        anyr.exit.Fail { code, message, request_id } => .Err(anyr.exit.Fail { code, message, request_id })
+    }
+    match move watcher {
+        .Some(w) => unwatch(move w)
+        .None => {}
+    }
+    match done {
+        .Ok(mark) => mark
+        .Err(f) => fail anyr.exit.Fail { code: f.code, message: f.message.clone(), request_id: f.request_id.clone() }
+    }
+}
+
 /// Send one user turn, stream the answer to stdout, remember both sides. With
 /// tools on, a reply that asks for tools runs them and asks again, up to
 /// `--max-turns` times. Returns the terminal size when a footer was printed
 /// under the reply and can be erased later.
-fn Session.turn(mut s: Session, user: str) -> Option<(u64, u64)> needs { anyr.Cli } fails { anyr.exit.Fail } {
+fn Session.turn_watched(mut s: Session, user: str, watcher: Option<std.sys.SignalWatcher>) -> Option<(u64, u64)> needs { anyr.Cli } fails { anyr.exit.Fail } {
     let key = s.require_key()?
     let checkpoint = s.messages.len()
     s.messages.push(message("user", user))
@@ -533,7 +557,7 @@ fn Session.turn(mut s: Session, user: str) -> Option<(u64, u64)> needs { anyr.Cl
         let round_start = std.sys.Clock.now()
         // Reasoning is shown only to a person: never into a pipe.
         let show = std.sys.Stdio.is_tty(1)
-        let round: RoundEnd = try { s.round(key, show)? } catch {
+        let round: RoundEnd = try { s.round(key, show, watcher)? } catch {
             anyr.exit.Fail { code, message, request_id } => {
                 s.truncate(checkpoint)
                 fail anyr.exit.Fail { code, message, request_id }
