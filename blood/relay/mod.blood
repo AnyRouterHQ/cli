@@ -1,6 +1,28 @@
-/// `anyr relay` (src/relay/). Not in the Blood build yet.
+/// `anyr relay`: run this computer as your own inference provider (src/relay/).
+/// The device dials out to the cloud over a WebSocket and forwards each request
+/// to a local OpenAI-compatible server, streaming the answer back.
 namespace anyr.relay
 
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("relay")
+    let cmd = anyr.relay.cli.parse_cmd(parsed)?
+    let bin = anyr.help.invoked_bin()
+    provide { anyr.relay.live.Log.Live } {
+        match cmd {
+            .Overview { json } | .Status { json } => anyr.relay.commands.status(parsed, json)
+            .Start { .. } => fail anyr.cmd.dispatch.not_built("relay start")
+            .Stop => anyr.relay.daemon.stop(anyr.relay.state.paths(), bin)?
+            .Logs { follow, lines } => anyr.relay.daemon.logs(anyr.relay.state.paths(), follow, lines, bin)?
+            .Models { json } => anyr.relay.commands.models(json)
+            .DeviceModels => anyr.relay.devices.run_models(parsed)?
+            .Devices(d) => anyr.relay.devices.run(parsed, d)?
+            .ModelSet { id, enable } => anyr.relay.commands.model_set(id, enable)?
+            .ModelsAuto { set, json } => anyr.relay.commands.models_auto(set, json)?
+            .ModelsAllowAll { json } => anyr.relay.commands.models_allow_all(json)?
+            .Pool { set, json } => anyr.relay.commands.pool(parsed, set, json)?
+            .Pair => anyr.relay.commands.pair(parsed)?
+            .Rename { name } => anyr.relay.commands.rename(parsed, name)?
+            .Unpair { yes } => anyr.relay.commands.unpair(parsed, yes)?
+            .Doctor { json } => anyr.relay.commands.doctor(parsed, json)
+        }
+    }
 }

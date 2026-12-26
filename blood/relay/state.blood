@@ -1,0 +1,392 @@
+/// On-disk relay state under `<config dir>/relay/` (src/relay/state.rs): the
+/// pidfile, the live snapshot, the background log and saved prefs.
+namespace anyr.relay.state
+
+/// A snapshot older than this, from a live pid, means hung or a reused pid.
+pub const STALE_AFTER_SECS: u64 = 15
+
+pub struct Paths { dir: str, pid: str, state: str, log: str, prefs: str }
+
+pub fn paths() -> Paths needs { anyr.Cli } {
+    let config = anyr.config.resolve_config_path(.None)
+    let dir = std.path.join(std.path.parent(config) ?? ".", "relay")
+    Paths {
+        pid: std.path.join(dir, "relay.pid")
+        state: std.path.join(dir, "state.json")
+        log: std.path.join(dir, "relay.log")
+        prefs: std.path.join(dir, "prefs.json")
+        dir
+    }
+}
+
+pub fn now_secs() -> u64 needs { anyr.Cli } {
+    let n = anyr.civil.now_secs()
+    if n > 0 { n.to_u64() } else { 0 }
+}
+
+fn replace_extension(path: str, ext: str) -> str {
+    let cut = path.len()
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' { break }
+        if path.byte(i) == '.' {
+            cut = i
+            break
+        }
+    }
+    let stem = "${path[..cut]}"
+    "$stem.$ext"
+}
+
+/// Write via a temp file and rename, so a reader never sees half a file.
+pub fn write_atomic(path: str, contents: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let dir = std.path.parent(path) ?? "."
+    try { std.sys.Fs.make_dir_all(dir)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("could not create $dir: $why")
+        }
+    }
+    let pid = std.sys.Process.pid()
+    let tmp = replace_extension(path, "tmp$pid")
+    try { std.sys.write_text(tmp, contents)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("could not write $tmp: $why")
+        }
+    }
+    try { std.sys.Fs.rename(tmp, path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("could not write $path: $why")
+        }
+    }
+}
+
+/// What `relay pool` and `relay models` saved.
+pub struct Prefs {
+    /// None = never set (default on).
+    auto_detect: Option<bool> = .None
+    /// None = never set (default on).
+    pool: Option<bool> = .None
+    /// Catalog ids of on-device models to serve. None = never chosen.
+    models: Option<Vec<str>> = .None
+    /// None = expose every detected local server model.
+    local_models: Option<Vec<str>> = .None
+}
+
+pub fn strings(items: Vec<str>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for s in items { out.push(anyr.json.s(s)) }
+    anyr.json.array(move out)
+}
+
+pub fn Prefs.to_json(p: Prefs) -> str {
+    let o = anyr.json.object()
+    if p.pool is .Some(v) { o.push("pool", anyr.json.b(v)) }
+    if p.models is .Some(m) { o.push("models", strings(m)) }
+    if p.auto_detect is .Some(a) { o.push("auto_detect", anyr.json.b(a)) }
+    if p.local_models is .Some(l) { o.push("local_models", strings(l)) }
+    anyr.json.compact((move o).finish())
+}
+
+fn bool_at(v: std.json.Value, k: str) -> Option<bool> {
+    match anyr.json.at_view(v, "/$k") {
+        .Some(x) => if x is .Bool(b) { .Some(b) } else { .None }
+        .None => .None
+    }
+}
+
+/// The strings in the list at `key`, when there is a list.
+pub fn str_list(v: std.json.Value, key: str) -> Option<Vec<str>> {
+    let found = match anyr.json.at_view(v, "/$key") {
+        .Some(x) => x
+        .None => return .None
+    }
+    if !(found is .List(_)) { return .None }
+    let out: Vec<str> = []
+    if found is .List { items } {
+        for item in std.buf.view_of(items) {
+            if item.as_str() is .Some(s) { out.push("${s}") }
+        }
+    }
+    .Some(move out)
+}
+
+pub fn parse_json(raw: str) -> std.json.Value {
+    try { anyr.json.parse(raw)? } catch { std.json.Bad { .. } => anyr.json.null() }
+}
+
+pub fn Prefs.from_json(raw: str) -> Prefs {
+    let v = parse_json(raw)
+    Prefs {
+        auto_detect: bool_at(v, "auto_detect")
+        pool: bool_at(v, "pool")
+        models: str_list(v, "models")
+        local_models: str_list(v, "local_models")
+    }
+}
+
+pub fn read_or(path: str) -> Option<str> needs { anyr.Cli } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch { _ => .None }
+}
+
+pub fn load_prefs(p: Paths) -> Prefs needs { anyr.Cli } {
+    match read_or(p.prefs) {
+        .Some(s) => Prefs.from_json(s)
+        .None => Prefs {}
+    }
+}
+
+pub fn save_prefs(p: Paths, prefs: Prefs) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    write_atomic(p.prefs, prefs.to_json())?
+}
+
+/// The effective pool setting and where it came from: `--pool`/`--no-pool`,
+/// then the saved pref, then on.
+pub fn effective_pool(flag: Option<bool>, prefs: Prefs) -> (bool, str) {
+    if flag is .Some(v) { return (v, "flag") }
+    if prefs.pool is .Some(v) { return (v, "saved") }
+    (true, "default")
+}
+
+pub fn effective_auto_detect(prefs: Prefs) -> bool { prefs.auto_detect ?? true }
+
+@derive(Copy)
+pub enum Conn {
+    Connecting
+    Connected
+    Reconnecting { attempt: u64, retry_at: u64 }
+    Stopping
+}
+
+pub fn Conn.name(c: Conn) -> str {
+    match c {
+        .Connecting => "connecting"
+        .Connected => "connected"
+        .Reconnecting { .. } => "reconnecting"
+        .Stopping => "stopping"
+    }
+}
+
+pub struct Endpoint { label: str, base: str }
+
+pub struct Snapshot {
+    pid: u64
+    started_at: u64
+    updated_at: u64
+    detached: bool
+    device: str
+    conn: Conn
+    last_error: Option<str> = .None
+    pool: bool
+    models: Vec<str>
+    endpoints: Vec<Endpoint>
+    requests: u64 = 0
+    in_flight: u64 = 0
+    errors: u64 = 0
+    /// None until a response reports `usage`.
+    tokens: Option<u64> = .None
+}
+
+pub fn Snapshot.to_value(s: Snapshot) -> std.json.Value {
+    let conn = anyr.json.object()
+    conn.push("state", anyr.json.s(s.conn.name()))
+    if s.conn is .Reconnecting { attempt, retry_at } {
+        conn.push("attempt", anyr.json.n(attempt))
+        conn.push("retry_at", anyr.json.n(retry_at))
+    }
+    let ends: Vec<std.json.Value> = []
+    for e in s.endpoints {
+        let o = anyr.json.object()
+        o.push("label", anyr.json.s(e.label))
+        o.push("base", anyr.json.s(e.base))
+        ends.push((move o).finish())
+    }
+    let o = anyr.json.object()
+    o.push("pid", anyr.json.n(s.pid))
+    o.push("started_at", anyr.json.n(s.started_at))
+    o.push("updated_at", anyr.json.n(s.updated_at))
+    o.push("detached", anyr.json.b(s.detached))
+    o.push("device", anyr.json.s(s.device))
+    o.push("connection", (move conn).finish())
+    o.push("last_error", anyr.json.opt_s(s.last_error))
+    o.push("pool", anyr.json.b(s.pool))
+    o.push("models", strings(s.models))
+    o.push("endpoints", anyr.json.array(move ends))
+    o.push("requests", anyr.json.n(s.requests))
+    o.push("in_flight", anyr.json.n(s.in_flight))
+    o.push("errors", anyr.json.n(s.errors))
+    o.push("tokens", match s.tokens {
+        .Some(t) => anyr.json.n(t)
+        .None => anyr.json.null()
+    })
+    (move o).finish()
+}
+
+pub fn u64_at(v: std.json.Value, pointer: str) -> Option<u64> {
+    match anyr.json.at_view(v, pointer) {
+        .Some(x) => match x {
+            .Number(n) => (try std.num.parse_u64(n.text)).ok()
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+pub fn Snapshot.from_value(v: std.json.Value) -> Option<Snapshot> {
+    let state = match anyr.json.str_at(v, "/connection/state") {
+        .Some(s) => s
+        .None => return .None
+    }
+    let conn: Conn = if state == "connected" {
+        .Connected
+    } else if state == "reconnecting" {
+        .Reconnecting { attempt: u64_at(v, "/connection/attempt") ?? 0, retry_at: u64_at(v, "/connection/retry_at") ?? 0 }
+    } else if state == "stopping" {
+        .Stopping
+    } else {
+        .Connecting
+    }
+    let pid = match u64_at(v, "/pid") {
+        .Some(p) => p
+        .None => return .None
+    }
+    let device = match anyr.json.str_at(v, "/device") {
+        .Some(d) => d
+        .None => return .None
+    }
+    let endpoints: Vec<Endpoint> = []
+    if anyr.json.at_view(v, "/endpoints") is .Some(found) {
+        if found is .List { items } {
+            for e in std.buf.view_of(items) {
+                let label = anyr.json.str_at(e, "/label")
+                let base = anyr.json.str_at(e, "/base")
+                if label is .Some(l) {
+                    if base is .Some(b) { endpoints.push(Endpoint { label: l.clone(), base: b.clone() }) }
+                }
+            }
+        }
+    }
+    .Some(Snapshot {
+        pid
+        started_at: u64_at(v, "/started_at") ?? 0
+        updated_at: u64_at(v, "/updated_at") ?? 0
+        detached: bool_at(v, "detached") ?? false
+        device
+        conn
+        last_error: anyr.json.str_at(v, "/last_error")
+        pool: bool_at(v, "pool") ?? false
+        models: str_list(v, "models") ?? []
+        endpoints: move endpoints
+        requests: u64_at(v, "/requests") ?? 0
+        in_flight: u64_at(v, "/in_flight") ?? 0
+        errors: u64_at(v, "/errors") ?? 0
+        tokens: u64_at(v, "/tokens")
+    })
+}
+
+pub fn write_snapshot(p: Paths, s: Snapshot) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    write_atomic(p.state, anyr.json.compact(s.to_value()))?
+}
+
+pub fn write_pid(p: Paths, pid: u64) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    write_atomic(p.pid, "$pid\n")?
+}
+
+pub fn read_pid(p: Paths) -> Option<u64> needs { anyr.Cli } {
+    let text = match read_or(p.pid) {
+        .Some(t) => t
+        .None => return .None
+    }
+    let t = "${text.trim()}"
+    (try std.num.parse_u64(t)).ok()
+}
+
+pub fn remove_quiet(path: str) needs { anyr.Cli } {
+    match try std.sys.Fs.remove(path) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+}
+
+/// Remove the pidfile and snapshot, but only when they still belong to `pid`.
+pub fn clear_if_owned(p: Paths, pid: u64) needs { anyr.Cli } {
+    if read_pid(p) is .Some(found) {
+        if found == pid {
+            remove_quiet(p.pid)
+            remove_quiet(p.state)
+        }
+    }
+}
+
+pub fn pid_alive(pid: u64) -> bool needs { anyr.Cli } {
+    if pid == 0 || pid > 2_147_483_647 { return false }
+    // Signal 0 checks existence. EPERM means it exists but is not ours.
+    try {
+        std.sys.Process.kill(pid, 0)?
+        true
+    } catch {
+        std.os.Errno { code } => code == 1
+    }
+}
+
+pub enum Running {
+    /// Live pid with a fresh snapshot.
+    Yes(Snapshot)
+    /// Live pid, but the snapshot is missing or old.
+    Unresponsive(u64)
+    No
+}
+
+pub fn command_is_relay(cmdline: str) -> bool {
+    let words: Vec<str> = []
+    for w in cmdline.split(" ") {
+        let t = "${w.trim()}"
+        if !t.is_empty() { words.push(move t) }
+    }
+    for i in 1..words.len() {
+        if words[i - 1] == "relay" && words[i] == "start" { return true }
+    }
+    false
+}
+
+/// Whether `pid` runs `… relay start` (via `ps`).
+pub fn looks_like_relay(pid: u64) -> bool needs { anyr.Cli } {
+    let cmd = std.sys.command("ps")
+    cmd.args = ["-p", "$pid", "-o", "command="]
+    try { command_is_relay(std.sys.Process.run_status(cmd)?.stdout) } catch { _ => false }
+}
+
+pub fn read_snapshot(p: Paths) -> Option<Snapshot> needs { anyr.Cli } {
+    let raw = match read_or(p.state) {
+        .Some(r) => r
+        .None => return .None
+    }
+    Snapshot.from_value(parse_json(raw))
+}
+
+fn classify(pid: Option<u64>, snapshot: Option<Snapshot>, now: u64) -> Running needs { anyr.Cli } {
+    let pid = match pid {
+        .Some(p) => p
+        .None => return .No
+    }
+    if !pid_alive(pid) { return .No }
+    if snapshot is .Some(s) {
+        let age = if now > s.updated_at { now - s.updated_at } else { 0 }
+        if s.pid == pid && age <= STALE_AFTER_SECS { return .Yes(s.clone()) }
+    }
+    // A pidfile that outlived a crash may name a reused pid.
+    if looks_like_relay(pid) { .Unresponsive(pid) } else { .No }
+}
+
+pub fn running(p: Paths) -> Running needs { anyr.Cli } {
+    let pid = read_pid(p)
+    let r = classify(pid, read_snapshot(p), now_secs())
+    if r is .No && pid.is_some() {
+        remove_quiet(p.pid)
+        remove_quiet(p.state)
+    }
+    r
+}

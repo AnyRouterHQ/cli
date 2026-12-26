@@ -1,0 +1,229 @@
+/// Pure rendering for `relay status`, the live screen and `relay models`
+/// (src/relay/view.rs).
+namespace anyr.relay.view
+
+pub const POOL_URL: str = "https://anyrouter.dev/pool"
+pub const DEVICES_URL: str = "https://dash.anyrouter.dev/devices"
+
+/// ANSI painter that is a no-op when color is off.
+@derive(Copy)
+pub struct Paint { on: bool }
+
+fn wrap(p: Paint, code: str, s: str) -> str {
+    if p.on { "$code$s\x1b[0m" } else { s.clone() }
+}
+
+fn hue(p: Paint, h: anyr.term.Hue, s: str) -> str needs { anyr.Cli } {
+    if !p.on { return s.clone() }
+    wrap(p, anyr.term.sgr(h), s)
+}
+
+pub fn Paint.bold(p: Paint, s: str) -> str { wrap(p, "\x1b[1m", s) }
+pub fn Paint.dim(p: Paint, s: str) -> str needs { anyr.Cli } { hue(p, .Muted, s) }
+pub fn Paint.ok(p: Paint, s: str) -> str needs { anyr.Cli } { hue(p, .Success, s) }
+pub fn Paint.warn(p: Paint, s: str) -> str needs { anyr.Cli } { hue(p, .Yellow, s) }
+pub fn Paint.bad(p: Paint, s: str) -> str needs { anyr.Cli } { hue(p, .Danger, s) }
+
+pub fn painter() -> Paint needs { anyr.Cli } { Paint { on: anyr.term.color_enabled() } }
+
+/// `3h 4m`, `4m 5s`, `9s`.
+pub fn duration(secs: u64) -> str {
+    let h = secs / 3600
+    let m = secs % 3600 / 60
+    let s = secs % 60
+    if h > 0 { "${h}h ${m}m" }
+    else if m > 0 { "${m}m ${s}s" }
+    else { "${s}s" }
+}
+
+fn served(requests: u64, in_flight: u64, errors: u64) -> u64 {
+    let off = in_flight + errors
+    if requests > off { requests - off } else { 0 }
+}
+
+/// `1234567` -> `1,234,567`.
+pub fn thousands(n: u64) -> str {
+    let s = "$n"
+    let out = ""
+    for i in 0..s.len() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i + 1])
+    }
+    out
+}
+
+fn conn_badge(conn: anyr.relay.state.Conn, now: u64, p: Paint) -> str needs { anyr.Cli } {
+    match conn {
+        .Connected => p.ok("● connected")
+        .Connecting => p.warn("◌ connecting")
+        .Reconnecting { attempt, retry_at } => {
+            let left = duration(if retry_at > now { retry_at - now } else { 0 })
+            p.warn("○ reconnecting in $left (attempt $attempt)")
+        }
+        .Stopping => p.dim("■ stopping")
+    }
+}
+
+pub fn pool_text(on: bool) -> str {
+    if on { "on: idle capacity serves the shared pool and earns credits" }
+    else { "off: only your own account uses this device" }
+}
+
+fn row(p: Paint, label: str, value: str) -> str needs { anyr.Cli } {
+    let name = p.dim(anyr.help.pad(label, 10))
+    "  $name  $value\n"
+}
+
+/// The status block shared by `relay status` and the live screen.
+pub fn render_running(s: anyr.relay.state.Snapshot, now: u64, p: Paint) -> str needs { anyr.Cli } {
+    let title = p.bold("AnyRouter relay")
+    let badge = conn_badge(s.conn, now, p)
+    let out = "$title  $badge\n"
+    let mode = if s.detached { "background" } else { "foreground" }
+    let up = duration(if now > s.started_at { now - s.started_at } else { 0 })
+    let facts = p.dim("pid ${s.pid}, up $up, $mode")
+    out.push(row(p, "Device", "${s.device}  $facts"))
+    let models = if s.models.is_empty() { p.warn("none advertised") } else { std.text.join(s.models, ", ") }
+    out.push(row(p, "Models", models))
+    for i in 0..s.endpoints.len() {
+        let base = p.dim(s.endpoints[i].base)
+        out.push(row(p, if i == 0 { "Endpoints" } else { "" }, "${s.endpoints[i].label}  $base"))
+    }
+    let errors = if s.errors > 0 { p.bad("${s.errors} errors") } else { "0 errors" }
+    let done = thousands(served(s.requests, s.in_flight, s.errors))
+    out.push(row(p, "Requests", "$done served · ${s.in_flight} in flight · $errors"))
+    out.push(row(p, "Tokens", match s.tokens {
+        .Some(t) => thousands(t)
+        .None => "—"
+    }))
+    out.push(row(p, "Pool", pool_text(s.pool)))
+    if s.last_error is .Some(e) {
+        if !(s.conn is .Connected) { out.push(row(p, "Last error", p.bad(e))) }
+    }
+    out
+}
+
+/// What `relay status` knows when no relay is running.
+pub struct Idle {
+    credential: Option<str> = .None
+    pool_on: bool
+    pool_source: str
+    models: Option<Vec<str>> = .None
+    unresponsive_pid: Option<u64> = .None
+}
+
+pub fn render_idle(i: Idle, p: Paint) -> str needs { anyr.Cli } {
+    let badge = match i.unresponsive_pid {
+        .Some(pid) => p.bad("▲ not responding (pid $pid)")
+        .None => p.dim("■ not running")
+    }
+    let title = p.bold("AnyRouter relay")
+    let out = "$title  $badge\n"
+    out.push(row(p, "Credential", match i.credential {
+        .Some(kind) => kind.clone()
+        .None => p.warn("none")
+    }))
+    let text = pool_text(i.pool_on)
+    let source = p.dim("(${i.pool_source})")
+    out.push(row(p, "Pool", "$text  $source"))
+    out.push(row(p, "Models", match i.models {
+        .Some(m) => if m.is_empty() { "none (all on-device models disabled)" } else { std.text.join(m, ", ") }
+        .None => "every on-device model it can serve"
+    }))
+    out
+}
+
+/// The one command to run next, given where the user stands.
+pub fn next_step(bin: str, has_credential: bool, running: Option<anyr.relay.state.Snapshot>, unresponsive: bool) -> str {
+    if unresponsive { return "`$bin relay stop`, then `$bin relay start`" }
+    match running {
+        .None => if !has_credential {
+            "`$bin login`, then `$bin relay start`"
+        } else {
+            "`$bin relay start` (add --detach to run in the background)"
+        }
+        .Some(s) => if s.conn is .Reconnecting { .. } {
+            if s.detached { "`$bin relay logs` or `$bin relay doctor`" }
+            else { "`$bin relay doctor`" }
+        } else if s.models.is_empty() {
+            "`$bin relay doctor`"
+        } else {
+            "`$bin relay stop` to stop it"
+        }
+    }
+}
+
+pub fn render_next(next: str, p: Paint) -> str needs { anyr.Cli } {
+    let label = p.dim("Next:")
+    "\n$label $next\n"
+}
+
+/// Footer for the live screen: key hints plus recent events.
+pub fn render_live_footer(events: Vec<str>, p: Paint) -> str needs { anyr.Cli } {
+    let out = ""
+    if !events.is_empty() {
+        out.push("\n")
+        for e in events {
+            let line = p.dim(e)
+            out.push("  $line\n")
+        }
+    }
+    let keys = p.dim("p pool on/off · r rescan · q quit (Ctrl-C)")
+    out.push("\n  $keys\n")
+    out
+}
+
+/// One row of `relay models`.
+pub struct ModelRow {
+    id: str
+    source: str
+    /// None = ready; Some(why) = not reachable now.
+    unavailable: Option<str> = .None
+    enabled: bool
+}
+
+pub fn render_models(rows: Vec<ModelRow>, p: Paint) -> str needs { anyr.Cli } {
+    let w: u64 = 0
+    let sw: u64 = 0
+    for r in rows {
+        w = std.num.max(w, r.id.len())
+        sw = std.num.max(sw, r.source.len())
+    }
+    let out = ""
+    for r in rows {
+        let mark = if r.enabled { p.ok("✓") } else { p.dim("·") }
+        let state = match r.unavailable {
+            .None => p.ok("ready")
+            .Some(why) => p.warn(why)
+        }
+        let id = anyr.help.pad(r.id, w)
+        let source = p.dim(anyr.help.pad(r.source, sw))
+        out.push("  $mark $id  $source  $state\n")
+    }
+    out
+}
+
+/// `error: what` / `  why` / `hint: fix`: the shape every relay error uses.
+pub fn error(what: str, why: str, fix: str) -> str {
+    let out = "error: $what"
+    if !why.is_empty() { out.push("\n  $why") }
+    if !fix.is_empty() { out.push("\nhint: $fix") }
+    out
+}
+
+pub fn fail_of(what: str, why: str, fix: str) -> anyr.exit.Fail { anyr.exit.err(error(what, why, fix)) }
+
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `2026-10-24T09:05:07Z` from unix seconds, for log lines.
+pub fn utc_stamp(secs: u64) -> str {
+    let d = anyr.civil.civil_from_days((secs / 86_400).to_i64())
+    let rem = (secs % 86_400).to_i64()
+    let y = d.year
+    let mo = two(d.month)
+    let day = two(d.day)
+    let h = two(rem / 3600)
+    let mi = two(rem % 3600 / 60)
+    let s = two(rem % 60)
+    "$y-$mo-${day}T$h:$mi:${s}Z"
+}

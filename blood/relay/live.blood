@@ -1,0 +1,142 @@
+/// Runtime control for a running relay (src/relay/live.rs): output routing, the
+/// shared counters and the total-token scan. Stop and rescan requests arrive on
+/// the main loop, which owns this state, so no atomics are needed.
+namespace anyr.relay.live
+
+const MAX_EVENTS: u64 = 5
+
+pub struct Out {
+    live: bool = false
+    quiet: bool = false
+    verbose: bool = false
+    events: Vec<str> = []
+}
+
+/// Where the relay's informational lines go.
+pub service Log default Log.Live {
+    fn setup(quiet: bool, verbose: bool);
+    fn set_live(on: bool);
+    fn events() -> Vec<str>;
+    /// Keep a line for the live screen; None when the screen is not up.
+    fn offer(line: str) -> bool;
+    fn is_quiet() -> bool;
+    fn is_verbose() -> bool;
+}
+
+pub layer Log.Live: Log {
+    let cell: std.sync.Mutex<Out> = std.sync.Mutex.new(Out {})
+    fn setup(quiet: bool, verbose: bool) {
+        cell.with({ o => {
+            o.quiet = quiet
+            o.verbose = verbose
+        } })
+    }
+    fn set_live(on: bool) { cell.with({ o => { o.live = on } }) }
+    fn events() -> Vec<str> { cell.with({ o => o.events.clone() }) }
+    fn offer(line: str) -> bool {
+        cell.with({ o => {
+            if o.live {
+                o.events.push(line.clone())
+                while o.events.len() > MAX_EVENTS { let _ = o.events.remove(0) ?? "" }
+                true
+            } else {
+                false
+            }
+        } })
+    }
+    fn is_quiet() -> bool { cell.with({ o => o.quiet }) }
+    fn is_verbose() -> bool { cell.with({ o => o.verbose }) }
+}
+
+/// Informational line. One event per line, so multi-line errors are folded.
+pub fn log(msg: str) needs { anyr.Cli, Log } {
+    let masked = anyr.key.mask_secrets(msg)
+    let parts: Vec<str> = []
+    for line in masked.split("\n") { parts.push("${line.trim()}") }
+    let text = std.text.join(parts, " ")
+    let stamp = anyr.relay.view.utc_stamp(anyr.relay.state.now_secs())
+    let clock = "${stamp[11..19]}"
+    if Log.offer("$clock $text") { return }
+    if Log.is_quiet() { return }
+    // Background log files and pipes get a timestamp per line.
+    if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(text) }
+    else { std.sys.Stdio.eprintln("$stamp $text") }
+}
+
+pub fn vlog(msg: str) needs { anyr.Cli, Log } {
+    if Log.is_verbose() { log("[relay] $msg") }
+}
+
+/// Everything the status screen and state file show.
+pub struct Stats {
+    requests: u64 = 0
+    in_flight: u64 = 0
+    errors: u64 = 0
+    tokens: u64 = 0
+    tokens_seen: bool = false
+    pool: bool = false
+    conn: anyr.relay.state.Conn
+    last_error: Option<str> = .None
+    models: Vec<str>
+    endpoints: Vec<anyr.relay.state.Endpoint>
+}
+
+pub fn Stats.finish_request(mut s: Stats, failed: bool) {
+    if s.in_flight > 0 { s.in_flight -= 1 }
+    if failed { s.errors += 1 }
+}
+
+/// Fixed facts about this relay process.
+pub struct Meta { pid: u64, started_at: u64, detached: bool, device: str }
+
+pub fn Stats.snapshot(s: Stats, meta: Meta, now: u64) -> anyr.relay.state.Snapshot {
+    let endpoints: Vec<anyr.relay.state.Endpoint> = []
+    for e in s.endpoints { endpoints.push(anyr.relay.state.Endpoint { label: e.label.clone(), base: e.base.clone() }) }
+    anyr.relay.state.Snapshot {
+        pid: meta.pid
+        started_at: meta.started_at
+        updated_at: now
+        detached: meta.detached
+        device: meta.device.clone()
+        conn: s.conn
+        last_error: s.last_error.clone()
+        pool: s.pool
+        models: s.models.clone()
+        endpoints: move endpoints
+        requests: s.requests
+        in_flight: s.in_flight
+        errors: s.errors
+        tokens: if s.tokens_seen { .Some(s.tokens) } else { .None }
+    }
+}
+
+/// Largest `"total_tokens": N` in `text`. A response reports usage once, so
+/// the max is that request's total.
+pub fn total_tokens(text: str) -> Option<u64> {
+    let key = "\"total_tokens\""
+    let best: Option<u64> = .None
+    let at: u64 = 0
+    while at < text.len() {
+        let i: u64 = try { text.find_from(key, at)? } catch { std.NotFound => break }
+        at = i + key.len()
+        let p = at
+        while p < text.len() && is_space(text.byte(p)) { p += 1 }
+        if p >= text.len() || text.byte(p) != ':' { continue }
+        p += 1
+        while p < text.len() && is_space(text.byte(p)) { p += 1 }
+        let n: u64 = 0
+        let digits: u64 = 0
+        while p < text.len() && text.byte(p) >= '0' && text.byte(p) <= '9' && digits < 18 {
+            n = n * 10 + (text.byte(p) - '0').to_u64()
+            digits += 1
+            p += 1
+        }
+        if digits > 0 {
+            let prior = best ?? 0
+            best = .Some(std.num.max(prior, n))
+        }
+    }
+    best
+}
+
+fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' }

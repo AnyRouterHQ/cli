@@ -1,0 +1,506 @@
+/// The relay subcommands that need no WebSocket (second half of src/relay/mod.rs).
+namespace anyr.relay.commands
+
+/// Where the relay credential comes from, without any network call.
+pub fn credential_kind(parsed: anyr.parse.ParsedArgs) -> Option<str> needs { anyr.Cli } {
+    let profile = anyr.relay.config.active_profile_name()
+    if anyr.parse.string_flag(parsed.flags, "token").is_some() { return .Some("relay token (--token)") }
+    if set("ANYROUTER_RELAY_TOKEN") { return .Some("relay token (ANYROUTER_RELAY_TOKEN)") }
+    if anyr.relay.config.stored_relay_token().is_some() { return .Some("relay token (profile $profile)") }
+    if set("ANYROUTER_API_KEY") { return .Some("AnyRouter key (ANYROUTER_API_KEY)") }
+    if anyr.relay.config.sk_ar_key(parsed).is_some() { .Some("AnyRouter key (profile $profile)") } else { .None }
+}
+
+fn set(name: str) -> bool needs { anyr.Cli } {
+    match anyr.env(name) {
+        .Some(v) => !v.trim().is_empty()
+        .None => false
+    }
+}
+
+/// `anyr relay` and `relay status`. Reads the state file only: no probes.
+pub fn status(parsed: anyr.parse.ParsedArgs, json_out: bool) -> u8 needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    let paths = anyr.relay.state.paths()
+    let running = anyr.relay.state.running(paths)
+    let prefs = anyr.relay.state.load_prefs(paths)
+    let pool = anyr.relay.state.effective_pool(.None, prefs)
+    let credential = credential_kind(parsed)
+    let snap: Option<anyr.relay.state.Snapshot> = .None
+    let unresponsive: Option<u64> = .None
+    match running {
+        .Yes(s) => snap = .Some(s.clone())
+        .Unresponsive(pid) => unresponsive = .Some(pid)
+        .No => {}
+    }
+    let next = anyr.relay.view.next_step(bin, credential.is_some(), snap, unresponsive.is_some())
+    if json_out {
+        let o = anyr.json.object()
+        o.push("running", anyr.json.b(snap.is_some() || unresponsive.is_some()))
+        o.push("responding", anyr.json.b(snap.is_some()))
+        o.push("pid", match snap {
+            .Some(s) => anyr.json.n(s.pid)
+            .None => match unresponsive {
+                .Some(pid) => anyr.json.n(pid)
+                .None => anyr.json.null()
+            }
+        })
+        o.push("relay", match snap {
+            .Some(s) => s.to_value()
+            .None => anyr.json.null()
+        })
+        o.push("credential", anyr.json.opt_s(credential))
+        let pooled = anyr.json.object()
+        pooled.push("enabled", anyr.json.b(match snap {
+            .Some(s) => s.pool
+            .None => pool.0
+        }))
+        pooled.push("source", anyr.json.s(if snap.is_some() { "running" } else { pool.1 }))
+        o.push("pool", (move pooled).finish())
+        o.push("models", match prefs.models {
+            .Some(m) => anyr.relay.state.strings(m)
+            .None => anyr.json.null()
+        })
+        o.push("next", anyr.json.s(anyr.relay.commands.without_ticks(next)))
+        anyr.exit.print_data((move o).finish())
+        return 0
+    }
+    let p = anyr.relay.view.painter()
+    match snap {
+        .Some(s) => anyr.out.text(anyr.relay.view.render_running(s, anyr.relay.state.now_secs(), p))
+        .None => {
+            let idle = anyr.relay.view.Idle { credential, pool_on: pool.0, pool_source: pool.1, models: prefs.models.clone(), unresponsive_pid: unresponsive }
+            anyr.out.text(anyr.relay.view.render_idle(idle, p))
+        }
+    }
+    anyr.out.text(anyr.relay.view.render_next(next, p))
+    0
+}
+
+pub fn without_ticks(s: str) -> str {
+    let out = ""
+    for part in s.split("`") { out.push(part) }
+    out
+}
+
+/// Why an on-device model cannot be served right now; None = ready.
+fn detect(model: u64, mut confirmed: Vec<str>) -> Option<str> needs { anyr.Cli, anyr.relay.live.Log } {
+    let s = anyr.relay.servers.spec(model)
+    let mac = anyr.relay.servers.is_mac()
+    if s.min_macos > 0 {
+        let min = s.min_macos
+        match anyr.relay.servers.macos_major_version() {
+            .Some(major) => if major < min { return .Some("needs macOS $min or later (this Mac runs $major)") }
+            .None => if !mac { return .Some("needs a Mac on macOS $min+") }
+        }
+    }
+    if anyr.relay.route.on_device_listening(s, mut confirmed) { return .None }
+    let why: anyr.relay.servers.Absent = if !mac { .NeedsMac }
+        else if anyr.relay.servers.installed(s) { .Stopped }
+        else { .NotInstalled }
+    .Some(s.next_step(why))
+}
+
+fn chosen(models: Option<Vec<str>>, model: u64) -> bool {
+    match models {
+        .Some(list) => anyr.relay.route.model_set(list).contains(model)
+        .None => true
+    }
+}
+
+/// Every model the relay can serve here, with its saved toggle.
+fn model_rows(prefs: anyr.relay.state.Prefs) -> Vec<anyr.relay.view.ModelRow> needs { anyr.Cli, anyr.relay.live.Log } {
+    let rows: Vec<anyr.relay.view.ModelRow> = []
+    let confirmed: Vec<str> = []
+    for m in 0..anyr.relay.servers.MODELS {
+        let s = anyr.relay.servers.spec(m)
+        let unavailable = detect(m, mut confirmed)
+        let source = s.label.clone()
+        if m == anyr.relay.servers.APPLE && unavailable.is_none() {
+            let ids = anyr.relay.route.fetch_local_models(anyr.relay.servers.FM_SERVE_TARGET)
+            if !ids.is_empty() {
+                let list = std.text.join(ids, ", ")
+                source = "${s.label} (fm serve: $list)"
+            }
+        }
+        rows.push(anyr.relay.view.ModelRow { id: s.id.clone(), source, unavailable, enabled: chosen(prefs.models, m) })
+    }
+    for probe in anyr.relay.route.CHAT_PROBES {
+        if !anyr.relay.route.http_probe_listening(probe.health) { continue }
+        for id in anyr.relay.route.fetch_local_models(probe.base) {
+            let enabled = match prefs.local_models {
+                .Some(wl) => wl.contains(id)
+                .None => true
+            }
+            rows.push(anyr.relay.view.ModelRow { id: id.clone(), source: probe.label.clone(), enabled })
+        }
+    }
+    rows
+}
+
+pub fn models(json_out: bool) -> u8 needs { anyr.Cli, anyr.relay.live.Log } {
+    let bin = anyr.help.invoked_bin()
+    let prefs = anyr.relay.state.load_prefs(anyr.relay.state.paths())
+    let rows = model_rows(prefs)
+    let auto = anyr.relay.state.effective_auto_detect(prefs)
+    if json_out {
+        let list: Vec<std.json.Value> = []
+        for r in rows {
+            let o = anyr.json.object()
+            o.push("id", anyr.json.s(r.id))
+            o.push("source", anyr.json.s(r.source))
+            o.push("available", anyr.json.b(r.unavailable.is_none()))
+            o.push("reason", anyr.json.opt_s(r.unavailable))
+            o.push("enabled", anyr.json.b(r.enabled))
+            list.push((move o).finish())
+        }
+        let o = anyr.json.object()
+        o.push("models", anyr.json.array(move list))
+        o.push("auto_detect", anyr.json.b(auto))
+        o.push("local_models", match prefs.local_models {
+            .Some(l) => anyr.relay.state.strings(l)
+            .None => anyr.json.null()
+        })
+        anyr.exit.print_data((move o).finish())
+        return 0
+    }
+    let p = anyr.relay.view.painter()
+    let word = if auto { p.ok("on") } else { p.dim("off") }
+    anyr.out.line("Auto-detect new local models: $word")
+    anyr.out.text(anyr.relay.view.render_models(rows, p))
+    anyr.out.text(anyr.relay.view.render_next("`$bin relay models enable|disable <id>` · expose all: `$bin relay models allow-all` · auto-detect: `$bin relay models auto on|off`", p))
+    0
+}
+
+/// Detected local server model ids (deduped), across every chat probe.
+fn detected_local_models() -> Vec<str> needs { anyr.Cli, anyr.relay.live.Log } {
+    let out: Vec<str> = []
+    for probe in anyr.relay.route.CHAT_PROBES {
+        if !anyr.relay.route.http_probe_listening(probe.health) { continue }
+        for id in anyr.relay.route.fetch_local_models(probe.base) {
+            if !out.contains(id) { out.push(id.clone()) }
+        }
+    }
+    out
+}
+
+pub enum Toggle { Unchanged, Save(Vec<str>), Refused(str) }
+
+/// Whitelist membership toggle. `current` is the saved list (None = everything
+/// detected is exposed).
+pub fn whitelist_toggle(current: Option<Vec<str>>, detected: Vec<str>, id: str, enable: bool) -> Toggle {
+    match current {
+        .None => {
+            if enable { return .Unchanged }
+            if detected.is_empty() {
+                return .Refused("No local server answered — can't base the whitelist on detection; check that Ollama or LM Studio is running.")
+            }
+            if !detected.contains(id) {
+                let list = std.text.join(detected, ", ")
+                return .Refused("\"$id\" is not currently detected (detected: $list).")
+            }
+            let out: Vec<str> = []
+            for x in detected { if x != id { out.push(x.clone()) } }
+            .Save(move out)
+        }
+        .Some(wl) => {
+            if wl.contains(id) == enable { return .Unchanged }
+            if enable {
+                let set: std.BTreeMap<str, bool> = std.BTreeMap.new()
+                for x in wl { let _ = set.insert(x.clone(), true) }
+                let _new = set.insert(id.clone(), true)
+                .Save(set.keys_cloned())
+            } else {
+                let out: Vec<str> = []
+                for x in wl { if x != id { out.push(x.clone()) } }
+                .Save(move out)
+            }
+        }
+    }
+}
+
+fn is_running(paths: anyr.relay.state.Paths) -> bool needs { anyr.Cli } {
+    anyr.relay.state.running(paths) is .Yes(_)
+}
+
+fn applies_soon(running: bool, bin: str) needs { anyr.Cli } {
+    if running { anyr.out.line("Applies within ~15s to the running relay.") }
+    else { anyr.out.line("Applies on the next `$bin relay start`.") }
+}
+
+fn local_model_set(id: str, enable: bool) -> u8 needs { anyr.Cli, anyr.relay.live.Log } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let paths = anyr.relay.state.paths()
+    let prefs = anyr.relay.state.load_prefs(paths)
+    let running = is_running(paths)
+    let detected = detected_local_models()
+    match whitelist_toggle(prefs.local_models, detected, id, enable) {
+        .Unchanged => {
+            let state = if enable { "exposed" } else { "hidden" }
+            anyr.out.line("\"$id\" is already $state.")
+            return 0
+        }
+        .Refused(why) => fail anyr.exit.err(why.clone())
+        .Save(list) => prefs.local_models = .Some(list.clone())
+    }
+    anyr.relay.state.save_prefs(paths, prefs)?
+    let verb = if enable { "Exposed" } else { "Hidden" }
+    anyr.out.line("$verb $id.")
+    applies_soon(running, bin)
+    0
+}
+
+pub fn model_set(id: str, enable: bool) -> u8 needs { anyr.Cli, anyr.relay.live.Log } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let model = match anyr.relay.servers.model_from_id(id) {
+        .Some(m) => m
+        .None => return local_model_set(id, enable)?
+    }
+    let paths = anyr.relay.state.paths()
+    let prefs = anyr.relay.state.load_prefs(paths)
+    let spec = anyr.relay.servers.spec(model)
+    let list: Vec<str> = []
+    match prefs.models {
+        .Some(saved) => {
+            for m in saved {
+                if (anyr.relay.servers.model_from_id(m) ?? 99) != model { list.push(m.clone()) }
+            }
+        }
+        .None => {
+            for i in 0..anyr.relay.servers.MODELS {
+                if i != model { list.push(anyr.relay.servers.spec(i).id.clone()) }
+            }
+        }
+    }
+    if enable { list.push(spec.id.clone()) }
+    list.sort()
+    prefs.models = .Some(move list)
+    anyr.relay.state.save_prefs(paths, prefs)?
+    let verb = if enable { "Enabled" } else { "Disabled" }
+    anyr.out.line("$verb ${spec.id}.")
+    if is_running(paths) {
+        anyr.out.line("Applies on restart: `$bin relay stop && $bin relay start --detach`")
+    } else {
+        anyr.out.line("Applies on the next `$bin relay start`.")
+    }
+    0
+}
+
+fn auto_report(on: bool, source: str) -> std.json.Value {
+    let o = anyr.json.object()
+    o.push("auto_detect", anyr.json.b(on))
+    o.push("source", anyr.json.s(source))
+    (move o).finish()
+}
+
+pub fn models_auto(choice: Option<bool>, json_out: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let paths = anyr.relay.state.paths()
+    let prefs = anyr.relay.state.load_prefs(paths)
+    match choice {
+        .None => {
+            let on = anyr.relay.state.effective_auto_detect(prefs)
+            let source = if prefs.auto_detect.is_some() { "saved" } else { "default" }
+            if json_out {
+                anyr.cmd.view.print_json(auto_report(on, source))
+                return 0
+            }
+            let word = if on { "on" } else { "off" }
+            let other = if on { "off" } else { "on" }
+            anyr.out.line("Auto-detect: $word")
+            anyr.out.line("`$bin relay models auto $other` to change")
+        }
+        .Some(on) => {
+            prefs.auto_detect = .Some(on)
+            anyr.relay.state.save_prefs(paths, prefs)?
+            let running = is_running(paths)
+            if json_out {
+                anyr.cmd.view.print_json(auto_report(on, "saved"))
+                return 0
+            }
+            let word = if on { "on" } else { "off" }
+            anyr.out.line("Auto-detect $word (saved).")
+            applies_soon(running, bin)
+        }
+    }
+    0
+}
+
+pub fn models_allow_all(json_out: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let paths = anyr.relay.state.paths()
+    let prefs = anyr.relay.state.load_prefs(paths)
+    prefs.local_models = .None
+    anyr.relay.state.save_prefs(paths, prefs)?
+    let running = is_running(paths)
+    if json_out {
+        let o = anyr.json.object()
+        o.push("local_models", anyr.json.null())
+        anyr.cmd.view.print_json((move o).finish())
+        return 0
+    }
+    anyr.out.line("Exposure: every detected local model will be advertised.")
+    applies_soon(running, bin)
+    0
+}
+
+fn strip_error(s: str) -> str {
+    let out = s.clone()
+    while out.starts_with("error: ") { out = "${out[7..]}" }
+    out
+}
+
+fn update_device(parsed: anyr.parse.ParsedArgs, on: bool) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let id = anyr.relay.config.resolve_device_id(parsed)?
+    anyr.relay.config.set_pool(id, on, parsed)?
+}
+
+pub fn pool(parsed: anyr.parse.ParsedArgs, choice: Option<bool>, json_out: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let paths = anyr.relay.state.paths()
+    let prefs = anyr.relay.state.load_prefs(paths)
+    let on = match choice {
+        .Some(on) => on
+        .None => {
+            let now = anyr.relay.state.effective_pool(.None, prefs)
+            if json_out {
+                let o = anyr.json.object()
+                o.push("enabled", anyr.json.b(now.0))
+                o.push("source", anyr.json.s(now.1))
+                anyr.cmd.view.print_json((move o).finish())
+            } else {
+                let text = anyr.relay.view.pool_text(now.0)
+                anyr.out.line("Pool $text  (${now.1})")
+                anyr.out.line("Learn more: ${anyr.relay.view.POOL_URL}")
+                let other = if now.0 { "off" } else { "on" }
+                anyr.out.text(anyr.relay.view.render_next("`$bin relay pool $other`", anyr.relay.view.painter()))
+            }
+            return 0
+        }
+    }
+    prefs.pool = .Some(on)
+    anyr.relay.state.save_prefs(paths, prefs)?
+    let failure: Option<str> = try {
+        update_device(parsed, on)?
+        .None
+    } catch { anyr.exit.Fail { message, .. } => .Some(message.clone()) }
+    if json_out {
+        let o = anyr.json.object()
+        o.push("enabled", anyr.json.b(on))
+        o.push("source", anyr.json.s("saved"))
+        o.push("device_updated", anyr.json.b(failure.is_none()))
+        o.push("error", anyr.json.opt_s(failure))
+        anyr.cmd.view.print_json((move o).finish())
+        return 0
+    }
+    let text = anyr.relay.view.pool_text(on)
+    anyr.out.line("Pool $text.")
+    match failure {
+        .None => anyr.out.line("Saved, and this device was updated.")
+        .Some(e) => {
+            anyr.out.line("Saved; applies on the next `$bin relay start`.")
+            let parts: Vec<str> = []
+            for l in strip_error(e).split("\n") { parts.push("${l}") }
+            let note = std.text.join(parts, "\n  ")
+            std.sys.Stdio.eprintln("note: the paired device was not updated now: $note")
+        }
+    }
+    0
+}
+
+pub fn pair(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let flag: Option<str> = match anyr.parse.string_flag(parsed.flags, "name") {
+        .Some(s) => if s.trim().is_empty() { .None } else { .Some(s.clone()) }
+        .None => .None
+    }
+    let name = anyr.relay.config.resolve_device(flag, parsed, false)
+    let api_key = match anyr.relay.config.sk_ar_key(parsed) {
+        .Some(k) => k
+        .None => fail anyr.relay.view.fail_of("not logged in", "pairing needs an AnyRouter key", "`$bin login` (or just `$bin relay start`, which logs in and pairs)")
+    }
+    let _ = anyr.relay.config.pair_device(api_key, name)?
+    anyr.out.line("Paired as \"$name\". Token saved to your AnyRouter config.")
+    anyr.out.line("Next: `$bin relay start`")
+    0
+}
+
+pub fn rename(parsed: anyr.parse.ParsedArgs, raw: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let name = anyr.relay.devname.clean(raw)
+    if name.is_empty() {
+        fail anyr.relay.view.fail_of("the device name is empty", "", "`$bin relay rename \"Studio\"`")
+    }
+    if anyr.relay.config.sk_ar_key(parsed).is_none() {
+        fail anyr.relay.view.fail_of("not logged in", "renaming needs an AnyRouter key", "`$bin login`")
+    }
+    let id = anyr.relay.config.resolve_device_id(parsed)?
+    let key = anyr.relay.config.sk_ar_key(parsed) ?? ""
+    anyr.relay.config.rename_device(key, id, name)?
+    anyr.out.line("Device renamed to \"$name\".")
+    if is_running(anyr.relay.state.paths()) {
+        anyr.out.line("Restart the relay to show it on the status screen: `$bin relay stop && $bin relay start`")
+    }
+    0
+}
+
+fn remove_from_account(parsed: anyr.parse.ParsedArgs) -> Option<str> needs { anyr.Cli } {
+    try {
+        let id = anyr.relay.config.resolve_device_id(parsed)?
+        let key = match anyr.relay.config.sk_ar_key(parsed) {
+            .Some(k) => k
+            .None => return .Some("no AnyRouter key to remove it from your account")
+        }
+        let r = anyr.http.http_delete("${anyr.relay.config.DEFAULT_API_BASE}/relay/devices/$id", .Some(key))?
+        if (r.status >= 200 && r.status < 300) || r.status == 404 { .None }
+        else { .Some("the cloud answered ${r.status}") }
+    } catch { anyr.exit.Fail { message, .. } => .Some(message.clone()) }
+}
+
+pub fn unpair(parsed: anyr.parse.ParsedArgs, yes: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let paths = anyr.relay.state.paths()
+    if !(anyr.relay.state.running(paths) is .No) {
+        fail anyr.relay.view.fail_of("the relay is running", "unpairing a live device would drop its connection mid-request", "`$bin relay stop` first")
+    }
+    let question = "Remove this device from your AnyRouter account?"
+    if !yes {
+        if !anyr.term.is_interactive() { fail anyr.exit.confirm_required(question) }
+        if !anyr.term.confirm(question) {
+            std.sys.Stdio.eprintln("Cancelled.")
+            return 1
+        }
+    }
+    let warning = remove_from_account(parsed)
+    anyr.relay.config.clear_fields()?
+    match warning {
+        .None => anyr.out.line("Unpaired: removed this device from your account and forgot its token.")
+        .Some(w) => {
+            anyr.out.line("Forgot the pairing on this machine.")
+            let why = if w.is_empty() { "" } else { "${w.split("\n")[0]}" }
+            let short = strip_error(why)
+            std.sys.Stdio.eprintln("note: nothing removed from your account ($short). Check ${anyr.relay.view.DEVICES_URL}")
+        }
+    }
+    anyr.out.line("Next: `$bin relay start` pairs again.")
+    0
+}
+
+pub fn doctor(parsed: anyr.parse.ParsedArgs, json_out: bool) -> u8 needs { anyr.Cli, anyr.relay.live.Log } {
+    let bin = anyr.help.invoked_bin()
+    let checks = anyr.relay.doctor.run_checks(parsed, bin)
+    let code: u8 = if anyr.relay.doctor.failed(checks) { 1 } else { 0 }
+    if json_out {
+        anyr.cmd.view.print_json(anyr.relay.doctor.to_json(checks))
+        return code
+    }
+    let p = anyr.relay.view.painter()
+    anyr.out.line(p.bold("AnyRouter relay doctor"))
+    anyr.out.text(anyr.relay.doctor.render(checks, p))
+    if code == 0 {
+        anyr.out.line("\nAll required checks passed.")
+    } else {
+        anyr.out.line("\nSome checks failed. Run each fix above, then `$bin relay doctor` again.")
+    }
+    code
+}

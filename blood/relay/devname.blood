@@ -1,0 +1,122 @@
+/// Device name for `anyr relay` (src/relay/devname.rs): explicit flag, then the
+/// saved name, then the machine's own name, then a generated one.
+namespace anyr.relay.devname
+
+/// Where the resolved name came from, for the first-start line.
+@derive(Copy)
+pub enum Source { Flag, Saved, MacName, Hostname, Random }
+
+pub struct Resolved { name: str, source: Source }
+
+const MAX_NAME_LEN: u64 = 64
+const ADJECTIVES: [str; 16] = ["swift", "quiet", "bright", "calm", "bold", "lucky", "gentle", "eager", "brisk", "mellow", "nimble", "sunny", "witty", "steady", "cosmic", "amber"]
+const NOUNS: [str; 16] = ["otter", "falcon", "maple", "comet", "heron", "panda", "cedar", "lynx", "orchid", "badger", "puffin", "willow", "fox", "marmot", "river", "kestrel"]
+
+/// A program's trimmed stdout, or None on any failure.
+fn output_of(program: str, args: Vec<str>) -> Option<str> needs { anyr.Cli } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    let out: std.sys.Output = try { std.sys.Process.run_status(cmd)? } catch { _ => return .None }
+    let ok = if out.status is .Code { code } { code == 0 } else { false }
+    if !ok { return .None }
+    let s = "${out.stdout.trim()}"
+    if s.is_empty() { .None } else { .Some(move s) }
+}
+
+/// Names that identify nobody: factory defaults and placeholders.
+pub fn is_generic(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    let norm = ""
+    for c in std.text.chars(lower) {
+        let code: u32 = c
+        if (code >= 'a' && code <= 'z') || (code >= '0' && code <= '9') || code > 127 { norm.push_char(c) }
+    }
+    let end = norm.len()
+    while end > 0 && norm.byte(end - 1) >= '0' && norm.byte(end - 1) <= '9' { end -= 1 }
+    let base = "${norm[..end]}"
+    // "MacBook-Pro.local" normalizes to "macbookprolocal".
+    if base.ends_with("local") { base = "${base[..base.len() - 5]}" }
+    anyr.one_of(base, ["", "localhost", "mac", "macbook", "macbookpro", "macbookair", "imac", "imacpro", "macmini", "macstudio", "macpro", "mymac", "computer", "unknown", "pc", "desktop", "laptop", "ubuntu", "debian", "linux"])
+}
+
+/// "swift-otter-42". The seed picks the words; callers persist the result.
+pub fn random_name(seed: u64) -> str {
+    let a = ADJECTIVES[seed % 16]
+    let n = NOUNS[(seed >> 8) % 16]
+    let num = (seed >> 16) % 90 + 10
+    "$a-$n-$num"
+}
+
+pub fn clean(name: str) -> str {
+    let t = name.trim()
+    let out = ""
+    let n: u64 = 0
+    for c in std.text.chars(t) {
+        if n == MAX_NAME_LEN { break }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+fn usable(found: Option<str>) -> Option<str> {
+    let name = match found {
+        .Some(n) => clean(n)
+        .None => return .None
+    }
+    if is_generic(name) { .None } else { .Some(move name) }
+}
+
+/// The machine's own name: macOS ComputerName, then LocalHostName, then the
+/// hostname; elsewhere the hostname. Generic results are skipped.
+fn machine_name(env_hostname: Option<str>) -> Option<Resolved> needs { anyr.Cli } {
+    if std.os.target() is .MacOs {
+        if usable(output_of("scutil", ["--get", "ComputerName"])) is .Some(n) {
+            return .Some(Resolved { name: n.clone(), source: .MacName })
+        }
+        if usable(output_of("scutil", ["--get", "LocalHostName"])) is .Some(n) {
+            return .Some(Resolved { name: n.clone(), source: .Hostname })
+        }
+    }
+    let host = output_of("hostname", [])
+    let found: Option<str> = if host.is_some() { host } else { env_hostname.clone() }
+    match usable(found) {
+        .Some(n) => .Some(Resolved { name: n, source: .Hostname })
+        .None => .None
+    }
+}
+
+fn seed_now() -> u64 needs { anyr.Cli } {
+    let seed: u64 = std.sys.Clock.now() + std.sys.Process.pid().to_u64()
+    let bytes: Vec<u8> = try { std.sys.Random.bytes(8)? } catch { std.os.Errno { .. } => return seed }
+    let out: u64 = 0
+    for b in bytes { out = out << 8 | b.to_u64() }
+    out
+}
+
+/// Flag, then saved, then machine name, then random.
+pub fn resolve(flag: Option<str>, saved: Option<str>, env_hostname: Option<str>) -> Resolved needs { anyr.Cli } {
+    if flag is .Some(f) {
+        let n = clean(f)
+        if !n.is_empty() { return Resolved { name: n, source: .Flag } }
+    }
+    if saved is .Some(s) {
+        let n = clean(s)
+        if !n.is_empty() { return Resolved { name: n, source: .Saved } }
+    }
+    match machine_name(env_hostname) {
+        .Some(r) => r
+        .None => Resolved { name: random_name(seed_now()), source: .Random }
+    }
+}
+
+/// One line for the first start, saying where the name came from.
+pub fn first_start_line(name: str, source: Source, bin: str) -> Option<str> {
+    let how = match source {
+        .Flag | .Saved => return .None
+        .MacName => "Using this Mac's name \"$name\""
+        .Hostname => "Using this machine's host name \"$name\""
+        .Random => "Picked the device name \"$name\""
+    }
+    .Some("$how (change with $bin relay rename <name>)")
+}

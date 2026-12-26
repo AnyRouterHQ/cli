@@ -1,0 +1,326 @@
+/// `anyr relay doctor`: one place that says why nothing is served, with the fix
+/// for each failure (src/relay/doctor.rs).
+namespace anyr.relay.doctor
+
+@derive(Copy)
+pub enum Level {
+    Ok
+    /// Optional or informational: does not fail the doctor run.
+    Warn
+    Fail
+}
+
+fn Level.name(l: Level) -> str {
+    match l {
+        .Ok => "ok"
+        .Warn => "warn"
+        .Fail => "fail"
+    }
+}
+
+pub struct Check {
+    name: str
+    level: Level
+    detail: str
+    /// Empty when there is nothing to fix.
+    fix: str
+    /// For an on-device model row: the catalog id, else empty.
+    model: str = ""
+    /// `running` or an absent name.
+    state: str = ""
+}
+
+fn check(name: str, level: Level, detail: str, fix: str) -> Check {
+    Check { name: name.clone(), level, detail: detail.clone(), fix: fix.clone() }
+}
+
+fn for_model(move c: Check, model: u64, state: str) -> Check {
+    c.model = anyr.relay.servers.spec(model).id.clone()
+    c.state = state.clone()
+    c
+}
+
+/// The check for one on-device model that is not answering.
+fn absent_check(name: str, model: u64, why: anyr.relay.servers.Absent, bin: str, fix_off_mac: str) -> Check {
+    let spec = anyr.relay.servers.spec(model)
+    let detail = ""
+    let fix = ""
+    match why {
+        .NeedsMac => {
+            detail = spec.next_step(why)
+            fix = fix_off_mac.clone()
+        }
+        .NeedsNewerMacos => {
+            let min = if spec.min_macos > 0 { spec.min_macos } else { 26 }
+            detail = "needs macOS $min or later"
+            let step = spec.next_step(why)
+            fix = "$step (System Settings > General > Software Update)"
+        }
+        .NotInstalled => {
+            detail = "not installed"
+            fix = spec.install_hint.clone()
+        }
+        .Stopped => {
+            detail = "installed, not running"
+            fix = "`$bin relay start` launches it, or: ${spec.enable_hint}"
+        }
+    }
+    for_model(check(name, .Warn, detail, fix), model, why.name())
+}
+
+struct Got { status: Option<u16>, why: str = "" }
+
+/// One GET that may run on its own thread: no session state, and no
+/// `std.sys.Host` (a worker may only reach shareable bindings).
+fn get_status(url: str, key: Option<str>) -> Got needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup } {
+    try {
+        let c = http.ClientRequest.new(.Get, url)
+        if key is .Some(k) { c = (move c).with_header("Authorization", "Bearer $k")? }
+        c = (move c).with_timeout(http.ClientTimeout { connect_ms: CLOUD_TIMEOUT_MS, headers_ms: CLOUD_TIMEOUT_MS, total_ms: CLOUD_TIMEOUT_MS, idle_ms: CLOUD_TIMEOUT_MS })
+        let stream = http.HttpStream.open(c, http.StreamConfig { allow_http: true, allow_private_ips: true })?
+        let status = stream.status()
+        (move stream).close()
+        Got { status: .Some(status) }
+    } catch {
+        http.ClientError.Request { kind, .. } => {
+            let why = std.text.show(kind)
+            Got { status: .None, why: "$url: $why" }
+        }
+        http.ClientError.Response { status, .. } => Got { status: .Some(status) }
+        _ => Got { status: .None, why: "$url: invalid request" }
+    }
+}
+
+/// The same GET through a proxy, on this thread.
+fn get_status_via(url: str, key: Option<str>, proxy: str) -> Got needs { anyr.Cli } {
+    let headers: Vec<(str, str)> = []
+    if key is .Some(k) { headers.push(("Authorization", "Bearer $k")) }
+    try {
+        let stream = anyr.net.open(anyr.net.Request { method: .Get, url: url.clone(), headers, timeout_ms: CLOUD_TIMEOUT_MS, proxy: .Some(proxy.clone()) })?
+        let status = stream.status()
+        (move stream).close()
+        Got { status: .Some(status) }
+    } catch {
+        anyr.net.Unreachable { why } => Got { status: .None, why: "$url: $why" }
+    }
+}
+
+/// Each cloud probe gives up after this. They run side by side, so the command
+/// ends in about this even when the cloud accepts and never answers.
+const CLOUD_TIMEOUT_MS: u64 = 5_000
+
+fn proxy_for(url: str) -> Option<str> needs { anyr.Cli } {
+    match anyr.http.pick_proxy(url, anyr.http.proxy_env()).used {
+        .Some(p) => .Some(p.1.clone())
+        .None => .None
+    }
+}
+
+fn other_servers() -> Vec<str> needs { anyr.Cli, anyr.relay.live.Log } {
+    let out: Vec<str> = []
+    for p in anyr.relay.route.CHAT_PROBES {
+        if !anyr.relay.route.http_probe_listening(p.health) { continue }
+        let models = anyr.relay.route.fetch_local_models(p.base)
+        if models.is_empty() {
+            out.push("${p.label} (${p.base}): no models listed")
+            continue
+        }
+        let names = std.text.join(models, ", ")
+        if std.text.char_count(names) > 120 {
+            let cut = ""
+            let n: u64 = 0
+            for c in std.text.chars(names) {
+                if n == 120 { break }
+                cut.push_char(c)
+                n += 1
+            }
+            let more = if models.len() > 3 { models.len() - 3 } else { 0 }
+            names = "$cut… (+$more more)"
+        }
+        out.push("${p.label} (${p.base}): ${models.len()} models — $names")
+    }
+    out
+}
+
+pub fn run_checks(parsed: anyr.parse.ParsedArgs, bin: str) -> Vec<Check> needs { anyr.Cli, anyr.relay.live.Log } {
+    let base = anyr.relay.config.api_base(parsed)
+    let key = anyr.relay.config.sk_ar_key(parsed)
+    let health_url = "$base/health"
+    let auth_url = "$base/relay/devices"
+    let health_proxy = proxy_for(health_url)
+    let auth_proxy = proxy_for(auth_url)
+    let auth_key: Option<str> = match key {
+        .Some(k) => .Some(k.clone())
+        .None => .None
+    }
+    let direct = health_proxy.is_none() && auth_proxy.is_none()
+    let decider = false
+    let others: Vec<str> = []
+    let network = Got { status: .None }
+    let auth = Got { status: .None }
+    scope {
+        let net_task = fork { if direct { get_status(health_url, .None) } else { Got { status: .None } } }
+        let auth_task = fork {
+            match auth_key {
+            .Some(k) => if direct { get_status(auth_url, .Some(k.clone())) } else { Got { status: .None } }
+            .None => Got { status: .None }
+        }
+        }
+        let confirmed: Vec<str> = []
+        decider = anyr.relay.route.probe_decider(anyr.relay.servers.DECIDER_TARGET, mut confirmed)
+        others = other_servers()
+        network = net_task.join_ok()
+        auth = auth_task.join_ok()
+    }
+
+    if health_proxy is .Some(p) { network = get_status_via(health_url, .None, p) }
+    if auth_proxy is .Some(p) {
+        if key is .Some(k) { auth = get_status_via(auth_url, .Some(k.clone()), p) }
+    }
+
+    let out: Vec<Check> = []
+    let mac = anyr.relay.servers.is_mac()
+    let major = anyr.relay.servers.macos_major_version()
+    let apple_ok = false
+    let off_mac_fix = "serve Ollama or LM Studio, or pass --target <url>"
+    if !mac {
+        out.push(check("macOS", .Warn, "not a Mac: Apple Foundation Models are unavailable here", off_mac_fix))
+    } else if major is .Some(v) && v < 26 {
+        out.push(check("macOS", .Warn, "macOS $v: Apple Foundation Models need macOS 26 or later", "update in System Settings > General > Software Update"))
+    } else {
+        let text = match major {
+            .Some(v) => "macOS $v"
+            .None => "macOS"
+        }
+        out.push(check("macOS", .Ok, text, ""))
+        apple_ok = true
+    }
+
+    let apple = anyr.relay.servers.APPLE
+    let fm_ids: Option<Vec<str>> = if apple_ok && anyr.relay.route.http_probe_listening(anyr.relay.servers.FM_SERVE_HEALTH_URL) {
+        .Some(anyr.relay.route.fetch_local_models(anyr.relay.servers.FM_SERVE_TARGET))
+    } else {
+        .None
+    }
+    let fm = fm_ids.is_some()
+    if !apple_ok {
+        let why: anyr.relay.servers.Absent = if mac { .NeedsNewerMacos } else { .NeedsMac }
+        out.push(absent_check("fm serve", apple, why, bin, off_mac_fix))
+    } else if fm_ids is .Some(ids) {
+        let detail = if ids.is_empty() {
+            "listening on 127.0.0.1:1976 (no models listed)"
+        } else {
+            let list = std.text.join(ids, ", ")
+            "listening on 127.0.0.1:1976, models: $list"
+        }
+        out.push(for_model(check("fm serve", .Ok, detail, ""), apple, "running"))
+    } else if anyr.relay.servers.installed(anyr.relay.servers.spec(apple)) {
+        out.push(absent_check("fm serve", apple, .Stopped, bin, off_mac_fix))
+    } else {
+        out.push(absent_check("fm serve", apple, .NotInstalled, bin, off_mac_fix))
+    }
+
+    let dm = anyr.relay.servers.DECIDER
+    out.push(if decider {
+        for_model(check("Decider app", .Ok, "answering on 127.0.0.1:8080", ""), dm, "running")
+    } else if !mac {
+        absent_check("Decider app", dm, .NeedsMac, bin, off_mac_fix)
+    } else if anyr.relay.servers.installed(anyr.relay.servers.spec(dm)) {
+        absent_check("Decider app", dm, .Stopped, bin, off_mac_fix)
+    } else {
+        absent_check("Decider app", dm, .NotInstalled, bin, off_mac_fix)
+    })
+
+    if !others.is_empty() { out.push(check("Local servers", .Ok, std.text.join(others, ", "), "")) }
+    if !fm && !decider && others.is_empty() {
+        out.push(check("Models", .Fail, "nothing on this machine can be served", "run `fm serve`, open the Decider app, or start Ollama / LM Studio"))
+    }
+
+    // Any HTTP answer means the cloud is reachable.
+    out.push(if network.status.is_some() {
+        check("Network", .Ok, "anyrouter.dev reachable", "")
+    } else {
+        check("Network", .Fail, "cannot reach anyrouter.dev: ${network.why}", "check your connection, VPN or HTTPS_PROXY")
+    })
+
+    out.push(if key.is_none() {
+        if anyr.relay.commands.credential_kind(parsed).is_some() {
+            check("Auth", .Ok, "relay pairing token stored", "")
+        } else {
+            check("Auth", .Fail, "no AnyRouter key or relay token", "`$bin login`")
+        }
+    } else {
+        match auth.status {
+            .Some(s) => if s >= 200 && s < 300 {
+                check("Auth", .Ok, "AnyRouter key accepted", "")
+            } else if s == 401 || s == 403 {
+                check("Auth", .Fail, "AnyRouter key rejected ($s)", "`$bin login` for a fresh key")
+            } else {
+                check("Auth", .Warn, "key stored but not verified: HTTP $s", "re-run `$bin relay doctor` once online")
+            }
+            .None => check("Auth", .Warn, "key stored but not verified: ${auth.why}", "re-run `$bin relay doctor` once online")
+        }
+    })
+
+    out.push(match anyr.relay.state.running(anyr.relay.state.paths()) {
+        .Yes(s) => check("Relay", .Ok, "running (pid ${s.pid})", "")
+        .Unresponsive(pid) => check("Relay", .Ok, "running (pid $pid)", "")
+        .No => check("Relay", .Warn, "not running", "`$bin relay start --detach`")
+    })
+    out
+}
+
+pub fn failed(checks: Vec<Check>) -> bool {
+    for c in checks { if c.level is .Fail { return true } }
+    false
+}
+
+pub fn render(checks: Vec<Check>, p: anyr.relay.view.Paint) -> str needs { anyr.Cli } {
+    let w: u64 = 0
+    for c in checks { w = std.num.max(w, c.name.len()) }
+    let out = ""
+    for c in checks {
+        let mark = match c.level {
+            .Ok => p.ok("✓")
+            .Warn => p.warn("!")
+            .Fail => p.bad("✗")
+        }
+        let name = anyr.help.pad(c.name, w)
+        out.push("  $mark $name  ${c.detail}\n")
+        if !c.fix.is_empty() {
+            let blank = anyr.help.pad("", w)
+            let label = p.dim("fix:")
+            out.push("    $blank  $label ${c.fix}\n")
+        }
+    }
+    out
+}
+
+fn fix_value(fix: str) -> std.json.Value {
+    if fix.is_empty() { anyr.json.null() } else { anyr.json.s(fix) }
+}
+
+pub fn to_json(checks: Vec<Check>) -> std.json.Value {
+    let rows: Vec<std.json.Value> = []
+    let models: Vec<std.json.Value> = []
+    for c in checks {
+        let o = anyr.json.object()
+        o.push("name", anyr.json.s(c.name))
+        o.push("status", anyr.json.s(c.level.name()))
+        o.push("detail", anyr.json.s(c.detail))
+        o.push("fix", fix_value(c.fix))
+        rows.push((move o).finish())
+        if !c.model.is_empty() {
+            let m = anyr.json.object()
+            m.push("id", anyr.json.s(c.model))
+            m.push("state", anyr.json.s(c.state))
+            m.push("fix", fix_value(c.fix))
+            models.push((move m).finish())
+        }
+    }
+    let o = anyr.json.object()
+    o.push("ok", anyr.json.b(!failed(checks)))
+    o.push("checks", anyr.json.array(move rows))
+    o.push("models", anyr.json.array(move models))
+    (move o).finish()
+}

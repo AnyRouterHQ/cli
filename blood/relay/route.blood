@@ -1,0 +1,541 @@
+/// Frames, endpoints, routing, discovery and the on-device model choice
+/// (the pure half of src/relay/mod.rs). The in-process Apple system model
+/// (foundation.rs and its Swift helper) is macOS only and not in this build.
+namespace anyr.relay.route
+
+pub const DEFAULT_TARGET: str = "http://localhost:8000/v1"
+const OLLAMA_TARGET: str = "http://localhost:11434/v1"
+const LMSTUDIO_TARGET: str = "http://localhost:1234/v1"
+/// Label of the endpoint used when nothing was detected.
+pub const FALLBACK_LABEL: str = "default target"
+/// fm serve's own id for Apple's on-device model.
+const FM_SERVE_SYSTEM_MODEL: str = "system"
+
+// --- frames ------------------------------------------------------------------
+
+/// Device -> cloud frames.
+pub enum ClientFrame {
+    Head { id: str, status: u16, content_type: str }
+    Chunk { id: str, data: str }
+    Done { id: str }
+    Error { id: str, message: str }
+    /// Capability advertisement, sent right after connecting.
+    Hello { models: Vec<str>, max_concurrency: Option<u64>, pool: Option<bool> }
+}
+
+pub fn ClientFrame.to_json(f: ClientFrame) -> str {
+    let o = anyr.json.object()
+    match f {
+        .Head { id, status, content_type } => {
+            o.push("type", anyr.json.s("head"))
+            o.push("id", anyr.json.s(id))
+            o.push("status", anyr.json.n(status.to_u64()))
+            o.push("contentType", anyr.json.s(content_type))
+        }
+        .Chunk { id, data } => {
+            o.push("type", anyr.json.s("chunk"))
+            o.push("id", anyr.json.s(id))
+            o.push("data", anyr.json.s(data))
+        }
+        .Done { id } => {
+            o.push("type", anyr.json.s("done"))
+            o.push("id", anyr.json.s(id))
+        }
+        .Error { id, message } => {
+            o.push("type", anyr.json.s("error"))
+            o.push("id", anyr.json.s(id))
+            o.push("message", anyr.json.s(message))
+        }
+        .Hello { models, max_concurrency, pool } => {
+            o.push("type", anyr.json.s("hello"))
+            o.push("id", anyr.json.s(""))
+            o.push("models", anyr.relay.state.strings(models))
+            if pool is .Some(on) { o.push("pool", anyr.json.b(on)) }
+            if max_concurrency is .Some(n) { o.push("maxConcurrency", anyr.json.n(n)) }
+        }
+    }
+    anyr.json.compact((move o).finish())
+}
+
+pub fn ClientFrame.type_name(f: ClientFrame) -> str {
+    match f {
+        .Head { .. } => "head"
+        .Chunk { .. } => "chunk"
+        .Done { .. } => "done"
+        .Error { .. } => "error"
+        .Hello { .. } => "hello"
+    }
+}
+
+/// Cloud -> device frames the relay acts on.
+pub enum ServerFrame {
+    Request { id: str, path: str, body: str }
+    Cancel(str)
+    /// The device row this connection is bound to.
+    Device { id: str, name: str }
+}
+
+/// Malformed JSON, a missing `{type,id}` or an unknown type is None.
+pub fn parse_server_frame(raw: str) -> Option<ServerFrame> {
+    let v = anyr.relay.state.parse_json(raw)
+    let ty = match anyr.json.str_at(v, "/type") {
+        .Some(t) => t
+        .None => return .None
+    }
+    let id = match anyr.json.str_at(v, "/id") {
+        .Some(t) => t
+        .None => return .None
+    }
+    if ty == "request" {
+        .Some(.Request { id, path: anyr.json.str_at(v, "/path") ?? "", body: anyr.json.str_at(v, "/body") ?? "" })
+    } else if ty == "cancel" {
+        .Some(.Cancel(id))
+    } else if ty == "device" && !id.trim().is_empty() {
+        .Some(.Device { id, name: anyr.json.str_at(v, "/name") ?? "" })
+    } else {
+        .None
+    }
+}
+
+// --- endpoints and routing ---------------------------------------------------
+
+@derive(Copy)
+pub enum Kind { Chat, Decider }
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Chat => "chat"
+        .Decider => "decider"
+    }
+}
+
+/// One discovered (or `--target`) local endpoint and the models it serves.
+pub struct Target {
+    label: str
+    base: str
+    kind: Kind
+    models: Vec<str>
+    /// fm serve only: its real local ids from /v1/models.
+    fm_models: Option<Vec<str>> = .None
+}
+
+pub fn Target.copy_of(t: Target) -> Target {
+    let fm: Option<Vec<str>> = match t.fm_models {
+        .Some(m) => .Some(m.clone())
+        .None => .None
+    }
+    Target { label: t.label.clone(), base: t.base.clone(), kind: t.kind, models: t.models.clone(), fm_models: move fm }
+}
+
+/// Model id -> owning target. The first target listed wins a duplicate id.
+pub struct Router {
+    targets: Vec<Target>
+    by_model: std.BTreeMap<str, u64>
+}
+
+pub fn Router.new(move targets: Vec<Target>) -> Router needs { anyr.Cli, anyr.relay.live.Log } {
+    let by_model: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..targets.len() {
+        for m in targets[i].models {
+            match by_model.get_cloned(m) {
+                .Some(first) => anyr.relay.live.log("model \"$m\" is served by both ${targets[first].label} and ${targets[i].label}; using ${targets[first].label}")
+                .None => { let _ = by_model.insert(m.clone(), i) }
+            }
+        }
+    }
+    Router { targets: move targets, by_model: move by_model }
+}
+
+/// Union of every target's model ids, for the hello frame.
+pub fn Router.all_models(r: Router) -> Vec<str> { r.by_model.keys_cloned() }
+
+/// The only target of the kind, when there is exactly one.
+fn lone(r: Router, decider: bool) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..r.targets.len() {
+        if (r.targets[i].kind is .Decider) != decider { continue }
+        if found.is_some() { return .None }
+        found = .Some(i)
+    }
+    found
+}
+
+pub enum Routed { At(u64), Refused(str) }
+
+/// Pick the target for a request by its body `model`. Decisions go only to a
+/// Decider, everything else only to a chat target.
+pub fn Router.route(r: Router, path: str, body: str) -> Routed {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    let want_decider = "${path[..end]}".ends_with("/decisions")
+    if lone(r, want_decider) is .Some(i) { return .At(i) }
+    let model = match anyr.json.str_at(anyr.relay.state.parse_json(body), "/model") {
+        .Some(m) => m
+        .None => return .Refused("Request body has no \"model\" field.")
+    }
+    match r.by_model.get_cloned(model) {
+        .Some(i) => {
+            if (r.targets[i].kind is .Decider) == want_decider {
+                .At(i)
+            } else {
+                let kind = r.targets[i].kind.name()
+                .Refused("Model \"$model\" is served by a $kind endpoint (${r.targets[i].label}) and cannot handle $path.")
+            }
+        }
+        .None => {
+            let known = r.all_models()
+            let list = if known.is_empty() { "none" } else { std.text.join(known, ", ") }
+            .Refused("Model \"$model\" is not served by any local endpoint on this device (available: $list).")
+        }
+    }
+}
+
+// --- probes ------------------------------------------------------------------
+
+/// A GET that gives up after `ms`; None when there was no HTTP answer.
+pub fn get_within(url: str, ms: u64) -> Option<anyr.http.Reply> needs { anyr.Cli } {
+    try {
+        .Some(anyr.http.send_once(anyr.http.Call { method: .Get, url: url.clone(), limits: anyr.http.Limits.within(ms) })?)
+    } catch {
+        anyr.http.NoAnswer { .. } => .None
+    }
+}
+
+/// True when something answers; any status counts.
+pub fn http_probe_listening(url: str) -> bool needs { anyr.Cli } { get_within(url, 800).is_some() }
+
+fn trim_slash(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '/' { end -= 1 }
+    "${s[..end]}"
+}
+
+pub fn is_decider_response(body: str) -> bool {
+    let doc = anyr.relay.state.parse_json(body)
+    match anyr.json.at_view(doc, "/answers") {
+        .Some(a) => a is .Object { .. }
+        .None => false
+    }
+}
+
+/// Send one tiny real decision to `base`/decisions and check the reply shape.
+/// A confirmed base is remembered, so reconnects do not re-run the POST.
+pub fn probe_decider(base: str, mut confirmed: Vec<str>) -> bool needs { anyr.Cli, anyr.relay.live.Log } {
+    if confirmed.contains(base) { return true }
+    let stem = trim_slash(base)
+    let body = "{\"model\":\"${anyr.relay.servers.DECIDER_ADVERTISED_MODEL_ID}\",\"questions\":{\"q\":{\"criteria\":{\"a\":null,\"b\":null},\"instructions\":\"Pick a.\",\"type\":\"choice\"}},\"state\":\"probe\"}"
+    let call = anyr.http.Call { method: .Post, url: "$stem/decisions", headers: [("Content-Type", "application/json")], body: .Some(std.bytes.of_str(body)), limits: anyr.http.Limits.within(5_000) }
+    try {
+        let r = anyr.http.send_once(call)?
+        let ok = r.is_success() && is_decider_response(r.body)
+        if ok { confirmed.push(base.clone()) }
+        ok
+    } catch {
+        anyr.http.NoAnswer { message, .. } => {
+            if message.contains("timed out") {
+                anyr.relay.live.log("decider probe of $base timed out after 5s; treating it as not a Decider (will retry on reconnect)")
+            }
+            false
+        }
+    }
+}
+
+// --- the hello list ----------------------------------------------------------
+
+pub fn is_fm_serve_target(target: str) -> bool {
+    target.contains("127.0.0.1:1976") || target.contains("localhost:1976")
+}
+
+pub enum Fetched { Ids(Vec<str>), Failed(str) }
+
+/// The local target's /models ids. Failed on a transport or HTTP error, so the
+/// watch can keep its last-known list.
+pub fn try_fetch_local_models(target: str) -> Fetched needs { anyr.Cli } {
+    let stem = trim_slash(target)
+    let url = "$stem/models"
+    let call = anyr.http.Call { method: .Get, url: url.clone(), limits: anyr.http.Limits.within(5_000) }
+    try {
+        let r = anyr.http.send_once(call)?
+        if !r.is_success() { return .Failed("could not reach $url: status ${r.status}") }
+        let out: Vec<str> = []
+        let doc = anyr.relay.state.parse_json(r.body)
+        if anyr.json.at_view(doc, "/data") is .Some(data) {
+            if data is .List { items } {
+                for m in std.buf.view_of(items) {
+                    if anyr.json.str_at(m, "/id") is .Some(id) { out.push(id.clone()) }
+                }
+            }
+        }
+        .Ids(move out)
+    } catch {
+        anyr.http.NoAnswer { message, .. } => .Failed("could not reach $url: $message")
+    }
+}
+
+/// Empty when unreachable: connect without advertising rather than failing.
+pub fn fetch_local_models(target: str) -> Vec<str> needs { anyr.Cli, anyr.relay.live.Log } {
+    match try_fetch_local_models(target) {
+        .Ids(m) => m.clone()
+        .Failed(why) => {
+            anyr.relay.live.vlog("$why — connecting without capability advertisement")
+            []
+        }
+    }
+}
+
+fn advertised_models(target: str, fetched: Vec<str>) -> Vec<str> {
+    let models = fetched.clone()
+    let key = anyr.relay.servers.FM_SERVE_ADVERTISED_MODEL_ID
+    if is_fm_serve_target(target) && !models.contains(key) { models.push(key.clone()) }
+    models
+}
+
+/// None -> every id passes; else only whitelisted ids.
+fn filter_whitelist(ids: Vec<str>, wl: Option<Vec<str>>) -> Vec<str> {
+    match wl {
+        .None => ids.clone()
+        .Some(w) => {
+            let out: Vec<str> = []
+            for id in ids { if w.contains(id) { out.push(id.clone()) } }
+            out
+        }
+    }
+}
+
+fn chat_from(label: str, base: str, fetched: Vec<str>, wl: Option<Vec<str>>) -> Target {
+    let kept = filter_whitelist(fetched, wl)
+    let fm: Option<Vec<str>> = if is_fm_serve_target(base) { .Some(fetched.clone()) } else { .None }
+    Target { label: label.clone(), base: base.clone(), kind: .Chat, models: advertised_models(base, kept), fm_models: move fm }
+}
+
+pub fn chat_target(label: str, base: str, wl: Option<Vec<str>>) -> Target needs { anyr.Cli, anyr.relay.live.Log } {
+    let fetched = fetch_local_models(base)
+    chat_from(label, base, fetched, wl)
+}
+
+fn decider_target(base: str) -> Target {
+    let models: Vec<str> = []
+    models.push(anyr.relay.servers.DECIDER_ADVERTISED_MODEL_ID.clone())
+    Target { label: "Perplexity Decider", base: base.clone(), kind: .Decider, models: move models }
+}
+
+pub struct Probe { label: str, base: str, health: str }
+
+/// Other chat endpoints probed during discovery.
+pub const CHAT_PROBES: [Probe; 3] = [
+    Probe { label: "default target", base: DEFAULT_TARGET, health: "http://localhost:8000/v1/models" },
+    Probe { label: "Ollama", base: OLLAMA_TARGET, health: "http://localhost:11434/v1/models" },
+    Probe { label: "LM Studio", base: LMSTUDIO_TARGET, health: "http://localhost:1234/v1/models" },
+]
+
+/// Whether an on-device server answers the way discovery requires.
+pub fn on_device_listening(s: anyr.relay.servers.ServerSpec, mut confirmed: Vec<str>) -> bool needs { anyr.Cli, anyr.relay.live.Log } {
+    if s.decider { probe_decider(s.base, mut confirmed) } else { http_probe_listening(s.health_url) }
+}
+
+/// Probe every known local endpoint (all of them, not first-wins).
+fn discover_targets(prefs: anyr.relay.state.Prefs, mut confirmed: Vec<str>) -> Vec<Target> needs { anyr.Cli, anyr.relay.live.Log } {
+    let out: Vec<Target> = []
+    for m in 0..anyr.relay.servers.MODELS {
+        let s = anyr.relay.servers.spec(m)
+        if !on_device_listening(s, mut confirmed) { continue }
+        if s.decider { out.push(decider_target(s.base)) }
+        else { out.push(chat_target(s.endpoint, s.base, prefs.local_models)) }
+    }
+    for p in CHAT_PROBES {
+        if http_probe_listening(p.health) { out.push(chat_target(p.label, p.base, prefs.local_models)) }
+    }
+    out
+}
+
+/// Drop discovered on-device endpoints the user did not choose.
+fn keep_selected(move targets: Vec<Target>, serve: Vec<u64>) -> Vec<Target> {
+    let out: Vec<Target> = []
+    for t in targets {
+        let owner: Option<u64> = .None
+        for m in 0..anyr.relay.servers.MODELS {
+            if anyr.relay.servers.spec(m).base == t.base { owner = .Some(m) }
+        }
+        let keep = match owner {
+            .Some(m) => serve.contains(m)
+            .None => true
+        }
+        if keep { out.push(t.copy_of()) }
+    }
+    out
+}
+
+/// Build the router: explicit `--target` URLs override discovery. With nothing
+/// found, fall back to the historical default so the relay still starts.
+pub fn build_router(explicit: Option<str>, serve: Vec<u64>, prefs: anyr.relay.state.Prefs, mut confirmed: Vec<str>) -> Router needs { anyr.Cli, anyr.relay.live.Log } {
+    let urls: Vec<str> = []
+    if explicit is .Some(s) {
+        for u in s.split(",") {
+            let t = "${u.trim()}"
+            if !t.is_empty() { urls.push(move t) }
+        }
+    }
+    let targets: Vec<Target> = []
+    if urls.is_empty() {
+        targets = keep_selected(discover_targets(prefs, mut confirmed), serve)
+    } else {
+        for u in urls {
+            // A server that lists models is a chat endpoint: never POST a real
+            // decision to it. Only a silent one is probed.
+            let fetched = fetch_local_models(u)
+            if fetched.is_empty() && probe_decider(u, mut confirmed) {
+                targets.push(decider_target(u))
+            } else {
+                targets.push(chat_from("--target", u, fetched, prefs.local_models))
+            }
+        }
+    }
+    if targets.is_empty() { targets.push(chat_target(FALLBACK_LABEL, DEFAULT_TARGET, prefs.local_models)) }
+    Router.new(move targets)
+}
+
+pub struct Refreshed { targets: Vec<Target>, added: Vec<str>, removed: Vec<str> }
+
+fn all_ids(targets: Vec<Target>) -> std.BTreeMap<str, bool> {
+    let out: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for t in targets {
+        for m in t.models { let _ = out.insert(m.clone(), true) }
+    }
+    out
+}
+
+/// Re-derive model lists from fresh `/models` probes. None when no advertised
+/// list changed.
+pub fn watch_refresh(router: Router, wl: Option<Vec<str>>) -> Option<Refreshed> needs { anyr.Cli, anyr.relay.live.Log } {
+    let fresh: Vec<Target> = []
+    let changed = false
+    for target in router.targets {
+        if !(target.kind is .Chat) {
+            fresh.push(target.copy_of())
+            continue
+        }
+        let raw: Vec<str> = []
+        match try_fetch_local_models(target.base) {
+            .Ids(ids) => raw = ids.clone()
+            .Failed(_) => {
+                fresh.push(target.copy_of())
+                continue
+            }
+        }
+        let next = chat_from(target.label, target.base, raw, wl)
+        let same_fm = match (next.fm_models, target.fm_models) {
+            (.Some(a), .Some(b)) => same(a, b)
+            (.None, .None) => true
+            _ => false
+        }
+        if !same(next.models, target.models) || !same_fm { changed = true }
+        fresh.push(move next)
+    }
+    if !changed { return .None }
+    let old = all_ids(router.targets)
+    let new = all_ids(fresh)
+    let added: Vec<str> = []
+    let removed: Vec<str> = []
+    for m in new.keys_cloned() { if old.get_cloned(m).is_none() { added.push(m.clone()) } }
+    for m in old.keys_cloned() { if new.get_cloned(m).is_none() { removed.push(m.clone()) } }
+    .Some(Refreshed { targets: move fresh, added: move added, removed: move removed })
+}
+
+fn same(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+// --- fm serve ----------------------------------------------------------------
+
+pub enum Mapped { AsIs, To(str), Unknown(str) }
+
+/// The id to send to fm serve for `requested`, given its live model list.
+pub fn map_fm_model(requested: str, local: Vec<str>) -> Mapped {
+    if local.is_empty() || local.contains(requested) { return .AsIs }
+    let is_catalog_name = requested == anyr.relay.servers.FM_SERVE_ADVERTISED_MODEL_ID
+        || (anyr.relay.servers.model_from_id(requested) ?? 99) == anyr.relay.servers.APPLE
+    if is_catalog_name && local.contains(FM_SERVE_SYSTEM_MODEL) { return .To(FM_SERVE_SYSTEM_MODEL.clone()) }
+    if local.len() == 1 { return .To(local[0].clone()) }
+    let list = std.text.join(local, ", ")
+    .Unknown("Model \"$requested\" is not served by fm serve on this device (available: $list).")
+}
+
+pub enum Body { Send(str), Refused(str) }
+
+/// Rewrite the request body's `model` for `target` when it is fm serve.
+pub fn body_for_target(target: Target, body: str) -> Body needs { anyr.Cli, anyr.relay.live.Log } {
+    let local = match target.fm_models {
+        .Some(l) => l.clone()
+        .None => return .Send(body.clone())
+    }
+    let v = anyr.relay.state.parse_json(body)
+    let requested = match anyr.json.str_at(v, "/model") {
+        .Some(r) => r
+        .None => return .Send(body.clone())
+    }
+    match map_fm_model(requested, local) {
+        .AsIs => .Send(body.clone())
+        .To(id) => {
+            anyr.relay.live.vlog("mapped model $requested -> $id for fm serve")
+            .Send(anyr.json.compact(anyr.json.with(v, "model", anyr.json.s(id))))
+        }
+        .Unknown(why) => .Refused(why.clone())
+    }
+}
+
+// --- which on-device models --------------------------------------------------
+
+/// What the user asked for on the command line.
+pub enum ModelChoice {
+    /// No `--model` / `--all`: the saved choice, else everything.
+    Default
+    All
+    Only(Vec<u64>)
+}
+
+pub fn parse_model_choice(models: Option<str>, all: bool) -> ModelChoice needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let ids: Vec<str> = []
+    if models is .Some(s) {
+        for part in s.split(",") {
+            let t = "${part.trim()}"
+            if !t.is_empty() { ids.push(move t) }
+        }
+    }
+    if all && !ids.is_empty() { fail bad_choice("Pass --model or --all, not both.") }
+    if all { return .All }
+    if ids.is_empty() { return .Default }
+    let out: Vec<u64> = []
+    for id in ids {
+        let m = match anyr.relay.servers.model_from_id(id) {
+            .Some(m) => m
+            .None => {
+                let known = "apple/foundation-model, perplexity/pplx-decider-flash-v1.2"
+                fail bad_choice("Unknown on-device model \"$id\" (known: $known).")
+            }
+        }
+        if !out.contains(m) { out.push(m) }
+    }
+    .Only(move out)
+}
+
+fn bad_choice(why: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    anyr.cmd.dispatch.hint("$why\nSee the list with `{bin} relay models`.")
+}
+
+/// Sorted set of on-device model indexes.
+pub fn model_set(ids: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for m in 0..anyr.relay.servers.MODELS {
+        for id in ids {
+            if (anyr.relay.servers.model_from_id(id) ?? 99) == m {
+                out.push(m)
+                break
+            }
+        }
+    }
+    out
+}
+
+pub fn all_models_set() -> Vec<u64> { [0, 1] }

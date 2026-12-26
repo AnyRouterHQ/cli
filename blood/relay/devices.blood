@@ -1,0 +1,217 @@
+/// `anyr relay devices` and `relay models --devices` (src/relay/devices.rs).
+namespace anyr.relay.devices
+
+pub enum Devices {
+    List
+    Rename { id: str, name: str }
+    Pool { id: str, on: bool }
+    Rm { id: str, yes: bool }
+}
+
+/// Server caps names at 64 characters and rejects empty ones.
+const MAX_NAME: u64 = 64
+
+fn need_id(words: Vec<str>, verb: str, shape: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match words.get_cloned(1) {
+        .Some(id) => id
+        .None => fail anyr.relay.cli.bad("`relay devices $verb` needs a device id: `{bin} relay devices $shape`.")
+    }
+}
+
+fn extra(words: Vec<str>, n: u64, verb: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if words.get_cloned(n) is .Some(w) {
+        fail anyr.relay.cli.bad("Unexpected argument \"$w\" for `relay devices $verb`.")
+    }
+}
+
+pub fn parse(words: Vec<str>, yes: bool) -> Devices needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let verb = words.get_cloned(0) ?? "list"
+    if verb == "list" || verb == "ls" {
+        extra(words, 1, "list")?
+        return .List
+    }
+    if verb == "rename" {
+        let id = need_id(words, "rename", "rename <id> \"Studio Mac\"")?
+        let raw = words.get_cloned(2) ?? ""
+        let name = "${raw.trim()}"
+        if name.is_empty() {
+            fail anyr.relay.cli.bad("`relay devices rename` needs a new name: `{bin} relay devices rename <id> \"Studio Mac\"`.")
+        }
+        if std.text.char_count(name) > MAX_NAME {
+            fail anyr.relay.cli.bad("Device names are at most $MAX_NAME characters.")
+        }
+        extra(words, 3, "rename")?
+        return .Rename { id, name }
+    }
+    if verb == "pool" {
+        let id = need_id(words, "pool", "pool <id> on|off")?
+        let w = words.get_cloned(2) ?? ""
+        if w != "on" && w != "off" {
+            fail anyr.relay.cli.bad("`relay devices pool` takes on or off: `{bin} relay devices pool <id> off`.")
+        }
+        extra(words, 3, "pool")?
+        return .Pool { id, on: w == "on" }
+    }
+    if verb == "rm" || verb == "remove" {
+        let id = need_id(words, "rm", "rm <id> --yes")?
+        extra(words, 2, "rm")?
+        return .Rm { id, yes }
+    }
+    fail anyr.relay.cli.bad("Unknown `relay devices` action \"$verb\" (use list, rename, pool or rm).")
+}
+
+pub fn run(parsed: anyr.parse.ParsedArgs, cmd: Devices) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let ctx = anyr.api.context(parsed)
+    match cmd {
+        .List => {
+            let body = fetch(ctx)?
+            if ctx.json { anyr.cmd.view.print_json(move body) } else { print_devices(body) }
+        }
+        .Rename { id, name } => {
+            let o = anyr.json.object()
+            o.push("name", anyr.json.s(name))
+            let body = patch(ctx, id, (move o).finish())?
+            if ctx.json { anyr.cmd.view.print_json(move body) }
+            else { anyr.out.line("Renamed $id to \"$name\".") }
+        }
+        .Pool { id, on } => {
+            let o = anyr.json.object()
+            o.push("pool_enabled", anyr.json.b(on))
+            let body = patch(ctx, id, (move o).finish())?
+            if ctx.json { anyr.cmd.view.print_json(move body) }
+            else {
+                let word = if on { "on" } else { "off" }
+                anyr.out.line("Pool sharing $word for $id.")
+            }
+        }
+        .Rm { id, yes } => {
+            let question = "Remove device $id from your AnyRouter account?"
+            if !yes {
+                if !anyr.term.is_interactive() { fail anyr.exit.confirm_required(question) }
+                if !anyr.term.confirm(question) { fail anyr.exit.err("Cancelled. Nothing was removed.") }
+            }
+            // DELETE is gated by a session or management key, so prefer the
+            // management key when one is configured.
+            let key: Option<str> = if ctx.management_key.is_some() { ctx.management_key.clone() } else { ctx.key.clone() }
+            let dctx = anyr.api.Ctx { base: ctx.base.clone(), key, json: ctx.json }
+            let safe = anyr.api.encode(id)
+            let body = anyr.api.send(dctx, "DELETE", "/v1/relay/devices/$safe", .None, true)?
+            if ctx.json { anyr.cmd.view.print_json(move body) }
+            else { anyr.out.line("Removed $id.") }
+        }
+    }
+    0
+}
+
+/// `anyr relay models --devices`.
+pub fn run_models(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let ctx = anyr.api.context(parsed)
+    let body = fetch(ctx)?
+    if ctx.json { anyr.cmd.view.print_json(move body) } else { print_model_status(body) }
+    0
+}
+
+fn fetch(ctx: anyr.api.Ctx) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    anyr.api.get(ctx, "/v1/relay/devices", true)?
+}
+
+fn patch(ctx: anyr.api.Ctx, id: str, body: std.json.Value) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let safe = anyr.api.encode(id)
+    anyr.api.send(ctx, "PATCH", "/v1/relay/devices/$safe", .Some(anyr.json.compact(body)), true)?
+}
+
+fn active(body: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if anyr.json.at_view(body, "/data") is .Some(data) {
+        if data is .List { items } {
+            for d in std.buf.view_of(items) {
+                let revoked = match anyr.json.str_at(d, "/status") {
+                    .Some(s) => s == "revoked"
+                    .None => false
+                }
+                if !revoked { out.push(d.clone()) }
+            }
+        }
+    }
+    out
+}
+
+fn models_of(d: std.json.Value) -> Vec<str> { anyr.relay.state.str_list(d, "models") ?? [] }
+
+fn flag_at(d: std.json.Value, key: str) -> bool {
+    match anyr.json.at_view(d, "/$key") {
+        .Some(v) => v is .Bool(true)
+        .None => false
+    }
+}
+
+fn seen(d: std.json.Value, now: u64) -> str {
+    match anyr.relay.state.u64_at(d, "/last_seen_at") {
+        .Some(t) => if t <= now {
+            let ago = anyr.relay.view.duration(now - t)
+            "$ago ago"
+        } else { "just now" }
+        .None => "never"
+    }
+}
+
+/// Table rows: id, name, state, models, last seen, pool.
+fn device_rows(body: std.json.Value, now: u64) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for d in active(body) {
+        let models = models_of(d)
+        let line: Vec<str> = []
+        line.push(anyr.cmd.view.text(anyr.json.at(d, "/id")))
+        line.push(anyr.cmd.view.text(anyr.json.at(d, "/name")))
+        line.push(if flag_at(d, "connected") { "online" } else { "offline" })
+        line.push(if models.is_empty() { "-" } else { std.text.join(models, ", ") })
+        line.push(seen(d, now))
+        line.push(if flag_at(d, "pool_enabled") { "on" } else { "off" })
+        out.push(move line)
+    }
+    out
+}
+
+pub struct Tally { all: u64 = 0, online: u64 = 0, pool: u64 = 0 }
+
+/// Per advertised model: devices serving it, how many are online, pool-shared.
+fn model_rows(body: std.json.Value) -> Vec<Vec<str>> {
+    let per: std.BTreeMap<str, Tally> = std.BTreeMap.new()
+    for d in active(body) {
+        let once: std.BTreeMap<str, bool> = std.BTreeMap.new()
+        for m in models_of(d) { let _ = once.insert(m.clone(), true) }
+        for m in once.keys_cloned() {
+            let t = per.get_cloned(m) ?? Tally {}
+            t.all += 1
+            if flag_at(d, "connected") { t.online += 1 }
+            if flag_at(d, "pool_enabled") { t.pool += 1 }
+            let _ = per.insert(m.clone(), t)
+        }
+    }
+    let out: Vec<Vec<str>> = []
+    for m in per.keys_cloned() {
+        let t = per.get_cloned(m) ?? Tally {}
+        out.push([m.clone(), "${t.all}", "${t.online}", "${t.pool}"])
+    }
+    out
+}
+
+fn print_devices(body: std.json.Value) needs { anyr.Cli } {
+    let rows = device_rows(body, anyr.relay.state.now_secs())
+    if rows.is_empty() {
+        let bin = anyr.help.invoked_bin()
+        anyr.out.line("No paired devices. Pair this one with `$bin relay pair`.")
+        return
+    }
+    anyr.cmd.view.print_table(["id", "name", "state", "models", "last seen", "pool"], rows)
+}
+
+fn print_model_status(body: std.json.Value) needs { anyr.Cli } {
+    let rows = model_rows(body)
+    if rows.is_empty() {
+        let bin = anyr.help.invoked_bin()
+        anyr.out.line("No device advertises a model yet. Start one with `$bin relay start`.")
+        return
+    }
+    anyr.cmd.view.print_table(["model", "devices", "online", "pool"], rows)
+}

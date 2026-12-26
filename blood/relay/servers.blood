@@ -1,0 +1,397 @@
+/// Local model servers the relay can start itself (src/relay/servers.rs). A
+/// server the user already runs is left alone ("external"); one the relay
+/// started is "managed": restarted with backoff if it dies, stopped on exit.
+namespace anyr.relay.servers
+
+pub const FM_SERVE_TARGET: str = "http://127.0.0.1:1976/v1"
+pub const FM_SERVE_HEALTH_URL: str = "http://127.0.0.1:1976/health"
+/// Apple's on-device model is advertised by the catalog's upstream name: the
+/// pool join key.
+pub const FM_SERVE_ADVERTISED_MODEL_ID: str = "foundation-model"
+/// Perplexity Decider for Mac: a local `POST /v1/decisions`-only server.
+pub const DECIDER_TARGET: str = "http://127.0.0.1:8080/v1"
+pub const DECIDER_ADVERTISED_MODEL_ID: str = "pplx-decider-flash-v1.2"
+
+/// One known on-device server and the model it serves. A `process` that is
+/// empty means a CLI run as our own child; else a macOS app.
+pub struct ServerSpec {
+    name: str
+    endpoint: str
+    base: str
+    decider: bool
+    health_url: str
+    /// The URL returns JSON with `"status": "ready"`.
+    health_ready: bool
+    program: str
+    app: str
+    process: str
+    id: str
+    local_id: str
+    label: str
+    min_macos: u64
+    enable_hint: str
+    install_hint: str
+    ready_timeout_ms: u64
+}
+
+/// Index of each on-device model in [`SERVERS`].
+pub const APPLE: u64 = 0
+pub const DECIDER: u64 = 1
+pub const MODELS: u64 = 2
+
+pub const SERVERS: [ServerSpec; 2] = [
+    ServerSpec {
+        name: "fm-serve"
+        endpoint: "fm serve (Apple Foundation Models)"
+        base: FM_SERVE_TARGET
+        decider: false
+        health_url: FM_SERVE_HEALTH_URL
+        health_ready: false
+        program: "fm"
+        app: ""
+        process: ""
+        id: "apple/foundation-model"
+        local_id: FM_SERVE_ADVERTISED_MODEL_ID
+        label: "Apple Foundation Models"
+        min_macos: 26
+        enable_hint: "turn on Apple Intelligence and run `fm serve`"
+        install_hint: "turn on Apple Intelligence (macOS 26+), which provides `fm serve`"
+        ready_timeout_ms: 20_000
+    },
+    ServerSpec {
+        name: "decider"
+        endpoint: "Perplexity Decider"
+        base: DECIDER_TARGET
+        decider: true
+        health_url: "http://127.0.0.1:8080/health"
+        health_ready: true
+        program: ""
+        app: "Decider"
+        process: "decider"
+        id: "perplexity/pplx-decider-flash-v1.2"
+        local_id: DECIDER_ADVERTISED_MODEL_ID
+        label: "PPLX Decider Flash v1.2"
+        min_macos: 0
+        enable_hint: "open the Decider for Mac app (serves on :8080)"
+        install_hint: "install the Decider for Mac app into /Applications (anyr has no download link for it; see https://anyrouter.dev/docs/features/local-relay)"
+        // The first launch downloads ~5.8 GB before it answers.
+        ready_timeout_ms: 60_000
+    },
+]
+
+pub fn spec(model: u64) -> ServerSpec {
+    if model == APPLE { SERVERS[0] } else { SERVERS[1] }
+}
+
+/// Accepts the catalog id or the local id, any case.
+pub fn model_from_id(raw: str) -> Option<u64> {
+    let t = "${raw.trim()}"
+    for m in 0..MODELS {
+        let s = spec(m)
+        if std.text.eq_ignore_ascii_case(s.id, t) || std.text.eq_ignore_ascii_case(s.local_id, t) { return .Some(m) }
+    }
+    .None
+}
+
+/// Why a server is not being served, in the order a user fixes it.
+@derive(Copy)
+pub enum Absent { NeedsMac, NeedsNewerMacos, NotInstalled, Stopped }
+
+pub fn Absent.name(a: Absent) -> str {
+    match a {
+        .NeedsMac => "needs_mac"
+        .NeedsNewerMacos => "needs_newer_macos"
+        .NotInstalled => "not_installed"
+        .Stopped => "stopped"
+    }
+}
+
+/// One sentence that ends in the next step for `why`.
+pub fn ServerSpec.next_step(s: ServerSpec, why: Absent) -> str {
+    match why {
+        .NeedsMac => "needs a Mac"
+        .NeedsNewerMacos => {
+            let min = if s.min_macos > 0 { s.min_macos } else { 26 }
+            "update to macOS $min or later"
+        }
+        .NotInstalled => "not installed: ${s.install_hint}"
+        .Stopped => s.enable_hint.clone()
+    }
+}
+
+pub fn is_mac() -> bool { std.os.target() is .MacOs }
+
+/// macOS major version from `sw_vers`, None off-Mac or when it fails.
+pub fn macos_major_version() -> Option<u64> needs { anyr.Cli } {
+    if !is_mac() { return .None }
+    let cmd = std.sys.command("sw_vers")
+    cmd.args = ["-productVersion"]
+    let out = try { std.sys.Process.run_status(cmd)?.stdout } catch { _ => return .None }
+    let t = "${out.trim()}"
+    let first = t.split(".")
+    if first.is_empty() { return .None }
+    let major = "${first[0]}"
+    (try std.num.parse_u64(major)).ok()
+}
+
+fn is_dir(path: str) -> bool needs { anyr.Cli } {
+    try { std.sys.Fs.stat(path)?.kind is .Dir } catch { _ => false }
+}
+
+fn on_path(program: str) -> bool needs { anyr.Cli } {
+    let path = anyr.env("PATH") ?? ""
+    for dir in path.split(":") {
+        if dir.is_empty() { continue }
+        let full = std.path.join("${dir}", program)
+        if try { std.sys.Fs.exists(full)? } catch { _ => false } { return true }
+    }
+    false
+}
+
+/// It can be launched on this machine.
+pub fn installed(s: ServerSpec) -> bool needs { anyr.Cli } {
+    if !is_mac() { return false }
+    if s.app.is_empty() { return on_path(s.program) }
+    let bundle = "${s.app}.app"
+    if is_dir(std.path.join("/Applications", bundle)) { return true }
+    let home = anyr.env("HOME") ?? ""
+    !home.is_empty() && is_dir(std.path.join(std.path.join(home, "Applications"), bundle))
+}
+
+fn succeeds(program: str, args: Vec<str>) -> bool needs { anyr.Cli } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    try {
+        let status = std.sys.Process.run_status(cmd)?.status
+        if status is .Code { code } { code == 0 } else { false }
+    } catch { _ => false }
+}
+
+/// A process for this server exists (started by anyone).
+fn process_running(s: ServerSpec) -> bool needs { anyr.Cli } {
+    if s.app.is_empty() {
+        succeeds("pgrep", ["-f", "(^|/)${s.program} serve( |$$)"])
+    } else {
+        succeeds("pgrep", ["-x", s.process.clone()])
+    }
+}
+
+/// The server answers its health check right now.
+pub fn healthy(s: ServerSpec) -> bool needs { anyr.Cli } {
+    if !s.health_ready { return anyr.relay.route.http_probe_listening(s.health_url) }
+    match anyr.relay.route.get_within(s.health_url, 800) {
+        .Some(r) => r.is_success() && anyr.json.str_at(anyr.relay.state.parse_json(r.body), "/status").unwrap_or("") == "ready"
+        .None => false
+    }
+}
+
+struct Entry {
+    model: u64
+    managed: bool
+    external: bool
+    restarts: u64 = 0
+    /// Set while a crashed managed server waits for its restart (ns).
+    restart_at: Option<u64> = .None
+    launched_at: u64
+    healthy: bool
+    /// The child this relay started (0 for an app).
+    pid: u64 = 0
+}
+
+pub struct Supervisor { entries: Vec<Entry> }
+
+const RESTART_BASE_MS: u64 = 1_000
+const RESTART_MAX_MS: u64 = 60_000
+const STABLE_AFTER_NS: u64 = 60_000_000_000
+
+pub fn restart_delay_ms(restarts: u64) -> u64 {
+    let n = if restarts > 16 { 16 } else { restarts }
+    std.num.min(RESTART_BASE_MS * (1 << n), RESTART_MAX_MS)
+}
+
+/// Start the server; the child's pid, or 0 for a macOS app.
+fn launch(s: ServerSpec) -> u64 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !s.app.is_empty() {
+        if succeeds("open", ["-g", "-a", s.app.clone()]) { return 0 }
+        fail anyr.exit.err("`open -g -a ${s.app}` failed")
+    }
+    let cmd = std.sys.command(s.program)
+    cmd.args = ["serve"]
+    // Its own process group: a terminal Ctrl-C reaches the relay, which then
+    // stops this child itself. Output would draw over the live screen.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        let pid = child.pid().to_u64()
+        match (move child).detach() {
+            .Ok(_) => {}
+            .Err(stuck) => {
+                let std.sys.IoDetachError { child: left, .. } = move stuck
+                (move left).abort()
+            }
+        }
+        pid
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("`${s.program}`: $why")
+        }
+    }
+}
+
+fn exited(s: ServerSpec, pid: u64) -> bool needs { anyr.Cli } {
+    if s.app.is_empty() { return !anyr.relay.state.pid_alive(pid) }
+    // Gone only when the process is missing AND it stopped answering, so a
+    // misnamed process can never cause a relaunch loop.
+    !process_running(s) && !healthy(s)
+}
+
+fn stop(s: ServerSpec, pid: u64) needs { anyr.Cli } {
+    if s.app.is_empty() {
+        if pid > 0 {
+            match try std.sys.Process.kill(pid, 9) {
+                .Ok(_) => {}
+                .Err(_) => {}
+            }
+        }
+    } else {
+        let _ = succeeds("osascript", ["-e", "quit app \"${s.app}\""])
+    }
+}
+
+fn say_skipped(s: ServerSpec, why: Absent) needs { anyr.Cli, anyr.relay.live.Log } {
+    anyr.relay.live.log("${s.label}: ${s.next_step(why)}")
+    anyr.relay.live.log("${s.label}: skipped; the relay still serves your other models")
+}
+
+/// Find or start each server in `models`. External ones are only noted;
+/// missing ones are launched unless `no_launch`.
+pub fn Supervisor.start(models: Vec<u64>, no_launch: bool, wait: bool) -> Supervisor needs { anyr.Cli, anyr.relay.live.Log } {
+    let now = std.sys.Clock.now()
+    let entries: Vec<Entry> = []
+    for m in models {
+        let s = spec(m)
+        let up = healthy(s)
+        let e = Entry { model: m, managed: false, external: false, launched_at: now, healthy: up }
+        if up || process_running(s) {
+            anyr.relay.live.log("found ${s.endpoint} running (external)")
+            e.external = true
+        } else if !is_mac() {
+            say_skipped(s, .NeedsMac)
+        } else if no_launch {
+            anyr.relay.live.log("${s.label}: not started (--no-launch). ${s.enable_hint}, or drop --no-launch")
+        } else if !installed(s) {
+            say_skipped(s, .NotInstalled)
+        } else {
+            try {
+                e.pid = launch(s)?
+                e.managed = true
+                anyr.relay.live.log("${s.label}: started")
+            } catch {
+                anyr.exit.Fail { message, .. } => {
+                    anyr.relay.live.log("${s.label}: could not start: $message")
+                    anyr.relay.live.log("${s.label}: start it yourself (${s.enable_hint}), then re-run the relay. Other models are still served")
+                }
+            }
+        }
+        entries.push(move e)
+    }
+    let sup = Supervisor { entries: move entries }
+    if wait { sup.wait_ready() }
+    sup
+}
+
+/// Wait for every managed server to answer, each up to its timeout.
+fn Supervisor.wait_ready(mut sup: Supervisor) needs { anyr.Cli, anyr.relay.live.Log } {
+    let start = std.sys.Clock.now()
+    loop {
+        let waiting = false
+        for e in mut sup.entries {
+            if !e.managed || e.healthy { continue }
+            let s = spec(e.model)
+            e.healthy = healthy(s)
+            if !e.healthy && std.sys.Clock.now() < start + s.ready_timeout_ms * 1_000_000 { waiting = true }
+        }
+        if !waiting { break }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    for e in sup.entries {
+        if !e.managed { continue }
+        let s = spec(e.model)
+        if e.healthy {
+            anyr.relay.live.log("${s.label}: ready")
+        } else {
+            let secs = s.ready_timeout_ms / 1000
+            anyr.relay.live.log("${s.endpoint} is still starting after ${secs}s; serving it once it answers")
+        }
+    }
+}
+
+/// One supervision pass. True when a managed server came up (or back), so the
+/// caller rescans endpoints.
+pub fn Supervisor.tick(mut sup: Supervisor) -> bool needs { anyr.Cli, anyr.relay.live.Log } {
+    let now = std.sys.Clock.now()
+    let came_up = false
+    for e in mut sup.entries {
+        if !e.managed { continue }
+        let s = spec(e.model)
+        if e.restart_at is .Some(at) {
+            if now < at { continue }
+            e.restart_at = .None
+            try {
+                e.pid = launch(s)?
+                anyr.relay.live.log("restarted ${s.endpoint} (attempt ${e.restarts})")
+                e.launched_at = now
+                e.healthy = false
+            } catch {
+                anyr.exit.Fail { message, .. } => {
+                    let delay = restart_delay_ms(e.restarts)
+                    e.restarts += 1
+                    e.restart_at = .Some(now + delay * 1_000_000)
+                    let secs = delay / 1000
+                    anyr.relay.live.log("could not restart ${s.endpoint}: $message; retrying in ${secs}s")
+                }
+            }
+            continue
+        }
+        if exited(s, e.pid) {
+            let delay = restart_delay_ms(e.restarts)
+            e.restarts += 1
+            e.restart_at = .Some(now + delay * 1_000_000)
+            e.healthy = false
+            let secs = delay / 1000
+            anyr.relay.live.log("${s.endpoint} exited; restarting in ${secs}s")
+            continue
+        }
+        // Once up, a crash shows as `exited`; no need to keep probing.
+        if !e.healthy && healthy(s) {
+            e.healthy = true
+            came_up = true
+        }
+        if e.healthy && e.restarts > 0 && now - e.launched_at >= STABLE_AFTER_NS { e.restarts = 0 }
+    }
+    came_up
+}
+
+/// Stop every server the relay started. External ones keep running.
+pub fn Supervisor.stop_all(mut sup: Supervisor) needs { anyr.Cli, anyr.relay.live.Log } {
+    for e in mut sup.entries {
+        if !e.managed { continue }
+        let s = spec(e.model)
+        stop(s, e.pid)
+        anyr.relay.live.log("stopped ${s.endpoint}")
+        e.managed = false
+    }
+}
+
+/// `(managed)` / `(external)` per base URL, for the Endpoints line.
+pub fn Supervisor.tags(sup: Supervisor) -> std.BTreeMap<str, str> {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for e in sup.entries {
+        let tag = if e.external { "external" } else if e.managed { "managed" } else { continue }
+        let _ = out.insert(spec(e.model).base.clone(), tag)
+    }
+    out
+}

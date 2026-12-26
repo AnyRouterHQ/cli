@@ -1,0 +1,160 @@
+/// `anyr relay` subcommand parsing (src/relay/cli.rs). Argv in, Cmd or a usage error out.
+namespace anyr.relay.cli
+
+pub enum Cmd {
+    /// Bare `anyr relay`: status plus the next command.
+    Overview { json: bool }
+    Start { detach: bool }
+    Stop
+    Logs { follow: bool, lines: u64 }
+    Status { json: bool }
+    Models { json: bool }
+    /// `relay models --devices`.
+    DeviceModels
+    Devices(anyr.relay.devices.Devices)
+    ModelSet { id: str, enable: bool }
+    ModelsAuto { set: Option<bool>, json: bool }
+    ModelsAllowAll { json: bool }
+    Pool { set: Option<bool>, json: bool }
+    Pair
+    Rename { name: str }
+    Unpair { yes: bool }
+    Doctor { json: bool }
+}
+
+pub const SUBCOMMANDS: str = "start|stop|status|logs|models|devices|pool|pair|rename|unpair|doctor"
+
+const DEFAULT_LOG_LINES: u64 = 50
+
+fn usage(msg: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    anyr.cmd.dispatch.hint("$msg\nUsage: {bin} relay [$SUBCOMMANDS] (see `{bin} relay --help`)")
+}
+
+/// Flags that only make sense on some subcommands.
+fn only_on(parsed: anyr.parse.ParsedArgs, flag: str, allowed: Vec<str>, sub: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if parsed.has_flag(flag) && !allowed.contains(sub) {
+        fail usage("--$flag does not apply to `relay $sub`.")
+    }
+}
+
+fn extra(words: Vec<str>, n: u64, sub: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if words.get_cloned(n) is .Some(w) { fail usage("Unexpected argument \"$w\" for `relay $sub`.") }
+}
+
+fn on_off(word: Option<str>, what: str) -> Option<bool> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let w = match word {
+        .Some(w) => w
+        .None => return .None
+    }
+    if w == "on" { .Some(true) }
+    else if w == "off" { .Some(false) }
+    else { fail usage("`relay $what` takes on or off, got \"$w\".") }
+}
+
+pub fn parse_cmd(parsed: anyr.parse.ParsedArgs) -> Cmd needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let words = parsed.passthrough.clone()
+    let sub = words.get_cloned(0) ?? ""
+    let json = parsed.flag_true("json")
+    let label = if sub.is_empty() { "relay" } else { sub.clone() }
+    if parsed.has_flag("json") && !anyr.one_of(sub, ["", "status", "models", "pool", "doctor", "devices"]) {
+        fail usage("--json does not apply to `$label`.")
+    }
+    only_on(parsed, "detach", ["start"], sub)?
+    only_on(parsed, "follow", ["logs"], sub)?
+    only_on(parsed, "lines", ["logs"], sub)?
+    only_on(parsed, "yes", ["unpair", "devices"], sub)?
+    only_on(parsed, "devices", ["models"], sub)?
+    if sub == "" { return .Overview { json } }
+    if sub == "start" {
+        extra(words, 1, sub)?
+        return .Start { detach: parsed.flag_true("detach") }
+    }
+    if sub == "stop" {
+        extra(words, 1, sub)?
+        return .Stop
+    }
+    if sub == "logs" {
+        extra(words, 1, sub)?
+        let lines = match anyr.parse.string_flag(parsed.flags, "lines") {
+            .None => DEFAULT_LOG_LINES
+            .Some(raw) => {
+                let n = std.num.parse_u64(raw) ?? 0
+                if n == 0 { fail usage("--lines takes a positive number, got \"$raw\".") }
+                n
+            }
+        }
+        return .Logs { follow: parsed.flag_true("follow"), lines }
+    }
+    if sub == "status" {
+        extra(words, 1, sub)?
+        return .Status { json }
+    }
+    if sub == "models" {
+        let verb = words.get_cloned(1) ?? ""
+        if anyr.one_of(verb, ["", "list", "ls"]) {
+            extra(words, 2, sub)?
+            if parsed.flag_true("devices") { return .DeviceModels }
+            return .Models { json }
+        }
+        if verb == "enable" || verb == "disable" {
+            let id = match words.get_cloned(2) {
+                .Some(id) => id
+                .None => fail usage("`relay models $verb` needs a model id, e.g. `{bin} relay models $verb apple/foundation-model`.")
+            }
+            extra(words, 3, sub)?
+            return .ModelSet { id, enable: verb == "enable" }
+        }
+        if verb == "auto" {
+            let set = on_off(words.get_cloned(2), "models auto")?
+            extra(words, 3, sub)?
+            return .ModelsAuto { set, json }
+        }
+        if verb == "allow-all" {
+            extra(words, 2, sub)?
+            return .ModelsAllowAll { json }
+        }
+        fail usage("Unknown `relay models` action \"$verb\" (use enable, disable, auto or allow-all).")
+    }
+    if sub == "devices" {
+        let rest: Vec<str> = []
+        for i in 1..words.len() { rest.push(words[i].clone()) }
+        return .Devices(anyr.relay.devices.parse(rest, parsed.skip_confirm())?)
+    }
+    if sub == "pool" {
+        let set = on_off(words.get_cloned(1), "pool")?
+        extra(words, 2, sub)?
+        return .Pool { set, json }
+    }
+    if sub == "pair" {
+        extra(words, 1, sub)?
+        return .Pair
+    }
+    if sub == "rename" {
+        let name = words.get_cloned(1) ?? ""
+        if name.trim().is_empty() {
+            fail usage("`relay rename` needs a name, e.g. `{bin} relay rename \"Studio\"`.")
+        }
+        extra(words, 2, sub)?
+        return .Rename { name }
+    }
+    if sub == "unpair" {
+        extra(words, 1, sub)?
+        return .Unpair { yes: parsed.skip_confirm() }
+    }
+    if sub == "doctor" {
+        extra(words, 1, sub)?
+        return .Doctor { json }
+    }
+    fail usage("Unknown relay subcommand: $sub")
+}
+
+/// `--pool` / `--no-pool` as an explicit override. None = not passed.
+pub fn pool_flag(parsed: anyr.parse.ParsedArgs) -> Option<bool> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let on = parsed.flag_true("pool")
+    let off = parsed.flag_true("no-pool")
+    if on && off { fail usage("Pass --pool or --no-pool, not both.") }
+    if on { .Some(true) } else if off { .Some(false) } else { .None }
+}
+
+/// The usage error the devices verbs raise, in the same shape as every other.
+pub fn bad(msg: str) -> anyr.exit.Fail needs { anyr.Cli } { usage(msg) }

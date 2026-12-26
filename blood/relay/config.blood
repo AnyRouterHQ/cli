@@ -1,0 +1,239 @@
+/// The relay's reads and writes of the shared config (parts of src/relay/mod.rs).
+namespace anyr.relay.config
+
+pub const RELAY_TOKEN_ENV_VAR: str = "ANYROUTER_RELAY_TOKEN"
+pub const DEFAULT_API_BASE: str = "https://anyrouter.dev/api/v1"
+
+fn config_path() -> str needs { anyr.Cli } { anyr.config.resolve_config_path(.None) }
+
+fn load() -> Option<anyr.config.Config> needs { anyr.Cli } { anyr.key.load_config_if_present(config_path()) }
+
+pub fn profile() -> Option<anyr.config.Profile> needs { anyr.Cli } {
+    match load() {
+        .Some(c) => c.profiles.get_cloned(c.active_profile)
+        .None => .None
+    }
+}
+
+pub fn active_profile_name() -> str needs { anyr.Cli } {
+    match load() {
+        .Some(c) => c.active_profile.clone()
+        .None => anyr.config.DEFAULT_PROFILE.clone()
+    }
+}
+
+fn non_blank(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => {
+            let t = "${s.trim()}"
+            if t.is_empty() { .None } else { .Some(move t) }
+        }
+        .None => .None
+    }
+}
+
+pub fn stored_relay_token() -> Option<str> needs { anyr.Cli } {
+    match profile() {
+        .Some(p) => non_blank(p.relay_token)
+        .None => .None
+    }
+}
+
+/// The device id this config last connected as.
+pub fn cached_device_id() -> Option<str> needs { anyr.Cli } {
+    match profile() {
+        .Some(p) => non_blank(p.relay_device_id)
+        .None => .None
+    }
+}
+
+pub fn saved_device_name() -> Option<str> needs { anyr.Cli } {
+    match profile() {
+        .Some(p) => match p.relay_device_name {
+            .Some(n) => if n.trim().is_empty() { .None } else { .Some(n.clone()) }
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+@derive(Copy)
+pub enum Field { Token, DeviceId, DeviceName }
+
+/// Write one relay field into the active profile of the shared config.
+pub fn write_field(field: Field, value: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = config_path()
+    let cfg = anyr.key.load_config_if_present(path) ?? anyr.config.Config.empty()
+    let active = cfg.active_profile.clone()
+    let entry = cfg.profiles.get_cloned(active) ?? anyr.config.Profile.empty()
+    match field {
+        .Token => entry.relay_token = .Some(value.clone())
+        .DeviceId => entry.relay_device_id = .Some(value.clone())
+        .DeviceName => entry.relay_device_name = .Some(value.clone())
+    }
+    let _ = cfg.profiles.insert(active, move entry)
+    anyr.config.write_config(cfg, path)?
+}
+
+/// Remove the stored pairing token and device id from the active profile.
+pub fn clear_fields() needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = config_path()
+    let cfg = match anyr.key.load_config_if_present(path) {
+        .Some(c) => c
+        .None => return
+    }
+    let active = cfg.active_profile.clone()
+    if cfg.profiles.get_cloned(active) is .Some(found) {
+        let entry = found.clone()
+        entry.relay_token = .None
+        entry.relay_device_id = .None
+        let _ = cfg.profiles.insert(active, move entry)
+    }
+    anyr.config.write_config(cfg, path)?
+}
+
+pub fn sk_ar_key(parsed: anyr.parse.ParsedArgs) -> Option<str> needs { anyr.Cli } {
+    anyr.key.resolve_api_key(parsed.flags, profile())
+}
+
+/// `…/api/v1` of the resolved base (`--base-url`, else the active profile, else
+/// prod), so staging and mock clouds get the relay's calls, not prod.
+pub fn api_base(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } {
+    let base = anyr.key.resolve_base_url(parsed.flags, profile())
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
+    let stem = "${base[..end]}"
+    "$stem/v1"
+}
+
+fn error_message(body: str) -> str {
+    anyr.json.str_at(anyr.relay.state.parse_json(body), "/error/message") ?? "unexpected response"
+}
+
+fn is_ok(status: u16) -> bool { status >= 200 && status < 300 }
+
+/// Mint an rk_ pairing token with the user's inference key and save it.
+pub fn pair_device(api_key: str, name: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let o = anyr.json.object()
+    o.push("name", anyr.json.s(name))
+    let r = anyr.http.http_post("$DEFAULT_API_BASE/relay/devices", .Some(api_key.clone()), .Some(anyr.json.compact((move o).finish())))?
+    let value = anyr.relay.state.parse_json(r.body)
+    let token = anyr.json.str_at(value, "/token") ?? ""
+    if !is_ok(r.status) || token.is_empty() {
+        let msg = error_message(r.body)
+        fail anyr.exit.err("Pairing failed (${r.status}): $msg")
+    }
+    write_field(.Token, token)?
+    // Cached so --pool can PATCH the device without another lookup.
+    if anyr.json.str_at(value, "/id") is .Some(id) {
+        if !id.is_empty() { write_field(.DeviceId, id)? }
+    }
+    token.clone()
+}
+
+/// This device's id: the cached one, else the account's only active device.
+pub fn resolve_device_id(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if cached_device_id() is .Some(id) { return id.clone() }
+    let bin = anyr.help.invoked_bin()
+    let api_key = match sk_ar_key(parsed) {
+        .Some(k) => k
+        .None => fail anyr.relay.view.fail_of("no AnyRouter key to look up this device", "", "`$bin login`")
+    }
+    let base = api_base(parsed)
+    let r = anyr.http.http_get("$base/relay/devices", .Some(api_key))?
+    let value = anyr.relay.state.parse_json(r.body)
+    let ids: Vec<str> = []
+    if anyr.json.at_view(value, "/data") is .Some(data) {
+        if data is .List { items } {
+            for d in std.buf.view_of(items) {
+                if (anyr.json.str_at(d, "/status") ?? "") != "active" { continue }
+                if anyr.json.str_at(d, "/id") is .Some(id) { ids.push(id.clone()) }
+            }
+        }
+    }
+    if !is_ok(r.status) || ids.is_empty() {
+        fail anyr.relay.view.fail_of("this device is not paired yet", "it pairs on its first connect", "`$bin relay start` (or `$bin relay pair`)")
+    }
+    if ids.len() > 1 {
+        fail anyr.relay.view.fail_of("several paired devices found; cannot tell which one this is", "this machine has no cached device id", "manage it at ${anyr.relay.view.DEVICES_URL}, or `$bin relay unpair --yes` then `$bin relay pair`")
+    }
+    write_field(.DeviceId, ids[0])?
+    ids[0].clone()
+}
+
+/// PATCH the device's `pool_enabled`.
+pub fn set_pool(device_id: str, enabled: bool, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let api_key = match sk_ar_key(parsed) {
+        .Some(k) => k
+        .None => fail anyr.exit.err("Could not resolve an AnyRouter API key to change pool sharing.")
+    }
+    let base = api_base(parsed)
+    let o = anyr.json.object()
+    o.push("pool_enabled", anyr.json.b(enabled))
+    let r = anyr.http.http_patch("$base/relay/devices/$device_id", .Some(api_key), .Some(anyr.json.compact((move o).finish())))?
+    if !is_ok(r.status) {
+        let msg = error_message(r.body)
+        fail anyr.exit.err("Could not change pool sharing (${r.status}): $msg")
+    }
+}
+
+fn patch_name(key: str, id: str, name: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let o = anyr.json.object()
+    o.push("name", anyr.json.s(name))
+    let r = anyr.http.http_patch("$DEFAULT_API_BASE/relay/devices/$id", .Some(key.clone()), .Some(anyr.json.compact((move o).finish())))?
+    if !is_ok(r.status) {
+        let msg = error_message(r.body)
+        fail anyr.exit.err("Could not rename the device (${r.status}): $msg")
+    }
+}
+
+fn rename_on_cloud(parsed: anyr.parse.ParsedArgs, name: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let id = resolve_device_id(parsed)?
+    let key = match sk_ar_key(parsed) {
+        .Some(k) => k
+        .None => fail anyr.exit.err("no AnyRouter key to rename the device")
+    }
+    patch_name(key, id, name)?
+}
+
+/// The device name for this run, saved on first use. A new `--name` replaces
+/// the saved one here and, best effort, in the cloud.
+pub fn resolve_device(flag: Option<str>, parsed: anyr.parse.ParsedArgs, quiet: bool) -> str needs { anyr.Cli } {
+    let saved = saved_device_name()
+    let host: Option<str> = if anyr.env("HOSTNAME").is_some() { anyr.env("HOSTNAME") } else { anyr.env("COMPUTERNAME") }
+    let found = anyr.relay.devname.resolve(flag, saved, host)
+    let name = found.name.clone()
+    let source = found.source
+    let old = match saved {
+        .Some(s) => s.clone()
+        .None => ""
+    }
+    if old != name {
+        let written: bool = try {
+            write_field(.DeviceName, name)?
+            true
+        } catch {
+            anyr.exit.Fail { message, .. } => {
+                std.sys.Stdio.eprintln("Could not save the device name: $message")
+                false
+            }
+        }
+        if written && !old.is_empty() && source is .Flag {
+            try { rename_on_cloud(parsed, name)? } catch {
+                anyr.exit.Fail { message, .. } => std.sys.Stdio.eprintln("Saved the name here; the cloud still shows \"$old\" ($message)")
+            }
+        }
+    }
+    if !quiet {
+        if anyr.relay.devname.first_start_line(name, source, anyr.help.invoked_bin()) is .Some(line) {
+            anyr.out.line(line)
+        }
+    }
+    name
+}
+
+/// Cloud first, then the config: a refused rename leaves the config alone.
+pub fn rename_device(key: str, id: str, name: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    patch_name(key, id, name)?
+    write_field(.DeviceName, name)?
+}
