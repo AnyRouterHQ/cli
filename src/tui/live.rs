@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode as CtKeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen};
+use crossterm::terminal::{disable_raw_mode, EnterAlternateScreen};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
@@ -103,7 +103,7 @@ impl LiveTerminal {
         if !borrowed {
             #[cfg(unix)]
             super::restore::save_terminal();
-            enable_raw_mode().map_err(|e| e.to_string())?;
+            crate::term::enter_raw_mode().map_err(|e| e.to_string())?;
         }
         drain_pending_events();
         if !borrowed {

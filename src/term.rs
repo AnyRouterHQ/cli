@@ -1030,6 +1030,52 @@ pub fn raw_frame_bytes(frame: &str, width: Option<usize>) -> String {
     out
 }
 
+/// Enter raw mode, and end `anyr` if the terminal goes away under it.
+#[cfg(feature = "native")]
+pub(crate) fn enter_raw_mode() -> io::Result<()> {
+    crossterm::terminal::enable_raw_mode()?;
+    #[cfg(unix)]
+    {
+        static WATCH: std::sync::Once = std::sync::Once::new();
+        WATCH.call_once(|| {
+            if io::stdin().is_terminal() {
+                let _ = std::thread::Builder::new().spawn(exit_on_hangup);
+            }
+        });
+    }
+    Ok(())
+}
+
+/// Sleep until the terminal closes, then end the process if a prompt or a
+/// screen was reading it. A closed terminal normally sends SIGHUP, but not
+/// under `nohup` or when it is not the controlling one (`setsid`), and then
+/// crossterm 0.28 reads the end of input in a loop, at full CPU, for good.
+/// With an agent running the terminal is not raw, and `anyr` stays to put the
+/// agent's settings back.
+#[cfg(all(feature = "native", unix))]
+fn exit_on_hangup() {
+    let mut fd = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: 0, // only the hangup, which is always reported
+        revents: 0,
+    };
+    // SAFETY: `fd` is one valid pollfd entry.
+    while unsafe { libc::poll(&mut fd, 1, -1) } < 0 {
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return;
+        }
+    }
+    let raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
+    if fd.revents & libc::POLLHUP == 0 || !raw {
+        return;
+    }
+    // The usual signal first, so a handler (the relay's) can finish its work.
+    // SAFETY: plain system calls.
+    unsafe { libc::kill(libc::getpid(), libc::SIGHUP) };
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    std::process::exit(128 + libc::SIGHUP);
+}
+
 #[cfg(feature = "native")]
 fn pick_inline_raw(
     header: &[String],
@@ -1044,7 +1090,7 @@ fn pick_inline_raw(
     use crossterm::terminal::{self, Clear, ClearType};
     use crossterm::{cursor, execute, queue};
 
-    terminal::enable_raw_mode().map_err(|e| e.to_string())?;
+    enter_raw_mode().map_err(|e| e.to_string())?;
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -1153,7 +1199,7 @@ fn pick_checkboxes_raw(
     use crossterm::terminal::{self, Clear, ClearType};
     use crossterm::{cursor, execute, queue};
 
-    terminal::enable_raw_mode().map_err(|e| e.to_string())?;
+    enter_raw_mode().map_err(|e| e.to_string())?;
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {

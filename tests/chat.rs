@@ -667,6 +667,52 @@ mod stream {
         assert!(repl.finish().success());
     }
 
+    /// WHY: with `nohup`, or on a terminal that is not the controlling one, a
+    /// closed terminal sends no SIGHUP. The prompt then read end-of-input in a
+    /// loop, and an orphan `anyr chat` kept a CPU core busy for good.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_that_goes_away_without_a_hangup_signal_ends_the_chat() {
+        let (master, slave) = pty();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_anyr"))
+            .env("ANYR_NO_UPDATE", "1")
+            .env("NO_COLOR", "1")
+            .env("ANYROUTER_API_KEY", KEY)
+            .env(
+                "ANYROUTER_HOME",
+                std::env::temp_dir().join("anyr-common-test-empty"),
+            )
+            .args(["chat", "--model", "z-ai/glm-4.7-flash"])
+            .args(["--base-url", "http://127.0.0.1:9"])
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave))
+            .spawn()
+            .unwrap();
+        let mut terminal = std::fs::File::from(master);
+        let (mut seen, mut buf) = (Vec::new(), [0u8; 4096]);
+        while !String::from_utf8_lossy(&seen).contains("> ") {
+            let n = terminal.read(&mut buf).unwrap();
+            seen.extend_from_slice(&buf[..n]);
+        }
+        // An echoed key means the prompt is reading, not still starting up.
+        terminal.write_all(b"x").unwrap();
+        while !String::from_utf8_lossy(&seen).contains("> x") {
+            let n = terminal.read(&mut buf).unwrap();
+            seen.extend_from_slice(&buf[..n]);
+        }
+        drop(terminal);
+        for _ in 0..100 {
+            if child.try_wait().unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("anyr chat still runs 10 s after its terminal closed");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_line_typed_between_two_ctrl_cs_resets_the_exit_warning() {

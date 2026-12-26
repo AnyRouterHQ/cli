@@ -82,7 +82,7 @@ mod input {
 
     impl Restore {
         fn enter() -> Result<Self, String> {
-            terminal::enable_raw_mode().map_err(|e| format!("Could not enable raw mode: {e}"))?;
+            crate::term::enter_raw_mode().map_err(|e| format!("Could not enable raw mode: {e}"))?;
             Ok(Restore)
         }
     }

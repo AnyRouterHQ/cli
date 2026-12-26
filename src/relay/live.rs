@@ -380,7 +380,7 @@ impl Ticker {
                     let _ = SAVED_TERMIOS.set(t);
                 }
             }
-            let _ = crossterm::terminal::enable_raw_mode();
+            let _ = crate::term::enter_raw_mode();
             print!("{ENTER_SCREEN}");
             let (stats_k, done_k) = (Arc::clone(&stats), Arc::clone(&done));
             handles.push(std::thread::spawn(move || {
