@@ -1,5 +1,8 @@
-/// `anyr artifact` (src/artifact.rs). STUB: flags and verbs are real; the
-/// command is not ported.
+/// `anyr artifact` (src/artifact.rs): publish a page or folder and manage it.
+///
+/// stdout carries the URL (or the server JSON with `--json`); progress and
+/// errors go to stderr. Exit codes: 0 ok, 1 error, 2 usage or version
+/// conflict, 3 not found, 4 auth.
 namespace anyr.artifact
 
 pub fn flags() -> Vec<str> {
@@ -13,6 +16,825 @@ pub fn verbs() -> Vec<(str, str)> {
     [("publish", "Publish a file or folder, print its URL"), ("ls", "List your artifacts"), ("rm", "Delete an artifact"), ("visibility", "Set private, unlisted or public, and whether your name shows"), ("data", "Change whose data a dashboard shows (owner, viewer, both)"), ("connection", "Choose the MCP tools a connection lets artifacts call")]
 }
 
+/// The server's name for a visibility. `link` is the old name for `unlisted`.
+fn canonical_visibility(v: str) -> Option<str> {
+    if v == "link" { return .Some("unlisted") }
+    for known in visibilities() {
+        if known == v { return .Some(known.clone()) }
+    }
+    .None
+}
+
+/// A single file is sent inline in one JSON body, so it keeps the inline cap.
+const MAX_INLINE_BYTES: u64 = 5_242_880
+/// Largest per-file cap of any plan; the server enforces each plan's own.
+const MAX_FILE_BYTES: u64 = 52_428_800
+/// An MP4 or WebM has one cap on every plan.
+const MAX_VIDEO_BYTES: u64 = 104_857_600
+const MAX_FILES: u64 = 200
+const MAX_TOTAL_BYTES: u64 = 104_857_600
+/// Hard stop for `ls --all`, so a server that keeps handing back cursors cannot
+/// loop the CLI forever.
+const MAX_PAGES: u64 = 1000
+
+/// One file in a folder publish.
+struct Entry {
+    rel: str
+    abs: str
+    size: u64
+    sha256: str = ""
+}
+
+fn error(code: u8, message: str) -> anyr.exit.Fail { anyr.exit.tag(code, message) }
+
+fn usage(message: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    let mark = anyr.term.err("error:")
+    error(anyr.exit.USAGE, "$mark $message")
+}
+
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("artifact")
+    let bin = anyr.help.invoked_bin()
+    let args = parsed.passthrough.clone()
+    let names: Vec<str> = []
+    for v in verbs() { names.push(v.0.clone()) }
+    if args.is_empty() {
+        let joined = std.text.join(names, "|")
+        fail anyr.exit.usage("Usage: $bin artifact <$joined>")
+    }
+    let verb: str = args[0].clone()
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    let ctx = anyr.api.context(parsed)
+    let need = fn_need(bin, verb)
+    match verb {
+        "publish" => publish(ctx, parsed, first(rest, need, "file|dir")?)?
+        "ls" => list(ctx, parsed)?
+        "list" => list(ctx, parsed)?
+        "rm" => remove(ctx, parsed, first(rest, need, "id")?)?
+        "delete" => remove(ctx, parsed, first(rest, need, "id")?)?
+        "visibility" => {
+            let id = first(rest, need, "id")?
+            let v: Option<str> = rest.get_cloned(1)
+            set_visibility(ctx, parsed, id, v)?
+        }
+        "data" => set_data(ctx, parsed, first(rest, need, "id")?)?
+        "connection" => connection(ctx, rest)?
+        other => {
+            let joined = std.text.join(names, ", ")
+            fail anyr.exit.usage("unknown artifact command \"$other\"; use: $joined")
+        }
+    }
+    0
+}
+
+fn fn_need(bin: str, verb: str) -> str { "Usage: $bin artifact $verb" }
+
+fn first(rest: Vec<str>, need: str, what: str) -> str fails { anyr.exit.Fail } {
+    if rest.is_empty() { fail anyr.exit.usage("$need <$what>") }
+    rest[0].clone()
+}
+
+fn string_flag(parsed: anyr.parse.ParsedArgs, name: str) -> Option<str> {
+    anyr.parse.string_flag(parsed.flags, name)
+}
+
+fn publish(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs, path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let visibility = visibility_flag(parsed)?
+    let show_author = show_author_flag(parsed)?
+    let owner_data = owner_data_flag(parsed)?
+    let data_mode = data_mode_flag(parsed)?
+    let connection_id = string_flag(parsed, "connection")
+    let tool = string_flag(parsed, "tool")
+    if connection_id is .Some(c) { checked_connection_id(c)? }
+    if tool is .Some(t) { checked_tool(t)? }
+    let id: Option<str> = match string_flag(parsed, "id") {
+        .Some(i) => .Some(checked_id(i)?)
+        .None => .None
+    }
+    let meta: std.sys.Stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail usage("Cannot read $path: $why")
+        }
+    }
+    let entries: Vec<Entry> = []
+    let folder = false
+    if meta.kind is .Dir {
+        entries = scan_dir(path)?
+        folder = true
+    } else if is_video(path) {
+        entries.push(video_entry(path, meta.len)?)
+        folder = true
+    }
+    // Local checks first, so a bad path never costs a network call.
+    let source = connection_id.is_some() || tool.is_some()
+    if source && folder {
+        fail usage("--connection and --tool rewrite one dashboard JSON file; pass that file.")
+    }
+    let inline_files: Option<std.json.Value> = if folder { .None } else {
+        let files = inline_file(path, meta.len, connection_id, tool)?
+        .Some(files)
+    }
+    let _ = ctx.need_key()?
+    if visibility is .Some(v) {
+        if v == "public" { confirm_public(parsed, "Publish this artifact as public?")? }
+    }
+    let body = anyr.json.object()
+    if string_flag(parsed, "title") is .Some(t) { body.push("title", anyr.json.s(t)) }
+    if visibility is .Some(v) { body.push("visibility", anyr.json.s(v)) }
+    if string_flag(parsed, "label") is .Some(l) { body.push("label", anyr.json.s(l)) }
+    // Sent only when asked: servers without the field reject unknown keys.
+    if show_author is .Some(s) { body.push("show_author", anyr.json.b(s)) }
+    // Owner data is the `capabilities.owner_data` capability.
+    if capabilities(owner_data, data_mode) is .Some(c) { body.push("capabilities", c) }
+    let versions_path = "/v1/artifacts"
+    if id is .Some(i) {
+        let current = current_version(ctx, i)?
+        body.push("base_version", anyr.json.n(current))
+        versions_path = "/v1/artifacts/$i/versions"
+    }
+    let done: std.json.Value = .Null
+    match inline_files {
+        .Some(files) => {
+            body.push("files", files)
+            done = call(ctx, "POST", versions_path, .Some(anyr.json.compact((move body).finish())))?
+        }
+        .None => {
+            body.push("manifest", manifest(entries))
+            let started = call(ctx, "POST", versions_path, .Some(anyr.json.compact((move body).finish())))?
+            let upload: str = match anyr.json.str_at(started, "/upload_id") {
+                .Some(u) => u.clone()
+                .None => fail error(anyr.exit.ERROR, "error: server returned no upload_id")
+            }
+            upload_missing(ctx, upload, started, entries)?
+            done = call(ctx, "POST", "/v1/artifacts/uploads/$upload/commit", .Some("{}"))?
+        }
+    }
+    print_published(ctx, done, owner_data, visibility)?
+}
+
+/// `{ "<name>": { "content": ..., "encoding": "utf8" } }` for one file, with the
+/// manifest's mcp source rewritten when `--connection` or `--tool` asked.
+fn inline_file(path: str, size: u64, connection_id: Option<str>, tool: Option<str>) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if size > MAX_INLINE_BYTES {
+        fail usage("$path is $size bytes; the limit is $MAX_INLINE_BYTES for a single file.")
+    }
+    let name = usable_name(path)?
+    let content: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail usage("Cannot read $path as UTF-8 text ($why). Put binary files in a folder and publish the folder.")
+        }
+        std.Malformed { .. } => fail usage("Cannot read $path as UTF-8 text (stream did not contain valid UTF-8). Put binary files in a folder and publish the folder.")
+    }
+    if connection_id.is_some() || tool.is_some() {
+        content = rewrite_source(name, content, connection_id, tool)?
+    }
+    let file = anyr.json.object()
+    file.push("content", anyr.json.s(content))
+    file.push("encoding", anyr.json.s("utf8"))
+    let files = anyr.json.object()
+    files.push(name, (move file).finish())
+    (move files).finish()
+}
+
+/// Point the one `mcp` source of a dashboard manifest at another connection or
+/// tool, so one file publishes under any owner's connection.
+fn rewrite_source(name: str, text: str, connection_id: Option<str>, tool: Option<str>) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let doc: std.json.Value = try { anyr.json.parse(text)? } catch {
+        std.json.Bad { .. } => fail usage("$name is not a dashboard JSON file; --connection and --tool rewrite its mcp source.")
+    }
+    let sources: Vec<std.json.Value> = []
+    if anyr.json.at(doc, "/sources") is .Some(list) {
+        if list.is_array() {
+            for i in 0..list.len() {
+                if list.at_view(i) is .Some(s) { sources.push(s.to_owned()) }
+            }
+        }
+    }
+    let found: u64 = 0
+    for s in sources {
+        if (anyr.json.str_at(s, "/type") ?? "") == "mcp" { found += 1 }
+    }
+    if found != 1 {
+        fail usage("$name has $found mcp sources; --connection and --tool need exactly one.")
+    }
+    let next: Vec<std.json.Value> = []
+    for s in sources {
+        let row = s.clone()
+        if (anyr.json.str_at(s, "/type") ?? "") == "mcp" {
+            if connection_id is .Some(c) { row = anyr.json.with(row, "connection", anyr.json.s(c)) }
+            if tool is .Some(t) { row = anyr.json.with(row, "tool", anyr.json.s(t)) }
+        }
+        next.push(row)
+    }
+    anyr.json.pretty(anyr.json.with(doc, "sources", anyr.json.array(move next)))
+}
+
+/// The last path component, when it names a file.
+fn base_name(path: str) -> Option<str> {
+    let end = path.len()
+    while end > 0 && path[..end].ends_with("/") { end -= 1 }
+    let start = end
+    while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+    let name = "${path[start..end]}"
+    if name.is_empty() || name == ".." || name == "." { .None } else { .Some(name) }
+}
+
+fn usable_name(path: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match base_name(path) {
+        .Some(n) => n.clone()
+        .None => fail usage("$path has no usable file name.")
+    }
+}
+
+fn is_video(path: str) -> bool {
+    let name = base_name(path) ?? ""
+    let lower = name.lower()
+    (lower.ends_with(".mp4") && lower.len() > 4) || (lower.ends_with(".webm") && lower.len() > 5)
+}
+
+/// One video is binary and too big to send inline, so it uploads the way a
+/// folder with that one file does.
+fn video_entry(path: str, size: u64) -> Entry needs { anyr.Cli } fails { anyr.exit.Fail } {
+    check_file_size(path, size)?
+    Entry { rel: usable_name(path)?, abs: path.clone(), size, sha256: hash_file(path)? }
+}
+
+fn check_file_size(path: str, size: u64) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let limit = if is_video(path) { MAX_VIDEO_BYTES } else { MAX_FILE_BYTES }
+    if size <= limit { return }
+    fail usage("$path is $size bytes; the limit is $limit per file.")
+}
+
+fn manifest(entries: Vec<Entry>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for e in entries {
+        let row = anyr.json.object()
+        row.push("path", anyr.json.s(e.rel))
+        row.push("size", anyr.json.n(e.size))
+        row.push("sha256", anyr.json.s(e.sha256))
+        out.push((move row).finish())
+    }
+    anyr.json.array(move out)
+}
+
+fn upload_missing(ctx: anyr.api.Ctx, upload: str, started: std.json.Value, entries: Vec<Entry>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let missing: Vec<str> = []
+    if anyr.json.at(started, "/missing") is .Some(list) {
+        for m in anyr.api.rows(list) {
+            if anyr.json.str_at(m, "/sha256") is .Some(h) { missing.push(h.clone()) }
+        }
+    }
+    let key = ctx.need_key()?
+    let seen: Vec<str> = []
+    let pending: Vec<Entry> = []
+    for entry in entries {
+        // Identical files share one blob; upload each hash once.
+        if missing.contains(entry.sha256) && !seen.contains(entry.sha256) {
+            seen.push(entry.sha256.clone())
+            pending.push(entry.clone())
+        }
+    }
+    let total = pending.len()
+    for i in 0..total {
+        let entry = pending[i].clone()
+        let n = i + 1
+        std.sys.Stdio.eprintln(anyr.term.dim("uploading $n/$total ${entry.rel}"))
+        // The manifest already promised this hash and size; a file edited since
+        // would be rejected by the server, so stop before sending it.
+        verify_unchanged(entry)?
+        let url = anyr.http.join_api(ctx.base, "/v1/artifacts/uploads/$upload/files/${entry.sha256}")
+        let reply = anyr.http.http_put_file(url, .Some(key.clone()), entry.abs)?
+        try { check(ctx.key, reply)? } catch {
+            anyr.exit.Fail { code, message, request_id } => {
+                // A rejected blob may mean the file changed mid-upload; say so.
+                verify_unchanged(entry)?
+                fail anyr.exit.Fail { code, message, request_id }
+            }
+        }
+    }
+}
+
+/// Re-hash a file against its manifest entry. A mismatch means it changed after
+/// the manifest was built, so the publish fails and nothing is committed.
+fn verify_unchanged(entry: Entry) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let size: u64 = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(entry.abs))?.len } catch {
+        std.sys.IoError { .. } => std.u64.MAX
+    }
+    if size == entry.size && hash_file(entry.abs)? == entry.sha256 { return }
+    let mark = anyr.term.err("error:")
+    fail error(anyr.exit.ERROR, "$mark ${entry.rel} changed while publishing; nothing was committed. Run the command again.")
+}
+
+fn print_published(ctx: anyr.api.Ctx, done: std.json.Value, owner_data: Option<bool>, requested: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if ctx.json {
+        anyr.cmd.view.print_json(done.clone())
+        return
+    }
+    let url: str = match anyr.json.str_at(done, "/url") {
+        .Some(u) => u.clone()
+        .None => fail error(anyr.exit.ERROR, "error: server returned no url")
+    }
+    anyr.out.line(url)
+    if anyr.json.at(done, "/version") is .Some(v) {
+        if v.as_u64() is .Some(n) {
+            let mark = anyr.term.ok("✓")
+            std.sys.Stdio.eprintln("$mark published version $n")
+        }
+    }
+    if private_hint(done) is .Some(h) { std.sys.Stdio.eprintln(h) }
+    if owner_data_warning(done, owner_data, requested) is .Some(w) { std.sys.Stdio.eprintln(w) }
+}
+
+/// Owner data on an unlisted or public page shows the owner's usage to everyone
+/// who can open the link, so say that before the user shares it.
+fn owner_data_warning(done: std.json.Value, requested: Option<bool>, requested_visibility: Option<str>) -> Option<str> needs { anyr.Cli } {
+    let on = (requested ?? false) || (match anyr.json.at(done, "/capabilities/owner_data") {
+        .Some(v) => v.as_bool() ?? false
+        .None => false
+    })
+    if !on { return .None }
+    let server = anyr.json.str_at(done, "/visibility")
+    let v: str = match server {
+        .Some(s) => s.clone()
+        .None => match requested_visibility {
+            .Some(r) => r.clone()
+            .None => return .None
+        }
+    }
+    if v != "unlisted" && v != "public" { return .None }
+    let mark = anyr.term.warn("warn:")
+    .Some("$mark owner data is on: anyone with the link sees your usage on this page. Use --no-owner-data to hide it.")
+}
+
+/// A private link opens a sign-in page for everyone but the owner, so say so
+/// and give the one command that makes it shareable.
+fn private_hint(done: std.json.Value) -> Option<str> needs { anyr.Cli } {
+    if (anyr.json.str_at(done, "/visibility") ?? "") != "private" { return .None }
+    let id: str = match anyr.json.str_at(done, "/id") {
+        .Some(i) => i.clone()
+        .None => return .None
+    }
+    let bin = anyr.help.invoked_bin()
+    .Some("Private: only you can open this link. To share it, run: $bin artifact visibility $id unlisted\n(or publish with --visibility unlisted)")
+}
+
+fn list(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let limit: Option<u64> = match string_flag(parsed, "limit") {
+        .Some(raw) => {
+            let n: u64 = std.num.parse_u64(raw.trim()) ?? 0
+            if n < 1 || n > 100 { fail usage("--limit must be a whole number from 1 to 100.") }
+            .Some(n)
+        }
+        .None => .None
+    }
+    let cursor = string_flag(parsed, "cursor")
+    let all = parsed.flag_true("all")
+    if all && cursor.is_some() { fail usage("--all and --cursor cannot be used together.") }
+    let v = call(ctx, "GET", page_path(limit, cursor), .None)?
+    if all {
+        let rows = anyr.api.rows(v)
+        let seen: Vec<str> = []
+        let pages: u64 = 1
+        while next_cursor(v) is .Some(next) {
+            if seen.contains(next) || pages >= MAX_PAGES {
+                let mark = anyr.term.err("error:")
+                fail error(anyr.exit.ERROR, "$mark the server kept returning cursors (stopped after $pages pages); use --cursor to continue by hand.")
+            }
+            seen.push(next.clone())
+            let page = call(ctx, "GET", page_path(limit, .Some(next.clone())), .None)?
+            for r in anyr.api.rows(page) { rows.push(r.clone()) }
+            v = move page
+            pages += 1
+        }
+        let o = anyr.json.object()
+        o.push("data", anyr.json.array(move rows))
+        o.push("next_cursor", anyr.json.null())
+        v = (move o).finish()
+    } else if next_cursor(v) is .Some(next) {
+        std.sys.Stdio.eprintln(anyr.term.dim("more artifacts exist; run with --cursor $next, or use --all."))
+    }
+    let _ = anyr.api.list(ctx, move v, ["id", "title", "visibility", "current_version", "url"])
+}
+
+fn page_path(limit: Option<u64>, cursor: Option<str>) -> str {
+    let q: Vec<str> = []
+    if limit is .Some(n) { q.push("limit=$n") }
+    if cursor is .Some(c) {
+        let e = anyr.api.encode(c)
+        q.push("cursor=$e")
+    }
+    if q.is_empty() { return "/v1/artifacts" }
+    let joined = std.text.join(q, "&")
+    "/v1/artifacts?$joined"
+}
+
+fn next_cursor(page: std.json.Value) -> Option<str> {
+    match anyr.json.str_at(page, "/next_cursor") {
+        .Some(c) => if c.is_empty() { .None } else { .Some(c.clone()) }
+        .None => .None
+    }
+}
+
+fn remove(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs, raw: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let id = checked_id(raw)?
+    let _ = ctx.need_key()?
+    confirm_public(parsed, "Delete artifact $id? Its URL stops working.")?
+    try { call(ctx, "DELETE", "/v1/artifacts/$id", .None)? } catch {
+        anyr.exit.Fail { code, message, request_id } => {
+            let failure = anyr.exit.Fail { code, message: message.clone(), request_id: request_id.clone() }
+            if anyr.api.absent_ok(parsed, failure, "id", id) { return }
+            fail anyr.exit.Fail { code, message, request_id }
+        }
+    }
+    if ctx.json {
+        let o = anyr.json.object()
+        o.push("id", anyr.json.s(id))
+        o.push("deleted", anyr.json.b(true))
+        anyr.cmd.view.print_json((move o).finish())
+    } else {
+        let mark = anyr.term.ok("✓")
+        std.sys.Stdio.eprintln("$mark deleted $id")
+    }
+}
+
+fn say_done(text: str) needs { anyr.Cli } {
+    let mark = anyr.term.ok("✓")
+    std.sys.Stdio.eprintln("$mark $text")
+}
+
+fn set_visibility(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs, raw: str, wanted: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let id = checked_id(raw)?
+    let show_author = show_author_flag(parsed)?
+    let owner_data = owner_data_flag(parsed)?
+    let v: Option<str> = match wanted {
+        .Some(w) => match canonical_visibility(w) {
+            .Some(c) => .Some(c)
+            .None => fail usage("unknown visibility \"$w\"; use private, unlisted or public.")
+        }
+        .None => {
+            if show_author.is_none() && owner_data.is_none() {
+                let bin = anyr.help.invoked_bin()
+                fail usage("Usage: $bin artifact visibility <id> <v> [--show-author|--no-show-author] [--owner-data|--no-owner-data]")
+            }
+            .None
+        }
+    }
+    let _ = ctx.need_key()?
+    if v is .Some(x) {
+        if x == "public" { confirm_public(parsed, "Make this artifact public?")? }
+    }
+    let body = anyr.json.object()
+    if v is .Some(x) { body.push("visibility", anyr.json.s(x)) }
+    if show_author is .Some(s) { body.push("show_author", anyr.json.b(s)) }
+    if owner_data.is_some() {
+        body.push("capabilities", merged_capabilities(ctx, id, owner_data, .None)?)
+    }
+    let out = call(ctx, "PATCH", "/v1/artifacts/$id", .Some(anyr.json.compact((move body).finish())))?
+    if ctx.json {
+        anyr.cmd.view.print_json(move out)
+        return
+    }
+    if v is .Some(x) { say_done("$id is now $x") }
+    if show_author is .Some(s) {
+        if s { say_done("$id shows your name") } else { say_done("$id hides your name") }
+    }
+    if owner_data is .Some(o) {
+        if o { say_done("$id shows your usage") } else { say_done("$id hides your usage") }
+    }
+}
+
+/// `anyr artifact data <id> --data-mode owner|viewer|both [--owner-data|--no-owner-data]`.
+fn set_data(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs, raw: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let id = checked_id(raw)?
+    let owner_data = owner_data_flag(parsed)?
+    let data_mode = data_mode_flag(parsed)?
+    if owner_data.is_none() && data_mode.is_none() {
+        let bin = anyr.help.invoked_bin()
+        fail usage("Usage: $bin artifact data <id> --data-mode owner|viewer|both [--owner-data|--no-owner-data]")
+    }
+    let _ = ctx.need_key()?
+    let caps = merged_capabilities(ctx, id, owner_data, data_mode)?
+    let body = anyr.json.object()
+    body.push("capabilities", caps)
+    let out = call(ctx, "PATCH", "/v1/artifacts/$id", .Some(anyr.json.compact((move body).finish())))?
+    if ctx.json {
+        anyr.cmd.view.print_json(move out)
+        return
+    }
+    if data_mode is .Some(m) { say_done("$id data mode is $m") }
+    if owner_data is .Some(o) {
+        if o { say_done("$id shows your usage") } else { say_done("$id hides your usage") }
+    }
+}
+
+/// `anyr artifact connection tools <connection-id> <tool>...`: the tools of one
+/// MCP Gateway connection that an artifact source may call.
+fn connection(ctx: anyr.api.Ctx, rest: Vec<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let tools_usage = "Usage: $bin artifact connection tools <mcpconn_…> <tool>..."
+    if rest.len() < 2 || rest[0] != "tools" { fail usage(tools_usage) }
+    let id = checked_connection_id(rest[1])?
+    let tools: Vec<str> = []
+    for i in 2..rest.len() { tools.push(rest[i].clone()) }
+    if tools.is_empty() { fail usage(tools_usage) }
+    for t in tools { checked_tool(t)? }
+    let _ = ctx.need_key()?
+    let list: Vec<std.json.Value> = []
+    for t in tools { list.push(anyr.json.s(t)) }
+    let body = anyr.json.object()
+    body.push("tools", anyr.json.array(move list))
+    let out = call(ctx, "PUT", "/v1/artifacts/connections/$id/tools", .Some(anyr.json.compact((move body).finish())))?
+    if ctx.json {
+        anyr.cmd.view.print_json(move out)
+        return
+    }
+    let names = std.text.join(tools, ", ")
+    say_done("$id allows $names for artifacts")
+}
+
+/// A refused confirmation keeps its exit code (off a terminal); a "no" at the
+/// prompt exits 2.
+fn confirm_public(parsed: anyr.parse.ParsedArgs, question: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try { anyr.api.confirm(parsed, question)? } catch {
+        anyr.exit.Fail { code, message, request_id } =>
+            fail anyr.exit.Fail { code: if code == anyr.exit.ERROR { anyr.exit.USAGE } else { code }, message, request_id }
+    }
+}
+
+fn current_version(ctx: anyr.api.Ctx, id: str) -> u64 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let v = call(ctx, "GET", "/v1/artifacts/$id", .None)?
+    let found: Option<std.json.Value> = match anyr.json.at(v, "/current_version") {
+        .Some(x) => .Some(x.clone())
+        .None => anyr.json.at(v, "/artifact/current_version")
+    }
+    if found is .Some(x) {
+        if x.as_u64() is .Some(n) { return n }
+    }
+    fail error(anyr.exit.ERROR, "error: artifact $id has no current_version")
+}
+
+/// One authenticated call. Non-2xx becomes a failure with the mapped exit code;
+/// 409 reports the current version and exits 2.
+fn call(ctx: anyr.api.Ctx, method: str, path: str, body: Option<str>) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let key = ctx.need_key()?
+    let reply = anyr.api.request(ctx, method, path, body, .Some(key))?
+    check(ctx.key, reply)?
+    anyr.json.parse(reply.body) ?? .Null
+}
+
+/// Server error text must never echo the caller's key back to a terminal or log.
+fn redact_key(text: str, key: Option<str>) -> str {
+    match key {
+        .Some(k) => if k.len() >= 4 { text.replace(k, "[redacted]") } else { text.clone() }
+        .None => text.clone()
+    }
+}
+
+fn check(key: Option<str>, reply: anyr.http.Reply) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let text = redact_key(reply.body, key)
+    if reply.is_success() { return }
+    let status = reply.status
+    let value: std.json.Value = anyr.json.parse(text) ?? .Null
+    let found: Option<std.json.Value> = match anyr.json.at(value, "/error/message") {
+        .Some(x) => .Some(x.clone())
+        .None => match anyr.json.at(value, "/error") {
+            .Some(x) => .Some(x.clone())
+            .None => anyr.json.at(value, "/message")
+        }
+    }
+    let from_body: Option<str> = match found {
+        .Some(x) => x.as_str()
+        .None => .None
+    }
+    let message: str = match from_body {
+        .Some(m) => m.clone()
+        .None => {
+            let peek = peek_words(text, 30)
+            if peek.is_empty() { "no response body" } else { peek }
+        }
+    }
+    let mark = anyr.term.err("error:")
+    if status == 409 {
+        let current: Option<std.json.Value> = match anyr.json.at(value, "/error/current_version") {
+            .Some(x) => .Some(x.clone())
+            .None => anyr.json.at(value, "/current_version")
+        }
+        let out = "$mark version conflict: $message"
+        if current is .Some(x) {
+            if x.as_u64() is .Some(n) {
+                out.push("\ncurrent version is $n; publish again with --id to build on it.")
+            }
+        }
+        fail anyr.exit.Fail { code: anyr.exit.USAGE, message: out, request_id: reply.request_id.clone() }
+    }
+    let out = "$mark HTTP $status: $message"
+    let err_code: str = anyr.json.str_at(value, "/error/code") ?? ""
+    // Owner data needs a signed-in session or an ak_ management key, so an
+    // inference key gets a 403 naming the exact code.
+    if err_code == "owner_data_requires_owner_session" || err_code == "owner_data_visibility_requires_owner_session" {
+        out = "$mark HTTP $status ($err_code): $message"
+        out.push("\nhint: turn it on from the artifact settings in the dashboard with a signed-in session or an ak_ management key.")
+    } else if status == 401 || status == 403 {
+        // A quota refusal names the plan, the limit and current usage; show it
+        // as the server wrote it instead of calling it an auth failure.
+        if err_code != "quota_exceeded" {
+            let hint = anyr.term.dim("hint:")
+            let bin = anyr.help.invoked_bin()
+            out.push("\n$hint sign in again: $bin login")
+        }
+    }
+    let code = if err_code == "quota_exceeded" && status == 403 { anyr.exit.ERROR } else { anyr.exit.for_status(status) }
+    fail anyr.exit.Fail { code, message: out, request_id: reply.request_id.clone() }
+}
+
+/// The first `n` whitespace-separated words, joined by one space.
+fn peek_words(text: str, n: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let words: u64 = 0
+    let inside = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let space = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+        if space {
+            inside = false
+            continue
+        }
+        if !inside {
+            if words == n { break }
+            if words > 0 { out.push_byte(' ') }
+            words += 1
+            inside = true
+        }
+        out.push_byte(c)
+    }
+    out.to_str() ?? ""
+}
+
+fn visibility_flag(parsed: anyr.parse.ParsedArgs) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match string_flag(parsed, "visibility") {
+        .None => .None
+        .Some(v) => match canonical_visibility(v) {
+            .Some(known) => .Some(known)
+            .None => fail usage("unknown visibility \"$v\"; use private, unlisted or public.")
+        }
+    }
+}
+
+fn pair_flag(parsed: anyr.parse.ParsedArgs, on: str, off: str) -> Option<bool> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let yes = parsed.flag_true(on)
+    let no = parsed.flag_true(off)
+    if yes && no { fail usage("--$on and --$off cannot be used together.") }
+    if yes { .Some(true) } else if no { .Some(false) } else { .None }
+}
+
+/// `--show-author` / `--no-show-author`; None when neither is given.
+fn show_author_flag(parsed: anyr.parse.ParsedArgs) -> Option<bool> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    pair_flag(parsed, "show-author", "no-show-author")?
+}
+
+/// `--owner-data` / `--no-owner-data`; None when neither is given.
+fn owner_data_flag(parsed: anyr.parse.ParsedArgs) -> Option<bool> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    pair_flag(parsed, "owner-data", "no-owner-data")?
+}
+
+/// `--data-mode owner|viewer|both`; None when absent.
+fn data_mode_flag(parsed: anyr.parse.ParsedArgs) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match string_flag(parsed, "data-mode") {
+        .None => .None
+        .Some(m) => {
+            if !data_modes().contains(m) { fail usage("unknown data mode \"$m\"; use owner, viewer or both.") }
+            .Some(m.clone())
+        }
+    }
+}
+
+/// The `capabilities` object to send on publish; None when neither flag is given.
+fn capabilities(owner_data: Option<bool>, data_mode: Option<str>) -> Option<std.json.Value> {
+    if owner_data.is_none() && data_mode.is_none() { return .None }
+    let caps = anyr.json.object()
+    if owner_data is .Some(o) { caps.push("owner_data", anyr.json.b(o)) }
+    if data_mode is .Some(m) { caps.push("data_mode", anyr.json.s(m)) }
+    .Some((move caps).finish())
+}
+
+/// PATCH replaces `capabilities` whole, so read the current object and change
+/// only what was asked.
+fn merged_capabilities(ctx: anyr.api.Ctx, id: str, owner_data: Option<bool>, data_mode: Option<str>) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let current = call(ctx, "GET", "/v1/artifacts/$id", .None)?
+    let found: Option<std.json.Value> = match anyr.json.at(current, "/capabilities") {
+        .Some(x) => .Some(x.clone())
+        .None => anyr.json.at(current, "/artifact/capabilities")
+    }
+    let caps: std.json.Value = anyr.json.object().finish()
+    if found is .Some(x) {
+        if x.is_object() { caps = x.clone() }
+    }
+    if owner_data is .Some(o) { caps = anyr.json.with(caps, "owner_data", anyr.json.b(o)) }
+    if data_mode is .Some(m) { caps = anyr.json.with(caps, "data_mode", anyr.json.s(m)) }
+    caps
+}
+
+/// `mcpconn_` plus the id the server mints; ids go into URL paths.
+fn checked_connection_id(id: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let body = if id.starts_with("mcpconn_") { "${id[8..]}" } else { "" }
+    let ok = body.len() >= 8 && body.len() <= 64 && all_of(body, "")
+    if !ok { fail usage("\"$id\" is not an MCP connection id (mcpconn_…); find it in MCP Gateway.") }
+    id.clone()
+}
+
+/// Every byte is an ASCII letter, a digit or one of `extra`.
+fn all_of(text: str, extra: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if alnum { continue }
+        let listed = false
+        for j in 0..extra.len() {
+            if extra.byte(j) == c { listed = true }
+        }
+        if !listed { return false }
+    }
+    true
+}
+
+/// An MCP tool name as the dashboard manifest accepts it.
+fn checked_tool(tool: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if tool.len() >= 1 && tool.len() <= 128 && all_of(tool, "_.-/") { return }
+    fail usage("\"$tool\" is not a valid MCP tool name.")
+}
+
+/// Ids go into URL paths, so only the characters the server mints are allowed.
+fn checked_id(id: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !id.is_empty() && id.len() <= 64 && all_of(id, "-_") { return id.clone() }
+    fail usage("\"$id\" is not a valid artifact id.")
+}
+
+/// Walk a folder in sorted order, skipping dotfiles, `node_modules` and
+/// symlinks, and enforce the publish caps before any request is made.
+fn scan_dir(root: str) -> Vec<Entry> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let found: Vec<Entry> = []
+    walk(root, "", mut found)?
+    found.sort_by({ a, b => a.rel.cmp(b.rel) })
+    if found.is_empty() { fail usage("$root has no files to publish.") }
+    let count = found.len()
+    if count > MAX_FILES { fail usage("$count files found; the limit is $MAX_FILES per publish.") }
+    let total: u64 = 0
+    for e in found { total += e.size }
+    if total > MAX_TOTAL_BYTES { fail usage("$total bytes found; the limit is $MAX_TOTAL_BYTES per publish.") }
+    // Hash only once the count and size caps pass.
+    let hashed: Vec<Entry> = []
+    for e in found {
+        hashed.push(Entry { rel: e.rel.clone(), abs: e.abs.clone(), size: e.size, sha256: hash_file(e.abs)? })
+    }
+    hashed
+}
+
+fn walk(dir: str, prefix: str, mut out: Vec<Entry>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let listing: std.os.DirListing = try { std.sys.Fs.list_lossless(dir)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail usage("Cannot read $dir: $why")
+        }
+    }
+    if !listing.invalid.is_empty() {
+        let bad = std.path.OsPath.from_bytes(listing.invalid[0].view_of()).to_str_lossy()
+        let shown = if dir.ends_with("/") { "$dir$bad" } else { "$dir/$bad" }
+        fail usage("$shown has a file name that is not valid UTF-8; rename it before publishing.")
+    }
+    for item in listing.entries {
+        let name: str = item.name.clone()
+        if name.starts_with(".") || name == "node_modules" { continue }
+        let abs = if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
+        if item.kind is .Dir {
+            walk(abs, "$prefix$name/", mut out)?
+        } else if item.kind is .File {
+            let size: u64 = try { std.sys.Fs.stat(abs)?.len } catch {
+                std.sys.IoError { kind, .. } => {
+                    let why = anyr.config.io_text(kind)
+                    fail usage("Cannot stat $name: $why")
+                }
+            }
+            check_file_size(abs, size)?
+            out.push(Entry { rel: "$prefix$name", abs, size })
+        }
+    }
+}
+
+fn hash_file(path: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail usage("Cannot read $path: $why")
+        }
+    }
+    let digest = std.crypto.sha256(data)
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for i in 0..32 {
+        out.push_byte(hex.byte((digest[i] >> 4).to_u64()))
+        out.push_byte(hex.byte((digest[i] & 0x0f).to_u64()))
+    }
+    out.to_str() ?? ""
 }
