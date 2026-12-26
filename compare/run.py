@@ -405,7 +405,9 @@ def cmd_build(args: argparse.Namespace) -> None:
         env.update({k: v.format(scratch=scratch) for k, v in lang["scratch_env"].items()})
         cwd = src / lang["cwd"]
         if lang["fetch"]:
-            subprocess.run(lang["fetch"], shell=True, cwd=cwd, env=env, check=True)
+            # Blood's version comes from Cargo.toml, which a release bumps on its own.
+            fetch = lang["fetch"].replace("{python}", f'"{sys.executable}"')
+            subprocess.run(fetch, shell=True, cwd=cwd, env=env, check=True)
         clean = measured_run(command, cwd, env)
         probed = src / lang["touch"]
         original = probed.read_bytes()

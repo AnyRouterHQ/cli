@@ -177,7 +177,7 @@
       "tests": ["self_update::", "launcher_update::", "cli::upgrade_auto_with_fixture_would_update"]
     },
     "touch": "blood/main.blood",
-    "fetch": "blood pkg fetch",
+    "fetch": "{python} gen-assets.py && blood pkg fetch",
     "scratch_env": {
       "BLOOD_CACHE_DIR": "{scratch}/cache"
     }
