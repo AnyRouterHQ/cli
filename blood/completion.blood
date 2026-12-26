@@ -50,7 +50,7 @@ fn bare(values: Vec<str>) -> Vec<(str, str)> {
 
 fn command_rows(skip: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    for c in anyr.cmd.dispatch.commands() {
+    for c in anyr.cmd.dispatch.COMMANDS {
         if c.0 != skip { out.push((c.0.clone(), c.1.clone())) }
     }
     out

@@ -80,14 +80,14 @@ fn has_json_output(canonical: str) -> bool {
 /// Canonical commands in `commands()` order (aliases folded in).
 pub fn canonical_names() -> Vec<str> {
     let out: Vec<str> = []
-    for c in anyr.cmd.dispatch.commands() {
+    for c in anyr.cmd.dispatch.COMMANDS {
         if canonical_of(c.0) == c.0 && !out.contains(c.0) { out.push(c.0.clone()) }
     }
     out
 }
 
 pub fn summary(name: str) -> str {
-    for c in anyr.cmd.dispatch.commands() {
+    for c in anyr.cmd.dispatch.COMMANDS {
         if c.0 == name { return c.1.clone() }
     }
     ""
@@ -95,7 +95,7 @@ pub fn summary(name: str) -> str {
 
 pub fn aliases(canonical: str) -> Vec<str> {
     let out: Vec<str> = []
-    for c in anyr.cmd.dispatch.commands() {
+    for c in anyr.cmd.dispatch.COMMANDS {
         if c.0 != canonical && canonical_of(c.0) == canonical { out.push(c.0.clone()) }
     }
     out
