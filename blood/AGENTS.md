@@ -67,8 +67,9 @@ which is what Rust does when stdout is not a terminal.
   `channel`.
 
 Cross-lane calls that are still interface only (they fail "not in the Blood build yet"): the owner fills the
-body and keeps the signature. `cmd/login::persist_login` (launch, t3) and
-`cmd/presets::{launch_args, verify_for_launch}` (launch). `cmd/models::warm_picker_catalog` has no stub yet.
+body and keeps the signature. `cmd/login::persist_login` (launch, t3). `cmd/models::warm_picker_catalog`
+and `cmd/model_picker` wait on the table view in `tui/` (Rust `tui::table::PickTable`), as do
+`models --pick` and `models --dump-tui`.
 Already real, do not write again: `cmd/key_audit` (login, keys), `cmd/keys::set_agent_key`,
 `cmd/decision::{is_systemone_model, chat_model_error}`, `cmd/models::{apply_claude_alias_flags, gateway_host,
 APPLE_MODEL_ID}`, `cmd/dispatch::{tool_command_for, persist_tool_command, catalog_lookup_enabled}`.
@@ -112,6 +113,8 @@ integration tests faster, build them once and reuse them:
 - `std.bytes.of_str` already returns `Vec<u8>`; `std.bytes.Bytes.into_vec(move b)` for a buffer.
 - `std.sys.IoChild.detach` returns a `Result` holding the linear child: abort it in the `.Err` arm.
 - A telemetry-capable build in `target/blood/` must count as a dev run, or test runs ping PostHog.
+- `std.sys.Fs.remove` also removes an empty directory. Where Rust calls `remove_file`, use `std.os.unlink_quiet`.
+- `"$x"` of an f64 prints `3.0` and `1e-7` where Rust prints `3` and `0.0000001`: use `anyr.cmd.catalog.float_text`.
 - `std.os.Fd` is linear: do the fallible work before opening it, or `defer { std.sys.Fs.close_quiet(fd) }` right after.
 - `std.tasks.run_workers` refuses `http.Tls` (not Shareable): `fork` inside `scope` takes it, and a worker cannot use `anyr.Cli`.
 - `blood check` can pass while `blood build` fails (`bad_callback` on a recursive function that forks): build before trusting it.

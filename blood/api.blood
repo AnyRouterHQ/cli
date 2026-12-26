@@ -813,18 +813,9 @@ fn parse_json(s: str) -> std.json.Value fails { anyr.exit.Fail } {
     try {
         anyr.json.parse(s)?
     } catch {
-        std.json.Bad { at, expected, .. } => {
-            let line: u64 = 1
-            let column: u64 = 1
-            for i in 0..std.num.min(at, s.len()) {
-                if s.byte(i) == '\n' {
-                    line += 1
-                    column = 1
-                } else {
-                    column += 1
-                }
-            }
-            fail anyr.exit.err("invalid JSON (expected $expected at line $line column $column): $s")
+        std.json.Bad { .. } => {
+            let why = anyr.cmd.serde_error.message(s)
+            fail anyr.exit.err("invalid JSON ($why): $s")
         }
     }
 }
