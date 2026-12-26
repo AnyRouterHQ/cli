@@ -51,8 +51,10 @@ stdout and stderr, same exit codes, same files on disk. When the two differ, Blo
 | `civil`, `identity`, `launch_cache::write_json` | `anyr.civil`, `anyr.identity`, `anyr.launch_cache` |
 | a row field as a table cell, serde's parse error text | `anyr.cmd.cells`, `anyr.cmd.serde_error.message` |
 
-There is no spinner and no TUI. Where Rust starts a `Spinner`, print its message with `anyr.out.line`,
-which is what Rust does when stdout is not a terminal.
+There is no spinner: where Rust starts a `Spinner`, print its message with `anyr.out.line`, which is
+what Rust does when stdout is not a terminal. The pickers are in `tui/` (`anyr.tui.pick`,
+`pick_with_header`, `pick_from`), the launcher in `launcher/` (pure model and view, two drivers) with
+its effects in `cmd/menu`.
 
 ## Lanes and cross-lane calls
 
@@ -69,8 +71,7 @@ which is what Rust does when stdout is not a terminal.
 Cross-lane calls that are still interface only (they fail "not in the Blood build yet"): the owner fills the
 body and keeps the signature. `cmd/login::persist_login` (launch, t3). The picker's data is ready in
 `cmd/models` (`models_for_picker`, `pick_ids`, `slot_title`, …; it loads in the foreground, so a caller
-that must not wait runs it late). `cmd/model_picker` (rows and columns), `models --pick` and
-`models --dump-tui` wait on the table view in `tui/` (Rust `tui::table::PickTable`).
+that must not wait runs it late; `cmd/model_picker::pick_model` does).
 Already real, do not write again: `cmd/key_audit` (login, keys), `cmd/keys::set_agent_key`,
 `cmd/decision::{is_systemone_model, chat_model_error}`, `cmd/models::{apply_claude_alias_flags, gateway_host,
 APPLE_MODEL_ID}`, `cmd/dispatch::{tool_command_for, persist_tool_command, catalog_lookup_enabled}`.
@@ -121,7 +122,7 @@ integration tests faster, build them once and reuse them:
 - `blood check` can pass while `blood build` fails (`bad_callback` on a recursive function that forks): build before trusting it.
 - A linear value cannot be a `BTreeMap` value or an enum payload you drop: to cancel a worker, share a set of live ids and let the worker cancel its own `std.tasks.scope_token()`.
 - A forked worker cannot `need { std.sys.Host }` (not shareable): list `std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup, std.tasks.Tasks`.
-- `anyr update` installs only `anyr-blood-<os>-<arch>` assets, never the Rust names, so most `tests/self_update.rs` download cases fail by design (`last_error` says "no binary assets"; anything else is a real bug): check installs with a mock that serves the Blood name (`ANYR_UPDATE_BASE_URL`). Blood stages beside the binary as `.anyr.blood-*`, so a Rust `anyr` never installs a Blood build.
+- `anyr update` installs only `anyr-blood-<os>-<arch>` assets, never the Rust names, so most `tests/self_update.rs` download cases fail by design (`last_error` says "no binary assets"; anything else is a real bug; the four download cases in `tests/launcher_update.rs` fail the same way): check installs with a mock that serves the Blood name (`ANYR_UPDATE_BASE_URL`). Blood stages beside the binary as `.anyr.blood-*`, so a Rust `anyr` never installs a Blood build.
 - `std.sys.Fs.lock_path` / `try_lock_path` lock a sibling `.<name>.lock`, not the file: to share a lock with the Rust build, open the file and `std.sys.Fs.lock` the fd.
 - `run_capture_batch` cuts output at 128 MB: check `truncated`, or have the child write a file.
 
@@ -130,6 +131,9 @@ integration tests faster, build them once and reuse them:
 - `fork { f(x) }` borrows `x`: make a task's own copy inside the block, `fork { f(copy_env(env)) }`.
 - The running program is `std.sys.Process.self_path()`, the host name `std.sys.Env.hostname()`; never read `/proc`.
 - A trap exits 101 and prints `blood trap: …`; nothing in the process can catch it, so this build writes no crash file.
+- `fork { f(x) }` in a loop cannot keep a loop local past the scope: declare a channel outside the `scope`, send the work, and let the thread `try_recv` it. A channel is linear: `std.sync.Channel.release(move ch)` after the scope.
+- There are no loop labels (`'outer:` reads as a broken char literal): use a flag.
+- Raw mode goes through `anyr.tui.raw_on` / `raw_off` (`std.os.term_exit_*`), which restores the terminal on return, signal and trap. A `test` block cannot have `needs`: wrap its body in `provide { … } { … }`.
 
 ## Rules
 
