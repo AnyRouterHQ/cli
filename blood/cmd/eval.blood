@@ -48,17 +48,13 @@ pub fn parse_prompts_jsonl(text: str) -> Vec<str> fails { anyr.exit.Fail } {
     let n: u64 = 0
     for line in text.lines() {
         n += 1
-        if line.trim().is_empty() { continue }
-        let parsed: Option<std.json.Value> = (try anyr.json.parse(line)).ok()
-        let v: std.json.Value = match move parsed {
-            .Some(x) => x
-            .None => {
-                let why = anyr.cmd.serde_error.message(line)
-                fail anyr.exit.err("prompts line $n: invalid JSON ($why)")
-            }
+        if anyr.cmd.cells.trim(line).is_empty() { continue }
+        let v: std.json.Value = match anyr.cmd.serde_error.parse(line) {
+            .Ok(x) => x.clone()
+            .Err(why) => fail anyr.exit.err("prompts line $n: invalid JSON ($why)")
         }
         let prompt: str = anyr.json.str_at(v, "/prompt") ?? ""
-        let trimmed = "${prompt.trim()}"
+        let trimmed = anyr.cmd.cells.trim(prompt)
         if trimmed.is_empty() { fail anyr.exit.err("prompts line $n: needs a non-empty \"prompt\" string") }
         out.push(move trimmed)
     }
@@ -227,7 +223,7 @@ pub fn summary_rows(group: Vec<Outcome>) -> Vec<Vec<str>> {
 }
 
 fn truncate(answer: str, full: bool) -> str {
-    let text = "${answer.trim()}"
+    let text = anyr.cmd.cells.trim(answer)
     let count = std.text.char_count(text)
     if full || count <= PREVIEW_CHARS { return text }
     let cut = ""
@@ -323,7 +319,7 @@ fn positive(raw: Option<str>, flag: str, max: u64) -> Option<u64> fails { anyr.e
 
 fn load_prompts(parsed: anyr.parse.ParsedArgs) -> Vec<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
     let joined = std.text.join(parsed.passthrough, " ")
-    let positional = "${joined.trim()}"
+    let positional = anyr.cmd.cells.trim(joined)
     let file = parsed.flag("file")
     let jsonl = parsed.flag("prompts")
     let sources: u64 = 0
@@ -334,7 +330,7 @@ fn load_prompts(parsed: anyr.parse.ParsedArgs) -> Vec<str> needs { anyr.Cli } fa
     if jsonl is .Some(path) { return parse_prompts_jsonl(anyr.api.read_file_capped(path)?)? }
     if file is .Some(path) {
         let text = anyr.api.read_file_capped(path)?
-        let trimmed = "${text.trim()}"
+        let trimmed = anyr.cmd.cells.trim(text)
         if trimmed.is_empty() { fail anyr.exit.err("$path is empty") }
         return [move trimmed]
     }

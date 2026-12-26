@@ -274,7 +274,7 @@ fn phase(url: str, key: str, model: str, messages: std.json.Value, price: Option
 
 pub fn run_task(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     let joined = std.text.join(parsed.passthrough, " ")
-    let task = "${joined.trim()}"
+    let task = anyr.cmd.cells.trim(joined)
     if task.is_empty() { fail anyr.cmd.dispatch.hint(USAGE_LINE) }
     let ctx = anyr.api.context(parsed)
     let key = ctx.need_key()?

@@ -86,21 +86,17 @@ fn parse_reply(resp: std.json.Value) -> std.json.Value fails { anyr.exit.Fail } 
         .Some(c) => c.clone()
         .None => fail anyr.exit.err("the model sent no content")
     }
-    let trimmed = "${content.trim()}"
+    let trimmed = anyr.cmd.cells.trim(content)
     let inner = trimmed.clone()
     let tagged = "${FENCE}json"
     let opened: u64 = if trimmed.starts_with(tagged) { 7 } else if trimmed.starts_with(FENCE) { 3 } else { 0 }
     if opened > 0 && trimmed.len() >= opened + 3 && trimmed.ends_with(FENCE) {
         let cut = "${trimmed[opened..trimmed.len() - 3]}"
-        inner = "${cut.trim()}"
+        inner = anyr.cmd.cells.trim(cut)
     }
-    let parsed: Option<std.json.Value> = (try anyr.json.parse(inner)).ok()
-    let v: std.json.Value = match move parsed {
-        .Some(x) => x
-        .None => {
-            let why = anyr.cmd.serde_error.message(inner)
-            fail anyr.exit.err("the model did not return JSON: $why")
-        }
+    let v: std.json.Value = match anyr.cmd.serde_error.parse(inner) {
+        .Ok(x) => x.clone()
+        .Err(why) => fail anyr.exit.err("the model did not return JSON: $why")
     }
     if !(v is .Object { .. }) { fail anyr.exit.err("the model did not return a JSON object") }
     v
@@ -112,19 +108,17 @@ fn shape_of(parsed: anyr.parse.ParsedArgs) -> Shape needs { anyr.Cli } fails { a
     if schema.is_some() && fields.is_some() { fail anyr.exit.usage("Use --schema or --fields, not both.") }
     if schema is .Some(path) {
         let raw = anyr.api.read_file_capped(path)?
-        let v: std.json.Value = try { anyr.json.parse(raw)? } catch {
-            std.json.Bad { .. } => {
-                let why = anyr.cmd.serde_error.message(raw)
-                fail anyr.exit.err("$path is not valid JSON: $why")
-            }
+        let v: std.json.Value = match anyr.cmd.serde_error.parse(raw) {
+            .Ok(x) => x.clone()
+            .Err(why) => fail anyr.exit.err("$path is not valid JSON: $why")
         }
         return .Schema(move v)
     }
     if fields is .Some(list) {
         let names: Vec<str> = []
         for part in list.split(",") {
-            let name = part.trim()
-            if !name.is_empty() { names.push("$name") }
+            let name = anyr.cmd.cells.trim(part)
+            if !name.is_empty() { names.push(move name) }
         }
         if names.is_empty() { fail anyr.exit.usage("--fields needs at least one name.") }
         return .Fields(move names)

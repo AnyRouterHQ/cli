@@ -3,6 +3,32 @@
 /// this text. Call it only after a parse has failed.
 namespace anyr.cmd.serde_error
 
+/// The four hex digits of a `\u` escape, from `i`.
+fn code_unit(text: str, i: u64) -> std.Result<u64, Fault> {
+    if i + 4 > text.len() { return bad(text, text.len(), "EOF while parsing a string") }
+    let n: u64 = 0
+    for k in i..i + 4 {
+        let b = text.byte(k)
+        if !hex(b) { return bad(text, i + 3, "invalid escape") }
+        let digit = if b <= '9' { b - '0' } else if b >= 'a' { b - 'a' + 10 } else { b - 'A' + 10 }
+        n = n * 16 + digit.to_u64()
+    }
+    .Ok(n)
+}
+
+/// A `\u` escape whose digits start at `i`: where the next byte is.
+fn unicode(text: str, i: u64) -> std.Result<u64, Fault> {
+    let first = code_unit(text, i)?
+    if first >= 0xDC00 && first <= 0xDFFF { return bad(text, i + 3, "lone leading surrogate in hex escape") }
+    if first < 0xD800 || first > 0xDBFF { return .Ok(i + 4) }
+    let next = i + 4
+    if next >= text.len() || text.byte(next) != '\\' { return bad(text, next, "unexpected end of hex escape") }
+    if next + 1 >= text.len() || text.byte(next + 1) != 'u' { return bad(text, next + 1, "unexpected end of hex escape") }
+    let second = code_unit(text, next + 2)?
+    if second < 0xDC00 || second > 0xDFFF { return bad(text, next + 5, "lone leading surrogate in hex escape") }
+    .Ok(next + 6)
+}
+
 /// serde's position (the byte after the fault) and its words.
 struct Fault {
     at: u64
@@ -10,6 +36,21 @@ struct Fault {
 }
 
 pub fn message(text: str) -> str {
+    reject(text) ?? "invalid JSON"
+}
+
+/// `serde_json::from_str`: the value, or serde's message. std.json also takes
+/// lone surrogates and numbers past f64, which serde refuses.
+pub fn parse(text: str) -> std.Result<std.json.Value, str> {
+    if reject(text) is .Some(why) { return .Err(why.clone()) }
+    let parsed: Option<std.json.Value> = (try anyr.json.parse(text)).ok()
+    match move parsed {
+        .Some(v) => .Ok(move v)
+        .None => .Err("invalid JSON")
+    }
+}
+
+fn reject(text: str) -> Option<str> {
     let found: Option<Fault> = match value(text, skip(text, 0), 0) {
         .Ok(end) => {
             let rest = skip(text, end)
@@ -19,7 +60,7 @@ pub fn message(text: str) -> str {
     }
     let fault = match move found {
         .Some(f) => f
-        .None => return "invalid JSON"
+        .None => return .None
     }
     let line: u64 = 1
     let column: u64 = 0
@@ -31,7 +72,7 @@ pub fn message(text: str) -> str {
             column += 1
         }
     }
-    "${fault.what} at line $line column $column"
+    .Some("${fault.what} at line $line column $column")
 }
 
 fn bad(text: str, at: u64, what: str) -> std.Result<u64, Fault> {
@@ -104,6 +145,8 @@ fn number(text: str, from: u64) -> std.Result<u64, Fault> {
         if end == i { return bad(text, i, if i >= text.len() { "EOF while parsing a value" } else { "invalid number" }) }
         i = end
     }
+    let size: f64 = std.num.parse_f64("${text[from..i]}") ?? 0.0
+    if size - size != 0.0 { return bad(text, i - 1, "number out of range") }
     .Ok(i)
 }
 
@@ -122,12 +165,10 @@ fn string(text: str, from: u64) -> std.Result<u64, Fault> {
             if i >= text.len() { break }
             let e = text.byte(i)
             if e == 'u' {
-                for k in 1..5 {
-                    if i + k >= text.len() { return bad(text, text.len(), "EOF while parsing a string") }
-                    if !hex(text.byte(i + k)) { return bad(text, i + k, "invalid escape") }
-                }
-                i += 4
-            } else if e != '"' && e != '\\' && e != '/' && e != 'b' && e != 'f' && e != 'n' && e != 'r' && e != 't' {
+                i = unicode(text, i + 1)?
+                continue
+            }
+            if e != '"' && e != '\\' && e != '/' && e != 'b' && e != 'f' && e != 'n' && e != 'r' && e != 't' {
                 return bad(text, i, "invalid escape")
             }
         }

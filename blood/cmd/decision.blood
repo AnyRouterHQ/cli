@@ -12,7 +12,7 @@ pub fn run_decision(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fail
         .Some(config) => {
             let requested = parsed.flag("profile")
             let env_raw = anyr.env("ANYROUTER_PROFILE") ?? ""
-            let env_name = "${env_raw.trim()}"
+            let env_name = anyr.cmd.cells.trim(env_raw)
             if requested.is_some() || !env_name.is_empty() {
                 let name: str = match requested {
                     .Some(n) => n.clone()
@@ -76,27 +76,21 @@ fn read_stdin_json(parsed: anyr.parse.ParsedArgs) -> Option<str> needs { anyr.Cl
     let input: str = try { std.text.from_utf8_slice(data.view_of())? } catch {
         std.Malformed { .. } => fail anyr.exit.err("Could not read decision JSON from stdin: stream did not contain valid UTF-8")
     }
-    if input.trim().is_empty() { .None } else { .Some(move input) }
+    if anyr.cmd.cells.trim(input).is_empty() { .None } else { .Some(move input) }
 }
 
 fn parse_json(raw: str, what: str) -> std.json.Value fails { anyr.exit.Fail } {
-    try { anyr.json.parse(raw)? } catch {
-        std.json.Bad { .. } => {
-            let why = anyr.cmd.serde_error.message(raw)
-            fail anyr.exit.err("Invalid $what: $why")
-        }
+    match anyr.cmd.serde_error.parse(raw) {
+        .Ok(v) => v.clone()
+        .Err(why) => fail anyr.exit.err("Invalid $what: $why")
     }
 }
 
 fn parse_state_value(raw: str) -> std.json.Value fails { anyr.exit.Fail } {
-    let parsed: Option<std.json.Value> = (try anyr.json.parse(raw)).ok()
-    match move parsed {
-        .Some(v) => v
-        .None => {
-            if looks_like_json(raw) {
-                let why = anyr.cmd.serde_error.message(raw)
-                fail anyr.exit.err("Invalid --state JSON: $why")
-            }
+    match anyr.cmd.serde_error.parse(raw) {
+        .Ok(v) => v.clone()
+        .Err(why) => {
+            if looks_like_json(raw) { fail anyr.exit.err("Invalid --state JSON: $why") }
             anyr.json.s(raw)
         }
     }
@@ -129,7 +123,7 @@ pub fn build_decision_body(parsed: anyr.parse.ParsedArgs, stdin_json: Option<str
         .Some(v) => v.as_str() ?? ""
         .None => ""
     }
-    if name.trim().is_empty() { fail anyr.exit.err("Decision input needs a model. Pass --model <id> or include model in stdin JSON.") }
+    if anyr.cmd.cells.trim(name).is_empty() { fail anyr.exit.err("Decision input needs a model. Pass --model <id> or include model in stdin JSON.") }
     let state_value: std.json.Value = match move state {
         .Some(v) => v
         .None => fail anyr.exit.err("Decision input needs state. Pass --state or include state in stdin JSON.")
@@ -146,7 +140,7 @@ pub fn build_decision_body(parsed: anyr.parse.ParsedArgs, stdin_json: Option<str
     }
     if empty { fail anyr.exit.err("questions must be a non-empty object map of noul|choice|score question definitions") }
     let body = anyr.json.object()
-    body.push("model", anyr.json.s("${name.trim()}"))
+    body.push("model", anyr.json.s(anyr.cmd.cells.trim(name)))
     body.push("state", state_value)
     body.push("questions", asked)
     (move body).finish()

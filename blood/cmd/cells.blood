@@ -61,3 +61,25 @@ pub fn list(v: std.json.Value, key: str) -> Vec<std.json.Value> {
         .None => []
     }
 }
+
+fn is_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+/// Rust's `str::trim`, which also drops Unicode spaces; `trim()` here is ASCII.
+pub fn trim(s: str) -> str {
+    let at: u64 = 0
+    let start: u64 = 0
+    let end: u64 = 0
+    let seen = false
+    for c in std.text.chars(s) {
+        let width: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        if !is_space(c) {
+            if !seen { start = at }
+            seen = true
+            end = at + width
+        }
+        at += width
+    }
+    "${s[start..end]}"
+}

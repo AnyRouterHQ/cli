@@ -8,8 +8,8 @@ const PREVIEW: u64 = 8
 /// One input per non-empty line.
 fn push_lines(mut out: Vec<str>, text: str) {
     for l in text.lines() {
-        let t = l.trim()
-        if !t.is_empty() { out.push("$t") }
+        let t = anyr.cmd.cells.trim(l)
+        if !t.is_empty() { out.push(move t) }
     }
 }
 

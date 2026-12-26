@@ -94,7 +94,7 @@ fn comment_body(parsed: anyr.parse.ParsedArgs, words: Vec<str>, verb: str) -> st
         }
         .None => if words.len() == 1 && words[0] == "-" { anyr.api.read_stdin()? } else { std.text.join(words, " ") }
     }
-    let body = "${raw.trim()}"
+    let body = anyr.cmd.cells.trim(raw)
     if body.is_empty() {
         fail anyr.cmd.dispatch.hint("Usage: {bin} prompt $verb <slug> <text>, or --file <path>, or - to read stdin")
     }

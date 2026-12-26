@@ -13,3 +13,10 @@ test "serde's words and positions" {
 test "a float keeps its point, as serde prints it" {
     assert anyr.json.compact(anyr.json.f(4.0)) == "4.0"
 }
+
+test "what serde refuses and std.json takes is refused" {
+    for text in ["\"\\ud800\"", "\"\\udc00\"", "1e999"] {
+        assert parse(text) is .Err(_)
+    }
+    assert parse("\"\\ud83d\\ude00\"") is .Ok(_)
+}
