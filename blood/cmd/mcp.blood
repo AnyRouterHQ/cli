@@ -1,6 +1,369 @@
-/// `anyr mcp` (src/cmd/mcp.rs). Not in the Blood build yet.
+/// `anyr mcp url | add <agent> | connections` (src/cmd/mcp.rs): wire the
+/// AnyRouter MCP endpoint into an agent. `tools` and `call` are in mcp_tools.
 namespace anyr.cmd.mcp
 
+const SERVER: str = "anyrouter"
+const KEY_ENV: str = "ANYROUTER_API_KEY"
+
+fn known_agent(name: str) -> bool { anyr.one_of(name, ["claude", "codex", "opencode", "cursor", "grok"]) }
+
 pub fn run_mcp(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("mcp")
+    let args = parsed.passthrough.clone()
+    let n = args.len()
+    let first: str = if n > 0 { args[0].clone() } else { "" }
+    if first == "url" && n == 1 {
+        let ctx = anyr.api.context(parsed)
+        let url = anyr.mcp_wiring.mcp_url(ctx.base)
+        if parsed.flag_true("json") {
+            anyr.cmd.view.print_json(anyr.lu.jobj([("url", anyr.json.s(url))]))
+        } else {
+            anyr.out.line(url)
+        }
+        return 0
+    }
+    if first == "add" && n == 2 {
+        if args[1] == "grok" { return grok(parsed, true)? }
+        return add(parsed, args[1])?
+    }
+    if first == "remove" && n == 2 && args[1] == "grok" { return grok(parsed, false)? }
+    if first == "auto" && n <= 2 {
+        let value: Option<str> = if n == 2 { .Some(args[1].clone()) } else { .None }
+        return auto(parsed, value)?
+    }
+    if first == "connections" && n == 1 { return connections(parsed)? }
+    if first == "tools" {
+        let words: Vec<str> = []
+        for i in 1..n { words.push(args[i].clone()) }
+        return anyr.cmd.mcp_tools.tools(parsed, words)?
+    }
+    if first == "call" && (n == 2 || n == 3) {
+        let raw: Option<str> = if n == 3 { .Some(args[2].clone()) } else { .None }
+        return anyr.cmd.mcp_tools.call(parsed, args[1], raw)?
+    }
+    fail anyr.cmd.dispatch.hint("Usage: {bin} mcp tools [query] | call <tool> [json|-|@file] | url | add <claude|codex|opencode|cursor|grok> [--print] [--show-key] | remove grok | auto [on|off] | connections")
+}
+
+/// `Bearer <key>`, or a reference the agent resolves from the environment.
+fn header_value(key: Option<str>, env_ref: str) -> str {
+    match key {
+        .Some(k) => "Bearer $k"
+        .None => "Bearer $env_ref"
+    }
+}
+
+/// Shell-pasteable: the header is double-quoted so the variable expands.
+fn claude_snippet(url: str, key: Option<str>) -> str {
+    let auth = header_value(key, "$$$KEY_ENV")
+    "claude mcp add --transport http $SERVER $url --header \"Authorization: $auth\""
+}
+
+fn codex_block(url: str, key: Option<str>) -> str {
+    let auth = match key {
+        .Some(k) => "http_headers = { Authorization = \"Bearer $k\" }"
+        .None => "bearer_token_env_var = \"$KEY_ENV\""
+    }
+    "[mcp_servers.$SERVER]\nurl = \"$url\"\n$auth\n"
+}
+
+fn opencode_entry(url: str, key: Option<str>) -> std.json.Value {
+    let env_ref = "{env:"
+    env_ref.push(KEY_ENV)
+    env_ref.push("}")
+    anyr.lu.jobj([
+        ("type", anyr.json.s("remote")),
+        ("url", anyr.json.s(url)),
+        ("enabled", anyr.json.b(true)),
+        ("headers", anyr.lu.jobj([("Authorization", anyr.json.s(header_value(key, env_ref)))])),
+    ])
+}
+
+fn cursor_entry(url: str, key: Option<str>) -> std.json.Value {
+    let env_ref = "$$"
+    env_ref.push("{env:")
+    env_ref.push(KEY_ENV)
+    env_ref.push("}")
+    anyr.lu.jobj([
+        ("url", anyr.json.s(url)),
+        ("headers", anyr.lu.jobj([("Authorization", anyr.json.s(header_value(key, env_ref)))])),
+    ])
+}
+
+fn pretty_line(v: std.json.Value) -> str {
+    let text = anyr.json.pretty(v)
+    text.push("\n")
+    text
+}
+
+/// Set `<parent>.anyrouter = entry` in a JSON config, keeping everything else.
+fn merge_json(existing: Option<str>, parent: str, entry: std.json.Value, schema: Option<str>) -> std.Result<str, str> {
+    let source = "${(existing ?? "").trim()}"
+    let root = anyr.lu.jobj([])
+    if !source.is_empty() {
+        match anyr.lu.parse(source) {
+            .Some(v) => { root = v.clone() }
+            .None => {
+                let why = anyr.spawn.json_error(source)
+                return .Err("existing config is not plain JSON ($why); fix it or use --print and add the entry by hand")
+            }
+        }
+    }
+    if !anyr.lu.is_object(root) { return .Err("existing config is not a JSON object") }
+    if schema is .Some(s) {
+        if anyr.lu.jget(root, "$$schema").is_none() { root = anyr.lu.jset(root, "$$schema", anyr.json.s(s)) }
+    }
+    let section: std.json.Value = anyr.lu.jget(root, parent) ?? anyr.lu.jobj([])
+    if !anyr.lu.is_object(section) { return .Err("\"$parent\" in the existing config is not an object") }
+    section = anyr.lu.jset(section, SERVER, entry)
+    .Ok(pretty_line(anyr.lu.jset(root, parent, section)))
+}
+
+fn filled(key: str) -> Option<str> needs { anyr.Cli } {
+    match anyr.env(key) {
+        .Some(v) => if v.trim().is_empty() { .None } else { .Some(v.clone()) }
+        .None => .None
+    }
+}
+
+fn home() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if filled("HOME") is .Some(h) { return h.clone() }
+    if filled("USERPROFILE") is .Some(h) { return h.clone() }
+    fail anyr.exit.err("cannot find your home directory (HOME is not set)")
+}
+
+fn opencode_dir() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match filled("XDG_CONFIG_HOME") {
+        .Some(x) => anyr.lu.join(x, "opencode")
+        .None => anyr.lu.join(anyr.lu.join(home()?, ".config"), "opencode")
+    }
+}
+
+fn codex_path() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match filled("CODEX_HOME") {
+        .Some(c) => anyr.lu.join(c, "config.toml")
+        .None => anyr.lu.join(anyr.lu.join(home()?, ".codex"), "config.toml")
+    }
+}
+
+/// Write `content` unless the file already holds it. Returns whether it changed.
+fn write_if_changed(path: str, existing: Option<str>, content: str) -> bool needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if existing is .Some(e) {
+        if e == content { return false }
+    }
+    let dir = anyr.lu.parent(path)
+    try { std.sys.Fs.make_dir_all(dir)? } catch {
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("cannot create $dir: ${anyr.config.io_text(kind)}")
+    }
+    try { std.sys.Fs.write(path, std.bytes.of_str(content))? } catch {
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("cannot write $path: ${anyr.config.io_text(kind)}")
+    }
+    true
+}
+
+fn read_existing(path: str) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let found: Option<str> = .None
+    try {
+        found = .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound { fail anyr.exit.err("cannot read $path: ${anyr.config.io_text(kind)}") }
+        }
+        std.Malformed { .. } => fail anyr.exit.err("cannot read $path: stream did not contain valid UTF-8")
+    }
+    move found
+}
+
+fn add(parsed: anyr.parse.ParsedArgs, agent: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !known_agent(agent) {
+        fail anyr.cmd.dispatch.hint("Unknown agent \"$agent\". Usage: {bin} mcp add <claude|codex|opencode|cursor|grok>")
+    }
+    let ctx = anyr.api.context(parsed)
+    let url = anyr.mcp_wiring.mcp_url(ctx.base)
+    let print_only = parsed.flag_true("print")
+    let token: Option<str> = .None
+    if parsed.flag_true("show-key") { token = .Some(ctx.need_key()?) }
+    let json = parsed.flag_true("json")
+
+    if agent == "claude" {
+        if print_only {
+            anyr.out.line(claude_snippet(url, token))
+            return 0
+        }
+        return run_claude(url, ctx.need_key()?, json)?
+    }
+
+    let path = ""
+    let existing: Option<str> = .None
+    let content = ""
+    let snippet = ""
+    let merged: std.Result<str, str> = .Ok("")
+    if agent == "codex" {
+        path = codex_path()?
+        existing = read_existing(path)?
+        snippet = codex_block(url, token)
+        content = anyr.mcp_wiring.merge_toml(existing, snippet)
+    } else if agent == "opencode" {
+        let dir = opencode_dir()?
+        let jsonc = anyr.lu.join(dir, "opencode.jsonc")
+        path = anyr.lu.join(dir, "opencode.json")
+        if anyr.lu.exists(jsonc) && !anyr.lu.exists(path) && !print_only {
+            fail anyr.exit.err("$jsonc exists and may hold comments, which this command will not rewrite; use --print and add the entry by hand")
+        }
+        let entry = opencode_entry(url, token)
+        snippet = pretty_line(anyr.lu.jobj([("mcp", anyr.lu.jobj([(SERVER, entry.clone())]))]))
+        existing = read_existing(path)?
+        merged = merge_json(existing, "mcp", entry, .Some("https://opencode.ai/config.json"))
+    } else {
+        path = anyr.lu.join(anyr.lu.join(home()?, ".cursor"), "mcp.json")
+        let entry = cursor_entry(url, token)
+        snippet = pretty_line(anyr.lu.jobj([("mcpServers", anyr.lu.jobj([(SERVER, entry.clone())]))]))
+        existing = read_existing(path)?
+        merged = merge_json(existing, "mcpServers", entry, .None)
+    }
+    if agent != "codex" {
+        match merged {
+            .Ok(text) => { content = text.clone() }
+            .Err(e) => fail anyr.exit.err("$path: $e")
+        }
+    }
+
+    if print_only {
+        anyr.out.text(snippet)
+        return 0
+    }
+    let changed = write_if_changed(path, existing, content)?
+    if json {
+        anyr.cmd.view.print_json(anyr.lu.jobj([("agent", anyr.json.s(agent)), ("url", anyr.json.s(url)), ("path", anyr.json.s(path)), ("changed", anyr.json.b(changed))]))
+    } else if changed {
+        anyr.out.line("Wrote the $SERVER MCP server to $path")
+        if token.is_none() { anyr.out.line("The config reads the key from $$$KEY_ENV; keep it exported.") }
+    } else {
+        anyr.out.line("$path already has the $SERVER MCP server; nothing changed.")
+    }
+    0
+}
+
+/// `mcp auto [on|off]`: the machine-wide opt-out (`mcp.auto` in the config).
+fn auto(parsed: anyr.parse.ParsedArgs, value: Option<str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.path_for(parsed)
+    let cfg = anyr.key.load_config_if_present(path) ?? anyr.config.Config.empty()
+    if value is .Some(v) {
+        if v == "on" || v == "true" {
+            cfg.mcp_auto = .None
+        } else if v == "off" || v == "false" {
+            cfg.mcp_auto = .Some(false)
+        } else {
+            fail anyr.cmd.dispatch.hint("Usage: {bin} mcp auto [on|off]")
+        }
+        anyr.config.write_config(cfg, path)?
+    }
+    let on: bool = cfg.mcp_auto ?? true
+    if parsed.flag_true("json") {
+        anyr.cmd.view.print_json(anyr.lu.jobj([("auto", anyr.json.b(on))]))
+    } else if on {
+        anyr.out.line("MCP auto-connect: on (the gateway in search mode unless your workspace turns it off in the dashboard → MCP)")
+    } else {
+        let bin = anyr.help.invoked_bin()
+        anyr.out.line("MCP auto-connect: off on this machine. `$bin mcp auto on` turns it back on.")
+    }
+    0
+}
+
+/// `mcp add grok` / `mcp remove grok`: the anyr-managed entry in Grok's config.
+fn grok(parsed: anyr.parse.ParsedArgs, adding: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let ctx = anyr.api.context(parsed)
+    let path = anyr.config.path_for(parsed)
+    let paths = match anyr.mcp_wiring.grok_paths(anyr.cmd.launch.process_env(), path) {
+        .Some(p) => p
+        .None => fail anyr.exit.err("cannot find Grok's home (set GROK_HOME)")
+    }
+    let url = anyr.mcp_wiring.mcp_url(ctx.base)
+    let target: Option<str> = .None
+    let key: Option<str> = .None
+    if adding {
+        key = .Some(ctx.need_key()?)
+        target = .Some(url.clone())
+    }
+    let result = match anyr.mcp_wiring.sync_grok(paths, target, key) {
+        .Ok(r) => r
+        .Err(e) => fail anyr.exit.err(e)
+    }
+    // The key file is anyr's; only this command takes it away.
+    if !adding { anyr.lu.remove_file(paths.token) }
+    let file = paths.config.clone()
+    let token = paths.token.clone()
+    let bin = anyr.help.invoked_bin()
+    let word = ""
+    let msg = ""
+    match result {
+        .Written => {
+            word = "written"
+            msg = "Wrote the $SERVER MCP server to $file.\nGrok reads the key from an owner-only file, $token; `$bin mcp remove grok` deletes both. (`anyr grok` itself writes no key file: it passes the key by environment.)"
+        }
+        .Unchanged => {
+            word = "unchanged"
+            msg = "$file already has the $SERVER MCP server; nothing changed."
+        }
+        .Removed => {
+            word = "removed"
+            msg = "Removed anyr's $SERVER MCP server from $file"
+        }
+        .Absent => {
+            word = "absent"
+            msg = "$file has no anyr-managed $SERVER MCP server; nothing changed."
+        }
+        .UserOwned => {
+            word = "userowned"
+            msg = "$file has your own [mcp_servers.$SERVER] entry; anyr leaves it alone."
+        }
+    }
+    if parsed.flag_true("json") {
+        anyr.cmd.view.print_json(anyr.lu.jobj([("agent", anyr.json.s("grok")), ("path", anyr.json.s(file)), ("result", anyr.json.s(word))]))
+    } else {
+        anyr.out.line(msg)
+    }
+    0
+}
+
+fn run_claude(url: str, key: str, json: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let env = anyr.cmd.launch.process_env()
+    let binary: str = anyr.spawn.env_command_path("claude", env) ?? "claude"
+    let args: Vec<str> = ["mcp", "add", "--transport", "http", "anyrouter", url.clone(), "--header", "Authorization: Bearer $key"]
+    let missing = if binary.contains("/") { !anyr.lu.exists(binary) } else { anyr.install.find_on_path(binary).is_none() }
+    if missing {
+        let bin = anyr.help.invoked_bin()
+        fail anyr.exit.err("`$binary` was not found on PATH. Install Claude Code, or run `$bin mcp add claude --print` and paste the command.")
+    }
+    let none: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let code: u8 = match anyr.proc.run_inherit(binary, args, none, [], "") {
+        .Ok(c) => c
+        .Err(e) => fail anyr.exit.err("cannot run `$binary`: $e")
+    }
+    if json {
+        anyr.cmd.view.print_json(anyr.lu.jobj([("agent", anyr.json.s("claude")), ("url", anyr.json.s(url)), ("exit_code", anyr.json.n(code.to_u64()))]))
+    }
+    code
+}
+
+fn connections(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let ctx = anyr.api.context(parsed)
+    let body = anyr.api.get(ctx, "/v1/connections", true)?
+    if ctx.json {
+        anyr.cmd.view.print_json(move body)
+        return 0
+    }
+    let rows = anyr.api.rows(body)
+    if rows.is_empty() {
+        anyr.out.line("No MCP connections yet. Add one in the dashboard: https://anyrouter.dev/dashboard/mcp")
+        return 0
+    }
+    let table: Vec<Vec<str>> = []
+    for r in rows {
+        let cells: Vec<str> = []
+        for k in ["slug", "name", "status", "auth_health", "tool_count", "recent_call_count", "recent_error_count", "server_url"] {
+            cells.push(anyr.cmd.view.text(anyr.lu.jget(r, k)))
+        }
+        table.push(move cells)
+    }
+    anyr.cmd.view.print_table(["SLUG", "NAME", "STATUS", "AUTH", "TOOLS", "CALLS 24H", "ERRORS 24H", "URL"], table)
+    0
 }

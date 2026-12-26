@@ -1,0 +1,276 @@
+/// `anyr mcp tools | call` (src/cmd/mcp_tools.rs): a small MCP client for the
+/// gateway in search mode. The gateway is stateless: no `initialize` step.
+namespace anyr.cmd.mcp_tools
+
+const SEARCH: str = "tools_search"
+const CALL: str = "tools_call"
+/// The most `tools_search` returns.
+const SEARCH_MAX: u64 = 20
+
+/// One tool as `tools/list` or `tools_search` describes it.
+struct Tool {
+    name: str
+    description: str
+    input_schema: std.json.Value
+    /// MCP annotations; null when the gateway sent none.
+    hints: std.json.Value
+}
+
+fn parse_tool(row: std.json.Value) -> Tool {
+    let schema: std.json.Value = match anyr.lu.jget(row, "inputSchema") {
+        .Some(v) => v.clone()
+        .None => match anyr.lu.jget(row, "input_schema") {
+            .Some(v) => v.clone()
+            .None => std.json.Value.Null
+        }
+    }
+    let hints: std.json.Value = match anyr.lu.jget(row, "annotations") {
+        .Some(v) => v.clone()
+        .None => std.json.Value.Null
+    }
+    Tool { name: anyr.lu.str_of(row, "name") ?? "", description: anyr.lu.str_of(row, "description") ?? "", input_schema: schema, hints }
+}
+
+fn is_bool(v: std.json.Value, key: str, want: bool) -> bool {
+    match anyr.lu.jget(v, key) {
+        .Some(x) => match anyr.lu.as_bool(x) {
+            .Some(b) => b == want
+            .None => false
+        }
+        .None => false
+    }
+}
+
+/// Runs without asking: it says it only reads, or that it destroys nothing.
+fn is_safe(t: Tool) -> bool { is_bool(t.hints, "readOnlyHint", true) || is_bool(t.hints, "destructiveHint", false) }
+
+fn answer(text: str) -> Option<std.json.Value> {
+    let v = anyr.lu.parse("${text.trim()}")?
+    if anyr.lu.jget(v, "result").is_some() || anyr.lu.jget(v, "error").is_some() { return .Some(v.clone()) }
+    .None
+}
+
+/// The JSON-RPC message in a reply: plain JSON, or an SSE `data:` line.
+fn parse_reply(body: str) -> Option<std.json.Value> {
+    if answer(body) is .Some(v) { return .Some(v.clone()) }
+    for line in anyr.spawn.rust_lines(body) {
+        if line.starts_with("data:") {
+            if answer("${line[5..]}") is .Some(v) { return .Some(v.clone()) }
+        }
+    }
+    .None
+}
+
+/// One request; the `result` of its reply.
+fn rpc(ctx: anyr.api.Ctx, method: str, params: std.json.Value) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let base = anyr.mcp_wiring.mcp_url(ctx.base)
+    let url = "$base?tools=search"
+    let request = anyr.json.compact(anyr.lu.jobj([("jsonrpc", anyr.json.s("2.0")), ("id", anyr.json.n(1)), ("method", anyr.json.s(method)), ("params", params.clone())]))
+    let reply = anyr.http.http_post_mcp(url, ctx.need_key()?, request)?
+    if !reply.is_success() { fail reply.status_error() }
+    let message = match parse_reply(reply.body) {
+        .Some(m) => m
+        .None => fail anyr.exit.err("The MCP gateway at $url sent a reply anyr cannot read.")
+    }
+    if anyr.lu.jget(message, "error") is .Some(error) {
+        let said: str = anyr.lu.str_of(error, "message") ?? "unknown error"
+        let code: str = match anyr.lu.jget(error, "code") {
+            .Some(c) => anyr.json.compact(c)
+            .None => ""
+        }
+        let kind: u8 = if code == "-32602" && said.contains("not found") { anyr.exit.NOT_FOUND } else { anyr.exit.ERROR }
+        fail anyr.exit.tag(kind, "MCP $method failed: $said")
+    }
+    match anyr.lu.jget(message, "result") {
+        .Some(r) => r.clone()
+        .None => std.json.Value.Null
+    }
+}
+
+fn call_tool(ctx: anyr.api.Ctx, name: str, arguments: std.json.Value) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    rpc(ctx, "tools/call", anyr.lu.jobj([("name", anyr.json.s(name)), ("arguments", arguments.clone())]))?
+}
+
+/// The text blocks of a tool result.
+fn texts(result: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if anyr.lu.jget(result, "content") is .Some(content) {
+        for c in anyr.lu.items(content) {
+            if anyr.lu.str_of(c, "text") is .Some(t) { out.push(t.clone()) }
+        }
+    }
+    out
+}
+
+fn tools_of(v: std.json.Value) -> Vec<Tool> {
+    let out: Vec<Tool> = []
+    if anyr.lu.jget(v, "tools") is .Some(rows) {
+        for row in anyr.lu.items(rows) { out.push(parse_tool(row)) }
+    }
+    out
+}
+
+fn listed(ctx: anyr.api.Ctx) -> Vec<Tool> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    tools_of(rpc(ctx, "tools/list", anyr.lu.jobj([]))?)
+}
+
+fn search(ctx: anyr.api.Ctx, query: str, limit: Option<u64>) -> Vec<Tool> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let arguments = anyr.lu.jobj([("query", anyr.json.s(query))])
+    if limit is .Some(n) { arguments = anyr.lu.jset(arguments, "limit", anyr.json.n(n)) }
+    let result = call_tool(ctx, SEARCH, arguments)?
+    let text = std.text.join(texts(result), "\n")
+    let found: std.json.Value = match anyr.lu.parse(text) {
+        .Some(v) => v.clone()
+        .None => std.json.Value.Null
+    }
+    let is_list = match anyr.lu.jget(found, "tools") {
+        .Some(rows) => rows is .List(_)
+        .None => false
+    }
+    if !is_list || is_bool(result, "isError", true) { fail anyr.exit.err("Tool search failed: $text") }
+    tools_of(found)
+}
+
+/// The first line, at most 100 characters.
+fn summary(description: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in description.chars() {
+        if c == '\n' || c == '\r' || n == 100 { break }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+/// `mcp tools [query]`.
+pub fn tools(parsed: anyr.parse.ParsedArgs, words: Vec<str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let query = std.text.join(words, " ")
+    let max: u64 = if query.is_empty() { 1000 } else { SEARCH_MAX }
+    let limit = anyr.cmd.view.parse_limit(anyr.parse.string_flag(parsed.flags, "limit"), max)?
+    let ctx = anyr.api.context(parsed)
+    let found: Vec<Tool> = []
+    if query.is_empty() {
+        let all = listed(ctx)?
+        let keep: u64 = limit ?? all.len()
+        for i in 0..all.len() {
+            if i < keep { found.push(all[i].clone()) }
+        }
+    } else {
+        found = search(ctx, query, limit)?
+    }
+    if ctx.json {
+        // Search results carry no hints; the listed tools have theirs.
+        let known: Vec<Tool> = []
+        if !query.is_empty() { known = listed(ctx)? }
+        let rows: Vec<std.json.Value> = []
+        for t in found {
+            let hints = t.hints.clone()
+            for k in known {
+                if k.name == t.name {
+                    hints = k.hints.clone()
+                    break
+                }
+            }
+            rows.push(anyr.lu.jobj([("name", anyr.json.s(t.name)), ("description", anyr.json.s(t.description)), ("input_schema", t.input_schema.clone()), ("hints", hints)]))
+        }
+        anyr.cmd.view.print_json(anyr.lu.jobj([("tools", anyr.json.array(move rows))]))
+    } else if found.is_empty() {
+        anyr.out.line("No tool matches \"$query\".")
+    } else {
+        let rows: Vec<Vec<str>> = []
+        for t in found { rows.push([t.name.clone(), summary(t.description)]) }
+        anyr.cmd.view.print_table(["name", "description"], rows)
+    }
+    0
+}
+
+fn bad(tool: str, why: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    anyr.cmd.dispatch.hint("Arguments for $tool $why.")
+}
+
+/// The arguments object from `'{…}'`, `-` (stdin) or `@file`.
+fn arguments_of(tool: str, raw: Option<str>) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let given = match raw {
+        .Some(r) => r.clone()
+        .None => return anyr.lu.jobj([])
+    }
+    let text = ""
+    if given == "-" {
+        text = anyr.api.read_stdin()?
+    } else if given.starts_with("@") {
+        let path = "${given[1..]}"
+        try { text = std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { kind, .. } => fail bad(tool, "cannot be read from $path: ${anyr.config.io_text(kind)}")
+            std.Malformed { .. } => fail bad(tool, "cannot be read from $path: stream did not contain valid UTF-8")
+        }
+    } else {
+        text = given.clone()
+    }
+    match anyr.lu.parse(text) {
+        .Some(v) => {
+            if !anyr.lu.is_object(v) { fail bad(tool, "must be a JSON object, such as '{\"query\":\"x\"}'") }
+            v.clone()
+        }
+        .None => {
+            let why = anyr.spawn.json_error(text)
+            fail bad(tool, "are not valid JSON: $why")
+        }
+    }
+}
+
+fn named(rows: Vec<Tool>, name: str) -> Option<Tool> {
+    for t in rows {
+        if t.name == name { return .Some(t.clone()) }
+    }
+    .None
+}
+
+/// `mcp call <tool> [args]`.
+pub fn call(parsed: anyr.parse.ParsedArgs, name: str, raw: Option<str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    // It would run another tool without that tool's own hints.
+    if name == CALL { fail anyr.cmd.dispatch.hint("Name the tool itself: {bin} mcp call <tool> '{…}'") }
+    let arguments = arguments_of(name, raw)?
+    let ctx = anyr.api.context(parsed)
+    let direct = true
+    let tool = named(listed(ctx)?, name)
+    if tool.is_none() {
+        direct = false
+        // An exact name ranks first.
+        tool = named(search(ctx, name, .Some(SEARCH_MAX))?, name)
+    }
+    let found = match tool {
+        .Some(t) => t
+        .None => {
+            let bin = anyr.help.invoked_bin()
+            let hint = anyr.term.dim("hint:")
+            fail anyr.exit.tag(anyr.exit.NOT_FOUND, "No tool \"$name\" for this key.\n$hint search with `$bin mcp tools \"<words>\"`\n$hint hub tools need a management key in ANYROUTER_API_KEY (prefix ak_)")
+        }
+    }
+    if !is_safe(found) {
+        let why: str = if found.hints is .Null { "has no safety hints, so anyr treats it as destructive" } else { "can delete or overwrite data" }
+        anyr.api.confirm(parsed, "$name $why.")?
+    }
+    let result = if direct {
+        call_tool(ctx, name, arguments)?
+    } else {
+        call_tool(ctx, CALL, anyr.lu.jobj([("name", anyr.json.s(name)), ("arguments", arguments)]))?
+    }
+    let text = texts(result)
+    if is_bool(result, "isError", true) {
+        // Printed here: the tool's own words must not pick another exit code.
+        let said = std.text.join(text, "\n")
+        let message: str = if said.trim().is_empty() { "$name failed without a message." } else { said }
+        anyr.exit.print(anyr.exit.err(message))
+        return anyr.exit.ERROR
+    }
+    if ctx.json {
+        anyr.cmd.view.print_json(move result)
+    } else if text.is_empty() {
+        // Images and other blocks: show the result as it came.
+        anyr.out.line(anyr.json.pretty(result))
+    } else {
+        for block in text { anyr.out.line(block) }
+    }
+    0
+}
