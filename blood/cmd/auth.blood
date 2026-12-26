@@ -1,9 +1,27 @@
-/// `anyr auth` (src/cmd/auth.rs). Not in the Blood build yet. `profiles_json`
-/// is real: `whoami` uses it, keep it.
+/// `anyr auth` (src/cmd/auth.rs): the one account noun.
 namespace anyr.cmd.auth
 
+fn help() -> str needs { anyr.Cli } { anyr.help.command_help("auth") ?? "" }
+
 pub fn run_auth(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("auth")
+    let sub = parsed.passthrough.get_cloned(0) ?? ""
+    if sub == "-h" || sub == "--help" { sub = "" }
+    if sub.is_empty() {
+        anyr.out.text(help())
+        return 0
+    }
+    let rest = parsed.shifted()
+    if sub == "login" || sub == "setup" { return anyr.cmd.login.run_login(rest)? }
+    if sub == "logout" { return anyr.cmd.account.run_logout(rest)? }
+    if sub == "status" {
+        if rest.flag_true("local") { return run_auth_status_local(rest)? }
+        return anyr.cmd.status.run_whoami(rest)?
+    }
+    // The account verbs, on the one account noun: the same code.
+    if anyr.one_of(sub, ["list", "add", "rename", "remove"]) { return anyr.cmd.account.run_account(parsed)? }
+    if sub == "token" { return run_auth_token(rest)? }
+    if sub == "switch" { return run_auth_switch(rest)? }
+    fail anyr.exit.usage("unknown command \"$sub\" for \"${anyr.help.invoked_bin()} auth\"\n\n${help()}")
 }
 
 fn has_text(v: Option<str>) -> bool {
@@ -33,4 +51,82 @@ pub fn profiles_json(cfg: anyr.config.Config) -> std.json.Value needs { anyr.Cli
         rows.push((move row).finish())
     }
     anyr.json.array(move rows)
+}
+
+/// `auth status --local`: every saved account, no network. Exit 0 unless the
+/// config file exists and cannot be read.
+fn run_auth_status_local(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.path_for(parsed)
+    let cfg = if std.sys.Fs.exists(path) ?? false { anyr.config.read_config(path)? } else { anyr.config.Config.empty() }
+    let profiles = profiles_json(cfg)
+    if parsed.flag_true("json") {
+        let o = anyr.json.object()
+        o.push("active", anyr.json.s(cfg.active_profile))
+        o.push("profiles", profiles)
+        anyr.cmd.view.print_json((move o).finish())
+        return 0
+    }
+    if profiles is .List(rows) {
+        for i in 0..std.buf.len(rows) {
+            let r = std.buf.view_of(rows)[i].clone()
+            let mark = if anyr.json.at(r, "/active") is .Some(.Bool(true)) { "*" } else { " " }
+            let name = anyr.json.str_at(r, "/name") ?? ""
+            let masked = anyr.json.str_at(r, "/key_masked") ?? ""
+            let source = anyr.json.str_at(r, "/key_source") ?? ""
+            let model = anyr.json.str_at(r, "/default_model") ?? ""
+            anyr.out.line("$mark $name  $masked  $source  $model")
+        }
+    }
+    0
+}
+
+pub fn run_auth_token(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.path_for(parsed)
+    let cfg = anyr.key.config_for_credential(path, parsed.flags)?
+    let name: str = match anyr.parse.string_flag(parsed.flags, "profile") {
+        .Some(n) => n
+        .None => std.sys.Env.var("ANYROUTER_PROFILE") ?? cfg.active_profile.clone()
+    }
+    let found: std.Result<anyr.config.Profile, anyr.exit.Fail> = try anyr.key.profile_or_default(cfg, name, parsed.flags)
+    let profile = match move found {
+        .Ok(p) => p
+        .Err(e) => {
+            if cfg.profiles.is_empty() { fail e }
+            fail anyr.exit.err("Account \"$name\" was not found.")
+        }
+    }
+    let key = match anyr.key.resolve_api_key(parsed.flags, .Some(move profile)) {
+        .Some(k) => k
+        .None => fail anyr.key.no_key_error()
+    }
+    let value = if parsed.flag_true("masked") { anyr.key.mask_api_key(.Some(key.clone())) } else { key.clone() }
+    if parsed.flag_true("json") {
+        let o = anyr.json.object()
+        o.push("account", anyr.json.s(name))
+        o.push("token", anyr.json.s(value))
+        anyr.cmd.view.print_json((move o).finish())
+        return 0
+    }
+    anyr.out.line(value)
+    0
+}
+
+pub fn run_auth_switch(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.path_for(parsed)
+    let cfg = match anyr.config.load_config(path)? {
+        .Some(c) => c
+        .None => fail anyr.key.no_key_error()
+    }
+    let names = cfg.profiles.keys_cloned()
+    let name = parsed.passthrough.get_cloned(0) ?? ""
+    if name.is_empty() && anyr.term.is_interactive() && !names.is_empty() {
+        let current: Option<u64> = .None
+        for i in 0..names.len() {
+            if names[i] == cfg.active_profile { current = .Some(i) }
+        }
+        let picked: std.Result<u64, anyr.exit.Fail> = try anyr.tui.pick("Active account", names, current)
+        if picked is .Ok(i) { name = names[i].clone() }
+    }
+    if name.is_empty() { fail anyr.cmd.dispatch.hint("Usage: {bin} auth switch <account>") }
+    anyr.cmd.account.run_account_use(parsed, name)?
 }

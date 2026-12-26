@@ -1,0 +1,5 @@
+namespace anyr.tui
+
+pub fn pick(title: str, items: Vec<str>, current: Option<u64>) -> u64 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.exit.err("Cancelled.")
+}
