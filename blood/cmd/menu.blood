@@ -4,3 +4,7 @@ namespace anyr.cmd.menu
 pub fn run_menu(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     fail anyr.cmd.dispatch.not_built("menu")
 }
+
+pub fn run_launcher(parsed: anyr.parse.ParsedArgs, screen: anyr.launcher.Screen) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("menu")
+}

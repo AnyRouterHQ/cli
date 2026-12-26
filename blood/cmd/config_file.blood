@@ -1,0 +1,126 @@
+/// `config edit` and `config open` (src/cmd/config_file.rs): hand the config
+/// file to an editor or to the system opener.
+namespace anyr.cmd.config_file
+
+/// Editors to try, in order: `$$VISUAL`, then `$$EDITOR` (each split like
+/// `launcher.<agent>.args`, so `code -w` works), then the platform default.
+pub fn editor_candidates() -> Vec<Vec<str>> needs { anyr.Cli } {
+    for name in ["VISUAL", "EDITOR"] {
+        let argv = anyr.config.split_args(std.sys.Env.var(name) ?? "")
+        if !argv.is_empty() { return [argv] }
+    }
+    if std.os.macos() {
+        // `-W` waits for the app to quit, so "Saved" is never printed early.
+        [["open", "-W", "-t"]]
+    } else if std.os.target_os() == 2 {
+        [["notepad"]]
+    } else {
+        [["sensible-editor"], ["nano"], ["vi"]]
+    }
+}
+
+fn exit_text(status: std.sys.Exit) -> str {
+    match status {
+        .Code(code) => "exit status: $code"
+        .Signal(number) => "signal: $number"
+        .Unknown => "exit status: unknown"
+    }
+}
+
+fn launch_editor(candidates: Vec<Vec<str>>, path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    for argv in candidates {
+        let raw: Vec<std.bytes.Bytes> = []
+        for a in argv {
+            let b = std.bytes.Bytes.new()
+            b.push_str(a)
+            raw.push(move b)
+        }
+        let last = std.bytes.Bytes.new()
+        last.push_str(path)
+        raw.push(move last)
+        let opts = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+        let ran: std.Result<std.sys.Exit, std.sys.IoError> = try std.sys.run_raw_inherit(std.sys.RawCommand.new(move raw), opts)
+        match ran {
+            .Ok(status) => {
+                if status is .Code(0) { return }
+                fail anyr.exit.err("editor `${argv[0]}` exited with ${exit_text(status)}")
+            }
+            .Err(e) => {
+                if !(e.kind is .NotFound) {
+                    fail anyr.exit.err("could not start editor `${argv[0]}`: ${anyr.config.io_text(e.kind)}")
+                }
+            }
+        }
+    }
+    let tried: Vec<str> = []
+    for argv in candidates { tried.push(argv[0].clone()) }
+    fail anyr.exit.err("no editor found (tried ${std.text.join(tried, ", ")}). Set $$VISUAL or $$EDITOR, for example `code -w`.")
+}
+
+fn create_if_missing(path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let dir = std.path.parent(path) ?? ""
+    if !dir.is_empty() {
+        try {
+            anyr.config.ensure_private_dir(dir)?
+        } catch {
+            std.os.Errno { code } => fail anyr.exit.err("could not secure config dir: errno $code")
+            std.sys.IoError { kind, .. } => fail anyr.exit.err("could not secure config dir: ${anyr.config.io_text(kind)}")
+        }
+    }
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+        std.sys.Fs.close_quiet(move fd)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .Exists) { fail anyr.exit.err("could not create ${path}: ${anyr.config.io_text(kind)}") }
+        }
+    }
+}
+
+fn content(path: str) -> Option<str> needs { anyr.Cli } {
+    let r: std.Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+    match move r {
+        .Ok(bytes) => .Some(std.text.from_utf8_lossy(bytes))
+        .Err(_) => .None
+    }
+}
+
+/// Open `path` in the editor, then read it again and say what is active. A
+/// file that does not parse afterwards is an error, not "Saved". The flag is
+/// whether the editor changed the file.
+pub fn edit_file(path: str) -> (bool, str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    create_if_missing(path)?
+    let before = content(path)
+    launch_editor(editor_candidates(), path)?
+    let changed = before != content(path)
+    let cfg = anyr.config.load_config(path)? ?? anyr.config.Config.empty()
+    let said = if changed { anyr.term.ok("Saved") } else { "No changes to" }
+    (changed, "${said} ${path}\nActive account  ${cfg.active_profile}")
+}
+
+pub fn run(verb: str, parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.path_for(parsed)
+    if verb == "open" { return open_file(path, parsed.flag_true("json")) }
+    if !anyr.term.is_interactive() {
+        fail anyr.cmd.dispatch.hint("`{bin} config edit` needs a terminal. The config file is $path")
+    }
+    let said = edit_file(path)?
+    anyr.out.line(said.1)
+    0
+}
+
+fn open_file(path: str, json: bool) -> u8 needs { anyr.Cli } {
+    let opened = (std.sys.Fs.exists(path) ?? false) && anyr.auth.open_url(path)
+    if json {
+        let o = anyr.json.object()
+        o.push("path", anyr.json.s(path))
+        o.push("opened", anyr.json.b(opened))
+        anyr.cmd.view.print_json((move o).finish())
+    } else if opened {
+        anyr.out.line("Opened $path")
+    } else {
+        anyr.out.line(path)
+        anyr.out.line(anyr.term.dim("No opener worked here. `${anyr.help.invoked_bin()} config edit` edits it in this terminal."))
+    }
+    0
+}

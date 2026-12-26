@@ -1,0 +1,410 @@
+/// Login acquisition (src/auth.rs): `--key` or the environment, a pasted key,
+/// or the device-code flow of `/v1/auth/cli/device/*`.
+namespace anyr.auth
+
+pub struct DeviceStart {
+    device_code: str
+    user_code: str
+    verification_uri: str
+    interval: u64
+    expires_in: u64
+}
+
+pub enum DevicePoll {
+    Pending
+    SlowDown
+    Denied
+    Expired
+    Failed(str)
+    Ready(str)
+}
+
+fn filled(v: std.json.Value, pointer: str) -> Option<str> {
+    match anyr.json.str_at(v, pointer) {
+        .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+        .None => .None
+    }
+}
+
+fn number(v: std.json.Value, key: str) -> Option<u64> {
+    match v.get_view(key) {
+        .Some(x) => x.as_u64()
+        .None => .None
+    }
+}
+
+pub fn parse_device_start(body: str) -> DeviceStart fails { anyr.exit.Fail } {
+    let value = try {
+        anyr.json.parse(body)?
+    } catch {
+        std.json.Bad { .. } => fail anyr.exit.err("Invalid device-start response: not JSON")
+    }
+    let device_code = match filled(value, "/device_code") {
+        .Some(c) => c
+        .None => fail anyr.exit.err("Device login response missing device_code.")
+    }
+    let user_code = anyr.json.str_at(value, "/user_code") ?? ""
+    let complete = filled(value, "/verification_uri_complete")
+    let short = filled(value, "/verification_uri")
+    let raw = if complete.is_some() { complete ?? "" } else { short ?? "https://anyrouter.dev/cli/device" }
+    DeviceStart {
+        device_code,
+        verification_uri: with_user_code(raw, user_code),
+        user_code: user_code.clone(),
+        interval: number(value, "interval") ?? 5,
+        expires_in: number(value, "expires_in") ?? 600,
+    }
+}
+
+/// Prefer the server's complete URL; otherwise append `?code=`.
+pub fn with_user_code(uri: str, user_code: str) -> str {
+    if user_code.is_empty() || uri.contains("code=") { return uri.clone() }
+    let sep = if uri.contains("?") { "&" } else { "?" }
+    "${uri}${sep}code=${user_code}"
+}
+
+fn error_code(value: std.json.Value) -> str {
+    if anyr.json.str_at(value, "/error") is .Some(s) { return s.clone() }
+    anyr.json.str_at(value, "/error/code") ?? ""
+}
+
+pub fn parse_device_token(status: u16, body: str) -> DevicePoll {
+    let parsed: Option<std.json.Value> = (try anyr.json.parse(body)).ok()
+    if status >= 200 && status < 300 {
+        let value = match parsed {
+            .Some(v) => v
+            .None => return .Failed("Device login response was not JSON.")
+        }
+        // Legacy servers may still send `management_key`; ignore it: API keys
+        // with Key Management permission are enough.
+        return match filled(value, "/key") {
+            .Some(k) => .Ready(k)
+            .None => .Failed("Device login response did not include an API key.")
+        }
+    }
+    let other = match parsed {
+        .Some(v) => error_code(v)
+        .None => ""
+    }
+    if other == "authorization_pending" { return .Pending }
+    if other == "slow_down" { return .SlowDown }
+    if other == "access_denied" { return .Denied }
+    if other == "expired_token" { return .Expired }
+    let tail = if other.is_empty() { "" } else { " $other" }
+    .Failed("Device login failed (HTTP ${status}${tail}).")
+}
+
+pub fn browser_likely_available() -> bool needs { anyr.Cli } {
+    if std.sys.Env.var("SSH_CONNECTION").is_some() || std.sys.Env.var("SSH_TTY").is_some() { return false }
+    (std.sys.Env.var("CI") ?? "").is_empty()
+}
+
+/// The programs that open a URL, in the order to try them.
+fn openers() -> Vec<Vec<str>> {
+    if std.os.macos() {
+        [["open"]]
+    } else if std.os.target_os() == 2 {
+        [["rundll32", "url.dll,FileProtocolHandler"]]
+    } else {
+        [["xdg-open"], ["gio", "open"], ["sensible-browser"]]
+    }
+}
+
+fn run_quiet(argv: Vec<str>) -> bool needs { anyr.Cli } {
+    let raw: Vec<std.bytes.Bytes> = []
+    for a in argv {
+        let b = std.bytes.Bytes.new()
+        b.push_str(a)
+        raw.push(move b)
+    }
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
+    try {
+        let status = std.sys.run_raw_inherit(std.sys.RawCommand.new(move raw), opts)?
+        status is .Code(0)
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Open `url` and wait for the opener to say whether it worked.
+pub fn open_url(url: str) -> bool needs { anyr.Cli } {
+    for opener in openers() {
+        let argv: Vec<str> = []
+        for part in opener { argv.push(part.clone()) }
+        argv.push(url.clone())
+        if run_quiet(argv) { return true }
+    }
+    false
+}
+
+/// Is `program` a file on `PATH`?
+fn on_path(program: str) -> bool needs { anyr.Cli } {
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if dir.is_empty() { continue }
+        if std.sys.Fs.exists(std.path.join(dir, program)) ?? false { return true }
+    }
+    false
+}
+
+/// Start the opener and return at once: a screen must not freeze for it. True
+/// when an opener started. The shell tries the next one when one fails.
+pub fn open_url_detached(url: str) -> bool needs { anyr.Cli } {
+    let windows = std.os.target_os() == 2
+    let found = windows
+    for opener in openers() {
+        if on_path(opener[0]) { found = true }
+    }
+    if !found { return false }
+    let cmd = if windows {
+        let c = std.sys.command("rundll32")
+        std.sys.arg(mut c, "url.dll,FileProtocolHandler")
+        std.sys.arg(mut c, url)
+        c
+    } else {
+        let script = ""
+        for opener in openers() {
+            if !script.is_empty() { script.push(" || ") }
+            script.push(std.text.join(opener, " "))
+            script.push(" \"$$1\"")
+        }
+        let c = std.sys.command("/bin/sh")
+        std.sys.arg(mut c, "-c")
+        std.sys.arg(mut c, script)
+        std.sys.arg(mut c, "sh")
+        std.sys.arg(mut c, url)
+        c
+    }
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true }
+    try {
+        let child = std.sys.spawn_io(cmd, opts)?
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => true
+            .Err(left) => {
+                let std.sys.IoDetachError { child, error: _ } = move left
+                std.sys.IoChild.abort(move child)
+                false
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn print_device_block(start: DeviceStart, opened: bool) needs { anyr.Cli } {
+    let mins = std.num.max(start.expires_in / 60, 1)
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("  ${anyr.term.bold("Sign in to AnyRouter")}")
+    if !start.user_code.is_empty() {
+        std.sys.Stdio.eprintln("")
+        std.sys.Stdio.eprintln("    ${anyr.term.bold(start.user_code)}")
+    }
+    std.sys.Stdio.eprintln("")
+    let what = if opened { "Your browser should open. Approve there — this terminal waits." } else { "Open this URL and approve — this terminal waits." }
+    std.sys.Stdio.eprintln("  ${anyr.term.dim(what)}")
+    std.sys.Stdio.eprintln("    ${anyr.term.link(start.verification_uri)}")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("  ${anyr.term.dim("The code expires in $mins min. Press Ctrl-C to stop.")}")
+    std.sys.Stdio.eprintln("")
+}
+
+/// What `key_audit::device_key_label` names the new key: `<host> anyr <date>`.
+fn device_key_label() -> str needs { anyr.Cli } {
+    let host = machine_host()
+    let first = host.split(".")[0].trim()
+    let short = ""
+    let n: u64 = 0
+    for c in std.text.chars(first) {
+        if n == 40 { break }
+        short.push_char(c)
+        n += 1
+    }
+    if short.is_empty() { short = "device" }
+    "${short} anyr ${anyr.civil.ymd(anyr.civil.now_secs())}"
+}
+
+/// This machine's host name: the OS call first, then the environment.
+fn machine_host() -> str needs { anyr.Cli } {
+    let name: str = std.sys.Env.hostname() ?? ""
+    if !name.trim().is_empty() { return "${name.trim()}" }
+    for k in ["HOSTNAME", "COMPUTERNAME", "HOST"] {
+        let v = std.sys.Env.var(k) ?? ""
+        if !v.trim().is_empty() { return "${v.trim()}" }
+    }
+    "device"
+}
+
+pub fn start_device_flow(base_url: str, tool: Option<str>) -> DeviceStart needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let url = anyr.http.join_api(base_url, "/v1/auth/cli/device/start")
+    let body = device_start_body(tool, device_key_label())
+    let first: std.Result<anyr.http.Reply, anyr.exit.Fail> = try anyr.http.http_post(url, .None, .Some(body.clone()))
+    let reply = match move first {
+        .Ok(r) => r
+        .Err(e) => {
+            if !e.message.contains("could not connect") { fail e }
+            std.sys.Clock.sleep(std.time.millis(300))
+            anyr.http.http_post(url, .None, .Some(body.clone()))?
+        }
+    }
+    if !reply.is_success() { fail anyr.exit.err(device_start_failure(reply.status)) }
+    parse_device_start(reply.body)?
+}
+
+/// What to print when device login cannot start, before the paste prompt.
+pub fn login_fallback_notice(err: str) -> str {
+    let out = "$err\n\n"
+    if err.contains("/auth/cli/device/start") || err.contains("could not connect") {
+        out.push("That URL is the CLI's POST call, not a page to open.\n")
+        out.push("Sign in at https://anyrouter.dev/cli/device\n")
+        out.push("Or paste a key from https://anyrouter.dev/dashboard/keys")
+    } else {
+        out.push("Paste a key from https://anyrouter.dev/dashboard/keys")
+    }
+    out
+}
+
+/// What a device-start answer other than 2xx reads as.
+pub fn device_start_failure(status: u16) -> str { "Sign-in failed (HTTP $status)." }
+
+/// The device-start request: the launching tool and the name for the new key.
+pub fn device_start_body(tool: Option<str>, key_label: str) -> str {
+    let body = anyr.json.object()
+    body.push("key_label", anyr.json.s(key_label))
+    if tool is .Some(t) {
+        if !t.is_empty() { body.push("tool", anyr.json.s(t)) }
+    }
+    anyr.json.compact((move body).finish())
+}
+
+/// What the poll loop does after one answer.
+pub enum PollAction {
+    Continue
+    SlowDown
+    GiveUp(str)
+}
+
+/// `outcome` is None for a transport failure.
+pub fn poll_action(outcome: Option<DevicePoll>, elapsed_secs: u64, net_errors: u32, expires_in: u64) -> PollAction {
+    if outcome.is_none() && net_errors >= 5 {
+        return .GiveUp("Device login lost contact with the server after several retries. Check your network and re-run.")
+    }
+    if elapsed_secs >= expires_in { return .GiveUp("Device login code expired. Re-run to start a new login.") }
+    match outcome {
+        .Some(p) => match p {
+            .SlowDown => .SlowDown
+            .Denied => .GiveUp("Device login was denied by the user.")
+            .Expired => .GiveUp("Device login code expired. Re-run to start a new login.")
+            .Failed(msg) => .GiveUp(msg.clone())
+            .Pending | .Ready(_) => .Continue
+        }
+        .None => .Continue
+    }
+}
+
+/// One poll: None when the gateway did not answer.
+pub fn poll_once(base_url: str, start: DeviceStart) -> Option<DevicePoll> needs { anyr.Cli } {
+    let url = anyr.http.join_api(base_url, "/v1/auth/cli/device/token")
+    let body = anyr.json.object()
+    body.push("device_code", anyr.json.s(start.device_code))
+    let payload = anyr.json.compact((move body).finish())
+    let answer: std.Result<anyr.http.Reply, anyr.exit.Fail> = try anyr.http.http_post(url, .None, .Some(payload))
+    match answer {
+        .Ok(r) => .Some(parse_device_token(r.status, r.body))
+        .Err(_) => .None
+    }
+}
+
+/// Poll until the login is approved, refused or expired.
+pub fn poll_device_token(base_url: str, start: DeviceStart) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let interval_ms = std.num.max(start.interval * 1000, 1000)
+    let started = std.sys.Clock.now()
+    let net_errors: u32 = 0
+    let expires_secs = std.num.max(start.expires_in, 60)
+    loop {
+        std.sys.Clock.sleep(std.time.millis(interval_ms.to_i64()))
+        let outcome = poll_once(base_url, start)
+        if outcome is .Some(p) {
+            if p is .Ready(key) { return key.clone() }
+        }
+        let elapsed = (std.sys.Clock.now() - started) / 1_000_000_000
+        let failed = outcome.is_none()
+        let consecutive = if failed { net_errors + 1 } else { net_errors }
+        match poll_action(outcome, elapsed, consecutive, expires_secs) {
+            .Continue => {
+                if failed {
+                    std.sys.Stdio.eprintln(anyr.term.warn("Network error while polling. Retrying…"))
+                    net_errors = consecutive
+                } else {
+                    net_errors = 0
+                }
+            }
+            .SlowDown => {
+                net_errors = 0
+                interval_ms += 5000
+            }
+            .GiveUp(msg) => fail anyr.exit.err(msg)
+        }
+    }
+}
+
+pub fn login_via_device(base_url: str, tool: Option<str>, open_browser: bool) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let start = start_device_flow(base_url, tool)?
+    let opened = open_browser && open_url(start.verification_uri)
+    print_device_block(start, opened)
+    poll_device_token(base_url, start)?
+}
+
+pub struct AcquiredKey {
+    api_key: str
+    source: str
+}
+
+/// Exits 4 (auth). Without a terminal the device flow and a piped key still work.
+fn no_terminal_login_error() -> anyr.exit.Fail needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    anyr.exit.tag(anyr.exit.AUTH, "not signed in, and there is no terminal to ask for a key\n${anyr.term.dim("hint:")} run `$bin login --device`, pipe a key with `$bin login --key -`, or set ANYROUTER_API_KEY")
+}
+
+fn pasted() -> AcquiredKey needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let api_key = anyr.term.prompt_secret("Paste your AnyRouter API key (sk-ar-...): ")?
+    if api_key.is_empty() { fail anyr.exit.err("No key entered.") }
+    AcquiredKey { api_key, source: "paste" }
+}
+
+/// Priority: --key / ANYROUTER_API_KEY → --device → TTY paste / auto device.
+pub fn acquire_api_key(parsed: anyr.parse.ParsedArgs, base_url: str, tool: Option<str>) -> AcquiredKey needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if anyr.parse.string_flag(parsed.flags, "key") is .Some(raw) {
+        if anyr.key.key_from_flag(raw, true)? is .Some(pair) {
+            return AcquiredKey { api_key: pair.0.clone(), source: if pair.1 { "stdin" } else { "--key" } }
+        }
+    }
+    let env_key = std.sys.Env.var("ANYROUTER_API_KEY") ?? ""
+    if !env_key.trim().is_empty() {
+        return AcquiredKey { api_key: "${env_key.trim()}", source: "ANYROUTER_API_KEY" }
+    }
+    if parsed.flag_true("device") || parsed.flag_true("device-code") {
+        let key = login_via_device(base_url, tool, browser_likely_available())?
+        return AcquiredKey { api_key: key, source: "device code" }
+    }
+    // Machine output (`--json`, `ANYR_OUTPUT=json`, `--quiet`) never logs in,
+    // even on a TTY: an agent driving anyr cannot answer a device-code page.
+    let interactive = anyr.term.is_interactive() && !parsed.flag_true("yes") && !anyr.term.machine_output(parsed)
+    if !interactive { fail no_terminal_login_error() }
+
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln(anyr.term.bold("Welcome to AnyRouter"))
+    std.sys.Stdio.eprintln(anyr.term.dim("One key runs Claude Code, Codex, Grok Build and the rest through the gateway."))
+    std.sys.Stdio.eprintln("")
+
+    if parsed.flag_true("paste") { return pasted()? }
+
+    let open_browser = browser_likely_available()
+    let device: std.Result<str, anyr.exit.Fail> = try login_via_device(base_url, tool, open_browser)
+    match move device {
+        .Ok(key) => AcquiredKey { api_key: key, source: if open_browser { "browser" } else { "device code" } }
+        .Err(e) => {
+            std.sys.Stdio.eprintln(anyr.term.warn(login_fallback_notice(e.message)))
+            std.sys.Stdio.eprintln("")
+            pasted()?
+        }
+    }
+}

@@ -1,6 +1,165 @@
-/// `anyr config` (src/cmd/config_status.rs). Not in the Blood build yet.
+/// `anyr config` (src/cmd/config_status.rs).
 namespace anyr.cmd.config_status
 
+fn label(text: str) -> str needs { anyr.Cli } {
+    let padded = "$text"
+    while padded.len() < 12 { padded.push(" ") }
+    anyr.term.dim(padded)
+}
+
+fn row(name: str, value: str) needs { anyr.Cli } {
+    anyr.out.line("  ${label(name)}  $value")
+}
+
+pub fn print_config_status(parsed: anyr.parse.ParsedArgs, path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cfg = anyr.key.load_config_if_present(path) ?? anyr.config.Config.empty()
+    let profile = cfg.profiles.get_cloned(cfg.active_profile)
+    let key = anyr.key.resolve_api_key(parsed.flags, profile)
+    let base = anyr.key.resolve_base_url(parsed.flags, profile)
+    // Account and credits cost two network calls; a pipe or script gets the
+    // local settings at once unless it asks with --verbose.
+    let online = anyr.term.is_interactive() || parsed.flag_true("verbose")
+    let me: Option<anyr.http.MeInfo> = .None
+    let balance: Option<f64> = .None
+    let restricted = false
+    if online {
+        if key is .Some(k) {
+            let got: std.Result<anyr.http.MeInfo, anyr.exit.Fail> = try anyr.http.fetch_me(base, k)
+            if move got is .Ok(m) { me = .Some(move m) }
+            let credits: std.Result<std.json.Value, anyr.exit.Fail> = try anyr.http.fetch_credits(base, k)
+            match credits {
+                .Ok(c) => {
+                    balance = match c.get_view("balance") {
+                        .Some(v) => v.as_f64()
+                        .None => Option.None
+                    }
+                }
+                .Err(e) => { restricted = e.message.contains(anyr.http.SCOPE_ERROR) }
+            }
+        }
+    }
+    let account = match me {
+        .Some(m) => m.display_label()
+        .None => cfg.active_profile.clone()
+    }
+    let email = match me {
+        .Some(m) => m.email ?? ""
+        .None => ""
+    }
+    let account_value = if email.is_empty() || account.contains(email) { account.clone() } else { "${account}  ${email}" }
+    let p = profile ?? anyr.config.Profile.empty()
+    let model = anyr.spawn.display_model_id(p.default_model_or_default())
+    let agent = cfg.preferred_agent(.None) ?? "claude"
+    let credits_value = match balance {
+        .Some(n) => anyr.http.format_usd(n)
+        .None => "-"
+    }
+    let bin = anyr.help.invoked_bin()
+    anyr.out.line("")
+    row("account", account_value)
+    row("key", anyr.key.mask_api_key(key))
+    row("model", anyr.term.model_id(model))
+    row("auto", p.pinned_preset_or_default())
+    row("agent", agent)
+    if online {
+        let shown = if restricted {
+            anyr.term.dim("- (restricted key: no credits scope)")
+        } else if credits_value == "-" {
+            anyr.term.dim("-")
+        } else {
+            anyr.term.ok(credits_value)
+        }
+        row("credits", shown)
+    }
+    row("channel", cfg.channel_name())
+    row("auto_update", if cfg.auto_update_on() { anyr.term.ok("on") } else { "off" })
+    if cfg.mcp_auto is .Some(on) { row("mcp_auto", if on { "on" } else { "off" }) }
+    for (name, value) in anyr.cmd.settings.launcher_rows(cfg) { row(name, value) }
+    anyr.out.line("")
+    anyr.out.line("  ${anyr.term.dim("$$ $bin config set launcher.claude.model <id>")}  ${anyr.term.dim("per-agent settings")}")
+    anyr.out.line("  ${anyr.term.dim("$$ $bin config get --json")}    ${anyr.term.dim("for scripts")}")
+    anyr.out.line("  ${anyr.term.dim("$$ $bin config use work")}      ${anyr.term.dim("switch account")}")
+    anyr.out.line("  ${anyr.term.dim("$$ $bin models --pick")}        ${anyr.term.dim("interactive picker only when asked")}")
+    anyr.out.line("")
+}
+
+fn get_json(parsed: anyr.parse.ParsedArgs, path: str) -> u8 needs { anyr.Cli } {
+    let cfg = anyr.key.load_config_if_present(path) ?? anyr.config.Config.empty()
+    let profile = cfg.profiles.get_cloned(cfg.active_profile)
+    let key = anyr.key.resolve_api_key(parsed.flags, profile)
+    let api_key = std.json.Value.Null
+    let source = "none"
+    if key is .Some(k) {
+        let flag = anyr.parse.string_flag(parsed.flags, "key") ?? ""
+        let stored = match profile {
+            .Some(p) => p.api_key ?? ""
+            .None => ""
+        }
+        let env_key = std.sys.Env.var("ANYROUTER_API_KEY") ?? ""
+        source = if anyr.parse.string_flag(parsed.flags, "key").is_some() && flag.trim() == k {
+            "flag"
+        } else if !stored.is_empty() && stored.trim() == k && env_key.trim() != k {
+            "config"
+        } else {
+            "env"
+        }
+        api_key = anyr.json.s(anyr.key.mask_api_key(.Some(k.clone())))
+    }
+    let accounts: Vec<std.json.Value> = []
+    for name in cfg.profiles.keys_cloned() { accounts.push(anyr.json.s(name)) }
+    let o = anyr.json.object()
+    o.push("path", anyr.json.s(path))
+    o.push("active_profile", anyr.json.s(cfg.active_profile))
+    o.push("api_key", api_key)
+    o.push("api_key_source", anyr.json.s(source))
+    o.push("default_model", match profile {
+        .Some(p) => anyr.json.s(anyr.spawn.display_model_id(p.default_model_or_default()))
+        .None => anyr.json.null()
+    })
+    o.push("launcher", anyr.cmd.settings.launcher_json(cfg))
+    o.push("accounts", anyr.json.array(move accounts))
+    o.push("auto_update", anyr.json.b(cfg.auto_update_on()))
+    o.push("channel", anyr.json.s(cfg.channel_name()))
+    anyr.cmd.view.print_json((move o).finish())
+    0
+}
+
 pub fn run_config(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("config")
+    let path = anyr.config.path_for(parsed)
+    let sub = parsed.passthrough.get_cloned(0)
+    if sub is .None {
+        if parsed.flag_true("json") { return get_json(parsed, path) }
+        if anyr.tui.wants_dump(parsed) || parsed.flag_true("pick") {
+            return anyr.cmd.menu.run_launcher(parsed, .Settings)?
+        }
+        print_config_status(parsed, path)?
+        return 0
+    }
+    let verb = sub ?? ""
+    if verb == "path" {
+        if parsed.flag_true("json") {
+            let o = anyr.json.object()
+            o.push("path", anyr.json.s(path))
+            anyr.cmd.view.print_json((move o).finish())
+        } else {
+            anyr.out.line(path)
+        }
+        return 0
+    }
+    if verb == "use" {
+        let name = match parsed.passthrough.get_cloned(1) {
+            .Some(n) => n
+            .None => fail anyr.cmd.dispatch.hint("Usage: {bin} config use <account>")
+        }
+        return anyr.cmd.account.run_account_use(parsed, name)?
+    }
+    if verb == "edit" || verb == "open" { return anyr.cmd.config_file.run(verb, parsed)? }
+    if verb == "set" || verb == "unset" { return anyr.cmd.settings.run(verb, parsed)? }
+    if verb == "get" {
+        if parsed.passthrough.len() > 1 { return anyr.cmd.settings.run("get", parsed)? }
+        if parsed.flag_true("json") { return get_json(parsed, path) }
+        print_config_status(parsed, path)?
+        return 0
+    }
+    fail anyr.cmd.dispatch.hint("Unknown config command \"$verb\". Try: {bin} config · {bin} config get|set|unset <key> · {bin} config path · {bin} config edit|open · {bin} config use <account>")
 }

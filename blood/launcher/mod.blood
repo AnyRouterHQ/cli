@@ -1,6 +1,16 @@
 /// The fullscreen launcher (src/launcher/). Not in the Blood build yet.
 namespace anyr.launcher
 
+/// The screen the launcher opens on; an agent's screen names its id.
+@derive(Eq)
+pub enum Screen {
+    Home
+    Agent(str)
+    Account
+    Settings
+    Login
+}
+
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     fail anyr.cmd.dispatch.not_built("menu")
 }
