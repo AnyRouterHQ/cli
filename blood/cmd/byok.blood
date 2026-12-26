@@ -1,6 +1,367 @@
-/// `anyr byok` (src/cmd/byok.rs). Not in the Blood build yet.
+/// `anyr byok`: bring-your-own provider keys, optionally donated to the community
+/// pool (src/cmd/byok.rs). Keys are read from `ANYR_BYOK_KEY`, piped stdin or a
+/// hidden prompt; they are never taken as arguments, echoed or logged.
 namespace anyr.cmd.byok
 
+/// Env var holding the provider key for non-interactive `byok add`.
+const KEY_ENV: str = "ANYR_BYOK_KEY"
+
+/// Mirrors `POOL_CONSENT_VERSION` / `POOL_CONSENT_TEXT` in the anyrouter repo.
+/// The server rejects other versions.
+const POOL_CONSENT_VERSION: str = "v5"
+
+const POOL_CONSENT_TEXT: str = "By donating this key, you authorize AnyRouter to use it to serve requests from other users. Usage will appear on your provider account. You may withdraw at any time. Provider ToS may restrict this — you are responsible for compliance with your provider's terms. On paid coverage you set a USD-per-million price per model (from $0 up to 10% over the upstream list). Pool callers pay that price from AnyRouter credits. A model you leave unpriced is charged at your provider's list price, or, if you choose runtime dynamic pricing, at the cost your provider reports for each request, never more than the list price. For requests charged at a price you set or at runtime dynamic pricing, you are credited what the caller paid minus AnyRouter's platform fee of 10%. For other requests, your reward is based on your provider's list price for the requests your key serves."
+
+const DASHBOARD_BYOK: str = "https://anyrouter.dev/dashboard/byok"
+
 pub fn run_byok(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("byok")
+    let args = parsed.passthrough.clone()
+    let donate = parsed.flag_true("donate")
+    let first: str = if args.is_empty() { "" } else { args[0].clone() }
+    // `anyr byok --donate <provider>` means `add`.
+    let skip: u64 = 1
+    let verb: str = if args.is_empty() { if donate { "add" } else { "list" } }
+        else if first == "list" || first == "ls" { "list" }
+        else if first == "add" || first == "new" { "add" }
+        else if first == "rm" || first == "remove" || first == "delete" { "rm" }
+        else if first == "test" { "test" }
+        else if first == "providers" { "providers" }
+        else if donate {
+            skip = 0
+            "add"
+        } else {
+            let bin = anyr.help.invoked_bin()
+            fail usage("unknown byok command \"$first\"; use: $bin byok [list|add <provider> [--donate]]")
+        }
+    let rest: Vec<str> = []
+    for i in skip..args.len() { rest.push(args[i].clone()) }
+    match verb {
+        "list" => run_list(mgmt_ctx(parsed)?)?
+        "rm" => run_rm(parsed, rest)?
+        "test" => run_test(parsed, rest)?
+        "providers" => run_providers(parsed)?
+        _ => run_add(parsed, rest, donate)?
+    }
+}
+
+fn usage(msg: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    let mark = anyr.term.err("error:")
+    anyr.exit.usage("$mark $msg")
+}
+
+/// BYOK routes take a management key (`ak_…`), not an inference key.
+fn mgmt_ctx(parsed: anyr.parse.ParsedArgs) -> anyr.api.Ctx needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let ctx = anyr.api.context(parsed)
+    let key = match ctx.management_key {
+        .Some(k) => k.clone()
+        .None => fail anyr.api.management_key_missing("byok needs", "read:byok and write:byok")
+    }
+    anyr.api.Ctx { base: ctx.base.clone(), key: .Some(key), json: ctx.json }
+}
+
+fn str_field(v: std.json.Value, name: str) -> Option<str> { anyr.json.str_at(v, "/$name") }
+
+fn bool_field(v: std.json.Value, name: str) -> Option<bool> {
+    match anyr.json.at(v, "/$name") {
+        .Some(x) => x.as_bool()
+        .None => .None
+    }
+}
+
+/// `kind` from the server when present; otherwise an active row in the donated
+/// list; `unknown` when that list could not be read.
+fn classify(key: std.json.Value, donated: Option<Vec<std.json.Value>>) -> str {
+    let kind: str = str_field(key, "kind") ?? ""
+    if kind == "donated" || kind == "byok" { return kind }
+    let list = match donated {
+        .Some(d) => d.clone()
+        .None => return "unknown"
+    }
+    let id = str_field(key, "id")
+    for d in list {
+        let status: str = str_field(d, "status") ?? ""
+        if id.is_some() && str_field(d, "byok_key_id") == id && status != "revoked" { return "donated" }
+    }
+    "byok"
+}
+
+fn badge(kind: str) -> str {
+    if kind == "byok" { "BYOK" } else if kind == "donated" { "DONATED" } else { "?" }
+}
+
+fn run_list(ctx: anyr.api.Ctx) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let keys = anyr.api.rows(anyr.api.get(ctx, "/v1/auth/byok?source=cli", true)?)
+    let needs_join = false
+    for k in keys {
+        if anyr.json.at(k, "/kind").is_none() { needs_join = true }
+    }
+    let donated: Option<Vec<std.json.Value>> = .Some([])
+    if needs_join {
+        try {
+            donated = .Some(anyr.api.rows(anyr.api.get(ctx, "/v1/byok/donated?source=cli", true)?))
+        } catch {
+            _ => { donated = .None }
+        }
+    }
+    let unknown = false
+    let out: Vec<std.json.Value> = []
+    for k in keys {
+        let kind = classify(k, donated.clone())
+        if kind == "unknown" { unknown = true }
+        let label: str = if ctx.json { kind.clone() } else { badge(kind) }
+        out.push(anyr.json.with(k, "kind", anyr.json.s(label)))
+    }
+    let code = anyr.api.list(ctx, anyr.json.array(move out), ["kind", "provider_id", "id", "label", "key_preview"])
+    if unknown { std.sys.Stdio.eprintln(anyr.term.dim("note: could not read donated keys; source shown as ? (see the dashboard)")) }
+    code
+}
+
+/// Exactly one `<provider>` word, or a usage error naming `verb`.
+fn one_provider(rest: Vec<str>, verb: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if rest.len() == 1 && !rest[0].is_empty() { return rest[0].clone() }
+    let bin = anyr.help.invoked_bin()
+    fail usage("usage: $bin byok $verb <provider>")
+}
+
+fn run_rm(parsed: anyr.parse.ParsedArgs, rest: Vec<str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let provider = one_provider(rest, "rm")?
+    anyr.api.confirm(parsed, "Delete the saved $provider key?")?
+    let ctx = mgmt_ctx(parsed)?
+    let part = anyr.api.encode(provider)
+    let res: std.json.Value = try {
+        anyr.api.send(ctx, "DELETE", "/v1/auth/byok/$part", .None, true)?
+    } catch {
+        e => {
+            if anyr.api.absent_ok(parsed, e, "provider", provider) { return 0 }
+            fail e
+        }
+    }
+    // The server answers `{"deleted": false}` when no key was saved.
+    let missing = bool_field(res, "deleted") == .Some(false)
+    if missing && anyr.api.absent_ok(parsed, anyr.exit.tag(anyr.exit.NOT_FOUND, ""), "provider", provider) { return 0 }
+    if ctx.json { anyr.cmd.view.print_json(res.clone()) }
+    if missing {
+        let mark = anyr.term.err("error:")
+        std.sys.Stdio.eprintln("$mark no saved key for $provider")
+        return 1
+    }
+    if !ctx.json {
+        let mark = anyr.term.ok("Removed")
+        anyr.out.line("$mark  $provider key deleted")
+    }
+    0
+}
+
+/// Outcome of a key test: pass/fail plus the one line to show.
+struct Verdict {
+    ok: bool
+    line: str
+}
+
+/// Rust's `{:.0}`: half goes to the even whole number.
+fn whole_text(v: f64) -> str {
+    let n = v.to_i64()
+    let rest = v - n.to_f64()
+    if rest > 0.5 || (rest == 0.5 && n % 2 != 0) { n += 1 }
+    "$n"
+}
+
+/// `POST /auth/byok/test-inference` body (a saved key, one real call).
+fn inference_verdict(provider: str, r: std.json.Value) -> Verdict {
+    if bool_field(r, "ok") == .Some(true) {
+        let backend: str = str_field(r, "backend") ?? "provider"
+        let latency: f64 = match anyr.json.at(r, "/latency_ms") {
+            .Some(x) => x.as_f64() ?? 0.0
+            .None => 0.0
+        }
+        let ms = whole_text(latency)
+        return Verdict { ok: true, line: "$provider key works (via $backend, ${ms}ms)" }
+    }
+    let message = str_field(r, "error_message")
+    let detail: str = if message.is_some() { message ?? "" } else { str_field(r, "error_code") ?? "the provider rejected the call" }
+    let credit = if bool_field(r, "provider_out_of_credit") == .Some(true) { " (your provider account is out of credit)" } else { "" }
+    Verdict { ok: false, line: "$provider key failed: $detail$credit" }
+}
+
+/// `POST /byok/test-key` body (a key that is not saved yet).
+fn probe_verdict(provider: str, r: std.json.Value) -> Verdict {
+    let state: str = str_field(r, "validation_state") ?? ""
+    if state == "validated" { return Verdict { ok: true, line: "$provider key is valid" } }
+    if state == "unvalidated" { return Verdict { ok: true, line: "$provider key could not be checked by the provider (unverified)" } }
+    let diagnostics: str = match anyr.json.at(r, "/diagnostics") {
+        .Some(d) => anyr.json.compact(d)
+        .None => ""
+    }
+    let short = ""
+    let count: u64 = 0
+    for c in std.text.chars(diagnostics) {
+        if count == 200 { break }
+        short.push_char(c)
+        count += 1
+    }
+    Verdict { ok: false, line: "$provider key was rejected: $short" }
+}
+
+/// Strip the secret from any text that may reach the terminal.
+fn redact(text: str, secret: str) -> str {
+    if secret.len() >= 4 { std.text.replace(text, secret, "[redacted]") } else { text.clone() }
+}
+
+fn stdin_key() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let data = try { std.sys.Stdio.read_all_bytes(1_048_576)? } catch {
+        e => fail anyr.exit.err("could not read the provider key from stdin: ${anyr.api.os_reason(e)}")
+    }
+    let text = try { std.text.from_utf8_slice(data.view_of())? } catch {
+        std.Malformed { .. } => fail anyr.exit.err("could not read the provider key from stdin: stream did not contain valid UTF-8")
+    }
+    "${text.trim()}"
+}
+
+fn run_test(parsed: anyr.parse.ParsedArgs, rest: Vec<str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let provider = one_provider(rest, "test")?
+    let ctx = mgmt_ctx(parsed)?
+    let unsaved = parsed.flag_true("key-stdin")
+    let secret = ""
+    if unsaved {
+        secret = stdin_key()?
+        if secret.is_empty() { fail usage("no provider key on stdin") }
+    }
+    let body = anyr.json.object()
+    body.push("provider_id", anyr.json.s(provider))
+    if unsaved { body.push("api_key", anyr.json.s(secret)) }
+    let text = anyr.json.compact((move body).finish())
+    let path: str = if unsaved { "/v1/byok/test-key" } else { "/v1/auth/byok/test-inference" }
+    let res: std.json.Value = try {
+        anyr.api.send(ctx, "POST", path, .Some(text), true)?
+    } catch {
+        e => fail anyr.exit.Fail { code: e.code, message: redact(e.message, secret), request_id: e.request_id.clone() }
+    }
+    let verdict: Verdict = if unsaved { probe_verdict(provider, res) } else { inference_verdict(provider, res) }
+    let line = redact(verdict.line, secret)
+    if ctx.json {
+        anyr.out.line(redact(anyr.json.compact(res), secret))
+    } else if verdict.ok {
+        let mark = anyr.term.ok("ok")
+        anyr.out.line("$mark  $line")
+    } else {
+        let mark = anyr.term.err("error:")
+        std.sys.Stdio.eprintln("$mark $line")
+    }
+    if verdict.ok { 0 } else { 1 }
+}
+
+/// Rows for `byok providers`: id, name, free tier, and the account's badge.
+fn provider_rows(providers: Vec<std.json.Value>, keys: Option<Vec<std.json.Value>>) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for p in providers {
+        let id: str = str_field(p, "id") ?? ""
+        let held: str = ""
+        if keys is .Some(all) {
+            for k in all {
+                if (str_field(k, "provider_id") ?? "") != id || str_field(k, "provider_id").is_none() { continue }
+                if (str_field(k, "kind") ?? "") == "donated" {
+                    held = "donated"
+                } else if held != "donated" {
+                    held = "ready"
+                }
+            }
+        }
+        let name: str = str_field(p, "name") ?? ""
+        let free = if bool_field(p, "freeTier") == .Some(true) { "free tier" } else { "" }
+        out.push([id, name, free, held])
+    }
+    out
+}
+
+fn run_providers(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let plain = anyr.api.context(parsed)
+    let body = anyr.api.get(plain, "/v1/byok/providers", false)?
+    if plain.json {
+        anyr.cmd.view.print_json(move body)
+        return 0
+    }
+    // Badges need the account's keys; without a management key show the bare list.
+    let keys: Option<Vec<std.json.Value>> = .None
+    try {
+        keys = .Some(anyr.api.rows(anyr.api.get(mgmt_ctx(parsed)?, "/v1/auth/byok?source=cli", true)?))
+    } catch {
+        _ => {}
+    }
+    anyr.cmd.view.print_table(["provider", "name", "free", "yours"], provider_rows(anyr.api.rows(body), keys))
+    0
+}
+
+/// Read the provider key: env var, else piped stdin, else hidden prompt.
+fn read_key() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let held: str = anyr.env(KEY_ENV) ?? ""
+    if !held.trim().is_empty() { return "${held.trim()}" }
+    if !std.sys.Stdio.is_tty(0) { return stdin_key()? }
+    let typed = anyr.term.prompt_secret("Provider API key (hidden): ")?
+    "${typed.trim()}"
+}
+
+fn run_add(parsed: anyr.parse.ParsedArgs, rest: Vec<str>, donate: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    if rest.is_empty() { fail usage("missing <provider>; usage: $bin byok add <provider> [--donate] [--yes]") }
+    let provider = rest[0].clone()
+    // Never echo the extra argument: it is likely the key itself.
+    if rest.len() > 1 { fail usage("the provider key is not accepted as an argument (it would land in shell history). Pipe it on stdin, set $KEY_ENV, or enter it at the prompt.") }
+    let yes = parsed.skip_confirm()
+    // Usage checks before any read or request: a donation needs consent.
+    if donate { anyr.api.require_yes_off_tty(parsed, "Donating a key shares it with the community pool; it needs your consent.")? }
+    let ctx = mgmt_ctx(parsed)?
+    let secret = read_key()?
+    if secret.is_empty() { fail usage("no provider key given; pipe it on stdin, set $KEY_ENV, or enter it at the prompt") }
+    if donate {
+        std.sys.Stdio.eprintln("$POOL_CONSENT_TEXT\n")
+        if !yes && !anyr.term.confirm("Donate this $provider key to the community pool?") {
+            std.sys.Stdio.eprintln(anyr.term.dim("Cancelled. Nothing was sent."))
+            return 1
+        }
+    }
+    let body = anyr.json.object()
+    body.push("provider_id", anyr.json.s(provider))
+    body.push("api_key", anyr.json.s(secret))
+    body.push("source", anyr.json.s("cli"))
+    body.push("kind", anyr.json.s(if donate { "donated" } else { "byok" }))
+    let text = anyr.json.compact((move body).finish())
+    let created: std.json.Value = try {
+        anyr.api.send(ctx, "POST", "/v1/auth/byok", .Some(text), true)?
+    } catch {
+        e => fail anyr.exit.Fail { code: e.code, message: redact(e.message, secret), request_id: e.request_id.clone() }
+    }
+    let id: str = str_field(created, "id") ?? ""
+    let preview: str = str_field(created, "key_preview") ?? ""
+    let shown_id = anyr.term.dim(id)
+    if !donate {
+        let mark = anyr.term.ok("Added")
+        anyr.out.line("$mark  $provider $preview  BYOK  $shown_id")
+        return 0
+    }
+    if id.is_empty() {
+        let mark = anyr.term.err("error:")
+        fail anyr.exit.err("$mark key saved as private BYOK, but the server returned no id to donate. Donate it from $DASHBOARD_BYOK")
+    }
+    let donation = anyr.json.object()
+    donation.push("byok_key_id", anyr.json.s(id))
+    donation.push("consent", anyr.json.s(POOL_CONSENT_VERSION))
+    donation.push("source", anyr.json.s("cli"))
+    donation.push("kind", anyr.json.s("donated"))
+    let sent = anyr.json.compact((move donation).finish())
+    try {
+        let _ = anyr.api.send(ctx, "POST", "/v1/byok/donated", .Some(sent), true)?
+    } catch {
+        // Keep only the status line: the generic `login` hint is wrong here,
+        // since no CLI credential can donate yet.
+        e => {
+            let clean = redact(e.message, secret)
+            let lines = clean.lines()
+            let status: str = if lines.is_empty() { "" } else { lines[0].clone() }
+            let note = anyr.term.dim("note:")
+            fail anyr.exit.err("$status\n$note the key was saved as a private BYOK key ($id) but not donated. Donate it from $DASHBOARD_BYOK")
+        }
+    }
+    let mark = anyr.term.ok("Donated")
+    anyr.out.line("$mark  $provider $preview  DONATED  $shown_id")
+    0
 }
