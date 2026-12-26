@@ -138,6 +138,9 @@ integration tests faster, build them once and reuse them:
 - A linear `Option<T>` bound to `.None` cannot be reassigned later: have one function return the whole tuple. Release it with `match move`.
 - The launcher sleeps in `std.sys.Poll` on stdin and a `Waker` that workers ring after they send (not on Windows, which cannot poll a console).
 
+- A trap writes its message before `std.os.term_exit_*` restores the terminal (`push_trap_body` in the compiler's `llvm_rt_prelude.blood`), so with the alternate screen up the message is lost. Nothing in the program can change that order.
+- The Rust HTTP client is ureq 2, not reqwest: it follows a 307 or 308 only for a request with no body, drops `Authorization` on every redirect, and fails on the fifth 3xx.
+
 ## Rules
 
 - Never run a Blood build of `anyr` against the real home: always set `ANYROUTER_HOME` to a temp
