@@ -138,10 +138,11 @@ jobs:
         if: matrix.lang != 'rust'
         run: python compare/run.py build "$LANG_ID"
 
+      # api_post_waits_for_a_reply_slower_than_thirty_seconds needs more than 30 s.
       - name: integration tests
         run: >
           python compare/run.py test "$LANG_ID" --exes target/conformance-exes
-          --timeout 30 --check-parity --out "results/test-$LANG_ID.json"
+          --timeout 60 --check-parity --out "results/test-$LANG_ID.json"
 
       - uses: actions/upload-artifact@v4
         if: always()
