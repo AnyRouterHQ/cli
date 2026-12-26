@@ -1,0 +1,166 @@
+/// Scoping flags for `anyr keys create|update` (spend limit, endpoints, expiry)
+/// and the `keys show` view (src/cmd/key_scope.rs).
+namespace anyr.cmd.key_scope
+
+/// Chat-shaped names are one grant on the server, so each expands to the group.
+fn paths_of(name: str) -> Vec<str> {
+    let paths: Vec<str> = match name {
+        "chat" | "messages" | "responses" => ["/api/v1/chat/completions", "/api/v1/messages", "/api/v1/responses"]
+        "embeddings" => ["/api/v1/embeddings"]
+        "moderations" => ["/api/v1/moderations"]
+        "rerank" => ["/api/v1/rerank"]
+        "documents" => ["/api/v1/documents/parse"]
+        "speech" => ["/api/v1/audio/speech"]
+        "decisions" => ["/api/v1/systemone"]
+        "mcp" => ["/api/v1/mcp"]
+        "me" => ["/api/v1/me"]
+        "relay" => ["/api/v1/relay"]
+        "models" => ["/api/v1/models"]
+        "keys" => ["/api/v1/keys"]
+        "credits" => ["/api/v1/credits"]
+        "logs" => ["/api/v1/logs"]
+        "dashboard" => ["/api/v1/dashboard"]
+        "trace" => ["/api/v1/trace"]
+        _ => []
+    }
+    paths
+}
+
+/// `30d`, `12h`, `45m`, `2w` to seconds.
+fn parse_duration(s: str) -> i64 fails { anyr.exit.Fail } {
+    let bad = "--expires must look like 30d, 12h, 45m or 2w, got \"$s\"."
+    if s.is_empty() || !s.is_char_boundary(s.len() - 1) { fail anyr.exit.usage(bad) }
+    let unit = s.byte(s.len() - 1)
+    let parsed: Option<i64> = try std.num.parse_i64(s[..s.len() - 1])
+    let n: i64 = match parsed {
+        .Some(x) => x
+        .None => fail anyr.exit.usage(bad)
+    }
+    let mult: i64 = if unit == 'm' { 60 } else if unit == 'h' { 3600 } else if unit == 'd' { 86400 } else if unit == 'w' { 604800 } else { 0 }
+    if mult == 0 || n <= 0 { fail anyr.exit.usage(bad) }
+    n * mult
+}
+
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Unix seconds to `YYYY-MM-DDTHH:MM:SSZ`.
+fn iso_utc(secs: i64) -> str {
+    let day = anyr.civil.ymd(secs)
+    let rest = secs % 86_400
+    if rest < 0 { rest += 86_400 }
+    let h = two(rest / 3600)
+    let m = two(rest % 3600 / 60)
+    let s = two(rest % 60)
+    "${day}T$h:$m:${s}Z"
+}
+
+fn endpoint_paths(csv: str) -> Vec<str> fails { anyr.exit.Fail } {
+    let out: Vec<str> = []
+    for part in csv.split(",") {
+        let name = "${part.trim()}"
+        if name.is_empty() { continue }
+        let paths = paths_of(name)
+        if paths.is_empty() {
+            fail anyr.exit.usage("unknown endpoint \"$name\"; use a comma list of: chat, messages, responses, embeddings, moderations, rerank, documents, speech, decisions, mcp, me, relay, models, keys, credits, logs, dashboard, trace.")
+        }
+        for p in paths {
+            if !out.contains(p) { out.push(p.clone()) }
+        }
+    }
+    if out.is_empty() { fail anyr.exit.usage("--endpoints needs at least one name.") }
+    out
+}
+
+/// Request-body fields from `--limit/--reset/--endpoints/--expires` and, for
+/// updates, `--disable/--enable`. Only the flags given appear in the body.
+pub fn scope_fields(parsed: anyr.parse.ParsedArgs, now_secs: i64) -> std.BTreeMap<str, std.json.Value> fails { anyr.exit.Fail } {
+    let body: std.BTreeMap<str, std.json.Value> = std.BTreeMap.new()
+    if anyr.parse.string_flag(parsed.flags, "limit") is .Some(raw) {
+        let read: std.Result<f64, std.Malformed> = try std.num.parse_f64(raw)
+        let n: f64 = match read {
+            .Ok(x) => if x >= 0.0 && x - x == 0.0 { x } else { -1.0 }
+            .Err(_) => -1.0
+        }
+        if n < 0.0 { fail anyr.exit.usage("--limit must be a non-negative number, got \"$raw\".") }
+        let _ = body.insert("limit", anyr.json.f(n))
+    }
+    if anyr.parse.string_flag(parsed.flags, "reset") is .Some(r) {
+        if !anyr.one_of(r, ["daily", "weekly", "monthly"]) { fail anyr.exit.usage("--reset must be one of: daily, weekly, monthly.") }
+        let _ = body.insert("limit_reset", anyr.json.s(r))
+    }
+    if anyr.parse.string_flag(parsed.flags, "endpoints") is .Some(csv) {
+        let paths: Vec<std.json.Value> = []
+        for p in endpoint_paths(csv)? { paths.push(anyr.json.s(p)) }
+        let _ = body.insert("allowed_endpoints", anyr.json.array(move paths))
+    }
+    if anyr.parse.string_flag(parsed.flags, "expires") is .Some(e) {
+        let _ = body.insert("expires_at", anyr.json.s(iso_utc(now_secs + parse_duration(e)?)))
+    }
+    let disable = parsed.flag_true("disable")
+    let enable = parsed.flag_true("enable")
+    if disable && enable { fail anyr.exit.usage("pass only one of --disable and --enable.") }
+    if disable || enable {
+        let _ = body.insert("disabled", anyr.json.b(disable))
+    }
+    body
+}
+
+fn shown(k: std.json.Value, name: str) -> str {
+    match anyr.json.at(k, "/$name") {
+        .None => "-"
+        .Some(v) => match v {
+            .Null => "-"
+            .Str(s) => s.clone()
+            _ => anyr.json.compact(v)
+        }
+    }
+}
+
+fn number(k: std.json.Value, name: str) -> Option<f64> {
+    match anyr.json.at(k, "/$name") {
+        .Some(v) => v.as_f64()
+        .None => .None
+    }
+}
+
+fn usd(k: std.json.Value, name: str) -> str {
+    match number(k, name) {
+        .Some(n) => anyr.http.format_usd(n)
+        .None => "-"
+    }
+}
+
+pub fn render_show(k: std.json.Value) -> str needs { anyr.Cli } {
+    let limit: str = match number(k, "limit") {
+        .None => "none"
+        .Some(l) => match anyr.json.str_at(k, "/limit_reset") {
+            .Some(r) => "${anyr.http.format_usd(l)} ($r)"
+            .None => anyr.http.format_usd(l)
+        }
+    }
+    let names: Vec<str> = []
+    if anyr.json.at(k, "/allowed_endpoints") is .Some(list) {
+        if list is .List(_) {
+            for p in anyr.api.rows(list) {
+                if p is .Str(s) {
+                    let name: str = s.clone()
+                    while name.starts_with("/api/v1/") { name = "${name[8..]}" }
+                    names.push(name)
+                }
+            }
+        }
+    }
+    let endpoints: str = if names.is_empty() { "all" } else { std.text.join(names, ", ") }
+    let disabled = match anyr.json.at(k, "/disabled") {
+        .Some(v) => v.as_bool() == .Some(true)
+        .None => false
+    }
+    let status = if disabled { "disabled" } else { "active" }
+    let rows: Vec<(str, str)> = [("name", shown(k, "name")), ("hash", shown(k, "hash")), ("status", status), ("limit", limit), ("spent", usd(k, "real_usage")), ("remaining", usd(k, "limit_remaining")), ("endpoints", endpoints), ("expires", shown(k, "expires_at"))]
+    let out = ""
+    for r in rows {
+        let label = anyr.term.dim(anyr.help.pad(r.0, 10))
+        out.push("$label  ${r.1}\n")
+    }
+    out
+}

@@ -1194,7 +1194,8 @@ pub fn write_config(config: Config, path: str) needs { anyr.Cli } fails { anyr.e
     let body = serialize_config(config)
     let tmp = tmp_path(path)
     // A stale tmp from a crashed run could carry a looser mode; start clean.
-    let _ = (try std.sys.Fs.remove(tmp)).is_ok()
+    // `unlink`, not `Fs.remove`: that one takes an empty directory too.
+    std.os.unlink_quiet(tmp)
     try { write_new(tmp, body)? } catch {
         std.sys.IoError { kind, .. } => {
             let _ = (try std.sys.Fs.remove(tmp)).is_ok()

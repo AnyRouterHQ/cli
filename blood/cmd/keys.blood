@@ -1,5 +1,4 @@
-/// `anyr keys` (src/cmd/keys.rs). Not in the Blood build yet. `set_agent_key` is
-/// real: `agents` uses it.
+/// `anyr keys` (src/cmd/keys.rs).
 namespace anyr.cmd.keys
 
 /// Store `key` as `agent`'s own launch key. Returns the key it replaced.
@@ -12,6 +11,626 @@ pub fn set_agent_key(mut cfg: anyr.config.Config, agent: str, key: str) -> Optio
     previous
 }
 
+/// The config, the gateway and the key that list and create keys.
+struct Credential {
+    path: str
+    cfg: anyr.config.Config
+    base: str
+    key: str
+    /// The account a key minted for an agent lands in.
+    account: str = ""
+}
+
+fn keys_credential(parsed: anyr.parse.ParsedArgs) -> Credential needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.path_for(parsed)
+    let cfg = anyr.key.config_for_credential(path, parsed.flags)?
+    let name: str = anyr.parse.string_flag(parsed.flags, "profile") ?? cfg.active_profile.clone()
+    let profile = anyr.key.profile_or_default(cfg, name, parsed.flags)?
+    let base = anyr.key.resolve_base_url(parsed.flags, .Some(profile.clone()))
+    let key = match anyr.key.resolve_api_key(parsed.flags, .Some(profile)) {
+        .Some(k) => k
+        .None => fail anyr.cmd.dispatch.hint("No stored credential. Run \"{bin} login\" first.")
+    }
+    Credential { path, cfg: move cfg, base, key }
+}
+
+/// The account a key minted for `agent` lands in, and its stored credential.
+/// `--key` and `ANYROUTER_API_KEY` are refused: they would mint in their own
+/// account, and the env var would keep beating the new key at launch.
+fn agent_mint_credential(parsed: anyr.parse.ParsedArgs, agent: str) -> Credential needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let env_key: str = anyr.env("ANYROUTER_API_KEY") ?? ""
+    let what: str = if anyr.parse.string_flag(parsed.flags, "key").is_some() { "--key" }
+        else if !env_key.trim().is_empty() && !anyr.key.is_dummy_key(env_key) { "ANYROUTER_API_KEY" }
+        else { "" }
+    if !what.is_empty() {
+        fail anyr.cmd.dispatch.hint("$what is set, so the new key would be minted in that key's account, not $agent's, and $what also beats every agent key at launch. Drop it, or create without --agent: {bin} keys create")
+    }
+    let path = anyr.config.path_for(parsed)
+    let cfg = match anyr.key.load_config_if_present(path) {
+        .Some(c) => c
+        .None => fail anyr.key.no_key_error()
+    }
+    let found = anyr.key.account_for_agent(cfg, parsed.flags, agent)
+    let account = found.0.clone()
+    let profile = match cfg.profiles.get_cloned(account) {
+        .Some(p) => p
+        .None => {
+            let bin = anyr.help.invoked_bin()
+            fail anyr.exit.err("Account \"$account\" was not found. See: $bin account list")
+        }
+    }
+    let key = match anyr.key.resolve_api_key(parsed.flags, .Some(profile.clone())) {
+        .Some(k) => k
+        .None => {
+            let whose: str = if found.1 { " (bound to $agent)" } else { "" }
+            let missing = anyr.cmd.dispatch.hint("Account \"$account\"$whose has no key. Sign in to it: {bin} login --profile $account")
+            fail anyr.exit.tag(anyr.exit.AUTH, missing.message)
+        }
+    }
+    let base = anyr.key.resolve_base_url(parsed.flags, .Some(profile))
+    Credential { path, cfg: move cfg, base, key, account }
+}
+
+fn key_ctx(parsed: anyr.parse.ParsedArgs, base: str, key: str) -> anyr.api.Ctx {
+    anyr.api.Ctx { base: base.clone(), key: .Some(key.clone()), json: parsed.flag_true("json") }
+}
+
+/// PATCH and DELETE on `/keys/{hash}` refuse the `sk-ar-` login key: they need
+/// an `ak_` key, with the same base URL the login key used.
+fn mutation_ctx(parsed: anyr.parse.ParsedArgs, base: str, what: str) -> anyr.api.Ctx needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let ctx = anyr.api.management_ctx(anyr.api.context(parsed), what, "write:llm-keys")?
+    ctx.base = base.clone()
+    ctx
+}
+
+/// The one key matching `needle`: its id, its hash or a hash prefix, or the last
+/// four characters of the key.
+fn resolve_key(rows: Vec<anyr.http.RemoteKey>, needle: str) -> anyr.http.RemoteKey needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let matches: Vec<u64> = []
+    for i in 0..rows.len() {
+        let r = rows[i].clone()
+        if r.id == needle || r.hash.starts_with(needle) || (needle.len() == 4 && anyr.cmd.key_audit.last4(r.masked) == needle) {
+            matches.push(i)
+        }
+    }
+    if matches.len() == 1 { return rows[matches[0]].clone() }
+    if matches.is_empty() {
+        let missing = anyr.cmd.dispatch.hint("No key matches \"$needle\". See: {bin} keys list")
+        fail anyr.exit.tag(anyr.exit.NOT_FOUND, missing.message)
+    }
+    fail anyr.exit.err("\"$needle\" matches ${matches.len()} keys — use the key id or a longer hash prefix.")
+}
+
+/// The newest active key named exactly `name`, for `keys create --if-missing`.
+fn active_key_named(rows: Vec<anyr.http.RemoteKey>, name: str) -> Option<anyr.http.RemoteKey> {
+    for r in anyr.http.keys_newest_first(rows.clone()) {
+        if r.active && r.name == name { return .Some(r.clone()) }
+    }
+    .None
+}
+
+/// `keys create --if-missing` found the key: its metadata, never a secret.
+fn print_existing_key(parsed: anyr.parse.ParsedArgs, row: anyr.http.RemoteKey) needs { anyr.Cli } {
+    if parsed.flag_true("json") {
+        let body = anyr.json.object()
+        body.push("name", anyr.json.s(row.name))
+        body.push("hash", anyr.json.s(row.hash))
+        body.push("id", anyr.json.s(row.id))
+        body.push("masked", anyr.json.s(row.masked))
+        body.push("created_at", anyr.json.opt_s(row.created_at))
+        body.push("created", anyr.json.b(false))
+        anyr.cmd.view.print_json((move body).finish())
+    } else {
+        // stderr: `KEY=$(… --quiet)` must never capture a sentence as a key.
+        let short = anyr.cmd.key_audit.short_ref(row)
+        std.sys.Stdio.eprintln("Key \"${row.name}\" already exists ($short); nothing created.")
+    }
+}
+
+fn default_key_name(agent: Option<str>) -> str needs { anyr.Cli } {
+    let found = anyr.env("HOSTNAME")
+    let host: str = if found.is_some() { found ?? "device" } else { anyr.env("HOST") ?? "device" }
+    let short: str = "${host.split(".")[0]}"
+    let name: str = match agent {
+        .Some(a) => "cli-$a-$short"
+        .None => "cli-$short"
+    }
+    let out = ""
+    let count: u64 = 0
+    for c in std.text.chars(name) {
+        if count == 40 { break }
+        out.push_char(c)
+        count += 1
+    }
+    out
+}
+
+/// `--agent <id>`, checked against the known coding agents.
+fn agent_flag(parsed: anyr.parse.ParsedArgs) -> Option<str> fails { anyr.exit.Fail } {
+    match anyr.cmd.models.flag_agent(parsed) {
+        .Some(a) => .Some(anyr.cmd.models.known_agent(a)?)
+        .None => .None
+    }
+}
+
+/// Drop `agent`'s own launch key. Returns the key it removed.
+fn unset_agent_key(mut cfg: anyr.config.Config, agent: str) -> Option<str> {
+    let old: Option<str> = .None
+    if cfg.agents.get_cloned(agent) is .Some(found) {
+        let binding = found
+        if binding.api_key is .Some(k) {
+            if !k.trim().is_empty() { old = .Some(k.clone()) }
+        }
+        binding.api_key = .None
+        let _ = cfg.agents.insert(agent.clone(), binding)
+    }
+    cfg.prune_empty_agents()
+    old
+}
+
+fn print_agent_key_saved(agent: str, key: str, replaced: Option<str>) needs { anyr.Cli } {
+    let mark = anyr.term.ok("Saved")
+    let shown = anyr.key.mask_api_key(.Some(key.clone()))
+    anyr.out.line("$mark  $agent key  $shown")
+    if replaced is .Some(old) {
+        if old != key {
+            let masked = anyr.key.mask_api_key(.Some(old.clone()))
+            anyr.out.line(anyr.term.dim("Replaced $masked. It still works until you revoke it."))
+        }
+    }
+}
+
+/// Save `key` as the key of the account in use.
+fn save_profile_key(mut cred: Credential, key: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let active = cred.cfg.active_profile.clone()
+    if cred.cfg.profiles.get_cloned(active) is .Some(found) {
+        let p = found
+        p.api_key = .Some(key.clone())
+        let _ = cred.cfg.profiles.insert(active, move p)
+    }
+    anyr.config.write_config(cred.cfg, cred.path)?
+}
+
+fn word(parsed: anyr.parse.ParsedArgs, i: u64) -> Option<str> {
+    if i < parsed.passthrough.len() { .Some(parsed.passthrough[i].clone()) } else { .None }
+}
+
+const SET_USAGE: str = "Usage: {bin} keys set --agent <agent> -   (reads the key from stdin)"
+
 pub fn run_keys(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("keys")
+    let sub: str = word(parsed, 0) ?? "list"
+    // `ls` and `rm` / `delete` are hidden aliases.
+    match sub {
+        "list" | "ls" => run_list(parsed)?
+        "create" => run_create(parsed)?
+        "show" | "update" => run_show(parsed, sub)?
+        "set" => {
+            let agent = match agent_flag(parsed)? {
+                .Some(a) => a
+                .None => fail anyr.cmd.dispatch.hint(SET_USAGE)
+            }
+            let raw = match word(parsed, 1) {
+                .Some(r) => r
+                .None => fail anyr.cmd.dispatch.hint(SET_USAGE)
+            }
+            if raw != "-" { fail anyr.cmd.dispatch.hint("Pass - and paste the key on stdin, so it stays out of your shell history: {bin} keys set --agent <agent> -") }
+            if std.sys.Stdio.is_tty(0) { 
+                try { std.sys.Stdio.write_err_bytes(std.bytes.of_str("Paste the key for $agent, then press Enter: "))? } catch { std.sys.IoError { .. } => {} }
+            }
+            let key: str = match anyr.key.key_from_flag("-", false)? {
+                .Some(found) => found.0.clone()
+                .None => fail anyr.cmd.dispatch.hint(SET_USAGE)
+            }
+            let path = anyr.config.path_for(parsed)
+            let cfg = anyr.key.load_config_if_present(path) ?? anyr.config.Config.empty()
+            let replaced = set_agent_key(mut cfg, agent, key)?
+            anyr.config.write_config(cfg, path)?
+            print_agent_key_saved(agent, key, replaced)
+            0
+        }
+        "unset" => {
+            let agent = match agent_flag(parsed)? {
+                .Some(a) => a
+                .None => fail anyr.cmd.dispatch.hint("Usage: {bin} keys unset --agent <agent>")
+            }
+            let path = anyr.config.path_for(parsed)
+            let cfg = match anyr.key.load_config_if_present(path) {
+                .Some(c) => c
+                .None => {
+                    anyr.out.line("$agent has no key of its own.")
+                    return 0
+                }
+            }
+            let old = match unset_agent_key(mut cfg, agent) {
+                .Some(k) => k
+                .None => {
+                    anyr.out.line("$agent has no key of its own.")
+                    return 0
+                }
+            }
+            anyr.config.write_config(cfg, path)?
+            let mark = anyr.term.ok("Removed")
+            let masked = anyr.key.mask_api_key(.Some(old.clone()))
+            anyr.out.line("$mark  $agent key  $masked")
+            let start = if old.len() > 4 { old.floor_char_boundary(old.len() - 4) } else { 0 }
+            let tail = "${old[start..]}"
+            anyr.out.line(anyr.term.dim(anyr.help.with_bin("$agent now launches with its account key. The removed key still works until you revoke it: {bin} keys revoke $tail")))
+            0
+        }
+        "use" => fail anyr.cmd.dispatch.hint("This machine cannot fetch another key's secret. Get a fresh key: {bin} login, or paste one copied from the dashboard: {bin} login --key -")
+        "audit" => run_audit(parsed)?
+        "rotate" => run_rotate(parsed)?
+        "revoke" | "rm" | "delete" => run_revoke(parsed)?
+        _ => fail anyr.cmd.dispatch.hint("Unknown keys subcommand \"$sub\". Try: list | create | set | unset | show | update | audit | rotate | revoke")
+    }
+}
+
+fn run_list(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cred = keys_credential(parsed)?
+    let rows = anyr.http.keys_newest_first(anyr.http.fetch_keys(cred.base, cred.key)?)
+    if parsed.flag_true("json") {
+        let payload: Vec<std.json.Value> = []
+        for r in rows {
+            let item = anyr.json.object()
+            item.push("name", anyr.json.s(r.name))
+            item.push("hash", anyr.json.s(r.hash))
+            item.push("masked", anyr.json.s(r.masked))
+            item.push("created_at", anyr.json.opt_s(r.created_at))
+            item.push("last_used_at", anyr.json.opt_s(r.last_used_at))
+            item.push("active", anyr.json.b(r.active))
+            item.push("current", anyr.json.b(anyr.http.is_active_key_row(r.masked, .Some(cred.key.clone()))))
+            payload.push((move item).finish())
+        }
+        anyr.cmd.view.print_json(anyr.json.array(move payload))
+        return 0
+    }
+    if rows.is_empty() {
+        anyr.out.line(anyr.term.dim(anyr.help.with_bin("No API keys. Create one: {bin} keys create")))
+        return 0
+    }
+    let width: u64 = 4
+    for r in rows { width = std.num.max(width, r.name.len()) }
+    for r in rows {
+        let marker = if anyr.http.is_active_key_row(r.masked, .Some(cred.key.clone())) { "*" } else { " " }
+        let state = if r.active { "" } else { "  (disabled)" }
+        let name = anyr.help.pad(r.name, width)
+        let used: str = r.last_used_at ?? "never used"
+        anyr.out.line("$marker $name  ${r.masked}  $used$state")
+    }
+    anyr.out.line("")
+    anyr.out.line(anyr.term.dim(anyr.help.with_bin("* = key this machine uses · new key: {bin} login · unused keys: {bin} keys audit")))
+    0
+}
+
+fn run_create(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let agent = agent_flag(parsed)?
+    // An existing key's secret cannot be fetched, so it could not be saved for
+    // the agent.
+    if agent.is_some() && parsed.flag_true("if-missing") {
+        fail anyr.cmd.dispatch.hint("--if-missing cannot save an existing key for --agent; its secret is shown only once. Use: {bin} keys create --agent <agent>")
+    }
+    let cred: Credential = match agent {
+        .Some(a) => agent_mint_credential(parsed, a)?
+        .None => keys_credential(parsed)?
+    }
+    let given = anyr.parse.string_flag(parsed.flags, "name")
+    let named: str = if given.is_some() { given ?? "" } else { word(parsed, 1) ?? "" }
+    let name: str = "${named.trim()}"
+    if name.is_empty() { name = default_key_name(agent) }
+    if parsed.flag_true("if-missing") {
+        if active_key_named(anyr.http.fetch_keys(cred.base, cred.key)?, name) is .Some(row) {
+            print_existing_key(parsed, row)
+            return 0
+        }
+    }
+    let fields = anyr.cmd.key_scope.scope_fields(parsed, anyr.civil.now_secs())?
+    let _ = fields.remove("disabled")
+    let _ = fields.insert("name", anyr.json.s(name))
+    let ctx = key_ctx(parsed, cred.base, cred.key)
+    let created = anyr.api.send(ctx, "POST", "/v1/keys", .Some(object_text(fields)), true)?
+    let key: str = anyr.json.str_at(created, "/key") ?? ""
+    if key.is_empty() { fail anyr.exit.err("Create-key response did not include a key.") }
+    let nested = anyr.json.str_at(created, "/data/hash")
+    let hash: str = if nested.is_some() { nested ?? "" } else { anyr.json.str_at(created, "/hash") ?? "" }
+    let as_json = parsed.flag_true("json")
+    let account: str = if cred.account.is_empty() { cred.cfg.active_profile.clone() } else { cred.account.clone() }
+    let quiet = parsed.flag_true("quiet")
+    if agent is .Some(a) {
+        // Show the secret before saving: if the save fails, this is its only copy.
+        let binding = cred.cfg.agents.get_cloned(a) ?? anyr.config.AgentBinding.empty()
+        let bound = binding.profile.clone()
+        let replaced = binding.api_key.clone()
+        binding.api_key = .Some(key.clone())
+        let _ = cred.cfg.agents.insert(a.clone(), binding)
+        let save_error = ""
+        try {
+            anyr.config.write_config(cred.cfg, cred.path)?
+        } catch {
+            e => { save_error = e.message.clone() }
+        }
+        if as_json {
+            print_created_json(name, hash, key, agent, account, save_error.is_empty())
+        } else if quiet {
+            anyr.out.line(key)
+        } else {
+            anyr.out.line("Created \"$name\" in ${cred.account}:\n\n  $key\n\nShown once.")
+        }
+        if !save_error.is_empty() { fail anyr.exit.err("The key above was not saved for $a: $save_error") }
+        if bound is .Some(other) {
+            if other != cred.account {
+                std.sys.Stdio.eprintln(anyr.term.dim("$a is bound to $other, but this key is in ${cred.account}. Its own key wins at launch."))
+            }
+        }
+        if !quiet && !as_json { print_agent_key_saved(a, key, replaced) }
+        return 0
+    }
+    if as_json {
+        // No prompt under --json; save only on explicit --yes/--ok.
+        let save = parsed.skip_confirm()
+        if save { save_profile_key(mut cred, key)? }
+        print_created_json(name, hash, key, agent, account, save)
+        return 0
+    }
+    if quiet {
+        anyr.out.line(key)
+        return 0
+    }
+    anyr.out.line("Created \"$name\":\n\n  $key\n\nShown once — store it now.")
+    if parsed.skip_confirm() || (anyr.term.is_interactive() && anyr.term.confirm("Use this key for the current profile?")) {
+        save_profile_key(mut cred, key)?
+        let mark = anyr.term.ok("Saved")
+        anyr.out.line("$mark  saved to config.yaml")
+    }
+    0
+}
+
+fn print_created_json(name: str, hash: str, key: str, agent: Option<str>, account: str, saved: bool) needs { anyr.Cli } {
+    let body = anyr.json.object()
+    body.push("name", anyr.json.s(name))
+    body.push("hash", anyr.json.s(hash))
+    body.push("key", anyr.json.s(key))
+    body.push("agent", anyr.json.opt_s(agent))
+    body.push("account", anyr.json.s(account))
+    body.push("saved", anyr.json.b(saved))
+    body.push("created", anyr.json.b(true))
+    anyr.cmd.view.print_json((move body).finish())
+}
+
+fn object_text(map: std.BTreeMap<str, std.json.Value>) -> str {
+    let out = anyr.json.object()
+    for k in map.keys_cloned() { out.push(k, map.get_cloned(k) ?? anyr.json.null()) }
+    anyr.json.compact((move out).finish())
+}
+
+fn run_show(parsed: anyr.parse.ParsedArgs, sub: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let hash = match word(parsed, 1) {
+        .Some(h) => h
+        .None => fail anyr.cmd.dispatch.hint("Usage: {bin} keys $sub <hash>   (find hashes: {bin} keys list)")
+    }
+    let cred = keys_credential(parsed)?
+    let ctx = key_ctx(parsed, cred.base, cred.key)
+    // A bad flag stays a usage error even before the management key check.
+    let update: Option<str> = .None
+    if sub == "update" {
+        let fields = anyr.cmd.key_scope.scope_fields(parsed, anyr.civil.now_secs())?
+        if fields.len() == 0 { fail anyr.cmd.dispatch.hint("Nothing to update. Pass --limit, --reset, --endpoints, --expires, --disable or --enable.") }
+        update = .Some(object_text(fields))
+    }
+    // Listing stays on the login key; the PATCH needs an ak_ key.
+    if update.is_some() { ctx = mutation_ctx(parsed, cred.base, "key updates")? }
+    let row = resolve_key(anyr.http.fetch_keys(cred.base, cred.key)?, hash)?
+    let url = "/v1/keys/${row.hash}"
+    if update is .Some(body) {
+        let _ = anyr.api.send_key_mutation(ctx, "PATCH", url, .Some(body.clone()), "Key update")?
+        if !ctx.json {
+            let mark = anyr.term.ok("Updated")
+            anyr.out.line("$mark  updated \"${row.name}\" (${row.masked})")
+            return 0
+        }
+    }
+    let key = anyr.api.get(ctx, url, true)?
+    if ctx.json { anyr.cmd.view.print_json(move key) } else { anyr.out.text(anyr.cmd.key_scope.render_show(key)) }
+    0
+}
+
+/// The server's key hash: SHA-256 of the secret, lower-case hex.
+fn key_hash(key: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(key))
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for i in 0..32 {
+        out.push_byte(hex.byte((digest[i] >> 4).to_u64()))
+        out.push_byte(hex.byte((digest[i] & 0x0f).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+/// Point every stored copy of the key whose hash is `hash` (a profile's key or an
+/// agent's own key) at `new`. Returns where each copy was.
+fn replace_stored_key(mut cfg: anyr.config.Config, hash: str, new: str) -> Vec<str> {
+    let hits: Vec<str> = []
+    for n in cfg.profiles.keys_cloned() {
+        if cfg.profiles.get_cloned(n) is .Some(found) {
+            let p = found
+            let held: str = p.api_key ?? ""
+            if p.api_key.is_some() && key_hash("${held.trim()}") == hash {
+                p.api_key = .Some(new.clone())
+                let _ = cfg.profiles.insert(n.clone(), move p)
+                hits.push("account $n")
+            }
+        }
+    }
+    for n in cfg.agents.keys_cloned() {
+        if cfg.agents.get_cloned(n) is .Some(found) {
+            let b = found
+            let held: str = b.api_key ?? ""
+            if b.api_key.is_some() && key_hash("${held.trim()}") == hash {
+                b.api_key = .Some(new.clone())
+                let _ = cfg.agents.insert(n.clone(), move b)
+                hits.push("agent $n")
+            }
+        }
+    }
+    hits
+}
+
+/// `keys rotate`: a new secret for an existing key. The old secret stops working
+/// at once, so every copy stored in config.yaml is replaced. Needs a management
+/// key with write:llm-keys.
+fn run_rotate(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let needle = match word(parsed, 1) {
+        .Some(n) => n
+        .None => fail anyr.cmd.dispatch.hint("Usage: {bin} keys rotate <last4|id|hash> [--yes]   (find keys: {bin} keys list)")
+    }
+    anyr.api.require_yes_off_tty(parsed, "Rotate key $needle?")?
+    let cred = keys_credential(parsed)?
+    let mctx = mutation_ctx(parsed, cred.base, "key rotations")?
+    let row = resolve_key(anyr.http.fetch_keys(cred.base, cred.key)?, needle)?
+    let short = anyr.cmd.key_audit.short_ref(row)
+    if !parsed.skip_confirm() && !anyr.term.confirm("Rotate \"${row.name}\" ($short)? Its current secret stops working now.") {
+        return 1
+    }
+    let bin = anyr.help.invoked_bin()
+    let check = "The key may already be rotated, and its old secret dead. Check: $bin keys list"
+    let rotated: std.json.Value = try {
+        anyr.api.send(mctx, "POST", "/v1/keys/${row.hash}/rotate", .Some("{}"), true)?
+    } catch {
+        e => {
+            if anyr.exit.refine(e.code, e.message) == anyr.exit.NETWORK {
+                fail anyr.exit.Fail { code: e.code, message: "${e.message}\nThe rotate request got no answer. $check", request_id: e.request_id.clone() }
+            }
+            fail e
+        }
+    }
+    let key: str = anyr.json.str_at(rotated, "/key") ?? ""
+    if key.is_empty() { fail anyr.exit.err("The rotate response did not include the new secret. $check") }
+    let hash = key_hash(key)
+    // Save before printing: a stdout that closes early must not leave the new
+    // secret both unshown and unsaved.
+    let stored: Vec<str> = []
+    let save_error = ""
+    if anyr.key.load_config_if_present(cred.path) is .Some(found) {
+        let cfg = found.clone()
+        stored = replace_stored_key(mut cfg, row.hash, key)
+        if !stored.is_empty() {
+            try {
+                anyr.config.write_config(cfg, cred.path)?
+            } catch {
+                e => { save_error = e.message.clone() }
+            }
+        }
+    }
+    let as_json = parsed.flag_true("json")
+    let quiet = parsed.flag_true("quiet")
+    let places = std.text.join(stored, ", ")
+    if as_json {
+        let list: Vec<std.json.Value> = []
+        for s in stored { list.push(anyr.json.s(s)) }
+        let body = anyr.json.object()
+        body.push("name", anyr.json.s(row.name))
+        body.push("hash", anyr.json.s(hash))
+        body.push("key", anyr.json.s(key))
+        body.push("stored", anyr.json.array(move list))
+        body.push("saved", anyr.json.b(!stored.is_empty() && save_error.is_empty()))
+        body.push("rotated", anyr.json.b(true))
+        anyr.cmd.view.print_json((move body).finish())
+    } else if quiet {
+        anyr.out.line(key)
+    } else {
+        anyr.out.line("Rotated \"${row.name}\":\n\n  $key\n\nShown once — store it now. The old secret no longer works.")
+    }
+    if !save_error.is_empty() { fail anyr.exit.err("The key above was not saved to config.yaml ($places): $save_error") }
+    if !as_json && !quiet && !stored.is_empty() {
+        let mark = anyr.term.ok("Saved")
+        anyr.out.line("$mark  $places now uses the new key")
+    }
+    // A key from --key or ANYROUTER_API_KEY beats config.yaml and cannot be
+    // updated from here.
+    let flag = anyr.parse.string_flag(parsed.flags, "key")
+    let outside: Option<str> = if flag.is_some() { flag } else { anyr.env("ANYROUTER_API_KEY") }
+    if outside is .Some(k) {
+        if key_hash("${k.trim()}") == row.hash {
+            std.sys.Stdio.eprintln(anyr.term.dim("--key or ANYROUTER_API_KEY holds the old secret, which no longer works; replace it with the new key."))
+        }
+    }
+    0
+}
+
+fn run_revoke(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let hash = match word(parsed, 1) {
+        .Some(h) => h
+        .None => fail anyr.cmd.dispatch.hint("Usage: {bin} keys revoke <last4|id|hash>   (find keys: {bin} keys list)")
+    }
+    anyr.api.require_yes_off_tty(parsed, "Revoke key $hash?")?
+    let cred = keys_credential(parsed)?
+    let rows = anyr.http.fetch_keys(cred.base, cred.key)?
+    let row: anyr.http.RemoteKey = try {
+        resolve_key(rows, hash)?
+    } catch {
+        e => {
+            if anyr.api.absent_ok(parsed, e, "key", hash) { return 0 }
+            fail e
+        }
+    }
+    let short = anyr.cmd.key_audit.short_ref(row)
+    if !parsed.skip_confirm() {
+        let this_machine = if anyr.http.is_active_key_row(row.masked, .Some(cred.key.clone())) { " This is the key this machine uses." } else { "" }
+        if !anyr.term.confirm("Revoke \"${row.name}\" ($short)?$this_machine") { return 1 }
+    }
+    let mctx = mutation_ctx(parsed, cred.base, "key revocation")?
+    try {
+        anyr.http.delete_key(cred.base, mctx.need_key()?, row.hash)?
+    } catch {
+        // Revoked by someone else since the list: already gone.
+        e => {
+            if anyr.api.absent_ok(parsed, e, "key", hash) { return 0 }
+            fail e
+        }
+    }
+    let mark = anyr.term.ok("Revoked")
+    anyr.out.line("$mark  revoked \"${row.name}\" ($short)")
+    0
+}
+
+fn run_audit(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cred = keys_credential(parsed)?
+    let rows = anyr.http.fetch_keys(cred.base, cred.key)?
+    let found = anyr.cmd.key_audit.suggest_removals(rows.clone(), .Some(cred.key.clone()), anyr.civil.now_secs())
+    if parsed.flag_true("json") {
+        let payload: Vec<std.json.Value> = []
+        for s in found {
+            let item = anyr.json.object()
+            item.push("id", anyr.json.s(s.row.id))
+            item.push("name", anyr.json.s(s.row.name))
+            item.push("last4", anyr.json.s(anyr.cmd.key_audit.last4(s.row.masked)))
+            item.push("created_at", anyr.json.opt_s(s.row.created_at))
+            item.push("last_used_at", anyr.json.opt_s(s.row.last_used_at))
+            item.push("requests_30d", anyr.json.n(s.row.requests_30d))
+            item.push("reason", anyr.json.s(s.reason.code()))
+            item.push("detail", anyr.json.s(s.reason.text()))
+            payload.push((move item).finish())
+        }
+        anyr.cmd.view.print_json(anyr.json.array(move payload))
+        return 0
+    }
+    if found.is_empty() {
+        anyr.out.line("No unused keys. Checked ${rows.len()} keys.")
+        return 0
+    }
+    anyr.out.line("${found.len()} of ${rows.len()} keys look unused. Nothing is removed until you revoke it.")
+    let rule = ""
+    for _ in 0..40 { rule.push("─") }
+    anyr.out.line(anyr.term.dim(rule))
+    let width: u64 = 0
+    for s in found { width = std.num.max(width, s.row.name.len()) }
+    for s in found {
+        let name = anyr.help.pad(s.row.name, width)
+        let short = anyr.cmd.key_audit.short_ref(s.row)
+        let why = anyr.term.dim(s.reason.text())
+        anyr.out.line("$name  $short  $why")
+    }
+    anyr.out.line("")
+    let first = anyr.cmd.key_audit.revoke_ref(found[0].row)
+    anyr.out.line(anyr.term.dim(anyr.help.with_bin("Revoke one: {bin} keys revoke $first")))
+    0
 }
