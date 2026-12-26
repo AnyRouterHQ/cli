@@ -38,7 +38,7 @@ fn only_on(parsed: anyr.parse.ParsedArgs, flag: str, allowed: Vec<str>, sub: str
 }
 
 fn extra(words: Vec<str>, n: u64, sub: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    if words.get_cloned(n) is .Some(w) { fail usage("Unexpected argument \"$w\" for `relay $sub`.") }
+    if words.get_view(n) is .Some(w) { fail usage("Unexpected argument \"$w\" for `relay $sub`.") }
 }
 
 fn on_off(word: Option<str>, what: str) -> Option<bool> needs { anyr.Cli } fails { anyr.exit.Fail } {

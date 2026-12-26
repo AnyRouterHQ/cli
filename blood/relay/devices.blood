@@ -19,7 +19,7 @@ fn need_id(words: Vec<str>, verb: str, shape: str) -> str needs { anyr.Cli } fai
 }
 
 fn extra(words: Vec<str>, n: u64, verb: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    if words.get_cloned(n) is .Some(w) {
+    if words.get_view(n) is .Some(w) {
         fail anyr.relay.cli.bad("Unexpected argument \"$w\" for `relay devices $verb`.")
     }
 }

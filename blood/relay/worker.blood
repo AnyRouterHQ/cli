@@ -65,7 +65,7 @@ fn put(up: std.sync.Channel<Up>, serial: u64, move frame: anyr.relay.route.Clien
     up.send(Up.Frame { serial, frame }) is .Ok(_)
 }
 
-fn fail_request(up: std.sync.Channel<Up>, serial: u64, id: str, why: str) needs { std.tasks.Tasks, std.sys.Clock } {
+fn fail_request(up: std.sync.Channel<Up>, serial: u64, id: str, why: str) {
     let _ = up.send(Up.Verbose("request $id failed: $why"))
     let _sent = put(up, serial, .Error { id: id.clone(), message: "Local target unreachable: $why" })
 }
@@ -78,7 +78,7 @@ fn piece(text: std.bytes.Bytes, from: u64, to: u64) -> str {
 
 /// Queue `pending[..upto]` as chunks of at most 8 KiB, never splitting a
 /// character.
-fn put_chunks(up: std.sync.Channel<Up>, serial: u64, id: str, pending: std.bytes.Bytes, upto: u64) -> bool needs { std.tasks.Tasks, std.sys.Clock } {
+fn put_chunks(up: std.sync.Channel<Up>, serial: u64, id: str, pending: std.bytes.Bytes, upto: u64) -> bool {
     let at: u64 = 0
     while at < upto {
         let end = std.num.min(at + 8192, upto)
@@ -190,7 +190,7 @@ fn handle(serial: u64, id: str, url: str, body: str, up: std.sync.Channel<Up>, l
 }
 
 /// Take jobs until the queue closes.
-pub fn run(jobs: std.sync.Channel<Job>, up: std.sync.Channel<Up>, live: Live) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
+pub fn run(jobs: std.sync.Channel<Job>, up: std.sync.Channel<Up>, live: Live) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup, std.tasks.Tasks } {
     loop {
         let job: Job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         match move job {
