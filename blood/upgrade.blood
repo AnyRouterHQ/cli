@@ -423,34 +423,47 @@ fn verify_asset(url: str, tmp: str) -> str needs { anyr.Cli } fails { anyr.exit.
 const ANOTHER_UPDATE_RUNNING: str = "another anyr update is running; try again shortly"
 
 /// The lock every change to the installed binary and its state holds.
-fn try_lock() -> std.sys.Fs.Lock needs { anyr.Cli } fails { anyr.exit.Fail } {
+fn try_lock() -> std.os.Fd needs { anyr.Cli } fails { anyr.exit.Fail } {
     let dir = anyr.autoupdate.state_dir()
     try { anyr.config.ensure_private_dir(dir)? } catch {
         std.os.Errno { .. } => {}
         std.sys.IoError { .. } => {}
     }
+    // flock on the file itself, as the Rust build takes it: std's path lock
+    // uses a sibling sentinel, which the two builds would not share.
     let path = std.path.join(dir, "update.lock")
     try {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
         std.sys.Fs.close_quiet(move fd)
     } catch { std.sys.IoError { .. } => {} }
-    let got: Option<std.sys.Fs.Lock> = try { std.sys.Fs.try_lock_path(path)? } catch {
+    let fd = try { std.sys.Fs.open(path, .ReadWrite)? } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)
-            fail anyr.exit.err("could not lock $path: $why")
+            fail anyr.exit.err("could not open $path: $why")
         }
     }
-    match move got {
-        .Some(lock) => {
-            let pid = std.sys.Process.pid()
-            try { std.sys.write_text(path, "$pid\n")? } catch { std.sys.IoError { .. } => {} }
-            lock
+    let busy = false
+    let why = ""
+    try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .WouldBlock { busy = true } else { why = anyr.config.io_text(kind) }
         }
-        .None => fail anyr.exit.err(ANOTHER_UPDATE_RUNNING)
     }
+    if busy || !why.is_empty() {
+        std.sys.Fs.close_quiet(move fd)
+        if busy { fail anyr.exit.err(ANOTHER_UPDATE_RUNNING) }
+        fail anyr.exit.err("could not lock $path: $why")
+    }
+    // The pid is for a human reading the file; nothing parses it.
+    let pid = std.sys.Process.pid()
+    try {
+        std.sys.Fs.truncate(fd, 0)?
+        std.sys.Fs.write_all(fd, std.bytes.of_str("$pid\n").view_of())?
+    } catch { std.sys.IoError { .. } => {} }
+    fd
 }
 
-pub fn try_lock_quietly() -> Option<std.sys.Fs.Lock> needs { anyr.Cli } {
+pub fn try_lock_quietly() -> Option<std.os.Fd> needs { anyr.Cli } {
     try { .Some(try_lock()?) } catch { anyr.exit.Fail { .. } => .None }
 }
 
@@ -462,7 +475,7 @@ fn download_verified(url: str, dest: str, allow_downgrade: bool) -> (str, str) n
     }
     anyr.autoupdate.clear_stale_downloads(dest)
     let pid = std.sys.Process.pid()
-    let tmp = anyr.autoupdate.sibling(dest, "download.$pid")
+    let tmp = anyr.autoupdate.sibling(dest, "blood-download.$pid")
     let sha = ""
     try {
         download_binary(url, tmp)?
@@ -517,7 +530,7 @@ fn replace_binary(url: str, allow_downgrade: bool) needs { anyr.Cli } fails { an
 fn stage_binary(url: str, dest: str) -> (str, str) needs { anyr.Cli } fails { anyr.exit.Fail } {
     let done = download_verified(url, dest, false)?
     let tmp = done.0.clone()
-    let pending = anyr.autoupdate.sibling(dest, "pending")
+    let pending = anyr.autoupdate.sibling(dest, "blood-pending")
     try { std.sys.Fs.rename(tmp, pending)? } catch {
         std.sys.IoError { kind, .. } => {
             anyr.autoupdate.remove(tmp)
@@ -605,7 +618,7 @@ fn run_auto(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } {
             return 0
         }
     }
-    defer std.sys.Fs.Lock.release(move lock)
+    defer std.sys.Fs.close_quiet(move lock)
     let state = anyr.autoupdate.load()
     if anyr.autoupdate.checked_recently(state) && !parsed.flag_true("force") { return 0 }
     state.last_check = anyr.autoupdate.now_secs()
@@ -653,7 +666,7 @@ fn auto_stage(parsed: anyr.parse.ParsedArgs, mut state: anyr.autoupdate.State) n
     state.latest_seen = .Some(latest.clone())
     if fixture.is_some() || parsed.flag_true("dry-run") { return }
     let dest = install_dest()?
-    let staged = anyr.autoupdate.sibling(dest, "pending")
+    let staged = anyr.autoupdate.sibling(dest, "blood-pending")
     let pending: str = state.pending_version.clone() ?? ""
     if pending == latest && anyr.autoupdate.is_file(staged) { return }
     if anyr.autoupdate.package_manager_hint(dest) is .Some(hint) {
@@ -711,7 +724,7 @@ fn drop_pending(mut state: anyr.autoupdate.State) needs { anyr.Cli } {
 
 fn run_rollback() -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     let lock = try_lock()?
-    defer std.sys.Fs.Lock.release(move lock)
+    defer std.sys.Fs.close_quiet(move lock)
     let dest = install_dest()?
     anyr.autoupdate.rollback(dest)?
     let state = anyr.autoupdate.load()
@@ -821,7 +834,7 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
     let switched = channel_switch(parsed)?
     if switched is .Some(ch) {
         let lock = try_lock()?
-        defer std.sys.Fs.Lock.release(move lock)
+        defer std.sys.Fs.close_quiet(move lock)
         if persist_channel(ch)? {
             let name = ch.name()
             anyr.out.line("channel set to $name")
@@ -928,7 +941,7 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
         return 0
     }
     let lock = try_lock()?
-    defer std.sys.Fs.Lock.release(move lock)
+    defer std.sys.Fs.close_quiet(move lock)
     let spinner = start_spinner("Updating $from -> $to ($name channel)")
     let done = Done { tag: "" }
     try {

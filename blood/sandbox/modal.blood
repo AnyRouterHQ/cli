@@ -31,6 +31,8 @@ pub fn output(program: str, args: Vec<str>, needed: str) -> Exec needs { anyr.Cl
             let why = spawn_text(e)
             fail anyr.exit.err("$needed: $why")
         }
+        // A cut listing or tar must never be used as the whole one.
+        if done.truncated || done.timed_out { fail anyr.exit.err("$needed: output too large or timed out") }
         let code: i64 = match done.status {
             .Code { code } => code.to_i64()
             _ => 1

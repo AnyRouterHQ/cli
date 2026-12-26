@@ -76,12 +76,19 @@ pub fn pack(dir: str, include_env: bool) -> Vec<u8> needs { anyr.Cli } fails { a
             fail anyr.exit.err("tar: $why")
         }
     }
-    let done = anyr.sandbox.modal.output("tar", ["-C", dir.clone(), "--null", "-T", list.clone(), "-cf", "-"], "tar")?
+    // Through a file: a captured pipe stops at std.sys.MAX_CAPTURE_BYTES.
+    let tar = std.path.join(scratch, "workspace.tar")
+    let done = anyr.sandbox.modal.output("tar", ["-C", dir.clone(), "--null", "-T", list.clone(), "-cf", tar.clone()], "tar")?
     if done.code != 0 {
         let why = std.text.from_utf8_lossy(done.stderr.view_of())
         fail anyr.exit.err("tar: ${why.trim()}")
     }
-    done.stdout.clone()
+    try { std.sys.Fs.read(tar)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("tar: $why")
+        }
+    }
 }
 
 pub fn unpack_script() -> str {

@@ -58,7 +58,7 @@ pub fn saved_device_name() -> Option<str> needs { anyr.Cli } {
 }
 
 @derive(Copy)
-pub enum Field { Token, DeviceId, DeviceName }
+pub enum Field { Token, DeviceId, DeviceName, ApiKey }
 
 /// Write one relay field into the active profile of the shared config.
 pub fn write_field(field: Field, value: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
@@ -70,6 +70,7 @@ pub fn write_field(field: Field, value: str) needs { anyr.Cli } fails { anyr.exi
         .Token => entry.relay_token = .Some(value.clone())
         .DeviceId => entry.relay_device_id = .Some(value.clone())
         .DeviceName => entry.relay_device_name = .Some(value.clone())
+        .ApiKey => entry.api_key = .Some(value.clone())
     }
     let _ = cfg.profiles.insert(active, move entry)
     anyr.config.write_config(cfg, path)?

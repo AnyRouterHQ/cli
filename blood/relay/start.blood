@@ -18,9 +18,9 @@ fn unavailable(launch: bool) -> Vec<str> needs { anyr.Cli, anyr.relay.live.Log }
     out
 }
 
-/// `--model` / `--all`, then the saved choice, else every model. (The Rust
-/// build asks with a checklist at a terminal; that picker is not ported.)
-fn resolve_serve(choice: anyr.relay.route.ModelChoice, paths: anyr.relay.state.Paths, launch: bool) -> Vec<u64> needs { anyr.Cli, anyr.relay.live.Log } {
+/// `--model` / `--all`, then the saved choice, else a checklist at a terminal
+/// (saved), else every model.
+fn resolve_serve(choice: anyr.relay.route.ModelChoice, paths: anyr.relay.state.Paths, launch: bool) -> Vec<u64> needs { anyr.Cli, anyr.relay.live.Log } fails { anyr.exit.Fail } {
     let why = unavailable(launch)
     for m in 0..why.len() {
         if !why[m].is_empty() {
@@ -28,21 +28,46 @@ fn resolve_serve(choice: anyr.relay.route.ModelChoice, paths: anyr.relay.state.P
         }
     }
     match choice {
-        .All => anyr.relay.route.all_models_set()
+        .All => return anyr.relay.route.all_models_set()
         .Only(list) => {
             let out: Vec<u64> = []
             for m in 0..anyr.relay.servers.MODELS { if list.contains(m) { out.push(m) } }
-            out
+            return out
         }
-        .Default => match anyr.relay.state.load_prefs(paths).models {
-            .Some(saved) => anyr.relay.route.model_set(saved)
-            .None => anyr.relay.route.all_models_set()
+        .Default => {}
+    }
+    let prefs = anyr.relay.state.load_prefs(paths)
+    if prefs.models is .Some(saved) { return anyr.relay.route.model_set(saved) }
+    let available: Vec<u64> = []
+    for m in 0..why.len() { if why[m].is_empty() { available.push(m) } }
+    if !anyr.term.is_interactive() || available.is_empty() { return anyr.relay.route.all_models_set() }
+    let items: Vec<str> = []
+    let checked: Vec<bool> = []
+    for m in available {
+        let s = anyr.relay.servers.spec(m)
+        let id = s.id.clone()
+        let label = anyr.term.dim(s.label)
+        items.push("$id  $label")
+        checked.push(true)
+    }
+    let picked = anyr.term.pick_checkboxes("Serve which on-device models? (space toggles, enter starts)", items, checked)?
+    let out: Vec<u64> = []
+    let ids: Vec<str> = []
+    for i in 0..available.len() {
+        if i < picked.len() && picked[i] {
+            out.push(available[i])
+            ids.push(anyr.relay.servers.spec(available[i]).id.clone())
         }
     }
+    prefs.models = .Some(move ids)
+    anyr.relay.state.save_prefs(paths, prefs)?
+    let bin = anyr.help.invoked_bin()
+    anyr.relay.live.log("Saved. Change it later with `$bin relay models enable|disable <id>`.")
+    out
 }
 
 /// flag, env, saved token, then the sk-ar key.
-fn credential(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+fn credential(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli, anyr.relay.live.Log } fails { anyr.exit.Fail } {
     if non_blank(anyr.parse.string_flag(parsed.flags, "token")) is .Some(t) { return t.clone() }
     if non_blank(anyr.env("ANYROUTER_RELAY_TOKEN")) is .Some(t) { return t.clone() }
     if anyr.relay.config.stored_relay_token() is .Some(t) { return t.clone() }
@@ -52,7 +77,13 @@ fn credential(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } fails { a
     if !anyr.term.is_interactive() {
         fail anyr.relay.view.fail_of("no AnyRouter key or relay token", "not at a terminal, so `$bin relay start` cannot open a browser to log in", "`$bin login`, or set ANYROUTER_API_KEY / ANYROUTER_RELAY_TOKEN")
     }
-    fail anyr.cmd.dispatch.not_built("relay start device login (run `$bin login` first)")
+    anyr.relay.live.log("No AnyRouter credentials found — starting device login.")
+    let base = anyr.relay.config.DEFAULT_API_BASE
+    let root = if base.ends_with("/v1") { "${base[..base.len() - 3]}" } else { "$base" }
+    let key = anyr.auth.login_via_device(root, .Some("cli"), anyr.auth.browser_likely_available())?
+    anyr.relay.config.write_field(.ApiKey, key)?
+    anyr.relay.live.log("Logged in.")
+    key
 }
 
 fn non_blank(v: Option<str>) -> Option<str> {
@@ -107,7 +138,7 @@ pub fn run(parsed: anyr.parse.ParsedArgs, detach: bool) -> u8 needs { anyr.Cli, 
     let serve = if detached_child {
         anyr.relay.route.model_set(comma_list(anyr.env("ANYR_RELAY_SERVE") ?? ""))
     } else {
-        resolve_serve(choice, paths, launch)
+        resolve_serve(choice, paths, launch)?
     }
     let pool = anyr.relay.state.effective_pool(pool_flag, anyr.relay.state.load_prefs(paths))
 

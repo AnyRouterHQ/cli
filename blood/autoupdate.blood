@@ -243,7 +243,7 @@ pub fn is_file(path: str) -> bool needs { anyr.Cli } {
 fn exists(path: str) -> bool needs { anyr.Cli } { (try std.sys.Fs.lstat(path)).ok().is_some() }
 
 pub fn dir_writable(dest: str) -> bool needs { anyr.Cli } {
-    let probe = sibling(dest, "probe")
+    let probe = sibling(dest, "blood-probe")
     try {
         std.sys.write_text(probe, "")?
         remove(probe)
@@ -256,7 +256,7 @@ fn clear_slot(path: str) needs { anyr.Cli } {
     remove(path)
     if !exists(path) { return }
     let now = now_secs()
-    try { std.sys.Fs.rename(path, sibling(path, "trash-$now"))? } catch { std.sys.IoError { .. } => {} }
+    try { std.sys.Fs.rename(path, sibling(path, "blood-trash-$now"))? } catch { std.sys.IoError { .. } => {} }
 }
 
 fn remove_prefixed(dest: str, prefix: str, holding: str) needs { anyr.Cli } {
@@ -280,7 +280,7 @@ pub fn clear_stale_downloads(dest: str) needs { anyr.Cli } {
 }
 
 pub fn remove_own_pending(dest: str, pending: str) needs { anyr.Cli } {
-    if pending == sibling(dest, "pending") { remove(pending) }
+    if pending == sibling(dest, "blood-pending") { remove(pending) }
 }
 
 fn keep_old(dest: str, old: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
@@ -301,7 +301,7 @@ fn keep_old(dest: str, old: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
 /// Put `new` at `dest`, keeping what was there as `.prev`.
 pub fn swap_in(new: str, dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
     clean_trash(dest)
-    let old = sibling(dest, "old")
+    let old = sibling(dest, "blood-old")
     clear_slot(old)
     keep_old(dest, old)?
     try { std.sys.Fs.rename(new, dest)? } catch {
@@ -311,13 +311,13 @@ pub fn swap_in(new: str, dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } 
             fail anyr.exit.err("could not replace $dest: $why")
         }
     }
-    try { std.sys.Fs.rename(old, sibling(dest, "prev"))? } catch { std.sys.IoError { .. } => {} }
+    try { std.sys.Fs.rename(old, sibling(dest, "blood-prev"))? } catch { std.sys.IoError { .. } => {} }
 }
 
 pub fn rollback(dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let prev = sibling(dest, "prev")
+    let prev = sibling(dest, "blood-prev")
     if !is_file(prev) { fail anyr.exit.err("no previous version beside $dest to roll back to") }
-    let staged = sibling(dest, "rollback")
+    let staged = sibling(dest, "blood-rollback")
     clear_slot(staged)
     try { std.sys.Fs.rename(prev, staged)? } catch {
         std.sys.IoError { kind, .. } => {
@@ -396,8 +396,8 @@ pub fn starts_ok(exe: str) -> bool needs { anyr.Cli } {
 pub fn keep_if_healthy(dest: str, version: str, mut state: State) needs { anyr.Cli } fails { anyr.exit.Fail } {
     if starts_ok(dest) { return }
     state.mark_bad(version)
-    let prev = sibling(dest, "prev")
-    let old = sibling(dest, "old")
+    let prev = sibling(dest, "blood-prev")
+    let old = sibling(dest, "blood-old")
     if is_file(old) {
         clear_slot(prev)
         try { std.sys.Fs.rename(old, prev)? } catch {
@@ -420,7 +420,7 @@ fn installable(state: State, dest: str, channel: anyr.channel.Channel, path: str
         .None => false
     }
     let staged_on: str = state.channel.clone() ?? ""
-    path == sibling(dest, "pending")
+    path == sibling(dest, "blood-pending")
         && is_file(path)
         && anyr.upgrade.needs_upgrade(anyr.VERSION, version)
         && staged_on == channel.name()
@@ -475,7 +475,7 @@ fn apply_staged(dest: str) -> Option<str> needs { anyr.Cli } {
         .Some(l) => l
         .None => return .None
     }
-    defer std.sys.Fs.Lock.release(move lock)
+    defer std.sys.Fs.close_quiet(move lock)
     let state = load()
     let before = anyr.json.compact(state.to_json(.None, .None, .None))
     let channel = anyr.upgrade.configured_channel()
@@ -498,7 +498,7 @@ fn notify_once(hint: str, latest: str) needs { anyr.Cli } {
         .Some(l) => l
         .None => return
     }
-    defer std.sys.Fs.Lock.release(move lock)
+    defer std.sys.Fs.close_quiet(move lock)
     let state = load()
     if state.notified == .Some(latest.clone()) { return }
     note("anyr $latest is available: run `$hint`")
