@@ -449,6 +449,21 @@ fn status_picker(parsed: anyr.parse.ParsedArgs, path: str) -> u8 needs { anyr.Cl
     0
 }
 
+/// Pick a model for the account the card shows, and save it into that profile,
+/// whichever one the config marks active.
+fn change_default_model(parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.path_for(parsed)
+    let cfg = anyr.key.config_for_credential(path, parsed.flags)?
+    let account = account_name(cfg, parsed.flags)
+    let profile = anyr.key.profile_or_default(cfg, account, parsed.flags)?
+    let key = anyr.key.resolve_api_key(parsed.flags, .Some(profile.clone()))
+    let base = anyr.key.resolve_base_url(parsed.flags, .Some(profile.clone()))
+    let dir = std.path.parent(path) ?? "."
+    let current = profile.default_model_or_default()
+    let id = anyr.cmd.model_picker.pick_model(dir, base, key, .Some(current), "Default model", false, false)?
+    let _ = anyr.cmd.models.save_profile_model_slot(anyr.key.load_config_if_present(path), path, .Some(account.clone()), "default", anyr.spawn.catalog_model_id(id))?
+}
+
 /// One menu entry, by its place in STATUS_ACTIONS.
 fn run_status_action(idx: u64, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { anyr.exit.Fail } {
     let none: Vec<str> = []
@@ -456,7 +471,7 @@ fn run_status_action(idx: u64, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli }
     if idx == 0 {
         let _ = anyr.cmd.auth.run_auth_switch(bare)?
     } else if idx == 1 {
-        fail anyr.cmd.dispatch.not_built("models use")
+        change_default_model(parsed)?
     } else if idx == 2 {
         if !anyr.term.confirm("Log out of this account?") { return }
         let _ = anyr.cmd.account.run_logout(bare)?
