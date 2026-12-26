@@ -49,8 +49,7 @@ h2{margin:0 0 14px;font:500 1.3em/1.4 var(--head);letter-spacing:.04em;text-tran
 .suite{display:flex;flex-direction:column;gap:5px;min-width:0;cursor:default}
 .cells{display:grid;grid-template-rows:repeat(5,10px);grid-auto-flow:column;grid-auto-columns:10px;gap:2px}
 .cells i{background:#fff}
-.cells i.p{background:var(--red)}.cells i.o{background:#6e6e6e}
-.key{display:flex;gap:24px;color:var(--ink2);margin-top:14px}.key i{display:inline-block;width:10px;height:10px;margin-right:8px}
+.cells i.p{background:var(--red)}.key{display:flex;gap:24px;color:var(--ink2);margin-top:14px}.key i{display:inline-block;width:10px;height:10px;margin-right:8px}
 #tip{position:fixed;z-index:20;pointer-events:none;background:#171513;border:1px solid #3a3a3a;padding:7px 12px;font-size:.9em;display:none;max-width:80vw}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 th{font-weight:400;color:var(--ink3);text-align:right;padding:0 0 10px 18px;white-space:nowrap}
@@ -86,7 +85,7 @@ footer{margin-top:112px;color:var(--ink3);border-top:1px solid var(--rule);paddi
 
 <section id="parity"><div class="side"><h2>Same tests</h2><div id="parity-side"></div></div>
 <div><div class="big" id="parity-big"></div><div class="waffle" id="waffle"></div>
-<div class="key"><span><i style="background:var(--red)"></i>passes on Blood</span><span><i style="background:#6e6e6e"></i>fails on purpose</span><span><i style="background:#fff"></i>real gap</span></div>
+<div class="key"><span><i style="background:var(--red)"></i>passes on Blood</span><span><i style="background:#fff"></i>fails</span></div>
 <details><summary>every test file</summary><div class="scroll"><table id="suites"></table></div></details></div></section>
 
 <section id="speed"><div class="side"><h2 id="speed-h"></h2><div id="speed-side"></div></div>
@@ -122,12 +121,12 @@ const $=id=>document.getElementById(id),R=D.langs.rust,B=D.langs.blood;
 const num=n=>n.toLocaleString('en-US'),ms=v=>v<10?v.toFixed(2)+' ms':v<1000?v.toFixed(1)+' ms':(v/1000).toFixed(1)+' s',mb=v=>(v/1048576).toFixed(2)+' MiB';
 const stamp=(t,c='')=>'<span class="stamp '+c+'">'+t+'</span>';
 const host=R.builds.local?'local':'linux-x86_64',rb=R.builds[host],bb=B.builds[host],T=B.test,full=T.passed===T.applicable;
-const OP=B.on_purpose||{tests:[],why:''},meant=T.failed.filter(id=>OP.tests.some(t=>id.startsWith(t))),left=T.applicable-T.passed-meant.length,meantIn=n=>meant.filter(id=>id.startsWith(n+'::')).length;
+const left=T.applicable-T.passed;
 $('lead').innerHTML='one command line tool, written twice: '+stamp(num(R.loc)+' lines')+' of Rust and '+stamp(num(B.loc)+' lines')+' of Blood.<br>both have to pass the '+stamp('same '+T.applicable+' tests')+'. Blood passes '+stamp(T.passed+' of them')+'.';
 $('parity-big').innerHTML=(T.passed/T.applicable*100).toFixed(full?0:1)+'<span>%</span>';
-$('parity-side').innerHTML='<p>the tests start the real program and check what it prints, writes and sends. we run them, unedited, on the Blood binary.</p><p>'+meant.length+' of the '+(T.applicable-T.passed)+' misses are on purpose: the Blood build will not update itself with Rust files. '+(left?left+' are real gaps: Blood has no way to record its own crash.':'')+' Rust passes '+R.test.passed+' of '+R.test.applicable+'.</p><p>'+num(T.not_binary)+' tests that pass with no working binary are left out of the score.</p>';
+$('parity-side').innerHTML='<p>the tests start the real program and check what it prints, writes and sends. both builds take the same tests. the updater tests serve each build its own file names, since a Blood build never installs a Rust file.</p><p>Rust passes '+R.test.passed+' of '+R.test.applicable+'. Blood '+(left?'misses '+left+'.':'passes them all.')+'</p><p>'+num(T.not_binary)+' tests that pass with no working binary are left out of the score.</p>';
 const suites=Object.entries(T.suites).sort((a,b)=>b[1].applicable-a[1].applicable||(a[0]<b[0]?-1:1));
-for(const [name,s] of suites){const d=document.createElement('div');d.className='suite';const o=meantIn(name);d.dataset.tip=name.replace(/_/g,' ')+': '+s.passed+' of '+s.applicable+(o?', '+o+' on purpose':'');d.innerHTML='<div class="cells">'+Array.from({length:s.applicable},(_,i)=>'<i'+(i<s.passed?' class="p"':i<s.passed+o?' class="o"':'')+'></i>').join('')+'</div>';$('waffle').append(d)}
+for(const [name,s] of suites){const d=document.createElement('div');d.className='suite';d.dataset.tip=name.replace(/_/g,' ')+': '+s.passed+' of '+s.applicable;d.innerHTML='<div class="cells">'+Array.from({length:s.applicable},(_,i)=>'<i'+(i<s.passed?' class="p"':'')+'></i>').join('')+'</div>';$('waffle').append(d)}
 $('suites').innerHTML='<tr><th>test file</th><th>Blood</th><th>all</th></tr>'+suites.map(([n,s])=>'<tr><td>'+n+'</td><td>'+s.passed+'</td><td>'+s.applicable+'</td></tr>').join('');
 const cmds=D.bench.commands.filter(c=>c.rust&&c.blood),row=(l,r,b,f)=>({l:l.replace(' --json',''),r,b,f});
 // The platforms come from CI: for each target the newest build on record, since

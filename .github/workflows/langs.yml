@@ -207,6 +207,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: write
     concurrency:
       group: langs-data
     steps:
@@ -235,3 +236,18 @@ jobs:
           git -C "$data" add history.jsonl
           git -C "$data" commit -qm "data(langs): ${GITHUB_SHA}"
           git -C "$data" push origin HEAD:refs/heads/langs-data
+
+      # A new status block every run; a comment only when a number moved.
+      - name: update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: "586"
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/issue"
+          gh issue view "$ISSUE" --json body --jq .body > "$RUNNER_TEMP/body.md"
+          python3 compare/run.py issue --history "$RUNNER_TEMP/langs-data/history.jsonl" \
+            --body "$RUNNER_TEMP/body.md" --out "$out"
+          gh issue edit "$ISSUE" --body-file "$out/body.md"
+          if [ -f "$out/comment.md" ]; then gh issue comment "$ISSUE" --body-file "$out/comment.md"; fi

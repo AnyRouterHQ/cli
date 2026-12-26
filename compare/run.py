@@ -32,7 +32,7 @@ PARITY = COMPARE / "parity.json"
 # Variables a test run inherits. Everything else (keys, tokens, ANYR*, agent
 # settings) is dropped, so a run does not depend on the shell that started it.
 KEEP_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL",
-            "CI", "ANYR_PTY_REQUIRE_SHELLS")
+            "CI", "ANYR_PTY_REQUIRE_SHELLS", "ANYR_TEST_IMPL")
 
 
 def die(message: str) -> None:
@@ -294,6 +294,8 @@ def cmd_test(args: argparse.Namespace) -> None:
         prepare(exes)
     if not (exes / "manifest.json").is_file():
         die(f"{exes} has no manifest.json; make it with `run.py prepare --out {exes}`")
+    # The updater tests serve each build its own release file names.
+    os.environ["ANYR_TEST_IMPL"] = label
     results = run_suite(binary.resolve(), exes, work, only, args.jobs, args.timeout)
     if args.control:
         passing = [r["id"] for r in results if r["status"] == "pass"]
@@ -667,8 +669,7 @@ def cmd_report(args: argparse.Namespace) -> None:
               "commit": commit, **machine(), "bench": None, "langs": {}}
     for lang_id, lang in load_langs().items():
         record["langs"][lang_id] = {"name": lang["name"], "status": lang["status"],
-                                    "notes": lang["notes"], "loc": count_loc(lang), "builds": {},
-                                    "on_purpose": lang.get("on_purpose")}
+                                    "notes": lang["notes"], "loc": count_loc(lang), "builds": {}}
     for path in sorted(Path(args.input).rglob("*.json")):
         data = json.loads(path.read_text())
         kind = data.get("kind") if isinstance(data, dict) else None
@@ -685,6 +686,80 @@ def cmd_report(args: argparse.Namespace) -> None:
     text = markdown(record)
     (out / "report.md").write_text(text)
     print(text)
+
+
+def ratio(bench: dict | None, field: str) -> float | None:
+    """Rust over Blood, geometric mean over the commands both ran."""
+    logs = [math.log(c["rust"][field] / c["blood"][field]) for c in (bench or {}).get("commands", [])
+            if all((c.get(lang) or {}).get(field) for lang in ("rust", "blood"))]
+    return math.exp(sum(logs) / len(logs)) if logs else None
+
+
+def facts(run: dict) -> dict:
+    """The few numbers the tracking issue follows."""
+    out: dict = {"commit": run["commit"][:7], "date": run["date"][:10]}
+    for lang_id in ("rust", "blood"):
+        lang = run["langs"][lang_id]
+        test, builds = lang.get("test"), lang["builds"]
+        out[lang_id] = {"tests": f"{test['passed']}/{test['applicable']}" if test else "-",
+                        "failed": sorted(test["failed"]) if test else [], "targets": sorted(builds),
+                        "bytes": (builds.get("linux-x86_64") or {}).get("bytes")}
+    memory = ratio(run["bench"], "peak_rss_bytes")
+    out["speed"], out["memory"] = ratio(run["bench"], "median_ms"), memory and 1 / memory
+    return out
+
+
+def moved(now: dict, before: dict) -> list[str]:
+    """What changed between two runs, in words. Small bench moves are noise."""
+    out = []
+    for lang_id, name in (("rust", "Rust"), ("blood", "Blood")):
+        a, b = before[lang_id], now[lang_id]
+        if "-" not in (a["tests"], b["tests"]) and (a["tests"], a["failed"]) != (b["tests"], b["failed"]):
+            out.append(f"{name} tests: {a['tests']} → {b['tests']}")
+            out += [f"  - now fails: `{t}`" for t in b["failed"] if t not in a["failed"]]
+            out += [f"  - now passes: `{t}`" for t in a["failed"] if t not in b["failed"]]
+        if a["bytes"] and b["bytes"] and abs(b["bytes"] / a["bytes"] - 1) > .01:
+            out.append(f"{name} file on Linux: {mib(a['bytes'])} → {mib(b['bytes'])}")
+    for key, text in (("speed", "Blood speed against Rust"), ("memory", "Blood memory against Rust")):
+        if now[key] and before[key] and abs(now[key] / before[key] - 1) > .05:
+            out.append(f"{text}: {before[key]:.2f}× → {now[key]:.2f}×")
+    return out
+
+
+def cmd_issue(args: argparse.Namespace) -> None:
+    """Refresh the status block of the tracking issue; write a comment if a number moved."""
+    runs = [facts(json.loads(line)) for line in Path(args.history).read_text().splitlines()]
+    now = runs[-1]
+    rust, blood = now["rust"], now["blood"]
+    times = lambda v: f"{v:.2f}×" if v else "-"
+    lines = ["<!-- langs:status -->", f"## Latest run: {now['date']}, `{now['commit']}`", ""]
+    lines += table(["", "Rust", "Blood"], [
+        ["Tests passed", rust["tests"], blood["tests"]],
+        ["Platforms built", ", ".join(rust["targets"]) or "-", ", ".join(blood["targets"]) or "-"],
+        ["File, linux-x86_64", mib(rust["bytes"]), mib(blood["bytes"])],
+        ["Speed, 11 commands", "1.00×", times(now["speed"])],
+        ["Memory (lower is better)", "1.00×", times(now["memory"])]])
+    lines += ["", "A platform is missing when GitHub had no free machine for that run."]
+    for name, lang in (("Rust", rust), ("Blood", blood)):
+        if lang["failed"]:
+            lines += ["", f"<details><summary>{name}: {len(lang['failed'])} failing tests</summary>", ""]
+            lines += [f"- `{t}`" for t in lang["failed"]] + ["", "</details>"]
+    lines.append("<!-- /langs:status -->")
+    body = Path(args.body).read_text()
+    new = re.sub(r"<!-- langs:status -->.*?<!-- /langs:status -->", lambda _: "\n".join(lines), body,
+                 count=1, flags=re.S)
+    if "<!-- langs:status -->" not in new:
+        die("the issue has no langs:status block")
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "body.md").write_text(new)
+    # Compare with the last run that has both test scores: a job can be lost.
+    whole = [r for r in runs[:-1] if "-" not in (r["rust"]["tests"], r["blood"]["tests"])]
+    changes = moved(now, whole[-1]) if whole else []
+    if changes:
+        text = "\n".join(c if c.startswith("  ") else f"- {c}" for c in changes)
+        (out / "comment.md").write_text(f"Run of {now['date']} at `{now['commit']}`, against "
+                                        f"`{whole[-1]['commit']}`:\n\n{text}\n")
 
 
 def cmd_page(args: argparse.Namespace) -> None:
@@ -757,6 +832,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--history", help="history.jsonl from the langs-data branch")
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_page)
+
+    p = sub.add_parser("issue", help="the status block and comment for the tracking issue")
+    p.add_argument("--history", required=True, help="history.jsonl from the langs-data branch")
+    p.add_argument("--body", required=True, help="the issue body as it is now")
+    p.add_argument("--out", required=True, help="folder for body.md and comment.md")
+    p.set_defaults(func=cmd_issue)
     return top
 
 
