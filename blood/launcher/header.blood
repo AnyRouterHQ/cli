@@ -1,0 +1,269 @@
+/// The Home header (src/launcher/view/header.rs). Every field sits in a slot
+/// that keeps its place while the value is still on its way.
+///
+/// | width   | header                                                      |
+/// |---------|-------------------------------------------------------------|
+/// | 100+    | logo, then version, account and credits lines with labels    |
+/// | 60-99   | logo, then version, account and credits lines                |
+/// | 40-59   | one line: mark, email, credits                               |
+/// | below   | one line: mark, credits                                      |
+///
+/// A window under 20 rows drops the logo first and uses the one line.
+namespace anyr.launcher
+
+/// Labelled lines from this width; compact ones below it.
+const WIDE_FROM: u64 = 100
+/// The logo needs this many rows, or the agent list loses its room.
+const LOGO_ROWS: u64 = 20
+/// An email shorter than this is not worth showing.
+const MIN_EMAIL: u64 = 8
+/// Below this width the email is left out and the credits stay.
+const EMAIL_FROM: u64 = 40
+
+/// What is known of one header field.
+enum Field_ {
+    Loading
+    Ready(str)
+    Stale(str)
+    Failed(str)
+}
+
+/// The slot as styled pieces. The value is cut in the middle to fit `room`,
+/// the note after it never is. `retry_key` is the key that fixes a failure.
+fn slot_pieces(s: Field_, room: u64, tone: anyr.term.Tone, retry_key: str, g: Glyphs) -> Styled {
+    let out = blank()
+    match s {
+        .Loading => {
+            let e = g.ellipsis.clone()
+            out.add("loading$e", .Muted)
+        }
+        .Ready(v) => out.add(clip_middle(v, room, g.ellipsis), tone)
+        .Stale(v) => {
+            let room = minus(room, std.text.str_width(" · stale"))
+            out.add(clip_middle(v, room, g.ellipsis), tone)
+            out.add(" · stale", .Muted)
+        }
+        .Failed(reason) => {
+            let room = minus(room, std.text.str_width(retry_key) + 3)
+            out.add(clip_middle(reason, room, g.ellipsis), .Muted)
+            out.add(" · $retry_key", .Muted)
+        }
+    }
+    out
+}
+
+/// `text` cut to `room` columns, keeping its start and its end.
+fn clip_middle(text: str, room: u64, ellipsis: str) -> str {
+    if std.text.str_width(text) <= room { return text.clone() }
+    let keep = minus(room, std.text.str_width(ellipsis))
+    let head = head_within(text, keep - keep / 2)
+    let tail = tail_within(text, keep / 2)
+    "$head$ellipsis$tail"
+}
+
+/// The account as the header names it: its profile, then the email of the
+/// identity, or of the cached one while the lookup runs or fails. `named` is
+/// false where the room is tight, and the email stands alone.
+fn account_field(m: Launcher, named: bool) -> Field_ {
+    let held: Option<str> = match cached_who(m) {
+        .Some(w) => .Some(named_as(m, named, w))
+        .None => .None
+    }
+    match m.identity {
+        .Ready(me) => .Ready(named_as(m, named, email_of(m, me)))
+        .Stale(me, _) => .Stale(named_as(m, named, email_of(m, me)))
+        .Loading => match held {
+            .Some(h) => .Ready(h.clone())
+            .None => .Loading
+        }
+        .Failed(reason) => match held {
+            .Some(h) => .Stale(h.clone())
+            .None => .Failed(why(reason))
+        }
+    }
+}
+
+fn named_as(m: Launcher, named: bool, who: str) -> str {
+    let active = m.facts.active.clone()
+    if named { "$active · $who" } else { who.clone() }
+}
+
+/// The account line where both lookups failed together: the profile alone, so
+/// the one failure note and its retry key, on the credits, are the only ones.
+fn account_beside(m: Launcher, credit: Field_) -> Field_ {
+    let slot = account_field(m, true)
+    if (slot is .Failed(_)) && (credit is .Failed(_)) { return .Ready(m.facts.active.clone()) }
+    slot
+}
+
+/// The credits and whether they are spent. `noun` adds the word "credits".
+fn credits_field(m: Launcher, noun: bool) -> (Field_, anyr.term.Tone) {
+    let word = if noun { " credits" } else { "" }
+    let (raw, stale): (str, bool) = match m.credits {
+        .Ready(v) => (v.clone(), false)
+        .Stale(v, _) => (v.clone(), true)
+        .Loading => return (Field_.Loading, .Muted)
+        .Failed(reason) => {
+            if m.key_rejected() { return (Field_.Failed("key rejected"), .Warn) }
+            return (Field_.Failed(why(reason)), .Muted)
+        }
+    }
+    let (amount, spent) = pretty_usd(raw)
+    let tone: anyr.term.Tone = if spent { .Warn } else { .Good }
+    let text = "$amount$word"
+    (if stale { Field_.Stale(text) } else { Field_.Ready(text) }, tone)
+}
+
+/// The key that follows a failure. A refused key is not helped by a retry.
+fn retry_note(m: Launcher, short: bool) -> str {
+    if m.key_rejected() {
+        if short { "l sign in" } else { "l sign in again" }
+    } else {
+        "r retry"
+    }
+}
+
+fn header_lines(m: Launcher, caps: Caps, g: Glyphs, cols: u64, rows: u64) -> Vec<Styled> {
+    let mark = caps.mark()
+    if caps.layout != .Full || rows < LOGO_ROWS || mark.is_empty() {
+        let name: str = if mark.is_empty() {
+            "anyr"
+        } else if caps.glyphs == .Unicode {
+            MARK_LINE.clone()
+        } else {
+            MARK_LINE_ASCII.clone()
+        }
+        let version: Option<str> = if caps.layout == .Line { .Some(m.facts.version.clone()) } else { .None }
+        return [one_line(m, g, name, version, cols)]
+    }
+    let mark_w: u64 = 0
+    for l in mark { mark_w = std.num.max(mark_w, std.text.str_width(l)) }
+    mark_w += 4
+    let room = minus(cols, mark_w)
+    let text = if cols >= WIDE_FROM { wide_lines(m, g, room) } else { compact_lines(m, g, room) }
+    // The text sits in the middle of the taller logo.
+    let top = minus(mark.len(), text.len()) / 2
+    let out: Vec<Styled> = []
+    for i in 0..std.num.max(mark.len(), text.len()) {
+        let cell: str = if i < mark.len() { mark[i].clone() } else { "" }
+        let line = line_of([piece(pad(cell, mark_w), .Brand)])
+        if i >= top && i - top < text.len() { line.extend(text[i - top]) }
+        out.push(line)
+    }
+    out
+}
+
+fn signed_out_lines(m: Launcher) -> (str, str) {
+    let has_key = false
+    for a in m.facts.accounts {
+        if a.has_key { has_key = true }
+    }
+    let how: str = match m.facts.config_error {
+        .Some(e) => e.clone()
+        .None => if has_key { "press l to sign in, or a to switch account" } else { "press l to sign in" }
+    }
+    (signed_out_text(m), how)
+}
+
+const LABEL: u64 = 9
+
+/// Three labelled lines, the labels in one column.
+fn wide_lines(m: Launcher, g: Glyphs, room: u64) -> Vec<Styled> {
+    let f = m.facts
+    let channel: str = f.channel.clone() ?? "stable"
+    let version = f.version.clone()
+    let first = line_of([piece(pad("anyr", LABEL), .Normal), piece("$version · $channel", .Muted)])
+    if !f.signed_in {
+        let (who, how) = signed_out_lines(m)
+        let second = line_of([piece(pad("account", LABEL), .Muted), piece(who, .Warn)])
+        let third = line_of([piece(pad("", LABEL), .Muted), piece(how, .Muted)])
+        return [first, second, third]
+    }
+    let room = minus(room, LABEL)
+    let second = one(pad("account", LABEL), .Muted)
+    let (credit_slot, credit_tone) = credits_field(m, false)
+    let slot = account_beside(m, credit_slot)
+    let key: Option<str> = match cached(m) {
+        .Some(id) => id.key_name.clone()
+        .None => .None
+    }
+    // The key name goes first when the line is short.
+    if key is .Some(k) && room < MIN_EMAIL + 3 + std.text.str_width(k) + 12 { key = .None }
+    let key_width: u64 = match key {
+        .Some(k) => 3 + std.text.str_width(k)
+        .None => 0
+    }
+    second.extend(slot_pieces(slot, minus(room, key_width), .Normal, retry_note(m, false), g))
+    if key is .Some(k) && ((slot is .Ready(_)) || (slot is .Stale(_))) { second.add(" · $k", .Muted) }
+    let plan: Option<str> = match me_of(m) {
+        .Some(me) => match me.plan {
+            .Some(p) => if p.is_empty() { .None } else { .Some(p.clone()) }
+            .None => .None
+        }
+        .None => .None
+    }
+    let third = one(pad("credits", LABEL), .Muted)
+    third.extend(slot_pieces(credit_slot, room, credit_tone, retry_note(m, false), g))
+    if plan is .Some(p) && ((credit_slot is .Ready(_)) || (credit_slot is .Stale(_))) { third.add(" · $p", .Muted) }
+    if m.today is .Some(today) && (credit_slot is .Ready(_)) {
+        let (spent, _) = pretty_usd(today)
+        third.add(" · today $spent", .Muted)
+    }
+    [first, second, third]
+}
+
+/// Version, account and credits, one per line.
+fn compact_lines(m: Launcher, g: Glyphs, room: u64) -> Vec<Styled> {
+    let f = m.facts
+    let first = line_of([piece("anyr ", .Normal), piece(f.version, .Muted)])
+    if !f.signed_in {
+        let (who, how) = signed_out_lines(m)
+        return [first, one(who, .Warn), one(how, .Muted)]
+    }
+    let (credit, tone) = credits_field(m, true)
+    let beside = account_beside(m, credit)
+    [
+        first,
+        compact_line(m, g, room, "account", beside, .Normal),
+        compact_line(m, g, room, "credits", credit, tone),
+    ]
+}
+
+/// A value names itself. A placeholder or a failure says whose it is.
+fn compact_line(m: Launcher, g: Glyphs, room: u64, label: str, slot: Field_, tone: anyr.term.Tone) -> Styled {
+    let named = !((slot is .Ready(_)) || (slot is .Stale(_)))
+    let room = minus(room, if named { label.len() + 1 } else { 0 })
+    let line = if named { one("$label ", .Muted) } else { blank() }
+    line.extend(slot_pieces(slot, room, tone, retry_note(m, false), g))
+    line
+}
+
+/// `▲ anyr · email · $$credits`. The email is cut first and the credits never.
+fn one_line(m: Launcher, g: Glyphs, name: str, version: Option<str>, cols: u64) -> Styled {
+    let line = one(name, .Brand)
+    if version is .Some(v) { line.add(" $v", .Muted) }
+    if !m.facts.signed_in {
+        let text = signed_out_text(m)
+        line.add(" · $text", .Warn)
+        return line
+    }
+    let typed = version.is_some()
+    let (credit, tone) = credits_field(m, typed)
+    // WHY: both lookups usually fail together, and the reason says it once.
+    let account = account_field(m, false)
+    if (account is .Failed(_)) && (credit is .Failed(_)) {
+        account = .Ready(m.facts.active.clone())
+    } else if (credit is .Stale(_)) {
+        // The credits carry the one "stale".
+        if account is .Stale(v) { account = .Ready(v.clone()) }
+    }
+    let credit_pieces = slot_pieces(credit, NO_LIMIT, tone, retry_note(m, true), g)
+    let room = minus(cols, line.width() + 3 + credit_pieces.width() + 3)
+    if cols >= EMAIL_FROM && room >= MIN_EMAIL {
+        line.add(" · ", .Normal)
+        line.extend(slot_pieces(account, room, .Normal, retry_note(m, true), g))
+    }
+    line.add(" · ", .Normal)
+    line.extend(credit_pieces)
+    line
+}

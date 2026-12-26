@@ -1,7 +1,42 @@
-/// The fullscreen launcher (src/launcher/). Not in the Blood build yet.
+/// The launcher: one model for every screen (src/launcher/mod.rs). `update`
+/// turns a key or a report from the host into the next state and at most one
+/// `Effect`, and `view` draws a state; neither does I/O. `live` and `line`
+/// draw it, and `cmd/menu` runs the effects.
 namespace anyr.launcher
 
-/// The screen the launcher opens on; an agent's screen names its id.
+@derive(Eq)
+pub enum Key {
+    Up
+    Down
+    Left
+    Right
+    Enter
+    Esc
+    Backspace
+    Char { s: str }
+    Ctrl { s: str }
+}
+
+/// The word the binding table uses for a key.
+fn key_name(k: Key) -> str {
+    match k {
+        .Up => "up"
+        .Down => "down"
+        .Left => "left"
+        .Right => "right"
+        .Enter => "enter"
+        .Esc => "esc"
+        .Backspace => "backspace"
+        .Char { s } => s.clone()
+        .Ctrl { s } => "^$s"
+    }
+}
+
+/// The environment variable that names the screen the launcher opens on. It
+/// belongs to the launcher: an agent it starts never gets it.
+pub const SCREEN_ENV: str = "ANYR_TUI_SCREEN"
+
+/// An agent screen names its agent by canonical id.
 @derive(Eq)
 pub enum Screen {
     Home
@@ -11,6 +46,1479 @@ pub enum Screen {
     Login
 }
 
-pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("menu")
+@derive(Copy, Eq)
+pub enum ScreenKind {
+    Any
+    Home
+    Agent
+    Account
+    Settings
+    Login
+}
+
+pub fn Screen.kind(s: Screen) -> ScreenKind {
+    match s {
+        .Home => .Home
+        .Agent(_) => .Agent
+        .Account => .Account
+        .Settings => .Settings
+        .Login => .Login
+    }
+}
+
+/// The `ANYR_TUI_SCREEN` name that reopens this screen. A login in progress
+/// dies with the process, so it reopens on Home.
+pub fn Screen.name(s: Screen) -> str {
+    match s {
+        .Home | .Login => "home"
+        .Agent(id) => "agent:$id"
+        .Account => "account"
+        .Settings => "settings"
+    }
+}
+
+/// `home`, `agent:<id>`, `account`, `settings` or `login`.
+pub fn named(name: str) -> Option<Screen> {
+    let n = "${name.trim()}"
+    if n == "home" { return .Some(Screen.Home) }
+    if n == "account" { return .Some(Screen.Account) }
+    if n == "settings" { return .Some(Screen.Settings) }
+    if n == "login" { return .Some(Screen.Login) }
+    if n.starts_with("agent:") {
+        if anyr.agents.agent("${n[6..]}") is .Some(a) { return .Some(Screen.Agent(a.id.clone())) }
+    }
+    .None
+}
+
+/// What the launcher knows about a newer build.
+pub enum Update {
+    Idle
+    /// A verified build is staged beside the binary; `U` restarts into it.
+    Ready { version: str }
+    /// The staged build could not be installed. The running version stays.
+    Failed { reason: str }
+}
+
+/// A device login the gateway started: what to open and what to check.
+pub struct Device {
+    /// The page, with the code already in it.
+    uri: str
+    code: str
+    /// A browser was opened on this machine.
+    opened: bool
+    /// Unix seconds.
+    expires_at: u64
+}
+
+pub enum Login {
+    Starting
+    Waiting(Device)
+    Failed(str)
+}
+
+pub enum InputField {
+    Args(str)
+    /// A pasted API key, never drawn.
+    Key
+    AccountName
+}
+
+pub enum Modal {
+    /// The key list; `at` is the line the overlay is scrolled to.
+    Help { at: u64 }
+    /// A list to choose one value from; `at` is the line under the cursor.
+    Pick { options: Vec<Option<str>>, at: u64 }
+    Confirm { question: str, yes: Effect }
+    Input { field: InputField, text: str }
+}
+
+pub enum Remote<T> {
+    Loading
+    Ready(T)
+    /// The last good value, and why the refresh after it failed.
+    Stale(T, str)
+    Failed(str)
+}
+
+/// A value an agent either sets itself or takes from the shared default.
+pub struct Value {
+    text: str
+    own: bool
+}
+
+pub struct AccountRow {
+    name: str
+    key_masked: str
+    /// Whether the account holds a key, so there is something to log out of.
+    has_key: bool
+    /// Who the gateway last said this account is, from the identity cache.
+    identity: Option<anyr.identity.Identity> = .None
+}
+
+/// What a key column says for an account that holds none.
+pub const NO_KEY: str = "no key"
+
+/// The row as the pickers and lists print it: who, key name, masked key.
+pub fn AccountRow.label(a: AccountRow) -> str {
+    let key = if a.has_key { a.key_masked.clone() } else { NO_KEY.clone() }
+    anyr.identity.label(a.name, a.identity.clone(), key)
+}
+
+pub struct AgentRow {
+    agent: str
+    name: str
+    /// Where the binary is; `.None` when the agent is not installed.
+    path: Option<str> = .None
+    model: Value
+    account: Value
+    /// Whether a launch of this agent finds a key.
+    ready: bool
+    args: Value
+    yolo: Value
+    exacto: bool
+    tools: bool
+    context_1m: bool
+    /// The saved reasoning effort; `.None` when unset.
+    effort: Option<str> = .None
+    /// The model of each team role, `.None` while it follows the main one.
+    team: Vec<(anyr.team.Role, Option<Value>)>
+    /// Claude only: the model each tier maps to.
+    tiers: Vec<(anyr.cmd.settings.Tier, Value)>
+}
+
+/// Everything the screens show that comes from the config file and the
+/// machine. Replaced whole after every save.
+pub struct Facts {
+    version: str
+    /// How the user ran anyr, for the command lines the screens print.
+    bin: str
+    config_path: str
+    signed_in: bool
+    active: str
+    key_masked: str
+    base_url: str
+    accounts: Vec<AccountRow>
+    default_model: str
+    default_agent: Option<str> = .None
+    last_agent: Option<str> = .None
+    /// Installed first, the preferred agent first of all.
+    rows: Vec<AgentRow>
+    auto_update: Option<bool> = .None
+    channel: Option<str> = .None
+    mcp_auto: Option<bool> = .None
+    /// Home lists the agents that are not installed, not just their count.
+    show_uninstalled: bool
+    /// Why the config file cannot be used, when it cannot.
+    config_error: Option<str> = .None
+    /// The environment variable that turns auto-update off.
+    update_off_by: Option<str> = .None
+}
+
+/// What `gather` needs besides the config file.
+pub struct Seen {
+    key: Option<str> = .None
+    base_url: str
+    config_path: str
+    bin: str
+    /// `--tool`, the pinned agent, or the last one launched.
+    preferred: Option<str> = .None
+    config_error: Option<str> = .None
+    update_off_by: Option<str> = .None
+    /// What the identity cache holds, read once.
+    identities: std.BTreeMap<str, anyr.identity.Identity>
+    /// The agents whose launch finds a key.
+    ready: Vec<str>
+    /// Where each installed agent's binary is.
+    installed: std.BTreeMap<str, str>
+}
+
+fn nonempty(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => {
+            let t = "${s.trim()}"
+            if t.is_empty() { .None } else { .Some(t) }
+        }
+        .None => .None
+    }
+}
+
+/// Pure: `seen.installed` says where each agent's binary is.
+pub fn gather(cfg: anyr.config.Config, seen: Seen) -> Facts {
+    let default_model = anyr.spawn.display_model_id(
+        match cfg.profiles.get_cloned(cfg.active_profile) {
+            .Some(p) => p.default_model_or_default()
+            .None => anyr.config.DEFAULT_MODEL.clone()
+        }
+    )
+    let all: Vec<AgentRow> = []
+    for agent in anyr.agents.AGENTS {
+        let row = agent_row(cfg, agent.id, agent.name, seen.installed.get_cloned(agent.id), default_model)
+        row.ready = seen.ready.contains(agent.id)
+        all.push(move row)
+    }
+    // Three passes keep table order within each group without a sort.
+    let rows: Vec<AgentRow> = []
+    for want in 0u64..3 {
+        for r in all {
+            let rank: u64 = match r.path {
+                .None => 2
+                .Some(_) => if seen.preferred is .Some(p) && p == r.agent { 0 } else { 1 }
+            }
+            if rank == want { rows.push(r.clone()) }
+        }
+    }
+    let accounts: Vec<AccountRow> = []
+    for entry in cfg.profiles.entries_cloned() {
+        let name = entry.0.clone()
+        let p = entry.1.clone()
+        accounts.push(AccountRow {
+            key_masked: anyr.key.mask_api_key(p.api_key.clone())
+            has_key: nonempty(p.api_key.clone()).is_some()
+            identity: anyr.identity.get(seen.identities, name, p.api_key.clone())
+            name
+        })
+    }
+    Facts {
+        version: anyr.VERSION.clone()
+        bin: seen.bin.clone()
+        config_path: seen.config_path.clone()
+        signed_in: seen.key.is_some()
+        active: cfg.active_profile.clone()
+        key_masked: anyr.key.mask_api_key(seen.key.clone())
+        base_url: seen.base_url.clone()
+        accounts
+        default_model
+        default_agent: anyr.cmd.settings.get(cfg, anyr.cmd.settings.Setting.DefaultAgent)
+        last_agent: cfg.last_tool.clone()
+        rows
+        auto_update: cfg.auto_update
+        channel: cfg.channel.clone()
+        mcp_auto: cfg.mcp_auto
+        show_uninstalled: cfg.show_uninstalled ?? false
+        config_error: seen.config_error.clone()
+        update_off_by: seen.update_off_by.clone()
+    }
+}
+
+pub fn Facts.row(f: Facts, agent: str) -> Option<AgentRow> {
+    for r in f.rows {
+        if r.agent == agent { return .Some(r.clone()) }
+    }
+    .None
+}
+
+/// A row of Home.
+@derive(Eq)
+pub enum HomeRow {
+    Agent(str)
+    /// Shows or hides the agents that are not installed.
+    Missing
+    Shortcut(Shortcut)
+}
+
+/// The rows under the agents that open another screen.
+@derive(Copy, Eq)
+pub enum Shortcut {
+    Account
+    Model
+    Config
+}
+
+/// Home, top to bottom: the installed agents, the row that shows or hides the
+/// missing ones, those when shown, then the shortcuts. With nothing installed
+/// every agent shows.
+pub fn Facts.home_rows(f: Facts) -> Vec<HomeRow> {
+    let rows: Vec<HomeRow> = []
+    let missing = f.missing_count()
+    for r in f.rows {
+        if r.path.is_some() { rows.push(HomeRow.Agent(r.agent.clone())) }
+    }
+    let none_installed = rows.is_empty()
+    if !none_installed && missing > 0 { rows.push(HomeRow.Missing) }
+    if none_installed || f.show_uninstalled {
+        for r in f.rows {
+            if r.path.is_none() { rows.push(HomeRow.Agent(r.agent.clone())) }
+        }
+    }
+    rows.push(HomeRow.Shortcut(Shortcut.Account))
+    rows.push(HomeRow.Shortcut(Shortcut.Model))
+    rows.push(HomeRow.Shortcut(Shortcut.Config))
+    rows
+}
+
+pub fn Facts.missing_count(f: Facts) -> u64 {
+    let n: u64 = 0
+    for r in f.rows {
+        if r.path.is_none() { n += 1 }
+    }
+    n
+}
+
+fn own_or(v: Option<str>, fallback: str) -> Value {
+    match v {
+        .Some(s) => Value { text: s.clone(), own: true }
+        .None => Value { text: fallback.clone(), own: false }
+    }
+}
+
+fn is_set(cfg: anyr.config.Config, s: anyr.cmd.settings.Setting) -> bool {
+    anyr.cmd.settings.get(cfg, s).is_some()
+}
+
+fn agent_row(cfg: anyr.config.Config, id: str, name: str, path: Option<str>, default_model: str) -> AgentRow {
+    let binding = cfg.agent_binding(id)
+    let tier_profile = cfg.profiles.get_cloned(anyr.cmd.settings.tier_account(cfg)) ?? anyr.config.Profile.empty()
+    let tiers: Vec<(anyr.cmd.settings.Tier, Value)> = []
+    if id == "claude" {
+        for t in anyr.cmd.settings.TIERS {
+            let set = anyr.cmd.settings.get(cfg, anyr.cmd.settings.Setting.ClaudeTier(t))
+            let fallback = match t {
+                .Haiku => tier_profile.claude_haiku_or_default()
+                .Sonnet => tier_profile.claude_sonnet_or_default()
+                .Opus => tier_profile.claude_opus_or_default()
+                .Fable => tier_profile.claude_fable_or_default()
+            }
+            tiers.push((t, own_or(set, fallback)))
+        }
+    }
+    let team: Vec<(anyr.team.Role, Option<Value>)> = []
+    for role in anyr.team.roles(id) {
+        let mine = anyr.cmd.settings.get(cfg, anyr.cmd.settings.Setting.AgentRole("${id}", role))
+        let value: Option<Value> = match mine {
+            .Some(v) => .Some(Value { text: v.clone(), own: true })
+            .None => match anyr.cmd.settings.get(cfg, anyr.cmd.settings.Setting.TeamRole(role)) {
+                .Some(v) => .Some(Value { text: v.clone(), own: false })
+                .None => .None
+            }
+        }
+        team.push((role, value))
+    }
+    let own_model: Option<str> = match binding {
+        .Some(b) => match nonempty(b.default_model.clone()) {
+            .Some(m) => .Some(anyr.spawn.display_model_id(m))
+            .None => .None
+        }
+        .None => .None
+    }
+    let own_account: Option<str> = match binding {
+        .Some(b) => nonempty(b.profile.clone())
+        .None => .None
+    }
+    let yolo: Option<str> = match anyr.cmd.settings.get(cfg, anyr.cmd.settings.Setting.Yolo("${id}")) {
+        .Some(v) => .Some("${on_off(v == "true")}")
+        .None => .None
+    }
+    AgentRow {
+        agent: "${id}"
+        name: "${name}"
+        path: path.clone()
+        model: own_or(own_model, default_model)
+        account: own_or(own_account, cfg.active_profile)
+        ready: false
+        args: own_or(anyr.cmd.settings.get(cfg, anyr.cmd.settings.Setting.Args("${id}")), "none")
+        yolo: own_or(yolo, "off")
+        exacto: is_set(cfg, anyr.cmd.settings.Setting.Exacto("${id}"))
+        tools: is_set(cfg, anyr.cmd.settings.Setting.Tools("${id}"))
+        context_1m: is_set(cfg, anyr.cmd.settings.Setting.Context1m("${id}"))
+        effort: anyr.cmd.settings.get(cfg, anyr.cmd.settings.Setting.Effort("${id}"))
+        team
+        tiers
+    }
+}
+
+pub fn on_off(on: bool) -> str { if on { "on" } else { "off" } }
+
+/// A row of the agent screen.
+@derive(Copy, Eq)
+pub enum Field {
+    Model
+    Role(anyr.team.Role)
+    Account
+    Args
+    Yolo
+    Exacto
+    Tools
+    Context1m
+    Tier(anyr.cmd.settings.Tier)
+    Install
+}
+
+pub fn fields_for(agent: str, installed: bool) -> Vec<Field> {
+    let fields: Vec<Field> = [.Model]
+    for role in anyr.team.roles(agent) { fields.push(Field.Role(role)) }
+    fields.push(Field.Account)
+    fields.push(Field.Args)
+    fields.push(Field.Yolo)
+    fields.push(Field.Exacto)
+    fields.push(Field.Tools)
+    fields.push(Field.Context1m)
+    if agent == "claude" {
+        for t in anyr.cmd.settings.TIERS { fields.push(Field.Tier(t)) }
+    }
+    if !installed { fields.push(Field.Install) }
+    fields
+}
+
+/// The setting this row writes; `.None` for the install row.
+pub fn Field.setting(f: Field, agent: str) -> Option<anyr.cmd.settings.Setting> {
+    let id = "${agent}"
+    let s: anyr.cmd.settings.Setting = match f {
+        .Model => .Model(id)
+        .Role(role) => .AgentRole(id, role)
+        .Account => .Account(id)
+        .Args => .Args(id)
+        .Yolo => .Yolo(id)
+        .Exacto => .Exacto(id)
+        .Tools => .Tools(id)
+        .Context1m => .Context1m(id)
+        .Tier(t) => .ClaudeTier(t)
+        .Install => return .None
+    }
+    .Some(s)
+}
+
+/// A row of the settings screen.
+@derive(Copy, Eq)
+pub enum Pref {
+    Model
+    Agent
+    AutoUpdate
+    Channel
+    Mcp
+    ConfigFile
+}
+
+pub const PREFS: [Pref; 6] = [.Model, .Agent, .AutoUpdate, .Channel, .Mcp, .ConfigFile]
+
+pub fn Pref.setting(p: Pref) -> Option<anyr.cmd.settings.Setting> {
+    let s: anyr.cmd.settings.Setting = match p {
+        .Agent => .DefaultAgent
+        .AutoUpdate => .UpdateAuto
+        .Channel => .UpdateChannel
+        .Mcp => .McpAuto
+        .Model | .ConfigFile => return .None
+    }
+    .Some(s)
+}
+
+pub enum Msg {
+    Key(Key)
+    Reloaded(Facts)
+    Identity(Remote<anyr.http.MeInfo>)
+    Credits(Remote<str>)
+    /// Spend since midnight UTC, once known.
+    Today(Option<str>)
+    Notice(str)
+    /// Unix seconds, for the login countdown.
+    Tick(u64)
+    DeviceStarted(Device)
+    /// The account a login saved.
+    DeviceDone(str)
+    DeviceFailed(str)
+    /// The gateway's idea of a team for an agent, to review.
+    Suggested(str, anyr.team.Team)
+    /// The updater's outcome, from the host.
+    Update(Update)
+}
+
+pub enum Effect {
+    None
+    Quit
+    Launch(str)
+    Install(str)
+    /// Pick a model and store it in the setting; `.None` is the shared default.
+    PickModel(Option<anyr.cmd.settings.Setting>)
+    PickAccount(str)
+    /// Ask the gateway for a team; the answer comes as `Msg.Suggested`.
+    SuggestTeam(str)
+    /// Save every role of a reviewed team as the agent's own.
+    SetTeam(str, anyr.team.Team)
+    Set(anyr.cmd.settings.Setting, Option<str>)
+    SwitchAccount(str)
+    /// Start a device login; `.None` signs in the active account. `agent` is
+    /// the one to launch once signed in.
+    StartLogin { account: Option<str>, agent: Option<str> }
+    CancelLogin
+    /// A pasted key, for the account the login is for.
+    PasteKey { key: str, account: Option<str>, agent: Option<str> }
+    Logout(str)
+    /// Remove an account that holds no key.
+    RemoveAccount(str)
+    Refresh
+    /// Swap in the staged build and start it on the screen the user is on.
+    Restart(Screen)
+    EditConfig
+    OpenConfig
+    OpenDashboard
+}
+
+/// Effects that draw a picker on the screen the launcher holds.
+pub fn Effect.keeps_screen(e: Effect) -> bool {
+    match e {
+        .PickModel(_) | .PickAccount(_) => true
+        _ => false
+    }
+}
+
+/// Effects that print, prompt or hand the terminal to another program.
+pub fn Effect.needs_terminal(e: Effect) -> bool {
+    match e {
+        .Launch(_) | .Restart(_) | .Install(_) | .PickModel(_) | .PickAccount(_) | .EditConfig | .OpenConfig => true
+        _ => false
+    }
+}
+
+pub struct Launcher {
+    screen: Screen
+    modal: Option<Modal> = .None
+    cursor: u64 = 0
+    home_cursor: u64 = 0
+    facts: Facts
+    identity: Remote<anyr.http.MeInfo>
+    credits: Remote<str>
+    today: Option<str> = .None
+    /// The agent to launch once sign-in succeeds.
+    resume: Option<str> = .None
+    /// The account the login in progress is for; `.None` is the active one.
+    login_for: Option<str> = .None
+    /// The screen the login was started from, where it returns to.
+    login_from: Screen
+    login: Login
+    notice: Option<str> = .None
+    update: Update
+    /// Unix seconds, from the host.
+    now: u64 = 0
+}
+
+pub fn Launcher.new(move facts: Facts, screen: Screen) -> Launcher {
+    Launcher {
+        screen: screen.clone()
+        facts
+        identity: Remote.Loading
+        credits: Remote.Loading
+        login_from: Screen.Home
+        login: Login.Starting
+        update: Update.Idle
+    }
+}
+
+pub fn Launcher.len(m: Launcher) -> u64 {
+    match m.screen {
+        .Home => m.facts.home_rows().len()
+        .Agent(_) => m.fields().len()
+        .Account => m.facts.accounts.len()
+        .Settings => PREFS.len()
+        .Login => 0
+    }
+}
+
+pub fn Launcher.home_row_at(m: Launcher, cursor: u64) -> Option<HomeRow> {
+    if !(m.screen is .Home) { return .None }
+    let rows = m.facts.home_rows()
+    if cursor < rows.len() { .Some(rows[cursor].clone()) } else { .None }
+}
+
+/// The agent row the cursor at `cursor` is on, for Home and agent screens.
+pub fn Launcher.row_at(m: Launcher, cursor: u64) -> Option<AgentRow> {
+    match m.screen {
+        .Home => match m.home_row_at(cursor) {
+            .Some(.Agent(a)) => m.facts.row(a)
+            _ => .None
+        }
+        .Agent(a) => m.facts.row(a)
+        _ => .None
+    }
+}
+
+/// The rows of the agent screen: the install row only while the agent is
+/// missing.
+pub fn Launcher.fields(m: Launcher) -> Vec<Field> {
+    match m.screen {
+        .Agent(a) => {
+            let installed = match m.facts.row(a) {
+                .Some(r) => r.path.is_some()
+                .None => false
+            }
+            fields_for(a, installed)
+        }
+        _ => []
+    }
+}
+
+pub fn Launcher.field_at(m: Launcher, cursor: u64) -> Option<Field> {
+    let fields = m.fields()
+    if cursor < fields.len() { .Some(fields[cursor]) } else { .None }
+}
+
+pub fn Launcher.pref_at(m: Launcher, cursor: u64) -> Option<Pref> {
+    if !(m.screen is .Settings) || cursor >= PREFS.len() { return .None }
+    .Some(PREFS[cursor])
+}
+
+fn Launcher.go(mut m: Launcher, screen: Screen) {
+    if m.screen is .Home { m.home_cursor = m.cursor }
+    m.cursor = if screen is .Home { m.home_cursor } else { 0 }
+    m.screen = screen.clone()
+    m.clamp()
+}
+
+fn Launcher.sign_in(mut m: Launcher, account: Option<str>) -> Effect {
+    if !(m.screen is .Login) { m.login_from = m.screen.clone() }
+    m.go(Screen.Login)
+    m.login = Login.Starting
+    m.login_for = account.clone()
+    Effect.StartLogin { account: account.clone(), agent: m.resume.clone() }
+}
+
+fn refused_text(why: str) -> bool { why.contains(anyr.http.KEY_REJECTED) }
+
+/// The gateway refused the active account's key, so only a new sign-in can
+/// help.
+pub fn Launcher.key_rejected(m: Launcher) -> bool {
+    let me = match m.identity {
+        .Stale(_, why) => refused_text(why)
+        .Failed(why) => refused_text(why)
+        _ => false
+    }
+    let credits = match m.credits {
+        .Stale(_, why) => refused_text(why)
+        .Failed(why) => refused_text(why)
+        _ => false
+    }
+    m.facts.signed_in && (me || credits)
+}
+
+fn Launcher.config_ok(m: Launcher) -> bool { m.facts.config_error.is_none() }
+
+fn Launcher.ask(mut m: Launcher, question: str, move yes: Effect) -> Effect {
+    m.modal = .Some(Modal.Confirm { question: question.clone(), yes })
+    Effect.None
+}
+
+/// Look the account up again. What is on screen stays until the answer comes.
+fn Launcher.refresh(mut m: Launcher) -> Effect {
+    if m.identity is .Failed(_) { m.identity = Remote.Loading }
+    if m.credits is .Failed(_) { m.credits = Remote.Loading }
+    Effect.Refresh
+}
+
+fn Launcher.clamp(mut m: Launcher) {
+    let n = m.len()
+    m.cursor = std.num.min(m.cursor, if n > 0 { n - 1 } else { 0 })
+}
+
+// --- the key table -----------------------------------------------------------
+
+/// Where a binding's hint shows.
+@derive(Copy, Eq)
+pub enum Show {
+    /// Only in the `?` overlay.
+    Help
+    /// The footer at full width and the overlay.
+    Full
+    /// Every footer and the overlay.
+    Always
+}
+
+/// Which test and which action a binding runs.
+@derive(Copy, Eq)
+pub enum Does {
+    Launch
+    SignInLaunch
+    EditConfigRow
+    EditBroken
+    InstallRow
+    ShowMissing
+    HideMissing
+    OpenShortcut
+    ShowKey
+    HideKey
+    SignIn
+    SignInAgain
+    ModelRow
+    Configure
+    Account
+    Retry
+    Settings
+    EditField
+    ResetField
+    SuggestTeam
+    Switch
+    AddAccount
+    SignInRow
+    SignInEmpty
+    ReplaceKey
+    Remove
+    LogOut
+    Refresh
+    Dashboard
+    EditPref
+    ResetPref
+    Editor
+    OpenFile
+    TryAgain
+    PasteKey
+    CancelLogin
+    Back
+    MoveUp
+    MoveDown
+    Help
+    Restart
+    Quit
+}
+
+/// One key on one screen. A key acts only when its test holds, so the footer
+/// and the overlay cannot name a dead key.
+pub struct Binding {
+    screen: ScreenKind
+    /// Key names, `|` separated.
+    keys: str
+    glyph: str
+    label: str
+    show: Show
+    /// Acts on the cursor row; the line driver takes it as `<key><n>`.
+    row: bool
+    does: Does
+}
+
+const BACK: str = "esc|left|q"
+
+/// Every key the launcher answers, by screen. Two keys on one screen never
+/// both act in the same state, so the order of rows does not matter.
+pub const KEYS: [Binding; 45] = [
+    Binding { screen: .Home, keys: "enter", glyph: "↵", label: "launch", show: .Always, row: true, does: .Launch },
+    Binding { screen: .Home, keys: "enter", glyph: "↵", label: "sign in and launch", show: .Always, row: true, does: .SignInLaunch },
+    Binding { screen: .Home, keys: "enter", glyph: "↵", label: "edit config", show: .Help, row: true, does: .EditConfigRow },
+    Binding { screen: .Home, keys: "e", glyph: "e", label: "edit", show: .Always, row: false, does: .EditBroken },
+    Binding { screen: .Home, keys: "enter", glyph: "↵", label: "install", show: .Always, row: true, does: .InstallRow },
+    Binding { screen: .Home, keys: "enter", glyph: "↵", label: "show not installed", show: .Always, row: true, does: .ShowMissing },
+    Binding { screen: .Home, keys: "enter", glyph: "↵", label: "hide not installed", show: .Always, row: true, does: .HideMissing },
+    Binding { screen: .Home, keys: "enter", glyph: "↵", label: "open", show: .Always, row: true, does: .OpenShortcut },
+    Binding { screen: .Home, keys: "i", glyph: "i", label: "show not installed", show: .Help, row: false, does: .ShowKey },
+    Binding { screen: .Home, keys: "i", glyph: "i", label: "hide not installed", show: .Help, row: false, does: .HideKey },
+    Binding { screen: .Home, keys: "l", glyph: "l", label: "sign in", show: .Full, row: false, does: .SignIn },
+    Binding { screen: .Home, keys: "l", glyph: "l", label: "sign in again", show: .Full, row: false, does: .SignInAgain },
+    Binding { screen: .Home, keys: "m", glyph: "m", label: "model", show: .Always, row: true, does: .ModelRow },
+    Binding { screen: .Home, keys: "c|right", glyph: "c", label: "configure", show: .Full, row: true, does: .Configure },
+    Binding { screen: .Home, keys: "a", glyph: "a", label: "account", show: .Full, row: false, does: .Account },
+    Binding { screen: .Home, keys: "r", glyph: "r", label: "retry the account lookup", show: .Help, row: false, does: .Retry },
+    Binding { screen: .Home, keys: "s", glyph: "s", label: "settings", show: .Full, row: false, does: .Settings },
+    Binding { screen: .Agent, keys: "enter", glyph: "↵", label: "edit", show: .Always, row: true, does: .EditField },
+    Binding { screen: .Agent, keys: "x", glyph: "x", label: "reset", show: .Always, row: true, does: .ResetField },
+    Binding { screen: .Agent, keys: "s", glyph: "s", label: "suggest a team", show: .Full, row: false, does: .SuggestTeam },
+    Binding { screen: .Account, keys: "enter", glyph: "↵", label: "switch", show: .Always, row: true, does: .Switch },
+    Binding { screen: .Account, keys: "n", glyph: "n", label: "add", show: .Full, row: false, does: .AddAccount },
+    Binding { screen: .Account, keys: "l", glyph: "l", label: "sign in", show: .Always, row: true, does: .SignInRow },
+    Binding { screen: .Account, keys: "l", glyph: "l", label: "sign in", show: .Always, row: false, does: .SignInEmpty },
+    Binding { screen: .Account, keys: "l", glyph: "l", label: "replace key", show: .Help, row: true, does: .ReplaceKey },
+    Binding { screen: .Account, keys: "x", glyph: "x", label: "remove", show: .Always, row: true, does: .Remove },
+    Binding { screen: .Account, keys: "x", glyph: "x", label: "log out", show: .Always, row: true, does: .LogOut },
+    Binding { screen: .Account, keys: "r", glyph: "r", label: "refresh", show: .Full, row: false, does: .Refresh },
+    Binding { screen: .Account, keys: "d", glyph: "d", label: "dashboard", show: .Full, row: false, does: .Dashboard },
+    Binding { screen: .Settings, keys: "enter", glyph: "↵", label: "edit", show: .Always, row: true, does: .EditPref },
+    Binding { screen: .Settings, keys: "x", glyph: "x", label: "reset", show: .Full, row: true, does: .ResetPref },
+    Binding { screen: .Settings, keys: "e", glyph: "e", label: "editor", show: .Always, row: false, does: .Editor },
+    Binding { screen: .Settings, keys: "o", glyph: "o", label: "open", show: .Always, row: false, does: .OpenFile },
+    Binding { screen: .Login, keys: "enter", glyph: "↵", label: "try again", show: .Always, row: false, does: .TryAgain },
+    Binding { screen: .Login, keys: "p", glyph: "p", label: "paste a key", show: .Always, row: false, does: .PasteKey },
+    Binding { screen: .Login, keys: BACK, glyph: "esc", label: "cancel", show: .Always, row: false, does: .CancelLogin },
+    Binding { screen: .Agent, keys: BACK, glyph: "esc", label: "back", show: .Always, row: false, does: .Back },
+    Binding { screen: .Account, keys: BACK, glyph: "esc", label: "back", show: .Always, row: false, does: .Back },
+    Binding { screen: .Settings, keys: BACK, glyph: "esc", label: "back", show: .Always, row: false, does: .Back },
+    Binding { screen: .Any, keys: "up|k|^p", glyph: "↑↓", label: "move", show: .Help, row: false, does: .MoveUp },
+    Binding { screen: .Any, keys: "down|j|^n", glyph: "↑↓", label: "move", show: .Help, row: false, does: .MoveDown },
+    Binding { screen: .Any, keys: "?", glyph: "?", label: "keys", show: .Always, row: false, does: .Help },
+    Binding { screen: .Any, keys: "U", glyph: "U", label: "restart to apply", show: .Always, row: false, does: .Restart },
+    // Esc is how you leave a screen or a question, so on Home it does nothing.
+    Binding { screen: .Home, keys: "q", glyph: "q", label: "quit", show: .Always, row: false, does: .Quit },
+    Binding { screen: .Any, keys: "^c|^d", glyph: "ctrl-c", label: "quit", show: .Help, row: false, does: .Quit },
+]
+
+/// Whether the key does anything with the cursor at `cursor`.
+pub fn acts(does: Does, m: Launcher, cursor: u64) -> bool {
+    match does {
+        .Launch => match m.row_at(cursor) {
+            .Some(r) => r.path.is_some() && r.ready
+            .None => false
+        }
+        .SignInLaunch => m.config_ok() && unsigned(m, cursor)
+        .EditConfigRow => !m.config_ok() && installed(m, cursor)
+        .EditBroken => !m.config_ok()
+        .InstallRow => match m.row_at(cursor) {
+            .Some(r) => r.path.is_none()
+            .None => false
+        }
+        .ShowMissing => on_missing(m, cursor) && !m.facts.show_uninstalled
+        .HideMissing => on_missing(m, cursor) && m.facts.show_uninstalled
+        .OpenShortcut => match m.home_row_at(cursor) {
+            .Some(.Shortcut(_)) => true
+            _ => false
+        }
+        .ShowKey => has_missing_row(m) && !m.facts.show_uninstalled
+        .HideKey => has_missing_row(m) && m.facts.show_uninstalled
+        .SignIn => m.config_ok() && !m.facts.signed_in
+        .SignInAgain => m.config_ok() && m.key_rejected()
+        .ModelRow | .Configure => m.row_at(cursor).is_some()
+        .Account | .Settings | .Dashboard | .Editor | .OpenFile | .PasteKey | .CancelLogin | .Back | .MoveUp | .MoveDown | .Help | .Quit => true
+        .Retry | .Refresh => m.facts.signed_in
+        .EditField => match m.field_at(cursor) {
+            .Some(f) => {
+                if f == .Install {
+                    match m.row_at(cursor) {
+                        .Some(r) => r.path.is_none()
+                        .None => false
+                    }
+                } else { true }
+            }
+            .None => false
+        }
+        .ResetField => reset_field_when(m, cursor)
+        .SuggestTeam => match m.screen {
+            .Agent(a) => anyr.team.supports(a)
+            _ => false
+        }
+        .Switch => cursor < m.facts.accounts.len() && m.facts.accounts[cursor].name != m.facts.active
+        .AddAccount => m.config_ok()
+        .SignInRow => m.config_ok() && cursor < m.facts.accounts.len() && !m.facts.accounts[cursor].has_key
+        .SignInEmpty => m.config_ok() && m.facts.accounts.is_empty()
+        .ReplaceKey => m.config_ok() && cursor < m.facts.accounts.len() && m.facts.accounts[cursor].has_key
+        .Remove => m.facts.accounts.len() > 1 && cursor < m.facts.accounts.len() && !m.facts.accounts[cursor].has_key
+        .LogOut => cursor < m.facts.accounts.len() && m.facts.accounts[cursor].has_key
+        .EditPref => m.pref_at(cursor).is_some()
+        .ResetPref => match m.pref_at(cursor) {
+            .Some(p) => match p {
+                .Agent => m.facts.default_agent.is_some()
+                .AutoUpdate => m.facts.auto_update.is_some()
+                .Channel => m.facts.channel.is_some()
+                .Mcp => m.facts.mcp_auto.is_some()
+                .Model | .ConfigFile => false
+            }
+            .None => false
+        }
+        .TryAgain => m.login is .Failed(_)
+        .Restart => (m.update is .Ready { version: _ }) && !(m.screen is .Login)
+    }
+}
+
+/// The installed agent under the cursor that has no key to launch with.
+fn unsigned(m: Launcher, cursor: u64) -> bool {
+    match m.row_at(cursor) {
+        .Some(r) => r.path.is_some() && !r.ready
+        .None => false
+    }
+}
+
+fn installed(m: Launcher, cursor: u64) -> bool {
+    match m.row_at(cursor) {
+        .Some(r) => r.path.is_some()
+        .None => false
+    }
+}
+
+fn on_missing(m: Launcher, cursor: u64) -> bool {
+    match m.home_row_at(cursor) {
+        .Some(.Missing) => true
+        _ => false
+    }
+}
+
+fn has_missing_row(m: Launcher) -> bool {
+    if !(m.screen is .Home) { return false }
+    for r in m.facts.home_rows() {
+        if r == HomeRow.Missing { return true }
+    }
+    false
+}
+
+fn reset_field_when(m: Launcher, cursor: u64) -> bool {
+    let agent = match m.screen {
+        .Agent(a) => a.clone()
+        _ => return false
+    }
+    let row = match m.facts.row(agent) {
+        .Some(r) => r
+        .None => return false
+    }
+    let field = match m.field_at(cursor) {
+        .Some(f) => f
+        .None => return false
+    }
+    match field {
+        .Model => row.model.own
+        .Role(role) => {
+            for entry in row.team {
+                if entry.0 == role {
+                    if entry.1 is .Some(v) && v.own { return true }
+                }
+            }
+            false
+        }
+        .Account => row.account.own
+        .Args => row.args.own
+        .Yolo => row.yolo.own
+        .Exacto => row.exacto
+        .Tools => row.tools
+        .Context1m => row.context_1m
+        .Tier(t) => {
+            for entry in row.tiers {
+                if entry.0 == t && entry.1.own { return true }
+            }
+            false
+        }
+        .Install => false
+    }
+}
+
+/// Run the binding's action. Only called when it `acts`.
+fn perform(does: Does, mut m: Launcher) -> Effect {
+    match does {
+        .Launch => match m.row_at(m.cursor) {
+            .Some(r) => Effect.Launch(r.agent.clone())
+            .None => Effect.None
+        }
+        .SignInLaunch => {
+            // Sign in the account the agent launches with, its own binding
+            // when it has one, never the active account's.
+            let r = match m.row_at(m.cursor) {
+                .Some(r) => r
+                .None => return Effect.None
+            }
+            let account: Option<str> = if r.account.own { .Some(r.account.text.clone()) } else { .None }
+            m.resume = .Some(r.agent.clone())
+            m.sign_in(account)
+        }
+        .EditConfigRow => {
+            m.go(Screen.Settings)
+            Effect.None
+        }
+        .EditBroken | .Editor => Effect.EditConfig
+        .InstallRow => match m.row_at(m.cursor) {
+            .Some(r) => offer_install(mut m, r.agent)
+            .None => Effect.None
+        }
+        .ShowMissing | .HideMissing | .ShowKey | .HideKey => toggle_missing(mut m)
+        .OpenShortcut => match m.home_row_at(m.cursor) {
+            .Some(.Shortcut(s)) => match s {
+                .Account => {
+                    m.go(Screen.Account)
+                    Effect.None
+                }
+                .Model => Effect.PickModel(.None)
+                .Config => {
+                    m.go(Screen.Settings)
+                    Effect.None
+                }
+            }
+            _ => Effect.None
+        }
+        .SignIn | .SignInAgain | .SignInEmpty => m.sign_in(.None)
+        .ModelRow => match m.row_at(m.cursor) {
+            .Some(r) => Effect.PickModel(.Some(anyr.cmd.settings.Setting.Model(r.agent.clone())))
+            .None => Effect.None
+        }
+        .Configure => {
+            if m.row_at(m.cursor) is .Some(r) { m.go(Screen.Agent(r.agent.clone())) }
+            Effect.None
+        }
+        .Account => {
+            m.go(Screen.Account)
+            Effect.None
+        }
+        .Retry | .Refresh => m.refresh()
+        .Settings => {
+            m.go(Screen.Settings)
+            Effect.None
+        }
+        .EditField => edit_field(mut m)
+        .ResetField => {
+            let agent = match m.screen {
+                .Agent(a) => a.clone()
+                _ => return Effect.None
+            }
+            match m.field_at(m.cursor) {
+                .Some(f) => match f.setting(agent) {
+                    .Some(s) => Effect.Set(s.clone(), .None)
+                    .None => Effect.None
+                }
+                .None => Effect.None
+            }
+        }
+        .SuggestTeam => {
+            let agent = match m.screen {
+                .Agent(a) => a.clone()
+                _ => return Effect.None
+            }
+            m.notice = .Some("Asking the gateway for a team…")
+            Effect.SuggestTeam(agent)
+        }
+        .Switch => {
+            if m.cursor >= m.facts.accounts.len() { return Effect.None }
+            Effect.SwitchAccount(m.facts.accounts[m.cursor].name.clone())
+        }
+        .AddAccount => open_input(mut m, InputField.AccountName)
+        .SignInRow | .ReplaceKey => sign_in_row(mut m)
+        .Remove => {
+            if m.cursor >= m.facts.accounts.len() { return Effect.None }
+            let name = m.facts.accounts[m.cursor].name.clone()
+            m.ask("Remove \"$name\"? It holds no key.", Effect.RemoveAccount(name.clone()))
+        }
+        .LogOut => {
+            if m.cursor >= m.facts.accounts.len() { return Effect.None }
+            let name = m.facts.accounts[m.cursor].name.clone()
+            m.ask("Log out of $name? Its key is removed from this machine.", Effect.Logout(name.clone()))
+        }
+        .Dashboard => Effect.OpenDashboard
+        .EditPref => edit_pref(mut m)
+        .ResetPref => match m.pref_at(m.cursor) {
+            .Some(p) => match p.setting() {
+                .Some(s) => Effect.Set(s.clone(), .None)
+                .None => Effect.None
+            }
+            .None => Effect.None
+        }
+        .OpenFile => Effect.OpenConfig
+        .TryAgain => {
+            let account = m.login_for.clone()
+            m.sign_in(account)
+        }
+        .PasteKey => open_input(mut m, InputField.Key)
+        .CancelLogin => {
+            m.resume = .None
+            let from = m.login_from.clone()
+            m.go(from)
+            Effect.CancelLogin
+        }
+        .Back => {
+            m.go(Screen.Home)
+            Effect.None
+        }
+        .MoveUp => {
+            m.cursor = if m.cursor > 0 { m.cursor - 1 } else { 0 }
+            Effect.None
+        }
+        .MoveDown => {
+            let n = m.len()
+            m.cursor = std.num.min(m.cursor + 1, if n > 0 { n - 1 } else { 0 })
+            Effect.None
+        }
+        .Help => {
+            m.modal = .Some(Modal.Help { at: 0 })
+            Effect.None
+        }
+        .Restart => Effect.Restart(m.screen.clone())
+        .Quit => Effect.Quit
+    }
+}
+
+fn offer_install(mut m: Launcher, agent: str) -> Effect {
+    match anyr.agents.agent(agent) {
+        .Some(a) => {
+            let name = a.name.clone()
+            let install = a.install.clone()
+            m.ask("Install $name? This runs: $install", Effect.Install(agent.clone()))
+        }
+        .None => Effect.None
+    }
+}
+
+fn edit_field(mut m: Launcher) -> Effect {
+    let agent = match m.screen {
+        .Agent(a) => a.clone()
+        _ => return Effect.None
+    }
+    let row = match m.facts.row(agent) {
+        .Some(r) => r
+        .None => return Effect.None
+    }
+    let field = match m.field_at(m.cursor) {
+        .Some(f) => f
+        .None => return Effect.None
+    }
+    match field {
+        .Model | .Role(_) | .Tier(_) => Effect.PickModel(field.setting(agent))
+        .Account => Effect.PickAccount(agent.clone())
+        .Args => {
+            let text: str = if row.args.own { row.args.text.clone() } else { "" }
+            m.modal = .Some(Modal.Input { field: InputField.Args(agent.clone()), text })
+            Effect.None
+        }
+        .Yolo => flip(field, agent, row.yolo.text == "on")
+        .Exacto => flip(field, agent, row.exacto)
+        .Tools => flip(field, agent, row.tools)
+        .Context1m => flip(field, agent, row.context_1m)
+        .Install => offer_install(mut m, agent)
+    }
+}
+
+fn flip(field: Field, agent: str, on: bool) -> Effect {
+    match field.setting(agent) {
+        .Some(s) => Effect.Set(s.clone(), .Some("${on_off(!on)}"))
+        .None => Effect.None
+    }
+}
+
+fn edit_pref(mut m: Launcher) -> Effect {
+    let pref = match m.pref_at(m.cursor) {
+        .Some(p) => p
+        .None => return Effect.None
+    }
+    match pref {
+        .Model => Effect.PickModel(.None)
+        .Agent => {
+            // A list, since a cycle over rows that re-sort never reached the
+            // third agent.
+            let options: Vec<Option<str>> = [.None]
+            for r in m.facts.rows {
+                if r.path.is_some() { options.push(.Some(r.agent.clone())) }
+            }
+            let at: u64 = 0
+            for i in 0..options.len() {
+                if same(options[i], m.facts.default_agent) {
+                    at = i
+                    break
+                }
+            }
+            m.modal = .Some(Modal.Pick { options, at })
+            Effect.None
+        }
+        .AutoUpdate => Effect.Set(anyr.cmd.settings.Setting.UpdateAuto, .Some("${!(m.facts.auto_update ?? true)}"))
+        .Channel => {
+            let current: str = m.facts.channel.clone() ?? "stable"
+            let next = if current == "beta" { "stable" } else { "beta" }
+            // One stray Enter must not move updates to beta.
+            m.ask("Change the update channel from $current to $next? y/n", Effect.Set(anyr.cmd.settings.Setting.UpdateChannel, .Some("$next")))
+        }
+        .Mcp => {
+            let next: Option<str> = match m.facts.mcp_auto {
+                .None => .Some("true")
+                .Some(on) => if on { .Some("false") } else { .None }
+            }
+            Effect.Set(anyr.cmd.settings.Setting.McpAuto, next)
+        }
+        .ConfigFile => Effect.EditConfig
+    }
+}
+
+fn same(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => b is .Some(y) && x == y
+        .None => b.is_none()
+    }
+}
+
+/// Sign in the account under the cursor. Its key is replaced, so a key that
+/// is there asks first.
+fn sign_in_row(mut m: Launcher) -> Effect {
+    if m.cursor >= m.facts.accounts.len() { return Effect.None }
+    let name = m.facts.accounts[m.cursor].name.clone()
+    if m.facts.accounts[m.cursor].has_key {
+        m.ask("Replace the key of \"$name\"? y/n", Effect.StartLogin { account: .Some(name.clone()), agent: .None })
+    } else {
+        m.sign_in(.Some(name.clone()))
+    }
+}
+
+/// Show or hide the agents that are not installed, and save the choice. A
+/// cursor on an agent that goes out of sight lands on the toggle row.
+fn toggle_missing(mut m: Launcher) -> Effect {
+    let was = m.home_row_at(m.cursor)
+    let show = !m.facts.show_uninstalled
+    m.facts.show_uninstalled = show
+    let rows = m.facts.home_rows()
+    m.cursor = match was {
+        .Some(w) => match position(rows, w) {
+            .Some(i) => i
+            .None => position(rows, HomeRow.Missing) ?? 0
+        }
+        .None => position(rows, HomeRow.Missing) ?? 0
+    }
+    Effect.Set(anyr.cmd.settings.Setting.ShowUninstalled, if show { .Some("true") } else { .None })
+}
+
+fn position(rows: Vec<HomeRow>, want: HomeRow) -> Option<u64> {
+    for i in 0..rows.len() {
+        if rows[i] == want { return .Some(i) }
+    }
+    .None
+}
+
+fn open_input(mut m: Launcher, move field: InputField) -> Effect {
+    m.modal = .Some(Modal.Input { field, text: "" })
+    Effect.None
+}
+
+/// The places in `KEYS` of the bindings on the screen `m` is on.
+pub fn bindings(m: Launcher) -> Vec<u64> {
+    let kind = m.screen.kind()
+    let out: Vec<u64> = []
+    for i in 0..KEYS.len() {
+        if KEYS[i].screen == kind || KEYS[i].screen == .Any { out.push(i) }
+    }
+    out
+}
+
+fn bound(b: Binding, key: str) -> bool {
+    for k in std.text.split(b.keys, "|") {
+        if k == key { return true }
+    }
+    false
+}
+
+/// No I/O: the next state, and what the host should do.
+pub fn update(mut m: Launcher, move msg: Msg) -> Effect {
+    match move msg {
+        .Key(key) => {
+            // `?` shows the whole text of a notice the page cut to a line.
+            if !(key == Key.Char { s: "?" }) { m.notice = .None }
+            on_key(mut m, key)
+        }
+        .Reloaded(facts) => reloaded(mut m, move facts)
+        .Identity(identity) => {
+            m.identity = identity.clone()
+            Effect.None
+        }
+        .Credits(credits) => {
+            m.credits = credits.clone()
+            Effect.None
+        }
+        .Today(today) => {
+            m.today = today.clone()
+            Effect.None
+        }
+        .Notice(text) => {
+            m.notice = .Some(text.clone())
+            Effect.None
+        }
+        .Tick(now) => {
+            m.now = now
+            Effect.None
+        }
+        .Suggested(agent, team) => {
+            // The answer can come after the user has moved on.
+            let here = match m.screen {
+                .Agent(a) => a == agent
+                _ => false
+            }
+            if !here || m.modal.is_some() { return Effect.None }
+            m.notice = .None
+            let picks: Vec<str> = []
+            for member in team.members() {
+                let role = member.0.name()
+                let id = member.1.clone()
+                picks.push("$role $id")
+            }
+            let name = match anyr.agents.agent(agent) {
+                .Some(a) => a.name.clone()
+                .None => agent.clone()
+            }
+            let list = std.text.join(picks, " · ")
+            m.ask("Use this team for $name? $list. Paid models spend credits. y/n", Effect.SetTeam(agent.clone(), team.clone()))
+        }
+        .Update(update) => {
+            m.update = update.clone()
+            Effect.None
+        }
+        .DeviceStarted(device) => {
+            if m.screen is .Login { m.login = Login.Waiting(device.clone()) }
+            Effect.None
+        }
+        .DeviceDone(account) => {
+            if m.screen is .Login {
+                let from = m.login_from.clone()
+                m.go(from)
+                m.notice = .Some("Signed in to \"$account\".")
+            }
+            Effect.None
+        }
+        .DeviceFailed(why) => {
+            if m.screen is .Login { m.login = Login.Failed(why.clone()) }
+            Effect.None
+        }
+    }
+}
+
+fn reloaded(mut m: Launcher, move facts: Facts) -> Effect {
+    let was = m.facts.signed_in
+    // A reload can re-sort the rows, so the cursor follows its agent; the next
+    // Enter must launch what the user pointed at.
+    let on_home = m.screen is .Home
+    let at = if on_home { m.cursor } else { m.home_cursor }
+    let before = m.facts.home_rows()
+    let pointed: Option<HomeRow> = if at < before.len() { .Some(before[at].clone()) } else { .None }
+    m.facts = move facts
+    let rows = m.facts.home_rows()
+    let found: Option<u64> = match pointed {
+        .Some(p) => match position(rows, p) {
+            .Some(i) => .Some(i)
+            .None => position(rows, HomeRow.Missing)
+        }
+        .None => .None
+    }
+    if found is .Some(i) {
+        if on_home { m.cursor = i } else { m.home_cursor = i }
+    }
+    m.home_cursor = std.num.min(m.home_cursor, if rows.len() > 0 { rows.len() - 1 } else { 0 })
+    m.clamp()
+    // The agent the user signed in for starts once it finds a key.
+    if m.resume is .Some(agent) {
+        let ready = match m.facts.row(agent) {
+            .Some(r) => r.ready
+            .None => false
+        }
+        if ready {
+            let id = agent.clone()
+            m.resume = .None
+            return Effect.Launch(id)
+        }
+        if !(m.screen is .Login) { m.resume = .None }
+    }
+    if !m.facts.signed_in {
+        if was {
+            // Account is where a log out happens and Settings is where a broken
+            // file is fixed; leaving either hides what the user just did.
+            if !(m.screen is .Account || m.screen is .Settings) { m.go(Screen.Home) }
+            // Nothing of the account that left stays on screen.
+            m.identity = Remote.Loading
+            m.credits = Remote.Loading
+        }
+        return Effect.None
+    }
+    if was { Effect.None } else { m.refresh() }
+}
+
+fn on_key(mut m: Launcher, key: Key) -> Effect {
+    if m.modal.is_some() { return on_modal(mut m, key) }
+    let name = key_name(key)
+    for i in bindings(m) {
+        if bound(KEYS[i], name) && acts(KEYS[i].does, m, m.cursor) { return perform(KEYS[i].does, mut m) }
+    }
+    Effect.None
+}
+
+/// How many keys the `?` overlay lists in this state.
+fn help_len(m: Launcher) -> u64 {
+    let seen: Vec<str> = []
+    for i in bindings(m) {
+        if !acts(KEYS[i].does, m, m.cursor) { continue }
+        let glyph = KEYS[i].glyph.clone()
+        let label = KEYS[i].label.clone()
+        let pair = "$glyph $label"
+        if !seen.contains(pair) { seen.push(pair.clone()) }
+    }
+    seen.len()
+}
+
+fn is_up(name: str) -> bool { name == "up" || name == "k" || name == "^p" }
+fn is_down(name: str) -> bool { name == "down" || name == "j" || name == "^n" }
+
+/// Keys while a modal is open. The modal is taken out and put back unless the
+/// key closes it.
+fn on_modal(mut m: Launcher, key: Key) -> Effect {
+    let name = key_name(key)
+    let modal = match m.modal {
+        .Some(x) => x.clone()
+        .None => return Effect.None
+    }
+    m.modal = .None
+    if name == "^c" || name == "^d" { return Effect.Quit }
+    match move modal {
+        .Help { at } => {
+            let n = help_len(m)
+            let last = if n > 0 { n - 1 } else { 0 }
+            if is_up(name) {
+                m.modal = .Some(Modal.Help { at: if at > 0 { at - 1 } else { 0 } })
+            } else if is_down(name) {
+                m.modal = .Some(Modal.Help { at: std.num.min(at + 1, last) })
+            }
+            Effect.None
+        }
+        .Pick { options, at } => {
+            if is_up(name) {
+                m.modal = .Some(Modal.Pick { options: options.clone(), at: if at > 0 { at - 1 } else { 0 } })
+                Effect.None
+            } else if is_down(name) {
+                let last = if options.len() > 0 { options.len() - 1 } else { 0 }
+                m.modal = .Some(Modal.Pick { options: options.clone(), at: std.num.min(at + 1, last) })
+                Effect.None
+            } else if name == "enter" {
+                if at < options.len() {
+                    Effect.Set(anyr.cmd.settings.Setting.DefaultAgent, options[at].clone())
+                } else {
+                    Effect.None
+                }
+            } else if name == "esc" || name == "left" || name == "q" {
+                Effect.None
+            } else {
+                m.modal = .Some(Modal.Pick { options: options.clone(), at })
+                Effect.None
+            }
+        }
+        // Only an explicit y runs a command or removes a key; Enter, the key a
+        // user is already pressing, must never answer yes.
+        .Confirm { question, yes } => {
+            if name == "y" || name == "Y" {
+                match move yes {
+                    // The question came before the login screen, so open it now.
+                    .StartLogin { account, agent: _ } => m.sign_in(account.clone())
+                    other => other.clone()
+                }
+            } else if name == "enter" || name == "esc" || name == "n" || name == "N" || name == "q" {
+                Effect.None
+            } else {
+                m.modal = .Some(Modal.Confirm { question: question.clone(), yes: yes.clone() })
+                Effect.None
+            }
+        }
+        .Input { field, text } => {
+            if name == "enter" {
+                submit(mut m, field.clone(), text.clone())
+            } else if name == "esc" {
+                Effect.None
+            } else {
+                let next = text.clone()
+                if key is .Char { s } {
+                    next.push(s)
+                } else if name == "backspace" {
+                    next = drop_last(next)
+                }
+                m.modal = .Some(Modal.Input { field: field.clone(), text: next })
+                Effect.None
+            }
+        }
+    }
+}
+
+fn drop_last(s: str) -> str {
+    if s.is_empty() { return "" }
+    let cut = std.text.char_start_before(s, s.len())
+    "${s[..cut]}"
+}
+
+fn submit(mut m: Launcher, field: InputField, text: str) -> Effect {
+    match field {
+        .Args(agent) => Effect.Set(anyr.cmd.settings.Setting.Args(agent.clone()), nonempty(.Some(text.clone())))
+        .Key => match nonempty(.Some(text.clone())) {
+            .Some(key) => {
+                m.login = Login.Starting
+                Effect.PasteKey { key: key.clone(), account: m.login_for.clone(), agent: m.resume.clone() }
+            }
+            .None => Effect.None
+        }
+        .AccountName => {
+            let name = "${text.trim()}"
+            let taken = false
+            for a in m.facts.accounts {
+                if a.name == name { taken = true }
+            }
+            if taken {
+                // A sign-in replaces the key, so ask before the browser opens.
+                m.ask("Replace the key of \"$name\"? y/n", Effect.StartLogin { account: .Some(name.clone()), agent: m.resume.clone() })
+            } else if anyr.config.valid_account_name(name) {
+                m.sign_in(.Some(name.clone()))
+            } else {
+                m.notice = .Some("\"$name\" is not an account name: use letters, digits, - and _.")
+                Effect.None
+            }
+        }
+    }
 }

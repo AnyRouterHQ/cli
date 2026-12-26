@@ -1,0 +1,147 @@
+/// What this terminal can show (the `Caps` half of src/term.rs).
+namespace anyr.launcher
+
+/// Which character set the screens draw with.
+@derive(Copy, Eq)
+pub enum GlyphSet {
+    Unicode
+    Ascii
+}
+
+/// The glyphs a screen draws with, one constant per `GlyphSet`.
+pub struct Glyphs {
+    cursor: str
+    dots: str
+    rule: str
+    up: str
+    down: str
+    ellipsis: str
+    enter: str
+    back: str
+    on: str
+    off: str
+}
+
+pub const GLYPHS_UNICODE: Glyphs = Glyphs {
+    cursor: "❯", dots: "·", rule: "─", up: "↑", down: "↓",
+    ellipsis: "…", enter: "↵", back: "‹", on: "●", off: "○",
+}
+
+pub const GLYPHS_ASCII: Glyphs = Glyphs {
+    cursor: ">", dots: "-", rule: "-", up: "^", down: "v",
+    ellipsis: "...", enter: "enter", back: "<", on: "*", off: "o",
+}
+
+pub fn GlyphSet.glyphs(s: GlyphSet) -> Glyphs {
+    match s {
+        .Unicode => GLYPHS_UNICODE.clone()
+        .Ascii => GLYPHS_ASCII.clone()
+    }
+}
+
+/// The last step of drawing a screen. Unicode passes through. ASCII turns
+/// `…` into `...`, `·` into `-`, and any other non-ASCII char into `?`.
+pub fn GlyphSet.fold(s: GlyphSet, text: str) -> str {
+    if s == GlyphSet.Unicode { return text.clone() }
+    let out = ""
+    for c in std.text.chars(text) {
+        if c == '…' { out.push("...") }
+        else if c == '·' || c == '−' { out.push("-") }
+        else if c < 128 { out.push_char(c) }
+        else { out.push("?") }
+    }
+    out
+}
+
+/// What draws the launcher.
+@derive(Copy, Eq)
+pub enum Driver {
+    /// Full-screen model on the alternate screen.
+    Fullscreen
+    /// Numbered prompt, plain lines.
+    Line
+    /// Nothing draws: output is piped or captured.
+    Off
+}
+
+/// How much a screen shows.
+@derive(Copy, Eq)
+pub enum Layout {
+    /// 3-row logo and the name column.
+    Full
+    /// One-line mark and no name column.
+    Compact
+    Line
+}
+
+@derive(Copy)
+pub struct Caps {
+    driver: Driver
+    glyphs: GlyphSet
+    layout: Layout
+}
+
+/// Columns and rows below which only the line driver fits.
+const LINE_BELOW_COLS: u64 = 28
+const LINE_BELOW_ROWS: u64 = 8
+/// Columns and rows from which the full layout fits.
+const FULL_FROM_COLS: u64 = 60
+const FULL_FROM_ROWS: u64 = 18
+
+/// The environment, whether stdout is a terminal, and its size in columns and
+/// rows decide everything. Color depth is `anyr.term.color_depth`.
+pub fn detect_caps(is_tty: bool, cols: u64, rows: u64) -> Caps needs { anyr.Cli } {
+    let tui = std.text.ascii_lower_str((std.sys.Env.var("ANYR_TUI") ?? "").trim())
+    let tui_off = std.sys.Env.var("ANYR_TUI").is_some() && (tui == "0" || tui == "false" || tui == "no")
+    let driver: Driver = if !is_tty {
+        .Off
+    } else if anyr.term.dumb_terminal() || tui_off || cols < LINE_BELOW_COLS || rows < LINE_BELOW_ROWS {
+        .Line
+    } else {
+        .Fullscreen
+    }
+    let layout: Layout = match driver {
+        .Fullscreen => if cols >= FULL_FROM_COLS && rows >= FULL_FROM_ROWS { .Full } else { .Compact }
+        .Line | .Off => .Line
+    }
+    let glyphs: GlyphSet = if anyr.term.ascii_glyphs() { .Ascii } else { .Unicode }
+    Caps { driver, glyphs, layout }
+}
+
+/// The AR mark as half-blocks, for the launcher header.
+pub const TUI_MARK_LINES: [str; 5] = [
+    "     ▄▄▀█████▄",
+    "    ▄███    ▀█",
+    "   ██  ▀█▄▄▄█▀",
+    " ▄█▀    ▀█▄██",
+    "▄█▀      ▀█▄▀█▄",
+]
+
+/// The word `anyr` in plain `#`, as tall as `TUI_MARK_LINES`.
+pub const MARK_ASCII_LINES: [str; 5] = [
+    "### ##  # # ###",
+    "  # # # # # # #",
+    "### # # ### ##",
+    "# # # #   # # #",
+    "### # # ### # #",
+]
+
+/// One-line mark where the block logo does not fit.
+pub const MARK_LINE: str = "▲ anyr"
+pub const MARK_LINE_ASCII: str = "^ anyr"
+
+/// The logo rows for this terminal; empty when nothing draws.
+pub fn Caps.mark(c: Caps) -> Vec<str> {
+    let out: Vec<str> = []
+    if c.driver == .Off { return out }
+    if c.layout == .Full {
+        if c.glyphs == .Unicode {
+            for l in TUI_MARK_LINES { out.push(l.clone()) }
+        } else {
+            for l in MARK_ASCII_LINES { out.push(l.clone()) }
+        }
+    } else {
+        out.push(if c.glyphs == .Unicode { MARK_LINE.clone() } else { MARK_LINE_ASCII.clone() })
+    }
+    out
+}

@@ -1,0 +1,199 @@
+/// The golden frames of src/launcher/frames/, byte for byte (the Rust
+/// fixture in src/launcher/frames.rs).
+namespace anyr.launcher
+
+const KEY: str = "sk-ar-v1-testkey-abcdef0123456789"
+const WORK_KEY: str = "sk-ar-v1-workkey-abcdef0123453210"
+const INSTALLED: [str; 5] = ["claude", "opencode", "pi", "fx", "grok"]
+
+fn profile_with(key: str) -> anyr.config.Profile {
+    let p = anyr.config.Profile.empty()
+    p.api_key = .Some(key.clone())
+    p
+}
+
+fn fixture_config() -> anyr.config.Config {
+    let cfg = anyr.config.Config.empty()
+    cfg.active_profile = "default"
+    cfg.profiles.insert("default", profile_with(KEY))
+    cfg.profiles.insert("work", profile_with(WORK_KEY))
+    let pi = anyr.config.AgentBinding.empty()
+    pi.default_model = .Some("deepseek/deepseek-v4-flash")
+    pi.profile = .Some("work")
+    cfg.agents.insert("pi", move pi)
+    let grok = anyr.config.AgentBinding.empty()
+    grok.default_model = .Some("anyrouter/free")
+    grok.routing.set_exacto(true)
+    cfg.agents.insert("grok", move grok)
+    let claude = anyr.config.AgentBinding.empty()
+    claude.profile = .Some("work")
+    claude.args = ["--verbose"]
+    cfg.agents.insert("claude", move claude)
+    cfg
+}
+
+fn fixture_facts(signed_in: bool) -> Facts {
+    let ready: Vec<str> = if signed_in { anyr.agents.ids() } else { [] }
+    let installed: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for a in anyr.agents.AGENTS {
+        let here = false
+        for name in INSTALLED {
+            if a.id == name { here = true }
+        }
+        if here {
+            let bin = a.bin.clone()
+            installed.insert("${a.id}", "~/.local/bin/$bin")
+        }
+    }
+    let facts = gather(fixture_config(), Seen {
+        key: if signed_in { .Some("${KEY}") } else { .None }
+        base_url: "https://anyrouter.dev/api"
+        config_path: "~/.anyrouter/config.yaml"
+        bin: "anyr"
+        preferred: .Some("claude")
+        identities: std.BTreeMap.new()
+        ready
+        installed
+    })
+    facts.version = "0.1.46"
+    facts
+}
+
+fn fixture(signed_in: bool) -> Launcher {
+    let m = Launcher.new(fixture_facts(signed_in), Screen.Home)
+    if signed_in {
+        m.identity = .Ready(anyr.http.MeInfo {
+            email: .Some("me@example.com")
+            name: .Some("Duyet")
+            username: .Some("duyet")
+            balance: .Some(133.83)
+            plan: .Some("Pro")
+        })
+        m.credits = .Ready("$$133.83")
+        m.today = .Some("$$0.86")
+    }
+    m
+}
+
+fn caps_for(ascii: bool, dumb: bool, cols: u64, rows: u64) -> Caps {
+    let line = dumb || cols < 28 || rows < 8
+    let layout: Layout = if line { .Line } else if cols >= 60 && rows >= 18 { .Full } else { .Compact }
+    Caps { driver: if line { .Line } else { .Fullscreen }, glyphs: if ascii || dumb { .Ascii } else { .Unicode }, layout }
+}
+
+fn screen_fixture(name: str) -> Launcher {
+    if name == "home-signed-out" { return fixture(false) }
+    let m = fixture(true)
+    if name == "home-expanded" { m.facts.show_uninstalled = true }
+    if name == "agent" { m.screen = .Agent("claude") }
+    if name == "account" { m.screen = .Account }
+    if name == "settings" { m.screen = .Settings }
+    if name == "login" {
+        let off = fixture(false)
+        off.screen = .Login
+        off.login = .Waiting(Device {
+            uri: "https://anyrouter.dev/cli/device?code=ABCD-EFGH"
+            code: "ABCD-EFGH"
+            opened: true
+            expires_at: 1_000_581
+        })
+        off.now = 1_000_000
+        return off
+    }
+    m
+}
+
+fn golden(name: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text("../src/launcher/frames/$name.txt")? } catch { _ => "" }
+}
+
+fn differs(name: str, got: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } {
+    let want = golden(name)
+    if want == got { return 0 }
+    std.sys.Stdio.eprintln("--- $name differs, got:\n$got--- want:\n$want")
+    1
+}
+
+test "every screen matches its golden frame at every width" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let bad: u64 = 0
+    let shown: u64 = 0
+    let names = ["home", "home-signed-out", "home-expanded", "agent", "account", "settings", "login"]
+    let sizes: [(u64, u64); 5] = [(28, 12), (40, 14), (60, 20), (80, 24), (120, 30)]
+    for name in names {
+        let m = screen_fixture(name)
+        for size in sizes {
+            for ascii in [false, true] {
+                let set = if ascii { "ascii" } else { "unicode" }
+                let cols = size.0
+                let text = view(m, caps_for(ascii, false, cols, size.1), cols, size.1).plain()
+                let file = "$name-$cols-$set"
+                if golden(file) != text {
+                    bad += 1
+                    if shown < 3 {
+                        shown += 1
+                        bad += 0
+                        let _ = differs(file, text)
+                    }
+                }
+            }
+        }
+        let text = view(m, caps_for(false, true, 80, 24), 80, 24).plain()
+        bad += differs("$name-line", text)
+    }
+    assert bad == 0
+    }
+}
+
+fn header_state(state: str) -> Launcher {
+    let m = fixture(true)
+    let down = "Could not reach AnyRouter: https://x/api/v1/key: could not connect"
+    let me = anyr.http.MeInfo {
+        email: .Some("me@example.com")
+        name: .Some("Duyet")
+        username: .Some("duyet")
+        balance: .Some(133.83)
+        plan: .Some("Pro")
+    }
+    if state == "loading" {
+        m.identity = .Loading
+        m.credits = .Loading
+    }
+    if state == "stale" {
+        m.identity = .Stale(move me, "${down}")
+        m.credits = .Stale("$$133.83", "${down}")
+    } else if state == "failed" {
+        m.identity = .Failed("${down}")
+        m.credits = .Failed("${down}")
+    }
+    m
+}
+
+test "the header matches its golden frame at every breakpoint in every state" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let bad: u64 = 0
+    let names = ["wide", "compact", "one-line", "tiny", "short"]
+    let sizes: [(u64, u64); 5] = [(120, 30), (80, 24), (50, 24), (32, 24), (120, 16)]
+    for i in 0..5 {
+        let (cols, rows) = sizes[i]
+        for state in ["loading", "ready", "stale", "failed"] {
+            for ascii in [false, true] {
+                let set = if ascii { "ascii" } else { "unicode" }
+                let caps = caps_for(ascii, false, cols, rows)
+                let frame = view(header_state(state), caps, cols, rows)
+                let take: u64 = if caps.layout == .Full && rows >= 20 { 5 } else { 1 }
+                let head = ""
+                for r in 0..take {
+                    let text = ""
+                    for p in frame.lines[r].parts { text.push(p.text) }
+                    head.push("${text.trim_end()}")
+                    head.push("\n")
+                }
+                let size = names[i]
+                bad += differs("header-$size-$state-$set", head)
+            }
+        }
+    }
+    assert bad == 0
+    }
+}

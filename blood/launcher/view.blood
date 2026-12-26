@@ -1,0 +1,1411 @@
+/// Draws a launcher state as styled lines, one per screen row
+/// (src/launcher/view.rs). No I/O: the live driver paints these lines, the
+/// line driver and `--dump-tui` print them.
+namespace anyr.launcher
+
+/// A run of text in one tone.
+pub struct Piece {
+    text: str
+    tone: anyr.term.Tone
+}
+
+pub struct Styled {
+    parts: Vec<Piece>
+}
+
+pub struct Frame {
+    lines: Vec<Styled>
+    /// The cursor row, drawn bold on a tint.
+    selected: Option<u64> = .None
+}
+
+pub fn Frame.plain(f: Frame) -> str {
+    let out = ""
+    for line in f.lines {
+        let text = ""
+        for p in line.parts { text.push(p.text) }
+        out.push("${text.trim_end()}")
+        out.push("\n")
+    }
+    out
+}
+
+pub fn piece(text: str, tone: anyr.term.Tone) -> Piece { Piece { text: text.clone(), tone } }
+
+pub fn line_of(move parts: Vec<Piece>) -> Styled { Styled { parts } }
+
+pub fn one(text: str, tone: anyr.term.Tone) -> Styled { line_of([piece(text, tone)]) }
+
+pub fn blank() -> Styled { Styled { parts: [] } }
+
+pub fn Styled.width(s: Styled) -> u64 {
+    let n: u64 = 0
+    for p in s.parts { n += std.text.str_width(p.text) }
+    n
+}
+
+pub fn Styled.add(mut s: Styled, text: str, tone: anyr.term.Tone) { s.parts.push(piece(text, tone)) }
+
+pub fn Styled.extend(mut s: Styled, more: Styled) {
+    for p in more.parts { s.parts.push(p.clone()) }
+}
+
+pub fn minus(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+pub fn pad(text: str, width: u64) -> str {
+    let out = text.clone()
+    out.push(std.text.repeat(" ", minus(width, std.text.str_width(text))))
+    out
+}
+
+/// No bound on rows: the line driver prints every line.
+pub const NO_LIMIT: u64 = 1_000_000_000
+
+/// A screen before it is fitted to the window. `cursor` indexes `body`.
+struct Page {
+    header: Vec<Styled>
+    /// Lines that stay put while `body` scrolls.
+    pinned: Vec<Styled>
+    body: Vec<Styled>
+    cursor: Option<u64> = .None
+    /// The command that does what the cursor row does, at full width.
+    command: Option<str> = .None
+    /// One dim line on what the cursor row means, at full width.
+    hint: Option<str> = .None
+}
+
+pub fn view(m: Launcher, caps: Caps, cols: u64, rows: u64) -> Frame {
+    let g = caps.glyphs.glyphs()
+    let page: Page = match m.screen {
+        .Home => home(m, caps, g, cols, rows)
+        .Agent(agent) => agent_page(m, agent, caps.layout, g, cols)
+        .Account => account_page(m, caps.layout, g)
+        .Settings => settings_page(m, caps, g, cols)
+        .Login => login_page(m, caps.layout, g, cols)
+    }
+    match m.modal {
+        .Some(modal) => {
+            page.body = modal_body(m, modal, caps.layout, g, cols)
+            page.cursor = match modal {
+                .Help { at } => .Some(at)
+                .Pick { options: _, at } => .Some(at)
+                _ => .None
+            }
+            page.command = .None
+            page.hint = .None
+            page.pinned = []
+        }
+        .None => {}
+    }
+    // The footer's height is known before its text, which depends on how much
+    // of the page the window cuts.
+    let footer_rows: u64 = match caps.layout {
+        .Line => 0
+        .Full => 1 + (if page.hint.is_some() { 1 } else { 0 }) + (if page.command.is_some() { 1 } else { 0 })
+        .Compact => 1
+    }
+    let lines: Vec<Styled> = []
+    for l in page.header { lines.push(l.clone()) }
+    // WHY: one blank row between the header and the page. A notice set against
+    // the logo's last row read as part of it.
+    if caps.layout == .Full { lines.push(blank()) }
+    // A file that cannot be read stays on every screen until a notice
+    // replaces it for a moment.
+    let problem: Option<str> = match m.facts.config_error {
+        .Some(e) => .Some(if m.screen == Screen.Settings { signed_out_text(m) } else { e.clone() })
+        .None => .None
+    }
+    let shown_notice: Option<str> = match m.notice {
+        .Some(n) => .Some(n.clone())
+        .None => problem
+    }
+    match shown_notice {
+        .Some(n) => {
+            spacer(mut lines)
+            // WHY: one line, so the list never moves by a notice's length. The
+            // full text is on `?`, and a blank row keeps it off the list.
+            let first = std.text.split(n, "\n")
+            lines.push(one(if first.is_empty() { "" } else { first[0].clone() }, .Warn))
+        }
+        .None => match m.update {
+            // WHY: one quiet line in the reserved row, so the list does not
+            // move. The footer names the key whatever the width cuts.
+            .Ready { version } => {
+                let dots = g.dots.clone()
+                let full = "anyr $version is ready $dots U restart to apply"
+                // A narrow footer drops the key, so the line keeps it.
+                let text = if std.text.str_width(full) <= cols { full } else { "anyr $version ready $dots U restart" }
+                lines.push(one(text, .Muted))
+            }
+            // A failure is a cause, so it wraps like a notice.
+            .Failed { reason } => {
+                spacer(mut lines)
+                let shown = wrap("Update failed: $reason", cols)
+                for i in 0..std.num.min(shown.len(), NOTICE_LINES) { lines.push(one(shown[i], .Warn)) }
+            }
+            .Idle => { if caps.layout != .Full { lines.push(blank()) } }
+        }
+    }
+    // WHY: a notice takes the blank row below it, so the list moves by a
+    // notice's rows only when one shows.
+    if caps.layout == .Full { spacer(mut lines) }
+    for l in page.pinned { lines.push(l.clone()) }
+    let total = page.body.len()
+    let (start, end): (u64, u64) = if caps.layout == .Line {
+        (0, total)
+    } else {
+        let avail = minus(rows, lines.len() + 1 + footer_rows)
+        window(total, page.cursor ?? 0, avail)
+    }
+    let scrolls = start > 0 || end < total
+    let hint = hints(m, caps.layout, g, cols, scrolls)
+    // WHY: a typed line lists every key, and a cut list lost "q quit"; it
+    // wraps between keys instead.
+    let footer: Vec<Styled> = []
+    if caps.layout == .Line {
+        let keys: Vec<str> = []
+        for p in hint.parts {
+            let fits = !keys.is_empty() && std.text.str_width(keys[keys.len() - 1]) + 2 + std.text.str_width(p.text) <= cols
+            if fits {
+                let at = keys.len() - 1
+                let line = keys[at].clone()
+                line.push(", ")
+                line.push(p.text)
+                keys[at] = line
+            } else {
+                keys.push(p.text.clone())
+            }
+        }
+        for k in keys { footer.push(one(k, .Muted)) }
+    } else {
+        if caps.layout == .Full {
+            if page.hint is .Some(text) { footer.push(one(text, .Muted)) }
+        }
+        footer.push(hint.clone())
+        if caps.layout == .Full {
+            if page.command is .Some(cmd) { footer.push(one(cmd, .Muted)) }
+        }
+    }
+    let selected: Option<u64> = .None
+    if start > 0 { lines.push(more_mark(g.up, start)) }
+    for i in start..end {
+        if page.cursor is .Some(c) && c == i && caps.layout != .Line { selected = .Some(lines.len()) }
+        lines.push(page.body[i].clone())
+    }
+    if end < total { lines.push(more_mark(g.down, total - end)) }
+    // The footer sits on the bottom row, so it does not float up under a
+    // short list.
+    if caps.layout != .Line && rows != NO_LIMIT {
+        while lines.len() + 1 + footer.len() < rows { lines.push(blank()) }
+    }
+    lines.push(blank())
+    for f in footer { lines.push(f.clone()) }
+    let fitted: Vec<Styled> = []
+    for l in lines { fitted.push(fit(l, caps.glyphs, g.ellipsis, cols)) }
+    Frame { lines: fitted, selected }
+}
+
+fn modal_body(m: Launcher, modal: Modal, layout: Layout, g: Glyphs, cols: u64) -> Vec<Styled> {
+    let out: Vec<Styled> = []
+    match modal {
+        .Help { at: _ } => return help(m, layout, g, cols)
+        .Pick { options, at } => {
+            for i in 0..options.len() {
+                let label: str = match options[i] {
+                    .Some(o) => o.clone()
+                    .None => "last used"
+                }
+                out.push(line_of([lead(layout, g, i, at, options.len()), piece(label, .Normal)]))
+            }
+        }
+        .Confirm { question, yes: _ } => {
+            for l in wrap(question, cols) { out.push(one(l, .Warn)) }
+        }
+        .Input { field, text } => {
+            let label: str = match field {
+                .Args(_) => "args"
+                .Key => "key"
+                .AccountName => "account name"
+            }
+            let shown: str = match field {
+                .Key => std.text.repeat("*", char_count(text))
+                _ => text.clone()
+            }
+            let prefix = "  $label  "
+            // WHY: what is typed last is what the user is checking, so a line
+            // too long for the window loses its start, not its end.
+            let room = minus(cols, std.text.str_width(prefix) + 1)
+            let clipped = clip_start(shown, room, g.ellipsis)
+            out.push(line_of([piece(prefix, .Muted), piece("${clipped}_", .Normal)]))
+        }
+    }
+    out
+}
+
+fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in std.text.chars(s) { n += 1 }
+    n
+}
+
+/// A blank line between the header and a notice, so the notice never sits
+/// against the header's last row. The idle page already has the blank.
+fn spacer(mut lines: Vec<Styled>) {
+    if !lines.is_empty() && !lines[lines.len() - 1].parts.is_empty() { lines.push(blank()) }
+}
+
+/// The most lines a notice takes before it is cut.
+const NOTICE_LINES: u64 = 4
+
+/// Break `text` into lines of at most `width` columns at spaces, and inside a
+/// word too long for a line, so no part of it is lost to the edge.
+pub fn wrap(text: str, width: u64) -> Vec<str> {
+    let width = std.num.max(width, 8u64)
+    let lines: Vec<str> = []
+    let line = ""
+    let used: u64 = 0
+    for word in std.text.split_whitespace(text) {
+        let w = std.text.str_width(word)
+        if !line.is_empty() && used + 1 + w <= width {
+            line.push(" ")
+            line.push(word)
+            used += 1 + w
+            continue
+        }
+        if !line.is_empty() {
+            lines.push(line.clone())
+            line = ""
+            used = 0
+        }
+        for c in std.text.chars(word) {
+            let cw = std.text.char_width(c)
+            if used + cw > width {
+                lines.push(line.clone())
+                line = ""
+                used = 0
+            }
+            line.push_char(c)
+            used += cw
+        }
+    }
+    if !line.is_empty() { lines.push(line) }
+    lines
+}
+
+/// The rows of a list of `n` that fit in `avail` lines with the cursor in view,
+/// leaving a line for each `n more` mark.
+fn window(n: u64, cursor: u64, avail: u64) -> (u64, u64) {
+    if n <= avail { return (0, n) }
+    let avail = std.num.max(avail, 3u64)
+    if cursor < avail - 1 { return (0, avail - 1) }
+    if cursor >= minus(n, avail - 1) { return (minus(n, avail - 1), n) }
+    let start = minus(cursor + 1, avail - 2)
+    (start, start + avail - 2)
+}
+
+fn more_mark(arrow: str, n: u64) -> Styled { one("  $arrow $n more", .Muted) }
+
+fn chars_of(s: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in std.text.chars(s) { out.push(c) }
+    out
+}
+
+/// The longest end of `text` that takes at most `room` columns.
+fn tail_within(text: str, room: u64) -> str {
+    let all = chars_of(text)
+    let left = room
+    let from = all.len()
+    while from > 0 {
+        let w = std.text.char_width(all[from - 1])
+        if w > left { break }
+        left -= w
+        from -= 1
+    }
+    let out = ""
+    for i in from..all.len() { out.push_char(all[i]) }
+    out
+}
+
+/// The longest start of `text` that takes at most `room` columns.
+fn head_within(text: str, room: u64) -> str {
+    let left = room
+    let out = ""
+    for c in std.text.chars(text) {
+        let w = std.text.char_width(c)
+        if w > left { break }
+        left -= w
+        out.push_char(c)
+    }
+    out
+}
+
+/// The end of `text` that fits `room` columns, behind an ellipsis.
+fn clip_start(text: str, room: u64, ellipsis: str) -> str {
+    if std.text.str_width(text) <= room { return text.clone() }
+    let tail = tail_within(text, minus(room, std.text.str_width(ellipsis)))
+    "$ellipsis$tail"
+}
+
+/// Cut `text` to `room` columns with an ellipsis.
+fn clip(text: str, room: u64, ellipsis: str) -> str {
+    if std.text.str_width(text) <= room { return text.clone() }
+    let out = head_within(text, minus(room, std.text.str_width(ellipsis)))
+    out.push(ellipsis)
+    out
+}
+
+/// Fold to the glyph set, then cut to the width with the set's ellipsis, so an
+/// ASCII line never grows past the width.
+fn fit(line: Styled, set: GlyphSet, ellipsis: str, cols: u64) -> Styled {
+    let folded = blank()
+    for p in line.parts { folded.add(set.fold(p.text), p.tone) }
+    if folded.width() <= cols { return folded }
+    let room = minus(cols, std.text.str_width(ellipsis))
+    let out = blank()
+    let last: anyr.term.Tone = .Muted
+    for p in folded.parts {
+        let kept = ""
+        for c in std.text.chars(p.text) {
+            let w = std.text.char_width(c)
+            if w > room { break }
+            room -= w
+            kept.push_char(c)
+        }
+        let cut = kept.len() < p.text.len()
+        if cut { kept = "${kept.trim_end()}" }
+        out.add(kept, p.tone)
+        last = p.tone
+        if cut { break }
+    }
+    out.add(ellipsis, last)
+    out
+}
+
+fn key_glyph(glyph: str, g: Glyphs) -> str {
+    if glyph == "↵" { return g.enter.clone() }
+    if glyph == "↑↓" {
+        let (up, down) = (g.up.clone(), g.down.clone())
+        return "$up$down"
+    }
+    glyph.clone()
+}
+
+/// A key's place in the footer: its text, its rank when the width runs out,
+/// the width it keeps even when it does nothing right now, and whether it is
+/// drawn.
+struct Slot {
+    key: str
+    label: str
+    rank: u64
+    reserve: u64
+    live: bool
+}
+
+fn fixed_slot(key: str, label: str) -> Slot {
+    Slot { reserve: std.text.str_width(key) + 1 + std.text.str_width(label), key: key.clone(), label: label.clone(), rank: 0, live: true }
+}
+
+/// Whether the key acts on any row.
+fn acts_somewhere(does: Does, m: Launcher) -> bool {
+    for cursor in 0..m.len() {
+        if acts(does, m, cursor) { return true }
+    }
+    false
+}
+
+/// Whether the key does anything on this screen now. A typed line names its
+/// row, so any row the key acts on counts there.
+fn acts_here(i: u64, m: Launcher, layout: Layout) -> bool {
+    if layout == .Line && KEYS[i].row { acts_somewhere(KEYS[i].does, m) } else { acts(KEYS[i].does, m, m.cursor) }
+}
+
+/// The keys that act right now. A key the overlay lists but that does nothing
+/// in this state never reaches the footer.
+fn hints(m: Launcher, layout: Layout, g: Glyphs, cols: u64, scrolls: bool) -> Styled {
+    let slots: Vec<Slot> = []
+    match m.modal {
+        .Some(modal) => match modal {
+            .Help { at: _ } => {
+                // A help list that fits has nothing to scroll.
+                if layout != .Line && scrolls { slots.push(fixed_slot(key_glyph("↑↓", g), "scroll")) }
+                slots.push(fixed_slot("esc", "close"))
+            }
+            .Pick { options: _, at: _ } => {
+                if layout != .Line { slots.push(fixed_slot(key_glyph("↑↓", g), "move")) }
+                slots.push(fixed_slot(key_glyph("↵", g), "select"))
+                slots.push(fixed_slot("esc", "cancel"))
+            }
+            .Confirm { question: _, yes: _ } => {
+                slots.push(fixed_slot("y", "yes"))
+                slots.push(fixed_slot("n", "no"))
+            }
+            .Input { field: _, text: _ } => {
+                slots.push(fixed_slot(key_glyph("↵", g), "save"))
+                slots.push(fixed_slot("esc", "cancel"))
+            }
+        }
+        .None => {
+            for i in bindings(m) {
+                let b = KEYS[i].clone()
+                let shown = match b.show {
+                    .Help => false
+                    .Full => layout != .Compact
+                    .Always => true
+                }
+                // A key that acts on some row keeps its place while the cursor
+                // is on a row it does nothing on, so the footer does not jump.
+                let now = acts_here(i, m, layout)
+                let somewhere = now || (b.row && acts_somewhere(b.does, m))
+                if !shown || !somewhere { continue }
+                let key: str = if layout == .Line && b.glyph == "↵" {
+                    if b.row { "number" } else { "enter" }
+                } else if layout == .Line && b.row {
+                    let k = b.glyph.clone()
+                    "$k<n>"
+                } else {
+                    key_glyph(b.glyph, g)
+                }
+                // When the width runs out, the way out and the key list stay. A
+                // signed-out user needs the account and settings keys more than
+                // the model key, since another account may already hold a key.
+                let signed_out_home = !m.facts.signed_in && b.screen == .Home
+                let rank: u64 = if b.glyph == "?" || b.glyph == "q" || b.glyph == "esc" {
+                    0
+                } else if (b.glyph == "a" || b.glyph == "s") && signed_out_home {
+                    1
+                } else if b.glyph == "m" && signed_out_home {
+                    2
+                } else if b.glyph == "l" {
+                    // On an installed agent Enter signs in too, so l is the last
+                    // to go; on a missing one it is the only way in.
+                    let on_installed = match m.row_at(m.cursor) {
+                        .Some(r) => r.path.is_some()
+                        .None => false
+                    }
+                    if on_installed { 3 } else { 1 }
+                } else if b.show == .Always {
+                    1
+                } else {
+                    2
+                }
+                let width = std.text.str_width(key) + 1 + std.text.str_width(b.label)
+                // Two bindings on one key never act together, and a typed line
+                // cannot tell two Enters apart: they share one place.
+                let found: Option<u64> = .None
+                for s in 0..slots.len() {
+                    if slots[s].key == key {
+                        found = .Some(s)
+                        break
+                    }
+                }
+                match found {
+                    .Some(s) => {
+                        let slot = slots[s].clone()
+                        if now && !slot.live {
+                            slot.label = b.label.clone()
+                            slot.reserve = width
+                            slot.live = true
+                        } else if !slot.live {
+                            slot.reserve = std.num.max(slot.reserve, width)
+                        }
+                        slots[s] = slot
+                    }
+                    // Narrow footers have no room to spare for a key that does
+                    // nothing yet.
+                    .None => {
+                        if now || layout == .Full {
+                            slots.push(Slot { key, label: b.label.clone(), rank, reserve: width, live: now })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let out = blank()
+    if layout == .Line {
+        for s in slots {
+            let (key, label) = (s.key.clone(), s.label.clone())
+            out.add("$key $label", .Muted)
+        }
+        return out
+    }
+    // One separator at every width: a narrow footer drops keys, it does not
+    // change how they are spaced.
+    let gap = "   "
+    let keep: Vec<bool> = []
+    for _ in 0..slots.len() { keep.push(false) }
+    let used: u64 = 0
+    for rank in 0u64..4 {
+        for i in 0..slots.len() {
+            if slots[i].rank != rank { continue }
+            let sep: u64 = if used == 0 { 0 } else { gap.len() }
+            if used + sep + slots[i].reserve <= cols {
+                keep[i] = true
+                used += sep + slots[i].reserve
+            }
+        }
+    }
+    for i in 0..slots.len() {
+        if !keep[i] || !slots[i].live { continue }
+        if !out.parts.is_empty() { out.add(gap, .Muted) }
+        out.add(slots[i].key, .Normal)
+        let label = slots[i].label.clone()
+        out.add(" $label", .Muted)
+    }
+    out
+}
+
+/// The overlay lists what the footer could show: keys that act now.
+fn help(m: Launcher, layout: Layout, g: Glyphs, cols: u64) -> Vec<Styled> {
+    // A notice shows one line on the page; its whole text is here.
+    let out: Vec<Styled> = []
+    let full: Option<str> = match m.notice {
+        .Some(n) => .Some(n.clone())
+        .None => m.facts.config_error.clone()
+    }
+    if full is .Some(text) {
+        for l in wrap(text, cols) { out.push(one(l, .Warn)) }
+        out.push(blank())
+    }
+    let seen: Vec<str> = []
+    for i in bindings(m) {
+        // A typed line has no arrow keys, so movement is not a key there.
+        if !acts_here(i, m, layout) || (layout == .Line && KEYS[i].label == "move") { continue }
+        let k = key_glyph(KEYS[i].glyph, g)
+        let l = KEYS[i].label.clone()
+        let pair = "$k\t$l"
+        if seen.contains(pair) { continue }
+        seen.push(pair.clone())
+        let cell = pad(k, 8)
+        out.push(line_of([piece("  $cell", .Normal), piece(l, .Muted)]))
+    }
+    out
+}
+
+/// The start of a list row: the cursor, a gap, or in line mode the number to
+/// type.
+fn lead(layout: Layout, g: Glyphs, i: u64, cursor: u64, count: u64) -> Piece {
+    if layout == .Line {
+        let w = "$count".len()
+        let n = i + 1
+        let cell = pad("$n", w)
+        return piece("  $cell  ", .Muted)
+    }
+    if i == cursor {
+        let c = g.cursor.clone()
+        piece("$c ", .Brand)
+    } else {
+        piece("  ", .Normal)
+    }
+}
+
+fn title(g: Glyphs, text: str) -> Styled {
+    let back = g.back.clone()
+    line_of([piece("$back ", .Muted), piece(text, .Normal)])
+}
+
+/// What the identity cache holds for the active account.
+fn cached(m: Launcher) -> Option<anyr.identity.Identity> {
+    for a in m.facts.accounts {
+        if a.name == m.facts.active { return a.identity.clone() }
+    }
+    .None
+}
+
+fn cached_who(m: Launcher) -> Option<str> {
+    match cached(m) {
+        .Some(id) => id.who()
+        .None => .None
+    }
+}
+
+/// The lookup's value, stale or not.
+fn me_of(m: Launcher) -> Option<anyr.http.MeInfo> {
+    match m.identity {
+        .Ready(me) => .Some(me.clone())
+        .Stale(me, _) => .Some(me.clone())
+        _ => .None
+    }
+}
+
+fn first_text(a: Option<str>, b: Option<str>, c: Option<str>) -> Option<str> {
+    for v in [a.clone(), b.clone(), c.clone()] {
+        if v is .Some(s) && !s.is_empty() { return .Some(s.clone()) }
+    }
+    .None
+}
+
+fn handle(m: Launcher) -> str {
+    match me_of(m) {
+        .Some(me) => first_text(me.username, me.name, me.email) ?? m.facts.active.clone()
+        .None => cached_who(m) ?? m.facts.active.clone()
+    }
+}
+
+/// Who the header names: the account's user and email once known, from this
+/// session or the identity cache; until then the profile and a note.
+fn who(m: Launcher, g: Glyphs) -> str {
+    let active = m.facts.active.clone()
+    if me_of(m) is .Some(me) {
+        let email = email_of(m, me)
+        return "$active · $email"
+    }
+    if cached_who(m) is .Some(w) { return "$active · $w" }
+    match m.identity {
+        .Loading => {
+            let e = g.ellipsis.clone()
+            "$active · loading$e"
+        }
+        _ => active
+    }
+}
+
+/// The email the gateway gave, or the next best name for the user.
+fn email_of(m: Launcher, me: anyr.http.MeInfo) -> str {
+    match me.email {
+        .Some(e) => if e.is_empty() { handle(m) } else { e.clone() }
+        .None => handle(m)
+    }
+}
+
+/// An account as every screen names it: its profile, then who it is when the
+/// identity cache knows.
+fn account_named(f: Facts, name: str) -> str {
+    for a in f.accounts {
+        if a.name != name { continue }
+        if a.identity is .Some(id) {
+            if id.who() is .Some(w) { return "$name · $w" }
+        }
+        break
+    }
+    name.clone()
+}
+
+/// What a missing key reads as: a file that cannot be read says so, because
+/// the keys may well still be in it.
+fn signed_out_text(m: Launcher) -> str {
+    if m.facts.config_error.is_some() { "config unreadable · e edit" } else { "not signed in" }
+}
+
+/// A sign-in error as the screen reads it. An error that already says
+/// "Sign-in failed" is not given a second prefix.
+fn sign_in_failed(err: str) -> str {
+    if err.starts_with("Sign-in failed") { err.clone() } else { "Sign-in failed: $err" }
+}
+
+/// A short why for a failed lookup, for the places that have the room.
+fn why(reason: str) -> str { anyr.cmd.status.short_reason(reason) }
+
+/// `$-12.50` as `-$12.50`, and thousands separated. True when nothing is left
+/// to spend. A string that is not an amount comes back as it was.
+fn pretty_usd(raw: str) -> (str, bool) {
+    let t = "${raw.trim()}"
+    let from: u64 = 0
+    while from < t.len() && t[from..].starts_with("$$") { from += 1 }
+    let body = "${t[from..]}"
+    let n: f64 = try { std.num.parse_f64(body)? } catch { _ => return (raw.clone(), false) }
+    let negative = body.starts_with("-")
+    let skip: u64 = 0
+    while skip < body.len() && body[skip..].starts_with("-") { skip += 1 }
+    let digits = "${body[skip..]}"
+    let parts = std.text.split(digits, ".")
+    let whole = if parts.is_empty() { "" } else { parts[0].clone() }
+    let grouped = ""
+    let i: u64 = 0
+    for c in std.text.chars(whole) {
+        if i > 0 && (whole.len() - i) % 3 == 0 { grouped.push(",") }
+        grouped.push_char(c)
+        i += 1
+    }
+    let cents: str = if parts.len() > 1 { "${digits[whole.len()..]}" } else { "" }
+    let sign = if negative { "-" } else { "" }
+    ("$sign$$$grouped$cents", n <= 0.0)
+}
+
+/// The credits as a value; `bare` drops the word "credits" from a failure,
+/// for a row that already says it.
+fn credits_text(m: Launcher, g: Glyphs, bare: bool) -> (str, anyr.term.Tone) {
+    let raw: str = match m.credits {
+        .Ready(s) => s.clone()
+        .Stale(s, _) => s.clone()
+        .Loading => return (g.ellipsis.clone(), .Muted)
+        .Failed(reason) => {
+            let short = why(reason)
+            if bare { return ("unavailable ($short)", .Muted) }
+            if m.key_rejected() { return ("key rejected", .Warn) }
+            return ("credits unavailable: $short", .Muted)
+        }
+    }
+    let (text, spent) = pretty_usd(raw)
+    let tone: anyr.term.Tone = if spent { .Warn } else { .Good }
+    (text, tone)
+}
+
+fn home(m: Launcher, caps: Caps, g: Glyphs, cols: u64, rows: u64) -> Page {
+    let f = m.facts
+    let header = header_lines(m, caps, g, cols, rows)
+    let id_w: u64 = 0
+    let name_w: u64 = 0
+    for r in f.rows {
+        id_w = std.num.max(id_w, r.agent.len())
+        name_w = std.num.max(name_w, std.text.str_width(r.name))
+    }
+    let id_pad = if caps.layout == .Full { id_w + 3 } else { id_w + 2 }
+    let rule = std.text.repeat(g.rule, 2)
+    let home_rows = f.home_rows()
+    let body: Vec<Styled> = []
+    let at: u64 = 0
+    for i in 0..home_rows.len() {
+        let first = lead(caps.layout, g, i, m.cursor, home_rows.len())
+        let line = line_of([first.clone()])
+        let agent: str = match home_rows[i] {
+            .Agent(a) => a.clone()
+            .Missing => {
+                let count = f.missing_count()
+                let text = if f.show_uninstalled { "− hide not installed" } else { "+ show not installed ($count)" }
+                if i == m.cursor { at = body.len() }
+                line.add(text, .Muted)
+                body.push(line)
+                continue
+            }
+            .Shortcut(s) => {
+                let after_shortcut = i > 0 && (home_rows[i - 1] is .Shortcut(_))
+                if !after_shortcut { body.push(one("  $rule shortcuts", .Muted)) }
+                if i == m.cursor { at = body.len() }
+                let label = pad(shortcut_label(s), id_pad)
+                // The lead is wider in a typed list, where it holds the number.
+                let room = minus(cols, std.text.str_width(first.text) + std.text.str_width(label))
+                line.add(label, .Normal)
+                line.extend(shortcut_value(m, s, room, g, cols))
+                body.push(line)
+                continue
+            }
+        }
+        let r = match f.row(agent) {
+            .Some(r) => r
+            .None => continue
+        }
+        // With nothing installed there is no toggle row: every agent shows,
+        // under one divider.
+        if i == 0 && r.path.is_none() { body.push(one("  $rule not installed", .Muted)) }
+        if i == m.cursor { at = body.len() }
+        let id = pad(r.agent, id_pad)
+        // WHY: a name equal to the id ("fx fx") says nothing twice.
+        let shown_name: str = if r.name == r.agent { "" } else { r.name.clone() }
+        let name: Option<str> = if caps.layout == .Full { .Some(pad(shown_name, name_w + 3)) } else { .None }
+        let name_width: u64 = match name {
+            .Some(n) => std.text.str_width(n)
+            .None => 0
+        }
+        let room = minus(cols, std.text.str_width(first.text) + std.text.str_width(id) + name_width)
+        line.add(id, .Normal)
+        if name is .Some(n) { line.add(n, .Muted) }
+        line.extend(detail(r, .Some(room), g.ellipsis))
+        body.push(line)
+    }
+    if caps.layout == .Full {
+        // A row of the shortcuts block, not a cursor stop: an editor gets a
+        // config to paste, not a launch.
+        let label = pad("editors", id_pad)
+        let room = minus(cols, 2 + std.text.str_width(label))
+        let note = clip("cursor · cline · windsurf   anyr cursor", room, g.ellipsis)
+        body.push(line_of([piece("  ", .Muted), piece(label, .Muted), piece(note, .Muted)]))
+    }
+    let hint: Option<str> = match m.home_row_at(m.cursor) {
+        .Some(.Agent(a)) => match f.row(a) {
+            .Some(r) => tag_hint(r)
+            .None => .None
+        }
+        _ => .None
+    }
+    Page { header, pinned: [], body, cursor: .Some(at), hint }
+}
+
+/// What the tags on an agent row mean, for the tags that row shows.
+fn tag_hint(r: AgentRow) -> Option<str> {
+    let parts: Vec<str> = []
+    if r.exacto { parts.push(HINT_EXACTO.clone()) }
+    if r.tools { parts.push(HINT_TOOLS.clone()) }
+    if r.context_1m { parts.push(HINT_1M.clone()) }
+    if parts.is_empty() || r.path.is_none() { .None } else { .Some(std.text.join(parts, " · ")) }
+}
+
+const HINT_EXACTO: str = "exacto: providers that follow tool calls exactly"
+const HINT_TOOLS: str = "tools: only providers with tool support"
+const HINT_1M: str = "1M: only models with a 1M-token context"
+const HINT_YOLO: str = "yolo: skip the agent's permission prompts on every launch"
+
+/// From this width the header carries the account.
+const ACCOUNT_IN_HEADER: u64 = 40
+
+fn shortcut_label(s: Shortcut) -> str {
+    match s {
+        .Account => "account"
+        .Model => "model"
+        .Config => "settings"
+    }
+}
+
+/// What a shortcut row shows: who is signed in, the shared model, or where the
+/// config file is.
+fn shortcut_value(m: Launcher, s: Shortcut, room: u64, g: Glyphs, cols: u64) -> Styled {
+    let f = m.facts
+    match s {
+        .Account => {
+            if !f.signed_in { return one(signed_out_text(m), .Warn) }
+            // WHY: the header already names the account from 40 columns; the
+            // row says what its key does instead of saying it twice.
+            if cols >= ACCOUNT_IN_HEADER { return one(clip("switch · keys · sign out", room, g.ellipsis), .Muted) }
+            one(clip(who(m, g), room, g.ellipsis), .Normal)
+        }
+        .Model => {
+            // WHY: the model is what the row is for, so the note after it goes
+            // before the model is cut.
+            let tag = "  shared default"
+            if std.text.str_width(f.default_model) + std.text.str_width(tag) <= room {
+                return line_of([piece(f.default_model, .Model), piece(tag, .Muted)])
+            }
+            one(clip(f.default_model, std.num.max(room, 4u64), g.ellipsis), .Model)
+        }
+        .Config => one(shorten_path(f.config_path, room, g.ellipsis), .Muted)
+    }
+}
+
+/// What an agent row says after its name: an own account first, so the user
+/// sees who pays before what model, then the model and the routing terms that
+/// are on. A model too long for `room` is cut; the account and the terms never.
+/// A missing agent says nothing: the divider above it says so.
+pub fn detail(r: AgentRow, room: Option<u64>, ellipsis: str) -> Styled {
+    let out = blank()
+    if r.path.is_none() { return out }
+    let taken: u64 = 0
+    if r.account.own {
+        let name = r.account.text.clone()
+        let who = "@$name "
+        taken += std.text.str_width(who)
+        out.add(who, .Muted)
+    }
+    // Design A's EFFORT column, as a tag: shown only once one is saved.
+    let tags: Vec<str> = []
+    if r.effort is .Some(e) { tags.push(" · effort $e") }
+    if r.exacto { tags.push(" · exacto") }
+    if r.tools { tags.push(" · tools") }
+    if r.context_1m { tags.push(" · 1M") }
+    for t in tags { taken += std.text.str_width(t) }
+    let model: str = match room {
+        .Some(room) => clip(r.model.text, std.num.max(minus(room, taken), 4u64), ellipsis)
+        .None => r.model.text.clone()
+    }
+    out.add(model, .Model)
+    for t in tags { out.add(t, .Muted) }
+    out
+}
+
+fn tier_name(tier: anyr.cmd.settings.Tier) -> str {
+    match tier {
+        .Haiku => "haiku"
+        .Sonnet => "sonnet"
+        .Opus => "opus"
+        .Fable => "fable"
+    }
+}
+
+fn field_label(field: Field) -> str {
+    match field {
+        .Model => "model"
+        .Role(role) => role.name()
+        .Account => "account"
+        .Args => "args"
+        .Yolo => "yolo"
+        .Exacto => "exacto"
+        .Tools => "tools"
+        .Context1m => "1M ctx"
+        .Tier(t) => tier_name(t)
+        .Install => "install"
+    }
+}
+
+/// The value a row shows, and whether it is set here, when it can be.
+fn field_value(r: AgentRow, field: Field) -> (str, Option<bool>) {
+    match field {
+        .Model => (r.model.text.clone(), .Some(r.model.own))
+        .Role(role) => {
+            for entry in r.team {
+                if entry.0 != role { continue }
+                if entry.1 is .Some(v) { return (v.text.clone(), .Some(v.own)) }
+                break
+            }
+            (r.model.text.clone(), .Some(false))
+        }
+        .Account => (r.account.text.clone(), .Some(r.account.own))
+        .Args => (r.args.text.clone(), .Some(r.args.own))
+        .Yolo => (r.yolo.text.clone(), .Some(r.yolo.own))
+        // A routing switch is set here when it is on, and the default is off.
+        .Exacto => ("${on_off(r.exacto)}", .Some(r.exacto))
+        .Tools => ("${on_off(r.tools)}", .Some(r.tools))
+        .Context1m => ("${on_off(r.context_1m)}", .Some(r.context_1m))
+        .Tier(t) => {
+            for entry in r.tiers {
+                if entry.0 == t { return (entry.1.text.clone(), .Some(entry.1.own)) }
+            }
+            ("", .None)
+        }
+        .Install => {
+            let text: str = match anyr.agents.agent(r.agent) {
+                .Some(a) => a.install.clone()
+                .None => ""
+            }
+            (text, .None)
+        }
+    }
+}
+
+/// The team role that fills a Claude tier, and its model: it wins over the
+/// tier's own setting.
+fn tier_role(r: AgentRow, field: Field) -> Option<(anyr.team.Role, str)> {
+    let tier: anyr.cmd.settings.Tier = match field {
+        .Tier(t) => t
+        _ => return .None
+    }
+    for entry in r.team {
+        if anyr.team.claude.slot(entry.0) != tier_name(tier) { continue }
+        if entry.1 is .Some(v) { return .Some((entry.0, v.text.clone())) }
+    }
+    .None
+}
+
+fn agent_page(m: Launcher, agent: str, layout: Layout, g: Glyphs, cols: u64) -> Page {
+    let f = m.facts
+    let header = title(g, agent)
+    let agent_name: str = match anyr.agents.agent(agent) {
+        .Some(a) => a.name.clone()
+        .None => ""
+    }
+    header.add(" · $agent_name", .Muted)
+    let row = match f.row(agent) {
+        .Some(r) => r
+        .None => return Page { header: [header], pinned: [], body: [] }
+    }
+    if layout == .Full {
+        if row.path is .Some(path) {
+            let used = header.width()
+            // WHY: the user needs this path to find the program, so a long one
+            // loses its middle, never its file name.
+            let shown = shorten_path(path, minus(cols, used + 3), g.ellipsis)
+            let gap = std.num.max(minus(cols, used + std.text.str_width(shown)), 3u64)
+            let spaces = std.text.repeat(" ", gap)
+            header.add("$spaces$shown", .Muted)
+        }
+    }
+    let fields = m.fields()
+    let label_w: u64 = if layout == .Full { 13 } else { 9 }
+    // The four model tiers sit under one heading, so they read as one group.
+    let first_tier: Option<u64> = .None
+    for i in 0..fields.len() {
+        if fields[i] is .Tier(_) {
+            first_tier = .Some(i)
+            break
+        }
+    }
+    let body: Vec<Styled> = []
+    let at: u64 = 0
+    for i in 0..fields.len() {
+        let field = fields[i]
+        if first_tier is .Some(t) && t == i {
+            // The tier models belong to the account Claude launches with.
+            let rule = std.text.repeat(g.rule, 2)
+            let account = row.account.text.clone()
+            body.push(one("  $rule Claude tiers · $account", .Muted))
+        }
+        if i == m.cursor { at = body.len() }
+        let (value, own) = field_value(row, field)
+        let from_role = tier_role(row, field)
+        if from_role is .Some(fr) { value = fr.1.clone() }
+        if field == .Account { value = account_named(f, value) }
+        let tone: anyr.term.Tone = match field {
+            .Model | .Role(_) | .Tier(_) => .Model
+            .Install => .Muted
+            _ => .Normal
+        }
+        // The tiers sit one step in under their heading.
+        let indent: str = if field is .Tier(_) { "  " } else { "" }
+        let text = field_label(field)
+        let line = line_of([lead(layout, g, i, m.cursor, fields.len()), piece(pad("$indent$text", label_w), .Muted)])
+        match own {
+            .Some(own) => {
+                if layout == .Full {
+                    // The marker is what says where a value comes from, so the
+                    // value gives way to it.
+                    let marker: str = match from_role {
+                        .Some(fr) => {
+                            let role = fr.0.name()
+                            "same as $role"
+                        }
+                        .None => if own {
+                            "set here"
+                        } else if role_unset(row, field) {
+                            "same as model"
+                        } else if field is .Tier(_) {
+                            "account default"
+                        } else if field == .Account {
+                            // An account is often named "default".
+                            "shared"
+                        } else {
+                            "default"
+                        }
+                    }
+                    let room = minus(cols, 2 + label_w + marker.len())
+                    let col = std.num.max(std.num.min(34u64, room), 9u64)
+                    line.add(pad(clip(value, col - 1, g.ellipsis), col), tone)
+                    line.add(marker, .Muted)
+                } else if own {
+                    let room = minus(cols, 2 + label_w + 2)
+                    line.add(clip(value, std.num.max(room, 4u64), g.ellipsis), tone)
+                    line.add(" *", .Brand)
+                } else {
+                    line.add(value, tone)
+                }
+            }
+            .None => line.add(value, tone)
+        }
+        body.push(line)
+    }
+    let command: Option<str> = match m.field_at(m.cursor) {
+        .Some(field) => {
+            let bin = f.bin.clone()
+            match field.setting(agent) {
+                .None => .Some("$$ $bin agents install $agent")
+                .Some(s) => {
+                    let arg: str = match field {
+                        .Model | .Role(_) | .Tier(_) => "<id>"
+                        .Account => "<name>"
+                        .Args => "<args>"
+                        _ => "on|off"
+                    }
+                    let key = s.key()
+                    .Some("$$ $bin config set $key $arg")
+                }
+            }
+        }
+        .None => .None
+    }
+    let hint: Option<str> = match m.field_at(m.cursor) {
+        .Some(.Exacto) => .Some(HINT_EXACTO.clone())
+        .Some(.Tools) => .Some(HINT_TOOLS.clone())
+        .Some(.Context1m) => .Some(HINT_1M.clone())
+        .Some(.Yolo) => .Some(HINT_YOLO.clone())
+        _ => .None
+    }
+    Page { header: [header], pinned: [], body, cursor: .Some(at), command, hint }
+}
+
+/// A team role with no model of its own or shared.
+fn role_unset(row: AgentRow, field: Field) -> bool {
+    let role: anyr.team.Role = match field {
+        .Role(r) => r
+        _ => return false
+    }
+    for entry in row.team {
+        if entry.0 == role && entry.1.is_none() { return true }
+    }
+    false
+}
+
+/// `…6789` from a masked key: enough to tell keys apart.
+fn key_tail(masked: str) -> str {
+    let parts = std.text.split(masked, "…")
+    if parts.len() > 1 {
+        let tail = parts[parts.len() - 1].clone()
+        if !tail.is_empty() { return "…$tail" }
+    }
+    masked.clone()
+}
+
+fn account_page(m: Launcher, layout: Layout, g: Glyphs) -> Page {
+    let f = m.facts
+    let full = layout == .Full
+    let user: str = if !f.signed_in {
+        signed_out_text(m)
+    } else {
+        match m.identity {
+            .Ready(_) | .Stale(_, _) => handle(m)
+            .Loading => g.ellipsis.clone()
+            .Failed(reason) => {
+                let short = why(reason)
+                match cached_who(m) {
+                    .Some(w) => "$w (unavailable: $short)"
+                    .None => "unavailable ($short)"
+                }
+            }
+        }
+    }
+    let label_w: u64 = if full { 11 } else { 9 }
+    // WHY: the user and credits block stays on screen while a long list of
+    // accounts scrolls under it.
+    let pinned: Vec<Styled> = []
+    // The key shows once, on its account's row below.
+    pinned.push(info_line("user", user, .Normal, label_w))
+    if me_of(m) is .Some(me) {
+        if me.plan is .Some(p) && !p.is_empty() { pinned.push(info_line("plan", p, .Normal, label_w)) }
+    }
+    if f.signed_in {
+        let (text, tone) = credits_text(m, g, true)
+        if m.credits is .Stale(_, reason) {
+            let short = why(reason)
+            text = "$text (stale: $short)"
+        }
+        pinned.push(info_line("credits", text, tone, label_w))
+    }
+    if full { pinned.push(info_line("gateway", f.base_url, .Muted, label_w)) }
+    pinned.push(blank())
+    let body: Vec<Styled> = []
+    for i in 0..f.accounts.len() {
+        let a = f.accounts[i].clone()
+        let active = a.name == f.active
+        let dot: str = if active { g.on.clone() } else { g.off.clone() }
+        let key: str = if !a.has_key {
+            NO_KEY.clone()
+        } else if full {
+            a.key_masked.clone()
+        } else {
+            key_tail(a.key_masked)
+        }
+        // The owner leads when known; the profile name stays where it says
+        // something, and the key name and masked key follow, dim.
+        let line = line_of([
+            lead(layout, g, i, m.cursor, f.accounts.len()),
+            piece("$dot ", if active { .Good } else { .Muted }),
+        ])
+        // WHY: one shape for every account, here and everywhere else it is
+        // named: `profile · email · key name · key`.
+        line.add(a.name, .Normal)
+        if a.identity is .Some(id) {
+            if id.who() is .Some(w) { line.add(" · $w", .Normal) }
+            if id.key_name is .Some(k) { line.add(" · $k", .Muted) }
+        }
+        line.add(" · $key", .Muted)
+        body.push(line)
+    }
+    let command: Option<str> = if m.cursor < f.accounts.len() {
+        let bin = f.bin.clone()
+        let name = f.accounts[m.cursor].name.clone()
+        if name == f.active { .Some("$$ $bin whoami") } else { .Some("$$ $bin account use $name") }
+    } else {
+        .None
+    }
+    let cursor: Option<u64> = if f.accounts.is_empty() { .None } else { .Some(m.cursor) }
+    Page { header: [title(g, "Account")], pinned, body, cursor, command }
+}
+
+fn info_line(label: str, value: str, tone: anyr.term.Tone, label_w: u64) -> Styled {
+    let cell = pad(label, label_w)
+    line_of([piece("  $cell", .Muted), piece(value, tone)])
+}
+
+fn pref_row(f: Facts, pref: Pref, full: bool) -> (str, str) {
+    match pref {
+        .Model => ("model", f.default_model.clone())
+        .Agent => {
+            let value: str = match f.default_agent {
+                .Some(a) => a.clone()
+                .None => match f.last_agent {
+                    .Some(last) => if full { "last used ($last)" } else { "last used" }
+                    .None => "last used"
+                }
+            }
+            (if full { "default agent" } else { "agent" }, value)
+        }
+        .AutoUpdate => {
+            let value: str = match f.update_off_by {
+                .Some(var) => "off ($var)"
+                .None => "${on_off(f.auto_update ?? true)}"
+            }
+            (if full { "auto-update" } else { "update" }, value)
+        }
+        .Channel => ("channel", f.channel.clone() ?? "stable")
+        .Mcp => {
+            let value: str = match f.mcp_auto {
+                .None => "follow workspace"
+                .Some(on) => "${on_off(on)}"
+            }
+            (if full { "MCP gateway" } else { "MCP" }, value)
+        }
+        .ConfigFile => (if full { "config file" } else { "config" }, f.config_path.clone())
+    }
+}
+
+/// Fit a file path into `room` columns: the whole path when it fits, else its
+/// start, an ellipsis, and its last component, so `…/config.yaml` still names
+/// the file. A name too long for the room keeps its end.
+fn shorten_path(path: str, room: u64, ellipsis: str) -> str {
+    if std.text.str_width(path) <= room { return path.clone() }
+    let split = path.len()
+    let slash: Option<u64> = .None
+    for sep in ["/", "\\"] {
+        let found: Option<u64> = (try std.text.rfind(path, sep)).ok()
+        if found is .Some(i) && i >= (slash ?? 0) { slash = .Some(i) }
+    }
+    if slash is .Some(i) && i > 0 { split = i }
+    let dir = "${path[..split]}"
+    let name = "${path[split..]}"
+    let left = minus(room, std.text.str_width(ellipsis))
+    let tail = tail_within(name, left)
+    let head = head_within(dir, minus(left, std.text.str_width(tail)))
+    "$head$ellipsis$tail"
+}
+
+fn settings_page(m: Launcher, caps: Caps, g: Glyphs, cols: u64) -> Page {
+    let f = m.facts
+    let layout = caps.layout
+    let label_w: u64 = if layout == .Full { 15 } else { 9 }
+    let body: Vec<Styled> = []
+    for i in 0..PREFS.len() {
+        let pref = PREFS[i]
+        let (label, value) = pref_row(f, pref, layout == .Full)
+        let lead_piece = lead(layout, g, i, m.cursor, PREFS.len())
+        if pref == .ConfigFile {
+            // WHY: the user needs this path to find the file, so a long one
+            // loses its middle, never its file name.
+            let room = minus(cols, std.text.str_width(lead_piece.text) + label_w)
+            value = shorten_path(caps.glyphs.fold(value), room, g.ellipsis)
+        }
+        let tone: anyr.term.Tone = if pref == .Model { .Model } else { .Normal }
+        body.push(line_of([lead_piece, piece(pad(label, label_w), .Muted), piece(value, tone)]))
+    }
+    let command: Option<str> = match m.pref_at(m.cursor) {
+        .Some(pref) => {
+            let bin = f.bin.clone()
+            if pref == .Model {
+                .Some("$$ $bin models use <id>")
+            } else {
+                match pref.setting() {
+                    .Some(s) => {
+                        let key = s.key()
+                        let arg: str = match pref {
+                            .Agent => "<agent>"
+                            .Channel => "stable|beta"
+                            _ => "on|off"
+                        }
+                        .Some("$$ $bin config set $key $arg")
+                    }
+                    .None => .Some("$$ $bin config edit")
+                }
+            }
+        }
+        .None => .None
+    }
+    Page { header: [title(g, "Settings")], pinned: [], body, cursor: .Some(m.cursor), command }
+}
+
+fn login_page(m: Launcher, layout: Layout, g: Glyphs, cols: u64) -> Page {
+    let full = layout == .Full
+    let indent: str = if full { "  " } else { "" }
+    let e = g.ellipsis.clone()
+    let body: Vec<Styled> = []
+    match m.login {
+        .Starting => body.push(one("$indent${""}Contacting AnyRouter$e", .Muted))
+        .Failed(err) => {
+            for l in wrap(sign_in_failed(err), minus(cols, indent.len())) { body.push(one("$indent$l", .Warn)) }
+        }
+        .Waiting(d) => {
+            let wait = ""
+            if m.now != 0 {
+                let left = minus(d.expires_at, m.now)
+                let minutes = left / 60
+                let seconds = left % 60
+                let zero: str = if seconds < 10 { "0" } else { "" }
+                wait = " Expires in $minutes:$zero$seconds."
+            }
+            let parts = std.text.split(d.uri, "?")
+            let page: str = if parts.is_empty() { d.uri.clone() } else { parts[0].clone() }
+            let code = d.code.clone()
+            if full {
+                // The joined link only when it fits on one line; the code
+                // shows below either way.
+                let link: str = if std.text.str_width(d.uri) + 5 <= cols { d.uri.clone() } else { page }
+                body.push(one("  1. Open this page in any browser", .Normal))
+                body.push(blank())
+                body.push(one("     $link", .Model))
+                body.push(blank())
+                body.push(one("  2. Check that it shows this code", .Normal))
+                body.push(blank())
+                body.push(one("     $code", .Brand))
+                body.push(blank())
+                body.push(one("  Waiting for approval.$wait", .Muted))
+                if d.opened { body.push(one("  A browser was opened on this machine.", .Muted)) }
+            } else {
+                body.push(one("Open in any browser:", .Normal))
+                body.push(one(page, .Model))
+                body.push(blank())
+                body.push(line_of([piece("Code: ", .Normal), piece(code, .Brand)]))
+                body.push(blank())
+                body.push(one("Waiting.$wait", .Muted))
+                if layout == .Line { body.push(one("Press Enter after you approve.", .Normal)) }
+            }
+        }
+    }
+    let header = title(g, "Sign in")
+    if m.login_for is .Some(name) { header.add(" · $name", .Muted) }
+    let bin = m.facts.bin.clone()
+    // Without the flag the command signs in the active account.
+    let command: str = match m.login_for {
+        .Some(name) => if name != m.facts.active { "$$ $bin login --device --profile $name" } else { "$$ $bin login --device" }
+        .None => "$$ $bin login --device"
+    }
+    Page { header: [header], pinned: [], body, command: .Some(command) }
+}
+
+/// `anyr menu` off a terminal: the account, then every agent with the command
+/// that launches or installs it.
+pub fn listing(f: Facts) -> str {
+    let out = ""
+    let bin = f.bin.clone()
+    if f.config_error is .Some(error) { out.push("config   $error\n") }
+    if f.signed_in {
+        let active = f.active.clone()
+        let masked = f.key_masked.clone()
+        let account: str = "$active  $masked"
+        for a in f.accounts {
+            if a.name == f.active {
+                account = std.text.replace(a.label(), " · ", "  ")
+                break
+            }
+        }
+        out.push("account  $account\ncredits  not checked, run: $bin credits\n")
+    } else {
+        let state: str = if f.config_error.is_some() {
+            "config unreadable · run: $bin config edit"
+        } else {
+            "not signed in, run: $bin login"
+        }
+        let active = f.active.clone()
+        out.push("account  $active  $state\n")
+    }
+    let id_w: u64 = 0
+    for r in f.rows { id_w = std.num.max(id_w, r.agent.len()) }
+    id_w += 2
+    let details: Vec<str> = []
+    let detail_w: u64 = 0
+    for r in f.rows {
+        let text = ""
+        if r.path.is_some() {
+            for p in detail(r, .None, "…").parts { text.push(p.text) }
+        }
+        detail_w = std.num.max(detail_w, std.text.str_width(text))
+        details.push(text)
+    }
+    detail_w += 3
+    for i in 0..f.rows.len() {
+        let r = f.rows[i].clone()
+        let agent = r.agent.clone()
+        let installed = r.path.is_some()
+        let status: str = if installed { "installed" } else { "not installed" }
+        let cmd: str = if installed { "$bin $agent" } else { "$bin agents install $agent" }
+        let id = pad(r.agent, id_w)
+        let state = pad(status, 15)
+        let d = pad(details[i], detail_w)
+        out.push("$id$state$d$cmd\n")
+    }
+    out
+}
