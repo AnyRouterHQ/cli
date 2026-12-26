@@ -247,7 +247,10 @@ fn run_agent(tool_name: str, resolved: str, args: Vec<str>, env: std.BTreeMap<st
     let drop: Vec<str> = [SCREEN_ENV.clone()]
     for name in unset { drop.push(name.clone()) }
     let spec = anyr.proc.Spec { program: resolved.clone(), args: args.clone(), set: anyr.lu.copy_env(env_map), unset: drop }
+    anyr.counters.spawning(tool_name)
     let ran = if tool_name == "claude" { anyr.claude_settings.run(env, spec) } else { anyr.proc.run(spec) }
+    // The run's exit code is now the agent's own.
+    if ran is .Ok(_) { anyr.counters.agent_returned() }
     let code: u8 = match ran {
         .Ok(c) => c
         .Err(e) => {
