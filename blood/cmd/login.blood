@@ -188,38 +188,6 @@ fn found_agents_line(path: str) -> str needs { anyr.Cli } {
     line
 }
 
-/// The device-login key this profile held before a re-login, when it is still
-/// on the server and is not the key just issued.
-fn previous_device_key(rows: Vec<anyr.http.RemoteKey>, old_key: str, new_key: str) -> Option<anyr.http.RemoteKey> {
-    for r in rows {
-        if anyr.http.is_active_key_row(r.masked, .Some(old_key.clone()))
-            && !anyr.http.is_active_key_row(r.masked, .Some(new_key.clone()))
-            && (r.origin ?? "").starts_with("cli") {
-            return .Some(r.clone())
-        }
-    }
-    .None
-}
-
-/// The last four characters of a key, from the server's label.
-fn last4(masked: str) -> str {
-    let dots = masked.split("...")
-    let parts = if dots.len() > 1 { dots } else { masked.split("…") }
-    if parts.len() < 2 { return "" }
-    "${parts[parts.len() - 1]}"
-}
-
-fn head(s: str, n: u64) -> str {
-    let out = ""
-    let i: u64 = 0
-    for c in std.text.chars(s) {
-        if i == n { break }
-        out.push_char(c)
-        i += 1
-    }
-    out
-}
-
 /// After a device login replaced this profile's device key, offer to revoke
 /// the old one. Never revokes without a yes; a failed lookup only warns.
 fn offer_revoke_after_relogin(parsed: anyr.parse.ParsedArgs, base: str, previous_key: Option<str>, new_key: str) needs { anyr.Cli } {
@@ -234,7 +202,7 @@ fn offer_revoke_after_relogin(parsed: anyr.parse.ParsedArgs, base: str, previous
             return
         }
     }
-    let prev = match previous_device_key(rows, old, new_key) {
+    let prev = match anyr.cmd.key_audit.previous_device_key(rows, .Some(old.clone()), new_key) {
         .Some(p) => p
         .None => return
     }
@@ -242,12 +210,9 @@ fn offer_revoke_after_relogin(parsed: anyr.parse.ParsedArgs, base: str, previous
     // accepted here with an ak_ management key.
     let management_key = anyr.api.context(parsed).management_key
     let interactive = management_key.is_some() && anyr.term.is_interactive() && !anyr.term.machine_output(parsed)
-    let tail = last4(prev.masked)
-    let short = if tail.is_empty() { head(prev.hash, 8) } else { "…$tail" }
-    let label = "\"${prev.name}\" ($short)"
+    let label = "\"${prev.name}\" (${anyr.cmd.key_audit.short_ref(prev)})"
     if !interactive {
-        let ref_ = if tail.is_empty() { head(prev.hash, 12) } else { tail.clone() }
-        std.sys.Stdio.eprintln("Previous key from this device is still active: $label\nRevoke it: ${anyr.help.invoked_bin()} keys revoke $ref_")
+        std.sys.Stdio.eprintln("Previous key from this device is still active: $label\nRevoke it: ${anyr.help.invoked_bin()} keys revoke ${anyr.cmd.key_audit.revoke_ref(prev)}")
         return
     }
     if !anyr.term.confirm("Revoke the previous key from this device, $label?") { return }

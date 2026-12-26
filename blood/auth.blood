@@ -207,35 +207,10 @@ fn print_device_block(start: DeviceStart, opened: bool) needs { anyr.Cli } {
     std.sys.Stdio.eprintln("")
 }
 
-/// What `key_audit::device_key_label` names the new key: `<host> anyr <date>`.
-fn device_key_label() -> str needs { anyr.Cli } {
-    let host = machine_host()
-    let first = host.split(".")[0].trim()
-    let short = ""
-    let n: u64 = 0
-    for c in std.text.chars(first) {
-        if n == 40 { break }
-        short.push_char(c)
-        n += 1
-    }
-    if short.is_empty() { short = "device" }
-    "${short} anyr ${anyr.civil.ymd(anyr.civil.now_secs())}"
-}
-
-/// This machine's host name: the OS call first, then the environment.
-fn machine_host() -> str needs { anyr.Cli } {
-    let name: str = std.sys.Env.hostname() ?? ""
-    if !name.trim().is_empty() { return "${name.trim()}" }
-    for k in ["HOSTNAME", "COMPUTERNAME", "HOST"] {
-        let v = std.sys.Env.var(k) ?? ""
-        if !v.trim().is_empty() { return "${v.trim()}" }
-    }
-    "device"
-}
-
 pub fn start_device_flow(base_url: str, tool: Option<str>) -> DeviceStart needs { anyr.Cli } fails { anyr.exit.Fail } {
     let url = anyr.http.join_api(base_url, "/v1/auth/cli/device/start")
-    let body = device_start_body(tool, device_key_label())
+    let label = anyr.cmd.key_audit.device_key_label(anyr.cmd.key_audit.machine_host(), anyr.civil.now_secs())
+    let body = device_start_body(tool, label)
     let first: std.Result<anyr.http.Reply, anyr.exit.Fail> = try anyr.http.http_post(url, .None, .Some(body.clone()))
     let reply = match move first {
         .Ok(r) => r
