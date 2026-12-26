@@ -1260,14 +1260,22 @@ pub fn key_from_response(r: Reply) -> KeyInfo needs { anyr.Cli } fails { anyr.ex
 
 /// GET `/v1/credits`. 401 is rejected; 403 falls back to `/v1/models`.
 pub fn validate_key(base_url: str, api_key: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let rejected = "AnyRouter key was rejected. Check the key in Dashboard -> Keys."
     let r = http_get(join_api(base_url, "/v1/credits"), .Some(api_key.clone()))?
+    let probe: Option<Reply> = if r.status == 403 { .Some(http_get(join_api(base_url, "/v1/models"), .Some(api_key.clone()))?) } else { .None }
+    key_verdict(r, probe)?
+}
+
+/// What the gateway's answers say about a key: `r` is GET /credits, and
+/// `probe` is GET /models, asked for only after a 403.
+pub fn key_verdict(r: Reply, probe: Option<Reply>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let rejected = "AnyRouter key was rejected. Check the key in Dashboard -> Keys."
     if r.is_success() { return }
     if r.status == 401 { fail r.fail(anyr.exit.ERROR, rejected) }
     if r.status != 403 { fail r.fail(anyr.exit.ERROR, "Could not validate key (HTTP ${r.status}).") }
-    let probe = http_get(join_api(base_url, "/v1/models"), .Some(api_key.clone()))?
-    if probe.is_success() { return }
-    if probe.status == 401 { fail probe.fail(anyr.exit.ERROR, rejected) }
+    if probe is .Some(p) {
+        if p.is_success() { return }
+        if p.status == 401 { fail p.fail(anyr.exit.ERROR, rejected) }
+    }
     fail r.fail(anyr.exit.ERROR, "HTTP 403 from GET /credits")
 }
 

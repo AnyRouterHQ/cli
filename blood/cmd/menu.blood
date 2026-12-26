@@ -16,6 +16,7 @@ const EXPIRED: str = "deadline passed"
 
 /// Work for a thread.
 pub enum Job {
+    Check { login: u64, base: str, key: str, env: std.BTreeMap<str, str> }
     Lookup { ask: u64, me_url: str, credits_url: str, key_url: str, key: str, want_key_name: bool, env: std.BTreeMap<str, str> }
     Post { login: u64, poll: bool, url: str, body: str, env: std.BTreeMap<str, str> }
     Suggest { login: u64, agent: str, url: str, key: str, roles: Vec<anyr.team.Role>, env: std.BTreeMap<str, str> }
@@ -27,6 +28,7 @@ pub enum Report {
     Rest { ask: u64, credits: anyr.http.Fetched, key_info: Option<anyr.http.Fetched> }
     Posted { login: u64, poll: bool, got: anyr.http.Fetched }
     Suggested { login: u64, agent: str, url: str, key: str, roles: Vec<anyr.team.Role>, answers: Vec<anyr.http.Fetched> }
+    Checked { login: u64, base: str, credits: anyr.http.Fetched, models: Option<anyr.http.Fetched> }
 }
 
 /// Send one report, then ring the driver's bell if it sleeps on one.
@@ -62,6 +64,19 @@ pub fn run_job(job: Job, ch: std.sync.Channel<Report>, bell: Option<std.sys.Wake
                 let credits = task.join_ok()
                 tell(ch, bell, Report.Rest { ask, credits, key_info: info })
             }
+        }
+        .Check { login, base, key, env } => {
+            let credits = anyr.http.worker_get_via(anyr.http.join_api(base, "/v1/credits"), key, LOOKUP_DEADLINE_MS, anyr.lu.copy_env(env))
+            let forbidden = match credits.reply {
+                .Some(r) => r.status == 403
+                .None => false
+            }
+            let models: Option<anyr.http.Fetched> = if forbidden {
+                .Some(anyr.http.worker_get_via(anyr.http.join_api(base, "/v1/models"), key, LOOKUP_DEADLINE_MS, env))
+            } else {
+                .None
+            }
+            tell(ch, bell, Report.Checked { login, base: base.clone(), credits, models })
         }
         .Post { login, poll, url, body, env } => {
             let got = anyr.http.worker_post(url, body, 30_000, env)
@@ -118,6 +133,13 @@ fn fresh_cache() -> Cache {
 }
 
 /// A device login waiting for approval.
+/// A key waiting for the gateway to accept it before it is saved.
+struct Saving {
+    key: str
+    account: Option<str>
+    agent: Option<str>
+}
+
 struct Pending {
     base: str
     account: Option<str>
@@ -149,6 +171,7 @@ pub struct Host {
     /// The failure the last notice told, so a repeat is not told again.
     told: Option<str> = .None
     login: Option<Pending> = .None
+    saving: Option<Saving> = .None
     /// A report from any other login number is from one the user left.
     login_id: u64 = 0
     /// The second the last `Tick` named.
@@ -439,6 +462,10 @@ pub fn Host.report(mut h: Host, move report: Report, mut out: Vec<anyr.launcher.
             }
             h.take_rest(ask, value, move info)
         }
+        .Checked { login, base, credits, models } => {
+            // Cancelled: nothing is written.
+            if login == h.login_id { h.checked(base, credits, models, mut out) }
+        }
         .Posted { login, poll, got } => {
             if login == h.login_id { h.posted(poll, got, mut out) }
         }
@@ -509,6 +536,7 @@ fn account_notice(why: str, base: str) -> str {
 
 fn Host.cancel_login(mut h: Host) {
     h.login = .None
+    h.saving = .None
     // WHY: a report already on its way must not read as the next login's.
     h.login_id += 1
 }
@@ -620,9 +648,45 @@ fn Host.answered(mut h: Host, poll: bool, move reply: Option<anyr.http.Reply>, w
     h.login = .Some(pending)
 }
 
-/// Save the key a login gave, and report it.
+/// Save the key a login gave, and report it. A driver that reads keys while it
+/// waits asks the gateway on a thread, so Esc can still back out: a login the
+/// user left must not save a key.
 fn Host.sign_in(mut h: Host, key: str, account: Option<str>, agent: Option<str>, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
-    let saved: std.Result<anyr.cmd.login.Saved, anyr.exit.Fail> = try anyr.cmd.login.save_login(h.parsed, key, account, agent)
+    if !h.wake {
+        let saved: std.Result<anyr.cmd.login.Saved, anyr.exit.Fail> = try anyr.cmd.login.save_login(h.parsed, key, account, agent)
+        h.signed_in(move saved, mut out)
+        return
+    }
+    let base: std.Result<str, anyr.exit.Fail> = try anyr.cmd.login.base_for(h.parsed, account)
+    match move base {
+        .Ok(b) => {
+            h.saving = .Some(Saving { key: key.clone(), account: account.clone(), agent: agent.clone() })
+            h.jobs.push(Job.Check { login: h.login_id, base: b.clone(), key: key.clone(), env: anyr.http.proxy_env() })
+        }
+        .Err(e) => out.push(anyr.launcher.Msg.DeviceFailed(e.message.clone()))
+    }
+}
+
+/// The gateway's answer about the key being saved.
+fn Host.checked(mut h: Host, base: str, credits: anyr.http.Fetched, models: Option<anyr.http.Fetched>, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
+    let saving = match h.saving {
+        .Some(s) => s.clone()
+        .None => return
+    }
+    h.saving = .None
+    let saved: std.Result<anyr.cmd.login.Saved, anyr.exit.Fail> = try {
+        let r = fetched(anyr.http.join_api(base, "/v1/credits"), saving.key, credits)?
+        let probe: Option<anyr.http.Reply> = match models {
+            .Some(m) => .Some(fetched(anyr.http.join_api(base, "/v1/models"), saving.key, m)?)
+            .None => .None
+        }
+        anyr.http.key_verdict(r, probe)?
+        anyr.cmd.login.save_checked(h.parsed, saving.key, saving.account, saving.agent)?
+    }
+    h.signed_in(move saved, mut out)
+}
+
+fn Host.signed_in(mut h: Host, move saved: std.Result<anyr.cmd.login.Saved, anyr.exit.Fail>, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } {
     match move saved {
         .Ok(s) => {
             let name = s.account.clone()

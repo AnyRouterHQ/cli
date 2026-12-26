@@ -53,6 +53,22 @@ pub fn save_login(parsed: anyr.parse.ParsedArgs, key: str, account: Option<str>,
     write_login(parsed, move path, move existing, move name, move base, key, launch_tool)?
 }
 
+/// The gateway `save_login` would check a key for `account` against.
+pub fn base_for(parsed: anyr.parse.ParsedArgs, account: Option<str>) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let existing = anyr.config.load_config(anyr.config.path_for(parsed))?
+    login_base(parsed, existing, account_name(parsed, existing, account))
+}
+
+/// The write half of `save_login` for a key the gateway has already accepted,
+/// on the config as it is now.
+pub fn save_checked(parsed: anyr.parse.ParsedArgs, key: str, account: Option<str>, launch_tool: Option<str>) -> Saved needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.path_for(parsed)
+    let existing = anyr.config.load_config(path)?
+    let name = account_name(parsed, existing, account)
+    let base = login_base(parsed, existing, name)
+    write_login(parsed, move path, move existing, move name, move base, key, launch_tool)?
+}
+
 /// What a relogin keeps is the account's own. A new account starts clean, on
 /// the gateway the active account uses.
 pub fn login_base(parsed: anyr.parse.ParsedArgs, existing: Option<anyr.config.Config>, name: str) -> str {
