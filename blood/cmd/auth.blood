@@ -69,7 +69,7 @@ fn run_auth_status_local(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli }
     if profiles is .List(rows) {
         for i in 0..std.buf.len(rows) {
             let r = std.buf.view_of(rows)[i].clone()
-            let mark = if anyr.json.at(r, "/active") is .Some(.Bool(true)) { "*" } else { " " }
+            let mark = if anyr.json.at_view(r, "/active") is .Some(.Bool(true)) { "*" } else { " " }
             let name = anyr.json.str_at(r, "/name") ?? ""
             let masked = anyr.json.str_at(r, "/key_masked") ?? ""
             let source = anyr.json.str_at(r, "/key_source") ?? ""

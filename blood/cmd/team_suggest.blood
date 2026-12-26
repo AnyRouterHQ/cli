@@ -1,0 +1,108 @@
+/// A team for an agent from the gateway's model recommendations, for the
+/// launcher's review screen (`team::suggest` in src/team.rs). One request per
+/// role, side by side on threads; behind a proxy they run on the main thread.
+namespace anyr.cmd.menu
+
+fn suggest_body(role: anyr.team.Role) -> str {
+    let task: str = match role {
+        .Think => "reasoning"
+        .Code => "coding"
+        .Fast => "cheap"
+    }
+    let head = "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"arguments\":{\"limit\":1,\"rank\":true,\"task\":\""
+    head.push(task)
+    head.push("\"},\"name\":\"models_list\"}}")
+    head
+}
+
+/// One role's request, on a worker thread.
+fn suggest_one(url: str, key: str, role: anyr.team.Role) -> anyr.http.Fetched needs { anyr.http.Online } {
+    anyr.http.worker_post_mcp(url, key, suggest_body(role), 120_000)
+}
+
+/// Every role's request side by side, the answers in the roles' order.
+fn suggest_all(url: str, key: str, roles: Vec<anyr.team.Role>) -> Vec<anyr.http.Fetched> needs { anyr.http.Online, std.tasks.Tasks } {
+    let out: Vec<anyr.http.Fetched> = []
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<anyr.http.Fetched, std.tasks.NoError>>()
+        for i in 0..roles.len() { tasks.push_linear(fork { suggest_one(url, key, roles[i].clone()) }) }
+        tasks.drain_with({ move task => out.push(task.join_ok()) })
+    }
+    out
+}
+
+/// The best id in a `models_list` reply with `rank` set; `.Some(.None)` when it
+/// lists none. The tool's own JSON is a string inside the JSON-RPC result.
+fn first_recommended(reply: str) -> Option<Option<str>> {
+    let outer: std.json.Value = anyr.json.parse(reply) ?? .Null
+    let text: str = match anyr.json.str_at(outer, "/result/content/0/text") {
+        .Some(t) => "${t}"
+        .None => return .None
+    }
+    let rows: std.json.Value = anyr.json.parse(text) ?? .Null
+    let data = match anyr.json.at(rows, "/data") {
+        .Some(d) => d
+        .None => return .None
+    }
+    if !(data is .List(_)) { return .None }
+    .Some(match anyr.json.str_at(rows, "/data/0/id") {
+        .Some(id) => .Some("${id}")
+        .None => .None
+    })
+}
+
+fn recommended(url: str, key: str, got: anyr.http.Fetched) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let r = anyr.http.fetched_reply(url, key, got)?
+    if !r.is_success() { fail r.status_error() }
+    match first_recommended(r.body) {
+        .Some(found) => found.clone()
+        .None => fail anyr.exit.err("Could not read the gateway's model recommendations.")
+    }
+}
+
+/// The team the answers make; an error when they recommend nothing.
+fn team_of(url: str, key: str, roles: Vec<anyr.team.Role>, answers: Vec<anyr.http.Fetched>) -> anyr.team.Team needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let team = anyr.team.Team {}
+    for i in 0..std.num.min(roles.len(), answers.len()) {
+        let id = recommended(url, key, answers[i].clone())?
+        team.set(roles[i].clone(), id)
+    }
+    if team.is_empty() { fail anyr.exit.err("The gateway has no model recommendations for this account.") }
+    team
+}
+
+fn suggested(agent: str, url: str, key: str, roles: Vec<anyr.team.Role>, answers: Vec<anyr.http.Fetched>) -> anyr.launcher.Msg needs { anyr.Cli } {
+    let team: std.Result<anyr.team.Team, anyr.exit.Fail> = try team_of(url, key, roles, answers)
+    match move team {
+        .Ok(t) => anyr.launcher.Msg.Suggested("${agent}", t)
+        .Err(e) => anyr.launcher.Msg.Notice(e.message.clone())
+    }
+}
+
+/// Ask for `agent`'s team: a job for a thread, or behind a proxy the answer at
+/// once.
+pub fn Host.suggest_team(mut h: Host, agent: str, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cfg = h.config()?
+    let (key, base) = h.key_and_base(cfg)
+    let key: str = match key {
+        .Some(k) => k.clone()
+        .None => ""
+    }
+    let url = anyr.mcp_wiring.mcp_url(base)
+    let roles = anyr.team.roles(agent)
+    if anyr.http.pick_proxy(url, anyr.http.proxy_env()).used.is_some() {
+        let team = anyr.team.Team {}
+        for role in roles {
+            let r = anyr.http.http_post_mcp(url, key, suggest_body(role.clone()))?
+            if !r.is_success() { fail r.status_error() }
+            match first_recommended(r.body) {
+                .Some(found) => team.set(role.clone(), found.clone())
+                .None => fail anyr.exit.err("Could not read the gateway's model recommendations.")
+            }
+        }
+        if team.is_empty() { fail anyr.exit.err("The gateway has no model recommendations for this account.") }
+        out.push(anyr.launcher.Msg.Suggested("${agent}", team))
+        return
+    }
+    h.jobs.push(Job.Suggest { login: h.login_id, agent: "${agent}", url, key, roles })
+}

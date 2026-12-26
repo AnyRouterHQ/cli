@@ -18,6 +18,7 @@ const EXPIRED: str = "deadline passed"
 pub enum Job {
     Lookup { ask: u64, me_url: str, credits_url: str, key_url: str, key: str, want_key_name: bool }
     Post { login: u64, poll: bool, url: str, body: str }
+    Suggest { login: u64, agent: str, url: str, key: str, roles: Vec<anyr.team.Role> }
 }
 
 /// What a job sends back.
@@ -25,6 +26,7 @@ pub enum Report {
     Me { ask: u64, got: anyr.http.Fetched }
     Rest { ask: u64, credits: anyr.http.Fetched, key_info: Option<anyr.http.Fetched> }
     Posted { login: u64, poll: bool, got: anyr.http.Fetched }
+    Suggested { login: u64, agent: str, url: str, key: str, roles: Vec<anyr.team.Role>, answers: Vec<anyr.http.Fetched> }
 }
 
 pub fn run_job(job: Job, ch: std.sync.Channel<Report>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks } {
@@ -57,6 +59,10 @@ pub fn run_job(job: Job, ch: std.sync.Channel<Report>) needs { std.sys.Net, std.
         .Post { login, poll, url, body } => {
             let got = anyr.http.worker_post(url, body, 30_000)
             let _ = ch.send(Report.Posted { login, poll, got })
+        }
+        .Suggest { login, agent, url, key, roles } => {
+            let answers = suggest_all(url, key, roles)
+            let _ = ch.send(Report.Suggested { login, agent: agent.clone(), url: url.clone(), key: key.clone(), roles: roles.clone(), answers })
         }
     }
 }
@@ -442,6 +448,9 @@ pub fn Host.report(mut h: Host, move report: Report, mut out: Vec<anyr.launcher.
         }
         .Posted { login, poll, got } => {
             if login == h.login_id { h.posted(poll, got, mut out) }
+        }
+        .Suggested { login, agent, url, key, roles, answers } => {
+            if login == h.login_id { out.push(suggested(agent, url, key, roles, answers)) }
         }
     }
 }
@@ -904,7 +913,7 @@ fn Host.act(mut h: Host, move effect: anyr.launcher.Effect, mut out: Vec<anyr.la
         }
         .PickModel(setting) => h.pick_model(setting)?
         .PickAccount(agent) => h.pick_account(agent)?
-        .SuggestTeam(_) => fail anyr.cmd.dispatch.not_built("team suggest")
+        .SuggestTeam(agent) => h.suggest_team(agent, mut out)?
         .SetTeam(agent, team) => {
             for member in team.members() {
                 let role = member.0.name()

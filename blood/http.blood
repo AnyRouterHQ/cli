@@ -978,6 +978,14 @@ pub fn worker_post(url: str, body: str, within_ms: u64) -> Fetched needs { Onlin
     second
 }
 
+/// `http_post_mcp` on a worker thread, direct.
+pub fn worker_post_mcp(url: str, key: str, body: str, within_ms: u64) -> Fetched needs { Online } {
+    let call = Call { method: .Post, url: url.clone(), key: .Some(key.clone()), headers: json_headers([("Accept", "application/json, text/event-stream")]), body: .Some(std.bytes.of_str(body)), limits: Limits.within(within_ms) }
+    let env: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let (reply, _) = worker_once(call, env)
+    reply
+}
+
 /// The reply a worker got, or the failure as the main thread words it.
 pub fn fetched_reply(url: str, key: str, f: Fetched) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {
     if f.reply is .Some(r) { return r.clone() }

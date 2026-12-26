@@ -483,8 +483,8 @@ fn item_icon(label: str) -> str {
     while stem.ends_with("…") { stem = "${stem[..stem.len() - "…".len()]}" }
     let stem = "${stem.trim()}"
     let agent = stem == "agent"
-    for id in anyr.agents.ids() {
-        if id == stem { agent = true }
+    for a in anyr.agents.AGENTS {
+        if a.id == stem { agent = true }
     }
     if label.starts_with("Launch") || agent || l.contains("claude") || l.contains("codex") { "› " } else { "" }
 }
