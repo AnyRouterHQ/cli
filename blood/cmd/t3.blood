@@ -1,6 +1,518 @@
-/// `anyr t3` (src/cmd/t3.rs). Not in the Blood build yet.
+/// `anyr t3` (src/cmd/t3.rs): set up T3 Code with AnyRouter and start it. anyr
+/// adds instances to T3 Code's settings whose binary is a wrapper it writes;
+/// the wrapper reads the saved login at run time, so T3 Code never holds a key.
 namespace anyr.cmd.t3
 
-pub fn run_t3(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("t3")
+const CLAUDE_ID: str = "anyr_claude"
+const TEXT_MODEL: str = "textGenerationModelSelection"
+
+/// Other settings that can name an instance.
+fn other_selections() -> Vec<str> {
+    ["defaultModelSelection", "fallbackModelSelection", "sourceControlWriterModelSelection", "reviewGuideModelSelection", "speechPostProcessingModelSelection"]
+}
+
+/// One provider instance anyr adds to T3 Code.
+struct Instance { agent: str, id: str, driver: str, name: str, binary: str }
+
+fn instances(bin_dir: str) -> Vec<Instance> {
+    [
+        Instance { agent: "claude", id: "anyr_claude", driver: "claudeAgent", name: "AnyRouter", binary: anyr.lu.join(bin_dir, "anyr-claude") },
+        Instance { agent: "codex", id: "anyr_codex", driver: "codex", name: "AnyRouter Codex", binary: anyr.lu.join(bin_dir, "anyr-codex") },
+    ]
+}
+
+/// anyr's own entry in `settings`: its id, pointing at its wrapper.
+fn is_in(i: Instance, settings: std.json.Value) -> bool {
+    let id = i.id.clone()
+    match anyr.lu.jpath(settings, ["providerInstances", id, "config", "binaryPath"]) {
+        .Some(v) => match anyr.lu.as_str(v) {
+            .Some(p) => p == i.binary
+            .None => false
+        }
+        .None => false
+    }
+}
+
+struct Added { at: u64, model: str }
+
+fn not_t3() -> anyr.exit.Fail { anyr.exit.err("the file is JSON but not T3 Code settings") }
+
+fn entry_model(m: std.json.Value) -> Option<str> {
+    if anyr.lu.as_str(m) is .Some(s) { return .Some(s) }
+    anyr.lu.str_of(m, "slug")
+}
+
+/// `settings` with `added` in it, and nothing else changed. The text
+/// generation model moves to AnyRouter when the Claude instance is new, or when
+/// `--model` was given and it is there already.
+fn with_instances(settings: std.json.Value, all: Vec<Instance>, added: Vec<Added>, model_given: bool) -> std.json.Value fails { anyr.exit.Fail } {
+    let next = settings.clone()
+    if !anyr.lu.is_object(next) { fail not_t3() }
+    for a in added {
+        let i = a.at
+        let id = all[i].id.clone()
+        let providers: std.json.Value = anyr.lu.jget(next, "providerInstances") ?? anyr.lu.jobj([])
+        if !anyr.lu.is_object(providers) { fail not_t3() }
+        if anyr.lu.jget(providers, id).is_some() && !is_in(all[i], settings) {
+            fail anyr.exit.err("it already has an instance with the id $id that anyr did not add; rename or remove it")
+        }
+        let entry: std.json.Value = anyr.lu.jget(providers, id) ?? anyr.lu.jobj([
+            ("driver", anyr.json.s(all[i].driver)),
+            ("displayName", anyr.json.s(all[i].name)),
+            ("config", anyr.lu.jobj([("binaryPath", anyr.json.s(all[i].binary))])),
+        ])
+        let config: std.json.Value = anyr.lu.jget(entry, "config") ?? std.json.Value.Null
+        if !anyr.lu.is_object(config) { fail not_t3() }
+        let models: std.json.Value = anyr.lu.jget(config, "customModels") ?? anyr.json.array([])
+        if !(models is .List(_)) { fail not_t3() }
+        // An entry is an id, or an object with the id as `slug`.
+        let rows = anyr.lu.items(models)
+        let have = false
+        for m in rows {
+            if entry_model(m) is .Some(s) {
+                if s == a.model { have = true }
+            }
+        }
+        if !have {
+            let joined: Vec<std.json.Value> = [anyr.json.s(a.model)]
+            for m in rows { joined.push(m.clone()) }
+            models = anyr.json.array(move joined)
+        }
+        config = anyr.lu.jset(config, "customModels", models)
+        entry = anyr.lu.jset(entry, "config", config)
+        providers = anyr.lu.jset(providers, id, entry)
+        next = anyr.lu.jset(next, "providerInstances", providers)
+        let is_new = !is_in(all[i], settings)
+        let picked: str = match anyr.lu.jpath(settings, [TEXT_MODEL, "instanceId"]) {
+            .Some(v) => anyr.lu.as_str(v) ?? ""
+            .None => ""
+        }
+        if id == CLAUDE_ID && (is_new || (model_given && picked == id)) {
+            next = anyr.lu.jset(next, TEXT_MODEL, anyr.lu.jobj([("instanceId", anyr.json.s(id)), ("model", anyr.json.s(a.model))]))
+        }
+    }
+    next
+}
+
+fn names_gone(v: std.json.Value, gone: Vec<str>) -> bool {
+    match anyr.lu.str_of(v, "instanceId") {
+        .Some(id) => gone.contains(id)
+        .None => false
+    }
+}
+
+/// `settings` without anyr's instances. The text generation model goes back to
+/// the one in `backup` when it still points at an instance that is going.
+fn without_instances(settings: std.json.Value, all: Vec<Instance>, backup: Option<std.json.Value>) -> std.json.Value {
+    let gone: Vec<str> = []
+    for i in all {
+        if is_in(i, settings) { gone.push(i.id.clone()) }
+    }
+    let next = settings.clone()
+    if !anyr.lu.is_object(next) || gone.is_empty() { return next }
+    if anyr.lu.jget(next, "providerInstances") is .Some(found) {
+        if anyr.lu.is_object(found) {
+            let providers = found.clone()
+            for id in gone { providers = anyr.lu.jdel(providers, id) }
+            if anyr.lu.keys_of(providers).is_empty() {
+                next = anyr.lu.jdel(next, "providerInstances")
+            } else {
+                next = anyr.lu.jset(next, "providerInstances", providers)
+            }
+        }
+    }
+    if anyr.lu.jget(next, TEXT_MODEL) is .Some(current) {
+        if names_gone(current, gone) {
+            let before: Option<std.json.Value> = .None
+            match backup {
+                .Some(b) => {
+                    if anyr.lu.jget(b, TEXT_MODEL) is .Some(v) {
+                        if !names_gone(v, gone) { before = .Some(v) }
+                    }
+                }
+                .None => {}
+            }
+            match before {
+                .Some(v) => { next = anyr.lu.jset(next, TEXT_MODEL, v.clone()) }
+                .None => { next = anyr.lu.jdel(next, TEXT_MODEL) }
+            }
+        }
+    }
+    for key in other_selections() {
+        if anyr.lu.jget(next, key) is .Some(v) {
+            if names_gone(v, gone) { next = anyr.lu.jdel(next, key) }
+        }
+    }
+    next
+}
+
+/// T3 Code's settings file: the desktop app and the `t3` command share it.
+fn settings_path(env: std.BTreeMap<str, str>) -> str fails { anyr.exit.Fail } {
+    let home: str = "${(env.get_cloned("HOME") ?? "").trim()}"
+    let set: str = "${(env.get_cloned("T3CODE_HOME") ?? "").trim()}"
+    let base = ""
+    if !set.is_empty() {
+        base = if set.starts_with("~/") && !home.is_empty() { anyr.lu.join(home, "${set[2..]}") } else { set.clone() }
+    } else {
+        if home.is_empty() { fail anyr.exit.err("T3 Code keeps its settings in $$HOME/.t3; set HOME.") }
+        base = anyr.lu.join(home, ".t3")
+    }
+    anyr.lu.join(anyr.lu.join(base, "userdata"), "settings.json")
+}
+
+fn sibling(path: str, name: str) -> str { anyr.lu.join(anyr.lu.parent(path), name) }
+
+fn backup_path(settings: str) -> str { sibling(settings, "settings.json.anyr-backup") }
+
+fn unchanged(path: str, why: str) -> anyr.exit.Fail needs { anyr.Cli } {
+    anyr.exit.err("Nothing was changed in $path: $why.\n${anyr.term.dim("hint:")} fix the file, or add the provider in T3 Code under Settings, Providers")
+}
+
+/// The settings, or None when T3 Code has not written any yet.
+fn read_settings(path: str) -> Option<std.json.Value> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let text = ""
+    try {
+        text = std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { return .None }
+            fail unchanged(path, anyr.config.io_text(kind))
+        }
+        std.Malformed { .. } => fail unchanged(path, "stream did not contain valid UTF-8")
+    }
+    match anyr.lu.parse(text) {
+        .Some(v) => .Some(v)
+        .None => fail unchanged(path, "it is not plain JSON (${anyr.spawn.json_error(text)})")
+    }
+}
+
+fn write_settings(path: str, settings: std.json.Value) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let body = anyr.json.pretty(settings)
+    body.push("\n")
+    if anyr.lu.exists(path) {
+        if anyr.claude_settings.replace(path, body) is .Some(e) { fail anyr.exit.err("Could not write $path: $e") }
+        return
+    }
+    try {
+        anyr.config.ensure_private_dir(anyr.lu.parent(path))?
+        anyr.config.write_private(path, body)?
+    } catch {
+        std.os.Errno { code } => fail anyr.exit.err("Could not write $path: ${std.os.Errno.message(std.os.Errno { code })} (os error $code)")
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("Could not write $path: ${anyr.config.io_text(kind)}")
+    }
+}
+
+/// Where a running T3 Code answers, from the file it keeps while it runs.
+fn running(settings: str) -> Option<str> needs { anyr.Cli } {
+    let state = anyr.lu.parse(anyr.lu.read_text(sibling(settings, "server-runtime.json"))?)?
+    let port = anyr.lu.as_u64(anyr.lu.jget(state, "port")?)?
+    if port > 65535 { return .None }
+    let host: str = anyr.lu.str_of(state, "host") ?? "127.0.0.1"
+    if anyr.one_of(host, ["0.0.0.0", "::", "[::]"]) { host = "127.0.0.1" }
+    if host == "localhost" { host = "127.0.0.1" }
+    // The file outlives a crash, so ask the port.
+    try {
+        let address = std.sys.SocketAddr.parse_ip(host, port.to_u16())?
+        let fd = std.sys.Net.connect(address, .Some(std.os.Timespec { sec: 0, nsec: 500_000_000 }))?
+        std.sys.Fs.close_quiet(move fd)
+    } catch {
+        std.Malformed { .. } => return .None
+        std.sys.IoError { .. } => return .None
+    }
+    anyr.lu.str_of(state, "origin")
+}
+
+fn pid() -> u64 needs { anyr.Cli } { std.sys.Process.pid().to_u64() }
+
+fn write_wrapper(path: str, text: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let tmp = "$path.new-${pid()}"
+    try {
+        anyr.config.ensure_private_dir(anyr.lu.parent(path))?
+        // T3 Code may be starting the old one: replace it in one step.
+        anyr.config.write_private(tmp, text)?
+        let fd = std.sys.Fs.open(tmp, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.os.fchmod(fd.borrow().raw_fd(), 0o700)?
+        std.sys.Fs.rename(tmp, path)?
+    } catch {
+        std.os.Errno { code } => fail anyr.exit.err("Could not write $path: ${std.os.Errno.message(std.os.Errno { code })} (os error $code)")
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("Could not write $path: ${anyr.config.io_text(kind)}")
+    }
+}
+
+/// The directories an app needs on PATH to run `agent`: its own, and node's.
+fn path_dirs(agent: str) -> Vec<str> needs { anyr.Cli } {
+    let files: Vec<str> = [agent.clone()]
+    if anyr.install.find_on_path("node") is .Some(n) { files.push(n.clone()) }
+    let dirs: Vec<str> = []
+    for file in files {
+        let dir = anyr.lu.parent(file)
+        if dir.starts_with("/") && !dirs.contains(dir) { dirs.push(dir) }
+    }
+    dirs
+}
+
+/// T3 Code starts agents long after this run, so the login must be a saved one.
+fn ensure_saved_login(parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let config = anyr.config.load_config(anyr.config.path_for(parsed))?
+    if anyr.key.has_saved_key(parsed.flags, config, "claude") { return }
+    if parsed.flag_true("dry-run") || anyr.term.agent_mode(parsed) {
+        let bin = anyr.help.invoked_bin()
+        fail anyr.exit.tag(anyr.exit.AUTH, "T3 Code uses your saved AnyRouter login, and there is none\n${anyr.term.dim("hint:")} run `$bin login`")
+    }
+    let stored: Option<anyr.config.Profile> = match config {
+        .Some(c) => anyr.key.profile_for_agent(c, parsed.flags, "claude")
+        .None => .None
+    }
+    let base = anyr.key.resolve_base_url(parsed.flags, stored)
+    let acquired = anyr.auth.acquire_key_from(parsed, base, .Some("claude"), false)?
+    let _saved = anyr.cmd.login.persist_login(parsed, acquired.api_key, acquired.source)?
+}
+
+/// `parsed` with the `--profile` and `--model` of the last setup where this run
+/// names none.
+fn with_saved_flags(parsed: anyr.parse.ParsedArgs, wrapper: str) -> anyr.parse.ParsedArgs needs { anyr.Cli } {
+    let next = parsed.copy_of()
+    let text: str = anyr.lu.read_text(wrapper) ?? ""
+    for name in ["profile", "model"] {
+        if anyr.hosted.wrapper_flag(text, name) is .Some(value) {
+            if !next.flags.contains(name) { next.flags.insert(name.clone(), .Value(value.clone())) }
+        }
+    }
+    move next
+}
+
+/// `instance, model` of a selection, for people.
+fn selection(value: Option<std.json.Value>) -> str {
+    match value {
+        .Some(v) => {
+            if !anyr.lu.is_object(v) { return "T3 Code's default" }
+            let id: str = anyr.lu.str_of(v, "instanceId") ?? "?"
+            let model: str = anyr.lu.str_of(v, "model") ?? "?"
+            "$id, $model"
+        }
+        .None => "T3 Code's default"
+    }
+}
+
+fn same(a: Option<std.json.Value>, b: Option<std.json.Value>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => anyr.json.compact(x) == anyr.json.compact(y)
+            .None => false
+        }
+        .None => b.is_none()
+    }
+}
+
+fn or_null(v: Option<std.json.Value>) -> std.json.Value {
+    match v {
+        .Some(x) => x.clone()
+        .None => std.json.Value.Null
+    }
+}
+
+fn pad(text: str, width: u64) -> str {
+    let out = text.clone()
+    for _ in text.len()..width { out.push(" ") }
+    out
+}
+
+fn absolute(path: str) -> str needs { anyr.Cli } {
+    if path.starts_with("/") { return path.clone() }
+    let cwd: str = (try std.sys.Fs.resolve(".")).ok() ?? "."
+    anyr.lu.join(cwd, path)
+}
+
+pub fn run_t3(given: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let env = anyr.cmd.launch.process_env()
+    let raw_from: u64 = given.raw_from ?? given.passthrough.len()
+    let t3_args: Vec<str> = []
+    for i in 0..given.passthrough.len() {
+        if i < raw_from {
+            let word = given.passthrough[i].clone()
+            fail anyr.cmd.dispatch.hint("Unknown argument \"$word\". Put T3 Code's own arguments after `--`.")
+        }
+        t3_args.push(given.passthrough[i].clone())
+    }
+    let config = absolute(anyr.config.path_for(given))
+    let all = instances(sibling(config, "bin"))
+    let settings = settings_path(env)?
+    if given.flag_true("remove") { return remove(given, settings, all)? }
+    let model_given = anyr.parse.string_flag(given.flags, "model").is_some()
+    let parsed = with_saved_flags(given, all[0].binary)
+    let before = read_settings(settings)?
+    ensure_saved_login(parsed)?
+
+    let dry_run = parsed.flag_true("dry-run")
+    let json_mode = parsed.flag_true("json")
+    let anyr_path = anyr.hosted.own_path()?
+    let flags: Vec<(str, str)> = [("config", config.clone())]
+    for name in ["profile", "model"] {
+        if anyr.parse.string_flag(parsed.flags, name) is .Some(value) { flags.push((name.clone(), value.clone())) }
+    }
+    let added: Vec<Added> = []
+    let wrappers: Vec<(str, str)> = []
+    for i in 0..all.len() {
+        let session = anyr.hosted.session(all[i].agent, parsed)?
+        // Claude Code is the one the setup is about; Codex only when present.
+        if all[i].id != CLAUDE_ID && !anyr.install.agent_available(all[i].agent, session.command, env) { continue }
+        let agent = anyr.hosted.agent_path(all[i].agent, session.command)?
+        wrappers.push((all[i].binary.clone(), anyr.hosted.wrapper(all[i].agent, anyr_path, path_dirs(agent), flags)))
+        added.push(Added { at: i, model: anyr.spawn.display_model_id(session.model) })
+    }
+    let old: std.json.Value = match before {
+        .Some(v) => v.clone()
+        .None => anyr.lu.jobj([])
+    }
+    let next: std.json.Value = std.json.Value.Null
+    try { next = with_instances(old, all, added, model_given)? } catch {
+        anyr.exit.Fail { message, .. } => fail unchanged(settings, message)
+    }
+    let changed = anyr.json.compact(next) != anyr.json.compact(old)
+    let backup = backup_path(settings)
+    if !dry_run {
+        for w in wrappers { write_wrapper(w.0, w.1)? }
+        if changed {
+            // The backup is the file from before anyr's first change.
+            let ours = false
+            for i in all {
+                if is_in(i, old) { ours = true }
+            }
+            if !ours {
+                if before.is_some() {
+                    try {
+                        let text = std.sys.Fs.read_text(settings)?
+                        anyr.config.write_private(backup, text)?
+                    } catch {
+                        std.os.Errno { code } => fail anyr.exit.err("Could not write $backup: ${std.os.Errno.message(std.os.Errno { code })} (os error $code)")
+                        std.sys.IoError { kind, .. } => fail anyr.exit.err("Could not write $backup: ${anyr.config.io_text(kind)}")
+                        std.Malformed { .. } => fail anyr.exit.err("Could not write $backup: stream did not contain valid UTF-8")
+                    }
+                } else {
+                    anyr.lu.remove_file(backup)
+                }
+            }
+            write_settings(settings, next)?
+        }
+    }
+    let live = running(settings)
+    let was = anyr.lu.jget(old, TEXT_MODEL)
+    let now = anyr.lu.jget(next, TEXT_MODEL)
+    if json_mode {
+        let rows: Vec<std.json.Value> = []
+        for a in added {
+            let i = a.at
+            rows.push(anyr.lu.jobj([("id", anyr.json.s(all[i].id)), ("name", anyr.json.s(all[i].name)), ("agent", anyr.json.s(all[i].agent)), ("binary_path", anyr.json.s(all[i].binary)), ("model", anyr.json.s(a.model))]))
+        }
+        let origin: std.json.Value = match live {
+            .Some(o) => anyr.json.s(o)
+            .None => anyr.json.null()
+        }
+        anyr.cmd.view.print_json(anyr.lu.jobj([
+            ("settings", anyr.json.s(settings)),
+            ("changed", anyr.json.b(changed)),
+            ("dry_run", anyr.json.b(dry_run)),
+            ("running", origin),
+            ("instances", anyr.json.array(move rows)),
+            ("text_generation", anyr.lu.jobj([("before", or_null(was)), ("now", or_null(now))])),
+        ]))
+        return 0
+    }
+    anyr.out.line(if dry_run { "Would set up T3 Code with AnyRouter:" } else if changed { "T3 Code is set up with AnyRouter:" } else { "T3 Code is already set up with AnyRouter:" })
+    for a in added {
+        let i = a.at
+        let name = pad(all[i].name, 16)
+        let binary = all[i].binary.clone()
+        anyr.out.line("  $name ${a.model}  ($binary)")
+    }
+    if !same(was, now) {
+        let label = pad("Text generation", 16)
+        anyr.out.line("  $label ${selection(now)} (was ${selection(was)})")
+    }
+    if anyr.parse.string_flag(parsed.flags, "profile") is .Some(profile) {
+        let label = pad("Account", 16)
+        anyr.out.line("  $label $profile")
+    }
+    let label = pad("Settings", 16)
+    anyr.out.line("  $label $settings")
+    if dry_run { return 0 }
+    let bin = anyr.help.invoked_bin()
+    anyr.out.line("Undo with `$bin t3 --remove`.")
+    // T3 Code starts a provider on its first built-in model, not on ours.
+    let first = added[0].model.clone()
+    anyr.out.line("In T3 Code, open the model menu and pick $first under AnyRouter.")
+    if live is .Some(origin) {
+        anyr.out.line("T3 Code is running at $origin and picks this up by itself.")
+        return 0
+    }
+    if parsed.flag_true("no-launch") { return 0 }
+    start(t3_args)?
+}
+
+/// Start T3 Code in this terminal: the installed `t3`, else through npx.
+fn start(args: Vec<str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let command = ""
+    let all: Vec<str> = []
+    match anyr.install.find_on_path("t3") {
+        .Some(t) => { command = t.clone() }
+        .None => match anyr.install.find_on_path("npx") {
+            .Some(n) => {
+                command = n.clone()
+                all.push("-y")
+                all.push("t3@latest")
+            }
+            .None => fail anyr.exit.tag(anyr.exit.AGENT_NOT_INSTALLED, "T3 Code is set up but was not started: neither t3 nor npx is on PATH. Open the T3 Code app, or install Node.js and run `npx t3@latest`.")
+        }
+    }
+    for a in args { all.push(a.clone()) }
+    anyr.out.line("Starting T3 Code…")
+    let none: std.BTreeMap<str, str> = std.BTreeMap.new()
+    anyr.hosted.exec(command, all, none)
+}
+
+fn remove(parsed: anyr.parse.ParsedArgs, settings: str, all: Vec<Instance>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let backup = backup_path(settings)
+    let before: std.json.Value = read_settings(settings)? ?? std.json.Value.Null
+    // An unreadable backup only means T3 Code's default comes back instead.
+    let saved: Option<std.json.Value> = .None
+    try { saved = read_settings(backup)? } catch { anyr.exit.Fail { .. } => {} }
+    let after = without_instances(before, all, saved)
+    let changed = anyr.json.compact(after) != anyr.json.compact(before)
+    let dry_run = parsed.flag_true("dry-run")
+    if !dry_run {
+        if changed { write_settings(settings, after)? }
+        // The wrappers go last: T3 Code no longer names them.
+        let files: Vec<str> = []
+        for i in all { files.push(i.binary.clone()) }
+        files.push(backup.clone())
+        for file in files {
+            try { std.sys.Fs.remove(file)? } catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind != .NotFound { fail anyr.exit.err("Could not remove $file: ${anyr.config.io_text(kind)}") }
+                }
+            }
+        }
+    }
+    let was = anyr.lu.jget(before, TEXT_MODEL)
+    let now = anyr.lu.jget(after, TEXT_MODEL)
+    if parsed.flag_true("json") {
+        let origin: std.json.Value = match running(settings) {
+            .Some(o) => anyr.json.s(o)
+            .None => anyr.json.null()
+        }
+        let none: Vec<std.json.Value> = []
+        anyr.cmd.view.print_json(anyr.lu.jobj([
+            ("settings", anyr.json.s(settings)),
+            ("changed", anyr.json.b(changed)),
+            ("dry_run", anyr.json.b(dry_run)),
+            ("running", origin),
+            ("instances", anyr.json.array(move none)),
+            ("text_generation", anyr.lu.jobj([("before", or_null(was)), ("now", or_null(now))])),
+        ]))
+        return 0
+    }
+    anyr.out.line(if !changed { "T3 Code has no AnyRouter setup from anyr." } else if dry_run { "Would remove AnyRouter from T3 Code." } else { "Removed AnyRouter from T3 Code." })
+    if !same(was, now) { anyr.out.line("Text generation: ${selection(now)} (was ${selection(was)})") }
+    0
 }

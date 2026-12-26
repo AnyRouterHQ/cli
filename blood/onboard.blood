@@ -1,14 +1,149 @@
-/// `anyr onboard` and its shortcuts (src/onboard.rs). STUB: the help text is
-/// real; the command is not ported.
+/// Paste-ready prompts for coding agents to wire AnyRouter into a project
+/// (src/onboard.rs).
 namespace anyr.onboard
 
 /// Where `ak_…` management keys are made.
 pub const MANAGEMENT_KEYS_URL: str = "https://anyrouter.dev/dashboard/management-keys"
 
+struct Variant { id: str, label: str, tagline: str }
+
+/// Core and migration variants, in the picker's order.
+const VARIANTS: [Variant; 10] = [
+    Variant { id: "impl", label: "Set up AnyRouter", tagline: "Wire AnyRouter into an existing project." },
+    Variant { id: "plan", label: "Plan a migration", tagline: "Audit the codebase and draft a migration plan — no changes yet." },
+    Variant { id: "fix", label: "Fix LLM wiring", tagline: "Repair base URL, key, and model ids when requests fail." },
+    Variant { id: "deploy", label: "Deploy / CI secrets", tagline: "Wire ANYROUTER_API_KEY and base URL into prod and CI." },
+    Variant { id: "discover", label: "Pick the right models", tagline: "Recommend models based on what this project actually does." },
+    Variant { id: "openai", label: "From OpenAI", tagline: "Migrate an OpenAI SDK project." },
+    Variant { id: "anthropic", label: "From Anthropic", tagline: "Migrate an Anthropic SDK project." },
+    Variant { id: "openrouter", label: "From OpenRouter", tagline: "Swap base URL; keep provider/model ids." },
+    Variant { id: "claude-code", label: "Claude Code", tagline: "Point Claude Code / Anthropic tools at AnyRouter." },
+    Variant { id: "hermes", label: "Hermes / OpenClaw", tagline: "Run Hermes or OpenClaw through the gateway." },
+]
+
+/// The index of a mode, with the user's aliases.
+fn resolve_mode(raw: str) -> Option<u64> {
+    let trimmed = "${raw.trim()}"
+    let key = trimmed.lower()
+    if key == "implement" || key == "implementation" { key = "impl" }
+    if key == "migrate" { key = "plan" }
+    for i in 0..VARIANTS.len() {
+        if VARIANTS[i].id == key { return .Some(i) }
+    }
+    .None
+}
+
 pub fn usage_hint(bin: str) -> str {
     "$bin onboard — paste-ready prompts for coding agents\n\nUsage:\n  $bin onboard                 Interactive pick (TTY)\n  $bin onboard <mode>          Print the prompt\n  $bin onboard cp [mode]       Copy to clipboard (or print + hint)\n  $bin impl | plan | fix | deploy | cp\n\nModes:\n  impl        Set up AnyRouter (alias: implement)\n  plan        Plan a migration (no code changes)\n  fix         Repair LLM wiring through AnyRouter\n  deploy      Wire secrets into deploy / CI\n  discover    Recommend models for this project\n  openai | anthropic | openrouter | claude-code | hermes\n\nOptions:\n  --json      Emit {\"mode\",\"label\",\"prompt\"}\n  --copy      Copy instead of printing (same as `cp`)\n  -h, --help  Show this help\n"
 }
 
+fn mode_token(command: str, args: Vec<str>) -> Option<str> {
+    match command {
+        "onboard" => {
+            if args.is_empty() { return .None }
+            if args[0] == "cp" {
+                return if args.len() > 1 { .Some(args[1].clone()) } else { .None }
+            }
+            .Some(args[0].clone())
+        }
+        "cp" => if args.is_empty() { .None } else { .Some(args[0].clone()) }
+        "impl" | "plan" | "fix" | "deploy" => .Some(command.clone())
+        _ => .None
+    }
+}
+
+fn pick_variant() -> u64 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let items: Vec<str> = []
+    for i in 0..VARIANTS.len() {
+        let id = VARIANTS[i].id.clone()
+        let label = VARIANTS[i].label.clone()
+        items.push("$id — $label")
+    }
+    anyr.tui.pick("Agent onboard prompt", items, .Some(0))?
+}
+
+/// Feed `text` to one clipboard tool; false when it is missing or fails.
+fn pipe_to(program: str, args: Vec<str>, text: str) -> bool needs { anyr.Cli } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let ok = false
+    try {
+        let child = std.sys.spawn_io(cmd, opts)?
+        match try child.write_all(std.bytes.of_str(text).view_of()) {
+            .Ok(_) => {
+                let status = child.close_exit()?
+                if status is .Code { code } { ok = code == 0 }
+            }
+            .Err(_) => child.abort()
+        }
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+    ok
+}
+
+pub fn copy_to_clipboard(text: str) -> std.Result<bool, str> needs { anyr.Cli } {
+    let none: Vec<str> = []
+    if pipe_to("wl-copy", none, text) || pipe_to("pbcopy", [], text) || pipe_to("xclip", ["-selection", "clipboard"], text) || pipe_to("xsel", ["--clipboard", "--input"], text) || pipe_to("clip.exe", [], text) {
+        return .Ok(true)
+    }
+    .Err("No clipboard tool found (tried wl-copy, pbcopy, xclip, xsel, clip.exe).")
+}
+
+fn emit(at: u64, json: bool, copy: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let id = VARIANTS[at].id.clone()
+    let label = VARIANTS[at].label.clone()
+    let tagline = VARIANTS[at].tagline.clone()
+    let prompt = anyr.help.doc("onboard_$id")
+    if json {
+        anyr.exit.print_data(anyr.lu.jobj([
+            ("mode", anyr.json.s(id)),
+            ("label", anyr.json.s(label)),
+            ("tagline", anyr.json.s(tagline)),
+            ("prompt", anyr.json.s(prompt)),
+        ]))
+        return 0
+    }
+    if copy {
+        match copy_to_clipboard(prompt) {
+            .Ok(_) => {
+                std.sys.Stdio.eprintln("${anyr.term.accent(id)} copied (${anyr.term.dim(label)})")
+                return 0
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln(e)
+                std.sys.Stdio.eprintln(anyr.term.dim("Printing prompt instead:"))
+            }
+        }
+    }
+    anyr.out.text(prompt)
+    if anyr.term.is_interactive() && !copy {
+        let bin = anyr.help.invoked_bin()
+        std.sys.Stdio.eprintln("\n${anyr.term.dim("Paste into your coding agent.")}  ${anyr.term.dim(tagline)}  ·  pipe or `$bin onboard cp $id`")
+    }
+    0
+}
+
+/// Entry for `onboard` / `impl` / `plan` / `fix` / `deploy` / `cp`.
 pub fn run(command: str, parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built(command)
+    let copy = parsed.flag_true("copy") || command == "cp" || (!parsed.passthrough.is_empty() && parsed.passthrough[0] == "cp")
+    let json = parsed.flag_true("json")
+    let at = match mode_token(command, parsed.passthrough) {
+        .Some(token) => match resolve_mode(token) {
+            .Some(i) => i
+            .None => {
+                let bin = anyr.help.invoked_bin()
+                fail anyr.exit.err("Unknown onboard mode \"$token\". Run \"$bin onboard --help\".")
+            }
+        }
+        .None => {
+            if !anyr.term.is_interactive() {
+                let bin = anyr.help.invoked_bin()
+                fail anyr.exit.err("Specify a mode (e.g. impl, plan, fix). Run \"$bin onboard --help\".")
+            }
+            pick_variant()?
+        }
+    }
+    emit(at, json, copy)?
 }

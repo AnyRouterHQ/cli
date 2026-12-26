@@ -1,6 +1,120 @@
-/// `anyr acp` (src/cmd/acp.rs). Not in the Blood build yet.
+/// `anyr acp [agent]` (src/cmd/acp.rs): an agent over ACP on stdin and stdout.
+/// It starts the agent's own ACP server or the published adapter with the
+/// AnyRouter environment.
 namespace anyr.cmd.acp
 
+/// A published ACP adapter: its command, its npm package at a tested version,
+/// and the variable that names the agent it drives.
+struct Adapter { name: str, package: str, agent_env: str }
+
+fn adapter(agent: str) -> Option<Adapter> {
+    match agent {
+        "claude" => .Some(Adapter { name: "claude-agent-acp", package: "@agentclientprotocol/claude-agent-acp@0.119.2", agent_env: "CLAUDE_CODE_EXECUTABLE" })
+        "codex" => .Some(Adapter { name: "codex-acp", package: "@agentclientprotocol/codex-acp@2.18.0", agent_env: "CODEX_PATH" })
+        _ => .None
+    }
+}
+
+fn is_agent(name: str) -> bool { anyr.one_of(name, ["claude", "codex", "opencode"]) }
+
+/// The codex adapter takes its provider as JSON, not as `-c` switches.
+fn codex_config(session: anyr.hosted.Session) -> str {
+    let base: std.json.Value = match session.env.get_cloned("OPENAI_BASE_URL") {
+        .Some(u) => anyr.json.s(u)
+        .None => anyr.json.null()
+    }
+    let provider = anyr.lu.jobj([
+        ("name", anyr.json.s("AnyRouter")),
+        ("base_url", base),
+        ("env_key", anyr.json.s("OPENAI_API_KEY")),
+        ("wire_api", anyr.json.s("responses")),
+        ("requires_openai_auth", anyr.json.b(false)),
+        ("http_headers", anyr.lu.jobj([("X-AnyRouter-Source", anyr.json.s("codex")), ("X-AnyRouter-Title", anyr.json.s("Codex via anyr CLI"))])),
+    ])
+    let config = anyr.lu.jobj([
+        ("model", anyr.json.s(anyr.spawn.display_model_id(session.model))),
+        ("model_provider", anyr.json.s("anyrouter")),
+        ("model_providers", anyr.lu.jobj([("anyrouter", provider)])),
+    ])
+    if session.context_window is .Some(n) {
+        if n > 0 { config = anyr.lu.jset(config, "model_context_window", anyr.json.i(n)) }
+    }
+    anyr.json.compact(config)
+}
+
 pub fn run_acp(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("acp")
+    let env = anyr.cmd.launch.process_env()
+    let raw_from: u64 = parsed.raw_from ?? parsed.passthrough.len()
+    let words: Vec<str> = []
+    let extra: Vec<str> = []
+    for i in 0..parsed.passthrough.len() {
+        if i < raw_from { words.push(parsed.passthrough[i].clone()) } else { extra.push(parsed.passthrough[i].clone()) }
+    }
+    let agent = ""
+    if words.is_empty() {
+        agent = "claude"
+        match anyr.config.load_config(anyr.config.path_for(parsed))? {
+            .Some(c) => {
+                if c.last_tool is .Some(t) {
+                    if is_agent(t) { agent = t.clone() }
+                }
+            }
+            .None => {}
+        }
+    } else if words.len() == 1 && is_agent(anyr.cmd.dispatch.canonical_command(words[0])) {
+        agent = anyr.cmd.dispatch.canonical_command(words[0])
+    } else {
+        fail anyr.cmd.dispatch.hint("Usage: {bin} acp [claude|codex|opencode] [--model <id>]")
+    }
+    let session = anyr.hosted.session(agent, parsed)?
+    let own_command = anyr.parse.string_flag(parsed.flags, "command-path")
+    let command = ""
+    let args: Vec<str> = []
+    match adapter(agent) {
+        .None => {
+            command = match own_command {
+                .Some(p) => p.clone()
+                .None => anyr.hosted.agent_path(agent, session.command)?
+            }
+            // The model is in the inline config; `acp` takes no `--model`.
+            args.push("acp")
+        }
+        .Some(a) => {
+            if agent == "codex" {
+                let config = codex_config(session)
+                anyr.lu.set(mut session.env, "CODEX_CONFIG", config)
+                anyr.lu.set(mut session.env, "MODEL_PROVIDER", "anyrouter")
+            }
+            let agent_command: str = anyr.spawn.env_command_path(agent, env) ?? session.command.clone()
+            let installed = anyr.install.resolve_executable(agent_command)
+            if installed is .Some(path) { anyr.lu.set(mut session.env, a.agent_env, path) }
+            let found: Option<str> = .None
+            if own_command is .Some(p) { found = .Some(p.clone()) }
+            if found.is_none() { found = anyr.install.find_on_path(a.name) }
+            match found {
+                .Some(p) => { command = p.clone() }
+                .None => {
+                    let npx = match anyr.install.find_on_path("npx") {
+                        .Some(n) => n
+                        .None => {
+                            let name = a.name.clone()
+                            let package = a.package.clone()
+                            fail anyr.exit.tag(anyr.exit.AGENT_NOT_INSTALLED, "\"$name\" is not on PATH and neither is npx; install Node.js, then run `npm install -g $package`")
+                        }
+                    }
+                    // The agent is here already, so skip the adapter's own copy.
+                    if installed.is_some() { anyr.lu.set(mut session.env, "npm_config_omit", "optional") }
+                    command = npx.clone()
+                    args.push("-y")
+                    args.push(a.package.clone())
+                }
+            }
+        }
+    }
+    for e in extra { args.push(e.clone()) }
+    if parsed.flag_true("dry-run") {
+        anyr.out.line(anyr.spawn.render_dry_run(command, args, session.env))
+        return 0
+    }
+    anyr.hosted.exec(command, args, session.env)
 }

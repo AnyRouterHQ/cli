@@ -1,8 +1,184 @@
-/// The `__agent` entry apps start their agent through (src/hosted.rs). Not in the\n/// Blood build yet.
+/// Agents another app starts (src/hosted.rs): T3 Code through a wrapper file,
+/// an editor through `anyr acp`. The agent gets the account, the endpoint and
+/// the model, and nothing else: no config write, no model check, no prompt.
 namespace anyr.hosted
 
+/// The hidden command the wrapper files run.
 pub const COMMAND: str = "__agent"
+const SCREEN_ENV: str = "ANYR_TUI_SCREEN"
+const APPLE_MODEL_ID: str = "apple/foundation-model"
 
+pub struct Session {
+    env: std.BTreeMap<str, str>
+    /// Provider and model switches the agent takes before its own arguments.
+    args: Vec<str>
+    model: str
+    context_window: Option<i64> = .None
+    /// The agent's command from the config: a name or a path.
+    command: str
+}
+
+/// What `tool_name` needs to run on AnyRouter. Reads the config and never
+/// writes it: an app starts several of these at once.
+pub fn session(tool_name: str, parsed: anyr.parse.ParsedArgs) -> Session needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let env = anyr.cmd.launch.process_env()
+    let path = anyr.config.path_for(parsed)
+    let config = anyr.config.load_config(path)?
+    let key = match anyr.key.resolve_launch_key(parsed.flags, config, tool_name) {
+        .Some(found) => found.0.clone()
+        .None => fail anyr.key.no_key_error()
+    }
+    let stored: Option<anyr.config.Profile> = match config {
+        .Some(c) => anyr.key.profile_for_agent(c, parsed.flags, tool_name)
+        .None => .None
+    }
+    let base = anyr.key.resolve_base_url(parsed.flags, stored)
+    let profile = match stored {
+        .Some(p) => p.clone()
+        .None => anyr.spawn.default_profile_for_env(.Some(base.clone()), .Some(key.clone()))
+    }
+    profile.base_url = .Some(base.clone())
+    let tool = anyr.spawn.resolve_tool(config, tool_name)?
+    let routing = anyr.config.RoutingConstraints { require_params: [] }
+    match config {
+        .Some(c) => {
+            if c.agent_binding(tool_name) is .Some(b) { routing = b.routing.clone() }
+        }
+        .None => {}
+    }
+    let requested = anyr.cmd.launch.resolve_launch_model(parsed.flags, config, profile, tool_name)
+    if anyr.cmd.launch.is_systemone_model(requested) { fail anyr.exit.err(anyr.cmd.launch.chat_model_error(requested, tool_name)) }
+    if requested == APPLE_MODEL_ID {
+        fail anyr.exit.tag(anyr.exit.USAGE, "$APPLE_MODEL_ID runs only in anyr chat; pass --model anyrouter/auto")
+    }
+    let wanted = anyr.spawn.apply_model_id_routing(requested, mut routing)
+    let spot = anyr.cmd.launch.CacheSpot { dir: anyr.lu.parent(path), dry_run: parsed.flag_true("dry-run") }
+    let resolved = anyr.cmd.launch.resolve_session_model(wanted, base, key, env, spot, false)
+    let model = resolved.id.clone()
+    let context_window = resolved.context_window
+    let agent_env = anyr.spawn.build_tool_env(anyr.spawn.ToolEnvInput {
+        tool_name: tool_name.clone()
+        tool: tool.clone()
+        profile: profile.clone()
+        api_key: key.clone()
+        model: model.clone()
+        context_window
+        min_context: routing.min_context
+    })
+    anyr.spawn.apply_routing_env(mut agent_env, routing, tool_name)
+    anyr.lu.set(mut agent_env, "ANYR_LAUNCHER_CHILD", "1")
+    let mode: str = if anyr.spawn.is_auto_model(model) { "auto" } else { "concrete" }
+    let args = anyr.spawn.provider_args_for(tool_name, profile)
+    for a in anyr.spawn.model_args_for(tool_name, model, mode, context_window) { args.push(a.clone()) }
+    Session { env: agent_env, args, model, context_window, command: tool.command.clone() }
+}
+
+fn replace_env(extra: std.BTreeMap<str, str>) -> std.sys.EnvMap needs { anyr.Cli } fails { std.Malformed } {
+    let env = std.sys.Env.snapshot()
+    env = (move env).unset(SCREEN_ENV)
+    for e in extra.entries_cloned() { env = (move env).set(e.0, e.1)? }
+    env
+}
+
+/// Become `command`: the app's signals and pipes then reach the agent itself.
+pub fn exec(command: str, args: Vec<str>, extra: std.BTreeMap<str, str>) -> u8 needs { anyr.Cli } {
+    let argv: Vec<str> = [command.clone()]
+    for a in args { argv.push(a.clone()) }
+    let why = "a variable holds a NUL byte"
+    try {
+        let env = replace_env(extra)?
+        provide { std.sys.ProcSys } { std.sys.exec_replace(command, argv, env)? }
+        return 0
+    } catch {
+        std.Malformed { .. } => {}
+        std.os.Errno { code } => { why = "${std.os.Errno.message(std.os.Errno { code })} (os error $code)" }
+    }
+    std.sys.Stdio.eprintln("Could not start \"$command\": $why")
+    1
+}
+
+/// The installed agent, or the exit-7 error with its install command.
+pub fn agent_path(tool: str, command: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let env = anyr.cmd.launch.process_env()
+    let wanted: str = anyr.spawn.env_command_path(tool, env) ?? command.clone()
+    anyr.install.ensure_tool_installed(tool, wanted, .Never)?
+}
+
+/// `__agent <tool> [--config p] [--profile n] [--model m] -- <args>`.
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("__agent")
+    let tool = parsed.command.clone()
+    // A version check needs no account, and apps run it often.
+    if parsed.passthrough.len() == 1 && parsed.passthrough[0] == "--version" {
+        let config = anyr.config.load_config(anyr.config.path_for(parsed))?
+        let configured = anyr.spawn.resolve_tool(config, tool)?.command.clone()
+        let command = agent_path(tool, configured)?
+        let none: std.BTreeMap<str, str> = std.BTreeMap.new()
+        return exec(command, parsed.passthrough, none)
+    }
+    let s = session(tool, parsed)?
+    let command = agent_path(tool, s.command)?
+    let args = s.args.clone()
+    for a in parsed.passthrough { args.push(a.clone()) }
+    exec(command, args, s.env)
+}
+
+fn quote(word: str) -> str {
+    let w = word.replace("'", "'\\''")
+    "'$w'"
+}
+
+/// The wrapper file for `tool`: one path an app can use as the agent's binary.
+/// `dirs` go last on PATH.
+pub fn wrapper(tool: str, anyr_path: str, dirs: Vec<str>, flags: Vec<(str, str)>) -> str {
+    let line = "exec ${quote(anyr_path)} $COMMAND $tool"
+    for f in flags {
+        let v = quote(f.1)
+        line.push(" --${f.0} $v")
+    }
+    let extra = ""
+    for d in dirs {
+        let q = quote(d)
+        extra.push(":$q")
+    }
+    let path = "$"
+    path.push("PATH")
+    let all = "$"
+    all.push("@")
+    "#!/bin/sh\n# Written by `anyr t3`: runs $tool on your AnyRouter account.\nPATH=\"$path\"$extra\nexport PATH\n$line -- \"$all\"\n"
+}
+
+/// The value `wrapper` wrote for `--name`.
+pub fn wrapper_flag(text: str, name: str) -> Option<str> {
+    let marker = " --$name '"
+    let at: u64 = (try std.text.find(text, marker)).ok()?
+    let rest = "${text[at + marker.len()..]}"
+    let end: u64 = (try std.text.find(rest, "'")).ok()?
+    .Some("${rest[..end]}")
+}
+
+fn canonical(path: str) -> Option<str> needs { anyr.Cli } { (try std.sys.Fs.resolve(path)).ok() }
+
+/// This binary as the user reaches it. The name on PATH survives an upgrade
+/// that moves the real file, so it wins when it is the same program.
+pub fn own_path() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let exe = ""
+    try { exe = std.sys.Fs.read_link("/proc/self/exe")? } catch {
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("Could not find anyr itself: ${anyr.config.io_text(kind)}")
+    }
+    let real = canonical(exe)
+    for name in ["anyr", "anyrouter", "ar"] {
+        if anyr.install.find_on_path(name) is .Some(p) {
+            if p.starts_with("/") {
+                let same = match canonical(p) {
+                    .Some(c) => match real {
+                        .Some(r) => c == r
+                        .None => false
+                    }
+                    .None => false
+                }
+                if same { return p.clone() }
+            }
+        }
+    }
+    exe
 }

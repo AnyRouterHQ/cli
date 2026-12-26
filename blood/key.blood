@@ -128,6 +128,23 @@ pub fn KeySource.label(s: KeySource) -> str {
     }
 }
 
+/// The key a saved login gives `tool`: `resolve_launch_key` without
+/// ANYROUTER_API_KEY.
+pub fn has_saved_key(flags: Map<str, anyr.parse.FlagValue>, config: Option<anyr.config.Config>, tool: str) -> bool needs { anyr.Cli } {
+    if usable_key(anyr.parse.string_flag(flags, "key")).is_some() { return true }
+    let cfg = match config {
+        .Some(c) => c.clone()
+        .None => return false
+    }
+    if cfg.agent_binding(anyr.spawn.canonical_tool(tool)) is .Some(b) {
+        if usable_key(b.api_key).is_some() { return true }
+    }
+    match cfg.profiles.get_cloned(account_for_agent(cfg, flags, tool).0) {
+        .Some(p) => usable_key(p.api_key).is_some()
+        .None => false
+    }
+}
+
 /// The launch key for `tool` and its source. An agent's own key beats
 /// `--profile` on purpose, and a stored agent key never falls back to the
 /// default profile's.

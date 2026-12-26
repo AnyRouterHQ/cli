@@ -347,13 +347,18 @@ fn pasted() -> AcquiredKey needs { anyr.Cli } fails { anyr.exit.Fail } {
 
 /// Priority: --key / ANYROUTER_API_KEY → --device → TTY paste / auto device.
 pub fn acquire_api_key(parsed: anyr.parse.ParsedArgs, base_url: str, tool: Option<str>) -> AcquiredKey needs { anyr.Cli } fails { anyr.exit.Fail } {
+    acquire_key_from(parsed, base_url, tool, true)?
+}
+
+/// `use_env: false` skips ANYROUTER_API_KEY, for a login that must be saved.
+pub fn acquire_key_from(parsed: anyr.parse.ParsedArgs, base_url: str, tool: Option<str>, use_env: bool) -> AcquiredKey needs { anyr.Cli } fails { anyr.exit.Fail } {
     if anyr.parse.string_flag(parsed.flags, "key") is .Some(raw) {
         if anyr.key.key_from_flag(raw, true)? is .Some(pair) {
             return AcquiredKey { api_key: pair.0.clone(), source: if pair.1 { "stdin" } else { "--key" } }
         }
     }
     let env_key = std.sys.Env.var("ANYROUTER_API_KEY") ?? ""
-    if !env_key.trim().is_empty() {
+    if use_env && !env_key.trim().is_empty() {
         return AcquiredKey { api_key: "${env_key.trim()}", source: "ANYROUTER_API_KEY" }
     }
     if parsed.flag_true("device") || parsed.flag_true("device-code") {

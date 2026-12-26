@@ -1,6 +1,31 @@
-/// `anyr delegate` (src/cmd/delegate.rs). Not in the Blood build yet.
+/// `anyr delegate --to <agent> "<task>"` (src/cmd/delegate.rs): run another
+/// coding agent once, non-interactively, through the same gateway env.
 namespace anyr.cmd.delegate
 
+const USAGE_LINE: str = "Usage: {bin} delegate --to claude|codex|opencode \"<task>\" [--model <id>] [--yes] [--dry-run]"
+/// Set on the child so a delegated agent cannot delegate again.
+const DEPTH_ENV: str = "ANYROUTER_DELEGATE_DEPTH"
+const FROM_ENV: str = "ANYROUTER_DELEGATE_FROM"
+
 pub fn run_delegate(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("delegate")
+    let joined = std.text.join(parsed.passthrough, " ")
+    let task = "${joined.trim()}"
+    let to = match anyr.parse.string_flag(parsed.flags, "to") {
+        .Some(t) => t.clone()
+        .None => fail anyr.cmd.dispatch.hint(USAGE_LINE)
+    }
+    if !anyr.one_of(to, ["claude", "codex", "opencode"]) {
+        let usage = anyr.help.with_bin(USAGE_LINE)
+        fail anyr.exit.usage("${usage}unknown agent \"$to\" (one of: claude, codex, opencode)")
+    }
+    if task.is_empty() { fail anyr.cmd.dispatch.hint(USAGE_LINE) }
+    let depth: str = anyr.env(DEPTH_ENV) ?? ""
+    if !depth.is_empty() { fail anyr.exit.err("delegation is limited to one hop: this agent was already delegated to") }
+    let extra: Vec<(str, str)> = [(DEPTH_ENV.clone(), "1")]
+    if anyr.parse.string_flag(parsed.flags, "from") is .Some(from) { extra.push((FROM_ENV.clone(), from.clone())) }
+    let next = parsed.copy_of()
+    let none: Vec<str> = []
+    next.passthrough = move none
+    next.raw_from = .None
+    anyr.cmd.launch.launch(to, next, .Some(anyr.cmd.launch.Headless { args: ["--print", task], extra_env: extra }))?
 }
