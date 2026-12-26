@@ -1,0 +1,72 @@
+/// How each agent is pointed at the local model, telemetry off
+/// (src/sandbox/privacy.rs).
+namespace anyr.sandbox.privacy
+
+pub enum Agent { Claude, OpenCode }
+
+pub fn Agent.id(a: Agent) -> str { if a is .Claude { "claude" } else { "opencode" } }
+
+pub fn parse_agent(raw: str) -> Agent needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if raw == "claude" || raw == "cc" { return .Claude }
+    if raw == "opencode" { return .OpenCode }
+    fail anyr.cmd.dispatch.hint("agent \"$raw\" is not supported in a sandbox yet (its telemetry flags are not verified); use claude or opencode")
+}
+
+pub struct File { path: str, content: str }
+
+pub struct LaunchPlan { argv: Vec<str>, env: std.BTreeMap<str, str>, files: Vec<File> }
+
+fn opencode_config(served: str, token: str, base: str) -> str {
+    let named = anyr.json.object()
+    named.push("name", anyr.json.s(served))
+    let models = anyr.json.object()
+    models.push(served, (move named).finish())
+    let options = anyr.json.object()
+    options.push("apiKey", anyr.json.s(token))
+    options.push("baseURL", anyr.json.s("$base/v1"))
+    let local = anyr.json.object()
+    local.push("models", (move models).finish())
+    local.push("name", anyr.json.s("local"))
+    local.push("npm", anyr.json.s("@ai-sdk/openai-compatible"))
+    local.push("options", (move options).finish())
+    let provider = anyr.json.object()
+    provider.push("local", (move local).finish())
+    let cfg = anyr.json.object()
+    cfg.push("$$schema", anyr.json.s("https://opencode.ai/config.json"))
+    cfg.push("autoupdate", anyr.json.b(false))
+    let only: Vec<std.json.Value> = []
+    only.push(anyr.json.s("local"))
+    cfg.push("enabled_providers", anyr.json.array(move only))
+    cfg.push("model", anyr.json.s("local/$served"))
+    cfg.push("provider", (move provider).finish())
+    cfg.push("share", anyr.json.s("disabled"))
+    cfg.push("small_model", anyr.json.s("local/$served"))
+    anyr.json.compact((move cfg).finish())
+}
+
+pub fn launch_plan(agent: Agent, served: str, token: str) -> LaunchPlan {
+    let port = anyr.sandbox.model.PORT
+    let base = "http://127.0.0.1:$port"
+    let env: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let files: Vec<File> = []
+    match agent {
+        .Claude => {
+            let _ = env.insert("ANTHROPIC_BASE_URL", base.clone())
+            let _ = env.insert("ANTHROPIC_AUTH_TOKEN", token.clone())
+            for k in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"] {
+                let _ = env.insert(k.clone(), served.clone())
+            }
+            for k in ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "CLAUDE_CODE_DISABLE_FEATURE_FLAGS", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", "DO_NOT_TRACK"] {
+                let _ = env.insert(k.clone(), "1")
+            }
+            files.push(File { path: ".claude/settings.json", content: "{\"permissions\":{\"deny\":[\"WebFetch\",\"WebSearch\"]}}" })
+            LaunchPlan { argv: ["claude"], env, files }
+        }
+        .OpenCode => {
+            let _ = env.insert("OPENCODE_CONFIG_CONTENT", opencode_config(served, token, base))
+            let _ = env.insert("OPENCODE_DISABLE_AUTOUPDATE", "1")
+            let _ = env.insert("DO_NOT_TRACK", "1")
+            LaunchPlan { argv: ["opencode"], env, files }
+        }
+    }
+}

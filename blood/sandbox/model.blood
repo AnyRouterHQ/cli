@@ -1,0 +1,48 @@
+/// The model server inside the sandbox (src/sandbox/model.rs).
+namespace anyr.sandbox.model
+
+pub const PORT: u16 = 8000
+pub const MODELS_DIR: str = "/models"
+pub const VOLUME: str = "anyr-models"
+const LOG: str = "/tmp/vllm.log"
+
+pub fn served_name(hf_id: str) -> str {
+    let start: u64 = 0
+    for i in 0..hf_id.len() {
+        if hf_id.byte(i) == '/' { start = i + 1 }
+    }
+    std.text.ascii_lower_str("${hf_id[start..]}")
+}
+
+pub fn validate_hf_id(id: str) fails { anyr.exit.Fail } {
+    let slashes: u64 = 0
+    let ok = true
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if c == '/' { slashes += 1 }
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '/'
+        if !plain { ok = false }
+    }
+    if !ok || slashes != 1 || id.starts_with("/") || id.contains("..") {
+        fail anyr.exit.err("--model \"$id\" is not a Hugging Face id like org/name")
+    }
+}
+
+fn tool_parser(hf_id: str) -> str {
+    let l = std.text.ascii_lower_str(hf_id)
+    if l.contains("qwen3-coder") { "qwen3_coder" }
+    else if l.contains("gpt-oss") { "openai" }
+    else if l.contains("llama") { "llama3_json" }
+    else if l.contains("glm") { "glm45" }
+    else { "hermes" }
+}
+
+pub fn download_argv(hf_id: str) -> Vec<str> {
+    ["python3", "-c", "from huggingface_hub import snapshot_download as d; d('$hf_id', cache_dir='$MODELS_DIR')"]
+}
+
+pub fn start_script(hf_id: str, served: str) -> str {
+    let parser = tool_parser(hf_id)
+    let port = PORT
+    "export VLLM_API_KEY=\"$$ANYR_TOKEN\" HF_HUB_OFFLINE=1 HF_HOME=$MODELS_DIR\nnohup vllm serve $hf_id --served-model-name $served --host 127.0.0.1 --port $port --download-dir $MODELS_DIR --enable-auto-tool-choice --tool-call-parser $parser >$LOG 2>&1 &\nfor i in $$(seq 1 120); do\nif curl -fs -m 3 -H \"Authorization: Bearer $$ANYR_TOKEN\" http://127.0.0.1:$port/v1/models >/dev/null 2>&1; then exit 0; fi\nsleep 5\ndone\ntail -n 20 $LOG >&2\nexit 1\n"
+}

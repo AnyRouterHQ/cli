@@ -1,4 +1,4 @@
-/// `anyr sandbox` (src/sandbox/cli.rs). STUB.
+/// `anyr sandbox` (src/sandbox/cli.rs).
 namespace anyr.sandbox.cli
 
 pub fn flags() -> Vec<str> {
@@ -7,6 +7,180 @@ pub fn flags() -> Vec<str> {
 
 pub fn subcommands() -> Vec<str> { ["up", "attach", "pull", "down", "ls"] }
 
+const USAGE: str = "Usage: {bin} sandbox up --gpu <gpu> --model <hf-id> [--agent claude|opencode] [--provider modal] [--region <r>] [--max-hours 4] [--idle-stop 20m] [--open-egress] [--include-env] [--dry-run] [--yes]\n       {bin} sandbox attach <id> | pull <id> [--apply] [--out <file>] | down <id> [--no-pull] | ls"
+
+fn usage() -> anyr.exit.Fail needs { anyr.Cli } { anyr.cmd.dispatch.hint(USAGE) }
+
+fn value(parsed: anyr.parse.ParsedArgs, name: str) -> Option<str> { anyr.parse.string_flag(parsed.flags, name) }
+
+fn need(parsed: anyr.parse.ParsedArgs, name: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match value(parsed, name) {
+        .Some(v) => v.clone()
+        .None => fail anyr.cmd.dispatch.hint("--$name is required.\n$USAGE")
+    }
+}
+
+fn id_arg(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if parsed.passthrough.len() != 2 { fail usage() }
+    parsed.passthrough[1].clone()
+}
+
+fn adapter(name: str) fails { anyr.exit.Fail } {
+    if name == "modal" { return }
+    let others: Vec<str> = ["e2b", "vercel", "cloudflare", "boat", "sail", "runpod", "daytona"]
+    if others.contains(name) {
+        fail anyr.exit.err("provider \"$name\" has no GPU sandbox adapter yet; see docs/sandbox.md. Use --provider modal")
+    }
+    fail anyr.exit.err("unknown provider \"$name\"; one of: modal")
+}
+
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("sandbox")
+    if parsed.passthrough.is_empty() { fail usage() }
+    let sub = parsed.passthrough[0].clone()
+    if !subcommands().contains(sub) { fail usage() }
+    let provider: str = value(parsed, "provider") ?? "modal"
+    adapter(provider)?
+    if sub == "up" { return up(parsed)? }
+    if sub == "attach" { return anyr.sandbox.flow.attach(id_arg(parsed)?)? }
+    if sub == "pull" { return pull(parsed, false)? }
+    if sub == "down" { return down(parsed)? }
+    ls(parsed)?
+}
+
+fn up_opts(parsed: anyr.parse.ParsedArgs) -> anyr.sandbox.flow.UpOpts needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if parsed.passthrough.len() != 1 { fail usage() }
+    let asked = need(parsed, "gpu")?
+    let gpu: str = if anyr.sandbox.cost.modal_hourly_usd(asked).is_some() { std.text.ascii_upper_str(asked) } else { asked.clone() }
+    let model = need(parsed, "model")?
+    let agent: str = value(parsed, "agent") ?? "claude"
+    anyr.sandbox.flow.UpOpts {
+        gpu
+        model
+        agent: anyr.sandbox.privacy.parse_agent(agent)?
+        r#region: value(parsed, "region")
+        max_hours: anyr.sandbox.cost.parse_max_hours(value(parsed, "max-hours"))?
+        idle_mins: anyr.sandbox.cost.parse_idle_mins(value(parsed, "idle-stop"))?
+        privacy: !parsed.flag_true("open-egress")
+    }
+}
+
+fn number(v: Option<f64>) -> std.json.Value {
+    match v {
+        .Some(x) => anyr.json.f(x)
+        .None => .Null
+    }
+}
+
+fn random_token() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bytes: Vec<u8> = try { std.sys.Random.bytes(24)? } catch {
+        std.os.Errno { code } => fail anyr.exit.err("no randomness for the sandbox token: os error $code")
+    }
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for i in 0..bytes.len() {
+        out.push_byte(hex.byte((bytes[i] >> 4).to_u64()))
+        out.push_byte(hex.byte((bytes[i] & 0x0f).to_u64()))
+    }
+    (move out).into_str_lossy()
+}
+
+fn up(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let o = up_opts(parsed)?
+    let est = anyr.sandbox.flow.plan(o)?
+    let gpu = o.gpu.clone()
+    let model = o.model.clone()
+    let agent = o.agent.id()
+    let idle = o.idle_mins
+    let cost = est.describe()
+    std.sys.Stdio.eprintln("sandbox: $gpu on modal, model $model, agent $agent")
+    std.sys.Stdio.eprintln("cost: $cost; idle stop after $idle min")
+    let privacy: str = if o.privacy { "network blocked once the weights are cached; agent telemetry off; self-test must pass" } else { "OFF (--open-egress): the sandbox keeps internet access" }
+    std.sys.Stdio.eprintln("privacy: $privacy")
+    if parsed.flag_true("dry-run") {
+        if parsed.flag_true("json") {
+            let p = anyr.json.object()
+            p.push("agent", anyr.json.s(agent))
+            p.push("gpu", anyr.json.s(gpu))
+            p.push("gpu_usd_per_hour", number(est.hourly))
+            p.push("idle_stop_mins", anyr.json.n(idle.to_u64()))
+            p.push("max_gpu_usd", number(est.max_total()))
+            p.push("max_hours", anyr.json.f(o.max_hours))
+            p.push("model", anyr.json.s(model))
+            p.push("privacy", anyr.json.b(o.privacy))
+            p.push("provider", anyr.json.s("modal"))
+            p.push("region", anyr.json.opt_s(o.r#region.clone()))
+            anyr.cmd.view.print_json((move p).finish())
+        }
+        return 0
+    }
+    if est.needs_confirm() { anyr.api.confirm(parsed, "Start it? $cost.")? }
+    o.workspace = anyr.sandbox.sync.pack(".", parsed.flag_true("include-env"))?
+    o.token = random_token()?
+    let id = anyr.sandbox.flow.up(o)?
+    std.sys.Stdio.eprintln("sandbox $id is ready. Leave with the agent's exit; then: anyr sandbox pull $id | down $id")
+    let code = anyr.sandbox.flow.attach(id)?
+    std.sys.Stdio.eprintln("sandbox $id is still running (billing). anyr sandbox pull $id, then anyr sandbox down $id")
+    code
+}
+
+fn pull(parsed: anyr.parse.ParsedArgs, quiet_if_empty: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let id = id_arg(parsed)?
+    let patch = anyr.sandbox.flow.pull(id)?
+    if patch.is_empty() {
+        if !quiet_if_empty { std.sys.Stdio.eprintln("no changes in the sandbox") }
+        return 0
+    }
+    let path: str = match value(parsed, "out") {
+        .Some(p) => p.clone()
+        .None => anyr.sandbox.sync.default_patch_path(".", id)?
+    }
+    let stat = anyr.sandbox.sync.patch_stat(patch.view_of())
+    anyr.sandbox.sync.write_patch(path, patch)?
+    let files = stat.files
+    let add = stat.added
+    let del = stat.removed
+    std.sys.Stdio.eprintln("$files file(s), +$add -$del: $path")
+    if parsed.flag_true("apply") {
+        anyr.sandbox.sync.apply_patch(".", path)?
+        std.sys.Stdio.eprintln("applied to the working tree")
+    } else {
+        std.sys.Stdio.eprintln("working tree untouched; apply with: git apply $path")
+    }
+    0
+}
+
+fn down(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let id = id_arg(parsed)?
+    if !parsed.flag_true("no-pull") {
+        try { let _ = pull(parsed, true)? } catch {
+            anyr.exit.Fail { code, message, .. } => fail anyr.exit.tag(code, "$message\nnot destroyed; retry, or pass --no-pull to discard the work")
+        }
+    }
+    anyr.sandbox.modal.destroy(id)?
+    let volume = anyr.sandbox.model.VOLUME.clone()
+    std.sys.Stdio.eprintln("sandbox $id destroyed (the weights volume $volume stays)")
+    0
+}
+
+fn ls(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if parsed.passthrough.len() != 1 { fail usage() }
+    let rows = anyr.sandbox.modal.list()?
+    if parsed.flag_true("json") {
+        let list: Vec<std.json.Value> = []
+        for r in rows {
+            let o = anyr.json.object()
+            o.push("gpu", anyr.json.s(r.gpu))
+            o.push("id", anyr.json.s(r.id))
+            o.push("started", anyr.json.s(r.started))
+            list.push((move o).finish())
+        }
+        anyr.cmd.view.print_json(anyr.json.array(move list))
+    } else if rows.is_empty() {
+        anyr.out.line("no running sandboxes")
+    } else {
+        let table: Vec<Vec<str>> = []
+        for r in rows { table.push([r.id.clone(), r.gpu.clone(), r.started.clone()]) }
+        anyr.cmd.view.print_table(["id", "gpu", "started"], table)
+    }
+    0
 }

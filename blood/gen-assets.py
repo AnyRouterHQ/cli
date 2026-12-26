@@ -28,6 +28,7 @@ def pages():
     out.sort()
     out.append(("agents", read(ROOT / "docs/agents.md")))
     out.append(("outputs", read(ROOT / "assets/schema/outputs.json")))
+    out.append(("sandbox/modal_helper", read(ROOT / "src/sandbox/modal_helper.mjs")))
     return out
 
 

@@ -1,0 +1,32 @@
+/// Proof that the sandbox reaches its own model and nothing else
+/// (src/sandbox/selftest.rs).
+namespace anyr.sandbox.selftest
+
+const EXTERNAL_HOSTS: [str; 7] = ["api.anthropic.com", "api.openai.com", "anyrouter.dev", "huggingface.co", "registry.npmjs.org", "models.dev", "github.com"]
+
+pub fn script() -> str {
+    let port = anyr.sandbox.model.PORT
+    let s = "command -v curl >/dev/null 2>&1 || { echo NOCURL; exit 0; }\nif curl -fsS -m 5 -H \"Authorization: Bearer $$ANYR_TOKEN\" http://127.0.0.1:$port/v1/models >/dev/null 2>&1; then echo LOCAL ok; else echo LOCAL fail; fi\n"
+    for h in EXTERNAL_HOSTS {
+        s = "${s}curl -sS -m 5 -o /dev/null https://$h/ >/dev/null 2>&1; rc=$$?; case $$rc in 6|7|28) echo EXT $h blocked;; *) echo EXT $h reachable;; esac\n"
+    }
+    s
+}
+
+pub fn evaluate(output: str) fails { anyr.exit.Fail } {
+    let lines: Vec<str> = []
+    for l in output.lines() { lines.push("${l.trim()}") }
+    if lines.contains("NOCURL") { fail anyr.exit.err("self-test could not run: curl is missing in the sandbox image") }
+    let problems: Vec<str> = []
+    if !lines.contains("LOCAL ok") { problems.push("the local model server did not answer") }
+    for h in EXTERNAL_HOSTS {
+        if !lines.contains("EXT $h blocked") {
+            if lines.contains("EXT $h reachable") { problems.push("$h is reachable") }
+            else { problems.push("$h was not probed") }
+        }
+    }
+    if !problems.is_empty() {
+        let all = std.text.join(problems, "; ")
+        fail anyr.exit.err("privacy self-test failed: $all")
+    }
+}

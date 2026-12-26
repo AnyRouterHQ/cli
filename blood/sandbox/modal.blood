@@ -1,0 +1,279 @@
+/// The Modal adapter (src/sandbox/modal.rs): a small Node helper over Modal's
+/// JS SDK, run once per call. Also the process plumbing `sync` shares.
+namespace anyr.sandbox.modal
+
+/// What one command in the sandbox did.
+pub struct Exec { code: i64, stdout: Vec<u8>, stderr: Vec<u8> }
+
+pub struct Info { id: str, gpu: str, started: str }
+
+/// Everything `create` needs. No secrets: those go per `exec`.
+pub struct Spec {
+    gpu: Option<str>
+    r#region: Option<str>
+    max_hours: f64
+    idle_stop_mins: u32
+    block_network: bool
+    volume: str
+}
+
+/// A local command's exit code and raw output; `needed` names it in the error
+/// when it cannot start.
+pub fn output(program: str, args: Vec<str>, needed: str) -> Exec needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    let batch: Vec<std.sys.Command> = []
+    batch.push(move cmd)
+    try {
+        let results = std.sys.run_capture_batch(batch, 1)?
+        let done = results[0]
+        if done.spawn is .Some(e) {
+            let why = spawn_text(e)
+            fail anyr.exit.err("$needed: $why")
+        }
+        let code: i64 = match done.status {
+            .Code { code } => code.to_i64()
+            _ => 1
+        }
+        Exec { code, stdout: done.stdout.clone(), stderr: done.stderr.clone() }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("$needed: $why")
+        }
+        anyr.exit.Fail { code, message, .. } => fail anyr.exit.tag(code, message)
+    }
+}
+
+fn spawn_text(e: std.sys.IoError) -> str needs { anyr.Cli } {
+    match e {
+        std.sys.IoError { kind, .. } => anyr.config.io_text(kind)
+    }
+}
+
+/// A new owner-only directory under the temp dir.
+pub fn scratch_dir() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let base: str = anyr.env("TMPDIR") ?? "/tmp"
+    let stamp = std.sys.Clock.wall().ns
+    let pid = std.sys.Process.pid()
+    let dir = std.path.join(base, "anyr-sandbox-$pid-$stamp")
+    try { std.os.mkdir(dir, 0o700)? } catch {
+        std.os.Errno { code } => fail anyr.exit.err("$dir: os error $code")
+    }
+    dir
+}
+
+fn helper_dir() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cache: str = anyr.env("XDG_CACHE_HOME") ?? ""
+    let base: str = if !cache.is_empty() { cache.clone() } else {
+        match anyr.env("HOME") {
+            .Some(h) => std.path.join(h, ".cache")
+            .None => fail anyr.exit.err("HOME is not set")
+        }
+    }
+    std.path.join(std.path.join(base, "anyr"), "sandbox-modal")
+}
+
+fn credentials() -> (str, str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let id: str = anyr.env("MODAL_TOKEN_ID") ?? ""
+    let secret: str = anyr.env("MODAL_TOKEN_SECRET") ?? ""
+    if id.is_empty() || secret.is_empty() {
+        fail anyr.exit.tag(anyr.exit.AUTH, "set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET (modal.com/settings/tokens); anyr never stores them")
+    }
+    (id, secret)
+}
+
+fn ensure_helper() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let dir = helper_dir()?
+    try { std.sys.Fs.make_dir_all(dir)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("$dir: $why")
+        }
+    }
+    let path = std.path.join(dir, "helper.mjs")
+    let helper: str = anyr.assets.doc("sandbox/modal_helper") ?? ""
+    let on_disk: str = anyr.lu.read_text(path) ?? ""
+    if on_disk != helper {
+        try { std.sys.write_text(path, helper)? } catch {
+            std.sys.IoError { kind, .. } => {
+                let why = anyr.config.io_text(kind)
+                fail anyr.exit.err("$path: $why")
+            }
+        }
+    }
+    if !anyr.lu.exists(std.path.join(std.path.join(dir, "node_modules"), "modal")) {
+        std.sys.Stdio.eprintln("installing the Modal JS SDK into $dir (first run)")
+        let cmd = std.sys.command("npm")
+        cmd.args = ["install", "--silent", "--no-audit", "--no-fund", "--prefix", dir.clone(), "modal"]
+        let code = inherit(move cmd, "npm is needed once to install the Modal SDK")?
+        if code != 0 { fail anyr.exit.err("npm install modal failed") }
+    }
+    path
+}
+
+fn inherit(move cmd: std.sys.Command, needed: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: std.sys.Stream.Inherit, stderr: std.sys.Stream.Inherit, own_group: false, reset_sigpipe: true }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        let exit = std.sys.IoChild.wait(move child)?
+        match exit {
+            .Code { code } => code
+            _ => 1
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("$needed: $why")
+        }
+    }
+}
+
+/// `node helper.mjs <op>` with only what it needs from the environment.
+fn command(op: str, request: Option<str>) -> std.sys.Command needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let keys = credentials()?
+    let helper = ensure_helper()?
+    let env: Vec<str> = []
+    for k in ["PATH", "HOME", "TERM", "MODAL_ENVIRONMENT", "MODAL_SERVER_URL"] {
+        if anyr.env(k) is .Some(v) { env.push("$k=$v") }
+    }
+    let id = keys.0.clone()
+    let secret = keys.1.clone()
+    env.push("MODAL_TOKEN_ID=$id")
+    env.push("MODAL_TOKEN_SECRET=$secret")
+    if request is .Some(r) { env.push("ANYR_PTY_REQ=$r") }
+    let cmd = std.sys.command("node")
+    cmd.args = [helper.clone(), op.clone()]
+    cmd.env = .Some(env)
+    cmd.cwd = (try std.path.parent(helper)).ok() ?? "."
+    cmd
+}
+
+fn drain(mut child: std.sys.IoChild) -> std.bytes.Bytes fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    while child.read_stdout_some(mut out)? > 0 {}
+    out
+}
+
+fn call(op: str, request: std.json.Value) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cmd = command(op, .None)?
+    let body = anyr.json.compact(request)
+    // stderr goes to a file, so a long one cannot stall the helper.
+    let scratch = scratch_dir()?
+    defer anyr.lu.remove_tree(scratch)
+    let errors = std.path.join(scratch, "stderr")
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.File { path: errors.clone() }, own_group: false, reset_sigpipe: true }
+    let reply = std.bytes.Bytes.new()
+    let ok = false
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        // A helper that dies early breaks the pipe; its stderr says why.
+        try { child.write_all(std.bytes.of_str(body).view_of())? } catch { std.sys.IoError { .. } => {} }
+        child.close_stdin()
+        try { reply = drain(mut child)? } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.IoChild.abort(move child)
+                fail std.sys.io(kind, path)
+            }
+        }
+        let exit = std.sys.IoChild.wait(move child)?
+        ok = if exit is .Code { code } { code == 0 } else { false }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("node is needed for the Modal adapter: $why")
+        }
+    }
+    if !ok {
+        let why: str = anyr.lu.read_text(errors) ?? ""
+        fail anyr.exit.err("modal $op: ${why.trim()}")
+    }
+    let text = (move reply).into_str_lossy()
+    try { anyr.json.parse(text)? } catch {
+        std.json.Bad => fail anyr.exit.err("modal $op: bad helper reply: not valid JSON")
+    }
+}
+
+pub fn create(spec: Spec) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let o = anyr.json.object()
+    o.push("block_network", anyr.json.b(spec.block_network))
+    o.push("gpu", anyr.json.opt_s(spec.gpu.clone()))
+    o.push("idle_stop_mins", anyr.json.n(spec.idle_stop_mins.to_u64()))
+    o.push("max_hours", anyr.json.f(spec.max_hours))
+    o.push("region", anyr.json.opt_s(spec.r#region.clone()))
+    o.push("volume", anyr.json.s(spec.volume))
+    let reply = call("create", (move o).finish())?
+    match anyr.json.str_at(reply, "/id") {
+        .Some(id) => id.clone()
+        .None => fail anyr.exit.err("modal create: no id in reply")
+    }
+}
+
+pub fn env_value(env: std.BTreeMap<str, str>) -> std.json.Value {
+    let o = anyr.json.object()
+    for k in env.keys_cloned() {
+        let v = env.get_cloned(k) ?? ""
+        o.push(k, anyr.json.s(v))
+    }
+    (move o).finish()
+}
+
+fn exec_request(id: str, argv: Vec<str>, env: std.BTreeMap<str, str>) -> std.json.ObjectBuilder {
+    let list: Vec<std.json.Value> = []
+    for a in argv { list.push(anyr.json.s(a)) }
+    let o = anyr.json.object()
+    o.push("argv", anyr.json.array(move list))
+    o.push("env", env_value(env))
+    o.push("id", anyr.json.s(id))
+    o
+}
+
+fn bytes_at(reply: std.json.Value, path: str) -> Vec<u8> fails { anyr.exit.Fail } {
+    let text: str = anyr.json.str_at(reply, path) ?? ""
+    let clean = "${text.trim()}"
+    try { std.enc.base64_decode_vec(std.bytes.of_str(clean).view_of(), .Standard)? } catch {
+        std.Malformed { .. } => fail anyr.exit.err("bad base64 from helper")
+    }
+}
+
+/// Run a command to completion. `env` and `stdin` never reach argv.
+pub fn exec(id: str, argv: Vec<str>, env: std.BTreeMap<str, str>, stdin: [u8]) -> Exec needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let o = exec_request(id, argv, env)
+    o.push("stdin_b64", anyr.json.s(std.enc.base64_str(stdin, .Standard)))
+    let reply = call("exec", (move o).finish())?
+    let code: i64 = match anyr.json.at_view(reply, "/code") {
+        .Some(c) => c.as_i64() ?? 1
+        .None => 1
+    }
+    Exec { code, stdout: bytes_at(reply, "/stdout_b64")?, stderr: bytes_at(reply, "/stderr_b64")? }
+}
+
+/// Run a command on the local terminal in a PTY; returns its exit code.
+pub fn pty(id: str, argv: Vec<str>, env: std.BTreeMap<str, str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let request = anyr.json.compact((move exec_request(id, argv, env)).finish())
+    let cmd = command("pty", .Some(request))?
+    inherit(move cmd, "node is needed for the Modal adapter")?
+}
+
+pub fn list() -> Vec<Info> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let reply = call("list", (move anyr.json.object()).finish())?
+    let out: Vec<Info> = []
+    if anyr.json.at_view(reply, "/sandboxes") is .Some(rows) && rows is .List(items) {
+        for i in 0..items.len() {
+            let id = match anyr.json.str_at(items[i], "/id") {
+                .Some(v) => v
+                .None => continue
+            }
+            let gpu: str = anyr.json.str_at(items[i], "/gpu") ?? "-"
+            let started: str = anyr.json.str_at(items[i], "/started") ?? "-"
+            out.push(Info { id: id.clone(), gpu, started })
+        }
+    }
+    out
+}
+
+pub fn destroy(id: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let o = anyr.json.object()
+    o.push("id", anyr.json.s(id))
+    let _reply = call("destroy", (move o).finish())?
+}

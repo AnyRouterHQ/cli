@@ -1,0 +1,161 @@
+/// `up`, `attach` and `pull` over the adapter (src/sandbox/flow.rs).
+namespace anyr.sandbox.flow
+
+const SESSION_FILE: str = "/tmp/anyr-session.json"
+
+pub struct UpOpts {
+    gpu: str
+    model: str
+    agent: anyr.sandbox.privacy.Agent
+    r#region: Option<str>
+    max_hours: f64
+    idle_mins: u32
+    privacy: bool
+    workspace: Vec<u8> = Vec.new()
+    token: str = ""
+}
+
+fn sh(script: str) -> Vec<str> { ["sh", "-c", script.clone()] }
+
+fn empty() -> std.BTreeMap<str, str> { std.BTreeMap.new() }
+
+pub fn plan(o: UpOpts) -> anyr.sandbox.cost.Estimate fails { anyr.exit.Fail } {
+    anyr.sandbox.model.validate_hf_id(o.model)?
+    anyr.sandbox.cost.Estimate { hourly: anyr.sandbox.cost.modal_hourly_usd(o.gpu), max_hours: o.max_hours }
+}
+
+fn spec(o: UpOpts, gpu: bool, block: bool, max_hours: f64) -> anyr.sandbox.modal.Spec {
+    anyr.sandbox.modal.Spec {
+        gpu: if gpu { Option.Some(o.gpu.clone()) } else { Option.None }
+        r#region: o.r#region.clone()
+        max_hours
+        idle_stop_mins: o.idle_mins
+        block_network: block
+        volume: anyr.sandbox.model.VOLUME.clone()
+    }
+}
+
+fn why_of(e: anyr.sandbox.modal.Exec) -> str {
+    let text = std.text.from_utf8_lossy(e.stderr.view_of())
+    "${text.trim()}"
+}
+
+fn download(id: str, o: UpOpts) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let env = empty()
+    if anyr.env("HF_TOKEN") is .Some(t) { let _ = env.insert("HF_TOKEN", t.clone()) }
+    let none: Vec<u8> = []
+    let out = anyr.sandbox.modal.exec(id, anyr.sandbox.model.download_argv(o.model), env, none.view_of())?
+    if out.code != 0 {
+        let why = why_of(out)
+        fail anyr.exit.err("weight download failed (gated model? set HF_TOKEN): $why")
+    }
+}
+
+fn run_ok(id: str, what: str, argv: Vec<str>, env: std.BTreeMap<str, str>, stdin: [u8]) -> anyr.sandbox.modal.Exec needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let out = anyr.sandbox.modal.exec(id, argv, env, stdin)?
+    if out.code != 0 {
+        let code = out.code
+        let why = why_of(out)
+        fail anyr.exit.err("$what failed (exit $code): $why")
+    }
+    out
+}
+
+/// Create the sandbox and get the model answering in it; returns its id.
+pub fn up(o: UpOpts) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let _plan = plan(o)?
+    if o.privacy {
+        std.sys.Stdio.eprintln("  warm-up: caching weights with the network open (no code uploaded)")
+        let warm = anyr.sandbox.modal.create(spec(o, false, false, 1.0))?
+        let failed: Option<anyr.exit.Fail> = try {
+            download(warm, o)?
+            .None
+        } catch { anyr.exit.Fail { code, message, .. } => .Some(anyr.exit.tag(code, message)) }
+        let undone: Option<anyr.exit.Fail> = try {
+            anyr.sandbox.modal.destroy(warm)?
+            .None
+        } catch { anyr.exit.Fail { code, message, .. } => .Some(anyr.exit.tag(code, message)) }
+        if failed is .Some(f) { fail anyr.exit.tag(f.code, f.message) }
+        if undone is .Some(f) { fail anyr.exit.tag(f.code, f.message) }
+        std.sys.Stdio.eprintln("  creating the sandbox with the network blocked")
+    } else {
+        std.sys.Stdio.eprintln("  creating the sandbox (network open)")
+    }
+    let id = anyr.sandbox.modal.create(spec(o, true, o.privacy, o.max_hours))?
+    try { start(id, o)? } catch {
+        anyr.exit.Fail { code, message, .. } => {
+            try { anyr.sandbox.modal.destroy(id)? } catch {
+                anyr.exit.Fail { message: cleanup, .. } => fail anyr.exit.err("$message; and the sandbox $id could not be destroyed, run: anyr sandbox down $id ($cleanup)")
+            }
+            fail anyr.exit.tag(code, message)
+        }
+    }
+    id
+}
+
+fn start(id: str, o: UpOpts) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let token_env = empty()
+    let _ = token_env.insert("ANYR_TOKEN", o.token.clone())
+    let none: Vec<u8> = []
+    if !o.privacy {
+        std.sys.Stdio.eprintln("  downloading weights")
+        download(id, o)?
+    }
+    std.sys.Stdio.eprintln("  uploading the workspace")
+    let _up = run_ok(id, "workspace upload", sh(anyr.sandbox.sync.unpack_script()), empty(), o.workspace.view_of())?
+    let served = anyr.sandbox.model.served_name(o.model)
+    let session = anyr.json.object()
+    session.push("agent", anyr.json.s(o.agent.id()))
+    session.push("privacy", anyr.json.b(o.privacy))
+    session.push("served", anyr.json.s(served))
+    session.push("token", anyr.json.s(o.token))
+    let body = std.bytes.of_str(anyr.json.compact((move session).finish()))
+    let _setup = run_ok(id, "session setup", sh("umask 077; cat > $SESSION_FILE"), empty(), body.view_of())?
+    std.sys.Stdio.eprintln("  starting the model server (first load can take minutes)")
+    let _server = run_ok(id, "model server", sh(anyr.sandbox.model.start_script(o.model, served)), token_env, none.view_of())?
+    if o.privacy {
+        std.sys.Stdio.eprintln("  self-test: the agent must reach only the local model")
+        let out = anyr.sandbox.modal.exec(id, sh(anyr.sandbox.selftest.script()), token_env, none.view_of())?
+        anyr.sandbox.selftest.evaluate(std.text.from_utf8_lossy(out.stdout.view_of()))?
+    }
+}
+
+struct Session { agent: anyr.sandbox.privacy.Agent, served: str, token: str }
+
+fn field(v: std.json.Value, key: str) -> str fails { anyr.exit.Fail } {
+    match anyr.json.str_at(v, "/$key") {
+        .Some(s) => s.clone()
+        .None => fail anyr.exit.err("session file lacks $key")
+    }
+}
+
+fn session(id: str) -> Session needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let none: Vec<u8> = []
+    let out = run_ok(id, "reading the session", sh("cat $SESSION_FILE"), empty(), none.view_of())?
+    let v: std.json.Value = try { anyr.json.parse(std.text.from_utf8_lossy(out.stdout.view_of()))? } catch {
+        std.json.Bad => fail anyr.exit.err("$id is not an anyr sandbox (no session file)")
+    }
+    let agent = anyr.sandbox.privacy.parse_agent(field(v, "agent")?)?
+    Session { agent, served: field(v, "served")?, token: field(v, "token")? }
+}
+
+pub fn attach(id: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let s = session(id)?
+    let plan = anyr.sandbox.privacy.launch_plan(s.agent, s.served, s.token)
+    for f in plan.files {
+        let argv: Vec<str> = ["sh", "-c", "f=\"$$HOME/$$1\"; mkdir -p \"$$(dirname \"$$f\")\"; cat > \"$$f\"", "sh", f.path.clone()]
+        let body = std.bytes.of_str(f.content)
+        let _done = run_ok(id, "agent config", argv, empty(), body.view_of())?
+    }
+    let work = anyr.sandbox.sync.WORK_DIR.clone()
+    let argv = sh("cd $work && exec \"$$@\"")
+    argv.push("sh")
+    for a in plan.argv { argv.push(a.clone()) }
+    anyr.sandbox.modal.pty(id, argv, plan.env)?
+}
+
+pub fn pull(id: str) -> Vec<u8> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let none: Vec<u8> = []
+    let out = run_ok(id, "pull", sh(anyr.sandbox.sync.pull_script()), empty(), none.view_of())?
+    out.stdout.clone()
+}

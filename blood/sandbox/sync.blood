@@ -1,0 +1,137 @@
+/// The workspace goes up as a tar and comes back as one patch
+/// (src/sandbox/sync.rs).
+namespace anyr.sandbox.sync
+
+pub const WORK_DIR: str = "/work"
+
+fn is_secret_env(path: str) -> bool {
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { start = i + 1 }
+    }
+    let name = "${path[start..]}"
+    name.starts_with(".env") && name != ".env.example"
+}
+
+fn split_nul(data: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let item: Vec<u8> = []
+    for i in 0..data.len() {
+        if data[i] == 0 {
+            if !item.is_empty() {
+                out.push(move item)
+                item = Vec.new()
+            }
+        } else {
+            item.push(data[i])
+        }
+    }
+    if !item.is_empty() { out.push(move item) }
+    out
+}
+
+/// A NUL list of what to upload: each listed file once, without deleted ones
+/// and, unless asked, without `.env` files.
+fn filter_paths(listed: [u8], deleted: [u8], include_env: bool) -> std.bytes.Bytes {
+    let gone: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for p in split_nul(deleted) { let _ = gone.insert(std.text.from_utf8_lossy(p.view_of()), true) }
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let out = std.bytes.Bytes.new()
+    for p in split_nul(listed) {
+        let name = std.text.from_utf8_lossy(p.view_of())
+        if gone.contains(name) || seen.contains(name) || (!include_env && is_secret_env(name)) { continue }
+        let _ = seen.insert(name.clone(), true)
+        out.push_bytes(p.view_of())
+        out.push_byte(0)
+    }
+    out
+}
+
+fn git(dir: str, args: Vec<str>) -> Vec<u8> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let all: Vec<str> = ["-C", dir.clone()]
+    for a in args { all.push(a.clone()) }
+    let done = anyr.sandbox.modal.output("git", all, "git")?
+    if done.code != 0 {
+        let line = std.text.join(args, " ")
+        let why = std.text.from_utf8_lossy(done.stderr.view_of())
+        fail anyr.exit.err("git $line: ${why.trim()}")
+    }
+    done.stdout.clone()
+}
+
+/// The tracked and unignored files of `dir`, as a tar.
+pub fn pack(dir: str, include_env: bool) -> Vec<u8> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let listed: Vec<u8> = try { git(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])? } catch {
+        anyr.exit.Fail { message, .. } => fail anyr.exit.err("not a git repository? $message")
+    }
+    let deleted = git(dir, ["ls-files", "-z", "--deleted"])?
+    let paths = filter_paths(listed.view_of(), deleted.view_of(), include_env)
+    if paths.len() == 0 { fail anyr.exit.err("no files to upload") }
+    let scratch = anyr.sandbox.modal.scratch_dir()?
+    defer anyr.lu.remove_tree(scratch)
+    let list = std.path.join(scratch, "files")
+    try { std.sys.Fs.write(list, paths.view_of().to_vec())? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("tar: $why")
+        }
+    }
+    let done = anyr.sandbox.modal.output("tar", ["-C", dir.clone(), "--null", "-T", list.clone(), "-cf", "-"], "tar")?
+    if done.code != 0 {
+        let why = std.text.from_utf8_lossy(done.stderr.view_of())
+        fail anyr.exit.err("tar: ${why.trim()}")
+    }
+    done.stdout.clone()
+}
+
+pub fn unpack_script() -> str {
+    "set -e\nmkdir -p $WORK_DIR && cd $WORK_DIR\ntar -xf -\ngit init -q . 2>/dev/null || true\ngit add -A\ngit -c user.name=anyr -c user.email=anyr@localhost commit -q --allow-empty -m 'anyr base'\ngit rev-parse HEAD > .git/anyr-base\n"
+}
+
+pub fn pull_script() -> str {
+    "set -e\ncd $WORK_DIR\ngit add -A\ngit diff --binary --cached \"$$(cat .git/anyr-base)\"\n"
+}
+
+pub struct Stat { files: u64, added: u64, removed: u64 }
+
+pub fn patch_stat(patch: [u8]) -> Stat {
+    let stat = Stat { files: 0, added: 0, removed: 0 }
+    for l in std.text.from_utf8_lossy(patch).lines() {
+        if l.starts_with("diff --git ") { stat.files += 1 }
+        else if l.starts_with("+") && !l.starts_with("+++") { stat.added += 1 }
+        else if l.starts_with("-") && !l.starts_with("---") { stat.removed += 1 }
+    }
+    stat
+}
+
+/// `<git dir>/anyr/<id>.patch`, outside the working tree.
+pub fn default_patch_path(dir: str, id: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let out = git(dir, ["rev-parse", "--absolute-git-dir"])?
+    let text = std.text.from_utf8_lossy(out.view_of())
+    let safe = std.bytes.Bytes.new()
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' { safe.push_byte(c) }
+    }
+    let name = (move safe).into_str_lossy()
+    std.path.join(std.path.join("${text.trim()}", "anyr"), "$name.patch")
+}
+
+pub fn write_patch(path: str, patch: Vec<u8>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try {
+        if (try std.path.parent(path)).ok() is .Some(parent) {
+            if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+        }
+        std.sys.Fs.write(path, patch)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("$path: $why")
+        }
+    }
+}
+
+pub fn apply_patch(dir: str, patch: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let _check = git(dir, ["apply", "--check", patch.clone()])?
+    let _done = git(dir, ["apply", patch.clone()])?
+}

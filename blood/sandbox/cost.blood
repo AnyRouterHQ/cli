@@ -1,0 +1,90 @@
+/// GPU list prices and the run's limits (src/sandbox/cost.rs).
+namespace anyr.sandbox.cost
+
+const MAX_HOURS_CAP: f64 = 24.0
+const DEFAULT_MAX_HOURS: f64 = 4.0
+const DEFAULT_IDLE_MINS: u32 = 20
+const CONFIRM_ABOVE_USD: f64 = 5.0
+
+/// USD per GPU second.
+fn per_second(gpu: str) -> Option<f64> {
+    let g = std.text.ascii_upper_str(gpu)
+    if g == "T4" { .Some(0.000150) }
+    else if g == "L4" { .Some(0.000206) }
+    else if g == "A10" { .Some(0.000275) }
+    else if g == "L40S" { .Some(0.000553) }
+    else if g == "A100-80GB" { .Some(0.000747) }
+    else if g == "H100" { .Some(0.001192) }
+    else { .None }
+}
+
+pub fn modal_hourly_usd(gpu: str) -> Option<f64> {
+    match per_second(gpu) {
+        .Some(p) => .Some(p * 3600.0)
+        .None => .None
+    }
+}
+
+pub struct Estimate { hourly: Option<f64>, max_hours: f64 }
+
+pub fn Estimate.max_total(e: Estimate) -> Option<f64> {
+    match e.hourly {
+        .Some(h) => .Some(h * e.max_hours)
+        .None => .None
+    }
+}
+
+pub fn Estimate.needs_confirm(e: Estimate) -> bool {
+    match e.max_total() {
+        .Some(t) => t > CONFIRM_ABOVE_USD
+        .None => true
+    }
+}
+
+pub fn Estimate.describe(e: Estimate) -> str {
+    let hours = std.text.fmt_f64_fixed_ties_even(e.max_hours, 1)
+    match (e.hourly, e.max_total()) {
+        (.Some(h), .Some(t)) => {
+            let hourly = std.text.fmt_f64_fixed_ties_even(h, 2)
+            let total = std.text.fmt_f64_fixed_ties_even(t, 2)
+            "GPU $$$hourly/h (CPU and RAM extra); hard stop after $hours h, at most $$$total of GPU time"
+        }
+        _ => "GPU price unknown; hard stop after $hours h"
+    }
+}
+
+pub fn parse_max_hours(raw: Option<str>) -> f64 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let text = match raw {
+        .Some(r) => r
+        .None => return DEFAULT_MAX_HOURS
+    }
+    let cut = text.len()
+    while cut > 0 && text.byte(cut - 1) == 'h' { cut -= 1 }
+    let h: f64 = try { std.num.parse_f64("${text[..cut]}")? } catch {
+        std.Malformed { .. } => fail anyr.cmd.dispatch.hint("--max-hours \"$text\" is not a number")
+    }
+    if !(h > 0.0 && h <= MAX_HOURS_CAP) { fail anyr.cmd.dispatch.hint("--max-hours must be above 0 and at most 24") }
+    h
+}
+
+pub fn parse_idle_mins(raw: Option<str>) -> u32 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let text = match raw {
+        .Some(r) => r
+        .None => return DEFAULT_IDLE_MINS
+    }
+    let number: str = text.clone()
+    let mult: u64 = 1
+    if text.ends_with("h") {
+        number = "${text[..text.len() - 1]}"
+        mult = 60
+    } else if text.ends_with("m") {
+        number = "${text[..text.len() - 1]}"
+    }
+    let n: u64 = try { std.num.parse_u32(number)?.to_u64() } catch {
+        std.Malformed { .. } => fail anyr.cmd.dispatch.hint("--idle-stop \"$text\" is not like 20m or 1h")
+        std.Overflow { .. } => fail anyr.cmd.dispatch.hint("--idle-stop \"$text\" is not like 20m or 1h")
+    }
+    let minutes = n * mult
+    if minutes == 0 || minutes > std.u32.MAX.to_u64() { fail anyr.cmd.dispatch.hint("--idle-stop must be at least 1m") }
+    minutes.to_u32()
+}
