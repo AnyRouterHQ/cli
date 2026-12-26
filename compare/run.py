@@ -5,6 +5,7 @@ Standard library only. Run `run.py <command> --help` for the options.
 """
 from __future__ import annotations
 
+import base64
 import argparse
 import datetime
 import json
@@ -681,6 +682,22 @@ def cmd_report(args: argparse.Namespace) -> None:
     print(text)
 
 
+def cmd_page(args: argparse.Namespace) -> None:
+    """The report as one HTML file: page/index.html with the data and fonts inlined."""
+    page = ROOT / "compare" / "page"
+    faces = [("Anton", 400, "anton"), ("OpenMono Kinky", 400, "openmono-kinky-400"),
+             ("OpenMono Kinky", 700, "openmono-brand-700"), ("OpenMono Cond", 500, "openmono-cond-500")]
+    fonts = "\n".join(
+        f'@font-face{{font-family:"{family}";font-weight:{weight};src:url(data:font/woff2;base64,'
+        f'{base64.b64encode((page / "fonts" / f"{name}.woff2").read_bytes()).decode()})}}'
+        for family, weight, name in faces)
+    record = json.loads(Path(args.record).read_text())
+    lines = Path(args.history).read_text().splitlines() if args.history else []
+    data = json.dumps({"record": record, "history": [json.loads(line) for line in lines]})
+    html = (page / "index.html").read_text().replace("/*FONTS*/", fonts)
+    Path(args.out).write_text(html.replace("/*DATA*/", data.replace("</", "<\\/")))
+
+
 # ---------------------------------------------------------------- main
 
 def parser() -> argparse.ArgumentParser:
@@ -729,6 +746,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--in", dest="input", required=True)
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser("page", help="the report as one self-contained HTML page")
+    p.add_argument("--record", required=True, help="record.json from `report`")
+    p.add_argument("--history", help="history.jsonl from the langs-data branch")
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_page)
     return top
 
 

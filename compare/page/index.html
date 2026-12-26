@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>anyr: Rust vs Blood</title>
+<meta name="claude:search" content="Benchmark report that compares one command line tool written twice, in Rust and in Blood: tests passed, speed, memory, binary size, build time and platforms. Black page with red stamped labels and hatched bars. A language shoot-out or benchmark comparison page.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/*FONTS*/
+:root{color-scheme:dark;--ground:#0a0a0a;--red:#dc1f3a;--red-text:#f4475f;--ink:#fff;--ink2:#a2a2a2;--ink3:#898989;--rule:#262626;
+--text:"OpenMono Kinky",ui-monospace,Menlo,monospace;--head:"OpenMono Cond",var(--text);--gutter:clamp(16px,4vw,48px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);font:400 clamp(14.5px,14px + .1vw,16px)/1.65 var(--text);font-variant-ligatures:none;-webkit-font-smoothing:antialiased;overflow-x:clip}
+body:before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.05;z-index:9;background:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='260'><filter id='g'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' seed='4'/><feColorMatrix type='saturate' values='0'/></filter><rect width='260' height='260' filter='url(%23g)'/></svg>")}
+main{max-width:calc(1200px + 2*var(--gutter));margin:0 auto;padding:clamp(36px,5vw,64px) var(--gutter) 96px}
+::selection{background:var(--red);color:#fff}
+a{color:var(--red-text);text-decoration:none}a:hover{color:#ff7a8c}
+:is(a,button,summary):focus-visible{outline:2px solid var(--red-text);outline-offset:4px}
+.word{margin:0;font:400 clamp(52px,9vw,88px)/1 "Anton",Impact,sans-serif;color:var(--red);filter:url(#ink);letter-spacing:.005em;text-transform:uppercase}
+.word small{font:inherit;color:#fff}
+.lead{margin:clamp(28px,4vw,48px) 0 0;max-width:72ch;line-height:1.85}
+.stamp{position:relative;z-index:0;display:inline-block;line-height:1.35;padding:0 .5ch;font-weight:700;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap;color:#0a0a0a}
+.stamp:before{content:"";position:absolute;z-index:-1;inset:-1px 0;border-radius:2px;background:var(--red);filter:url(#stamp0)}
+.stamp:nth-of-type(4n+2):before{filter:url(#stamp1)}.stamp:nth-of-type(4n+3):before{filter:url(#stamp2)}.stamp:nth-of-type(4n):before{filter:url(#stamp3)}
+.stamp.grey:before{background:#a2a2a2}
+.warn{color:var(--ink3);margin:28px 0 0;max-width:80ch}.warn b{font-weight:400;color:var(--red-text)}
+section{display:grid;grid-template-columns:minmax(0,270px) minmax(0,1fr);gap:24px clamp(32px,5vw,72px);margin-top:clamp(72px,9vw,128px)}
+section>*{min-width:0}
+h2{margin:0 0 14px;font:500 1.3em/1.4 var(--head);letter-spacing:.04em;text-transform:uppercase}
+.side p{margin:0 0 1em;color:var(--ink2)}
+.tabs{display:flex;flex-wrap:wrap;gap:10px 1.6em;margin-bottom:26px}
+.tabs button{appearance:none;background:none;border:0;padding:4px 0 7px;font:inherit;letter-spacing:.04em;text-transform:uppercase;color:var(--ink3);cursor:pointer;position:relative}
+.tabs button:after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;background:#505050}
+.tabs button:hover{color:#fff}
+.tabs button[aria-selected=true]{color:#fff}.tabs button[aria-selected=true]:after{height:4px;bottom:-2px;background:var(--red);filter:url(#stamp0)}
+.row{display:grid;grid-template-columns:21ch minmax(0,1fr) 15ch 10ch 10ch;gap:0 20px;align-items:center;padding:11px 0}
+.row.head{color:var(--ink3);padding:0 0 8px}.row.head .k{display:flex;justify-content:space-between}
+.row .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.row .rust{color:var(--ink3)}
+.r{color:var(--red-text)}.g{color:var(--ink2)}
+.bar{position:relative;height:15px;background:repeating-linear-gradient(-45deg,transparent 0 5px,#2b2b2b 5px 6px)}
+.bar i{position:absolute;inset:0 auto 0 0;background:repeating-linear-gradient(135deg,#0a0a0a38 0 1px,#0000 1px 3px),linear-gradient(90deg,#b8162e 0%,#dc1f3a 78%,#e8324c 100%)}
+.bar.loss i{background:repeating-linear-gradient(-45deg,#8a8a8a 0 2px,#3a3a3a 2px 5px)}
+.bar u{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;background:#fff}
+.cap{color:var(--ink3);margin:18px 0 0;font-size:.9em;max-width:78ch}
+.big{font:400 clamp(64px,10vw,120px)/1 "Anton",Impact,sans-serif;color:var(--red);filter:url(#ink)}
+.big span{color:#fff}
+.waffle{display:flex;flex-wrap:wrap;gap:14px 16px;margin-top:22px}
+.suite{display:flex;flex-direction:column;gap:5px;min-width:0;cursor:default}
+.cells{display:grid;grid-template-rows:repeat(5,10px);grid-auto-flow:column;grid-auto-columns:10px;gap:2px}
+.cells i{background:repeating-linear-gradient(-45deg,transparent 0 2px,#3a3a3a 2px 3px);outline:1px solid #2b2b2b;outline-offset:-1px}
+.cells i.p{background:var(--red);outline:0}
+.suite:hover .cells i:not(.p){outline-color:#898989}
+.key{display:flex;gap:24px;color:var(--ink2);margin-top:14px}.key i{display:inline-block;width:10px;height:10px;margin-right:8px}
+#tip{position:fixed;z-index:20;pointer-events:none;background:#171513;border:1px solid #3a3a3a;padding:7px 12px;font-size:.9em;display:none;max-width:80vw}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th{font-weight:400;color:var(--ink3);text-align:right;padding:0 0 10px 18px;white-space:nowrap}
+td{padding:9px 0 9px 18px;text-align:right;border-top:1px solid #1d1d1d;white-space:nowrap}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+.scroll{overflow-x:auto}
+details{margin-top:20px;color:var(--ink2)}summary{cursor:pointer;color:var(--red-text);width:fit-content}
+details .scroll{max-height:420px;margin-top:14px}
+.notes{display:grid;gap:26px;margin:0;padding:0;list-style:none}
+.notes b{display:block;font-weight:400;color:#fff}.notes li{color:var(--ink2);max-width:76ch}
+code,.cmd{font-variant-ligatures:contextual}
+.cmd{background:#151311;padding:22px clamp(16px,3vw,32px);overflow-x:auto;white-space:pre;margin:0;font:inherit}
+.cmd em{font-style:normal;color:var(--ink3)}
+svg text{font:13px var(--text);fill:var(--ink3)}
+footer{margin-top:112px;color:var(--ink3);border-top:1px solid var(--rule);padding-top:22px;max-width:none}
+@media(max-width:860px){section{grid-template-columns:minmax(0,1fr)}
+.row{grid-template-columns:minmax(0,1fr) auto;gap:6px 2ch;padding:12px 0}.row .bar{grid-column:1/-1;grid-row:2}.row .n.gain{grid-row:1;grid-column:2}.row .n:not(.gain){grid-row:3;text-align:left}.row .rust{text-align:right!important}
+.row.head{display:none}.n[data-l]:before{content:attr(data-l) " ";color:var(--ink3)}}
+@media(prefers-reduced-motion:no-preference){.bar i{animation:grow .5s cubic-bezier(.2,.7,.2,1)}@keyframes grow{from{width:0}}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<filter id="ink" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.025 0.0325" numOctaves="2" seed="3" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="1.9" xChannelSelector="R" yChannelSelector="G"/></filter>
+<filter id="stamp0" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+<filter id="stamp1" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="19" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+<filter id="stamp2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="31" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+<filter id="stamp3" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="43" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+</svg>
+<main>
+<h1 class="word">anyr <small>Rust vs Blood</small></h1>
+<p class="lead" id="lead"></p>
+<p class="warn"><b>an experiment.</b> Blood is early pre-alpha and its TLS is unaudited. the Rust build is still the one to install. this is AnyRouter's own test, not made or checked by the Blood team.</p>
+
+<section id="parity"><div class="side"><h2>Same tests</h2><div id="parity-side"></div></div>
+<div><div class="big" id="parity-big"></div><div class="waffle" id="waffle"></div>
+<div class="key"><span><i style="background:var(--red)"></i>passes on Blood</span><span><i style="outline:1px solid #555;outline-offset:-1px"></i>not yet</span></div>
+<details><summary>every test file</summary><div class="scroll"><table id="suites"></table></div></details></div></section>
+
+<section id="speed"><div class="side"><h2 id="speed-h"></h2><div id="speed-side"></div></div>
+<div><div class="tabs" role="tablist" id="tabs"></div><div id="chart"></div></div></section>
+
+<section id="platforms"><div class="side"><h2>Every platform</h2><p id="plat-side"></p></div><div class="scroll"><table id="plat"></table></div></section>
+
+<section id="time"><div class="side"><h2>Over time</h2><p>each push to main builds, tests and times both. the record is kept, so a slip shows.</p></div><div id="hist"></div></section>
+
+<!--NOTES-->
+
+<section id="method"><div class="side"><h2>How we measured</h2></div><div>
+<pre class="cmd"><em># in AnyRouterHQ/cli</em>
+python3 compare/run.py build blood
+python3 compare/run.py test blood
+python3 compare/run.py bench rust blood</pre>
+<p class="cap" id="method-text"></p></div></section>
+<footer id="foot"></footer>
+</main>
+<div id="tip" role="status"></div>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+const {record:D,history:H}=JSON.parse(document.getElementById('data').textContent);
+const $=id=>document.getElementById(id),R=D.langs.rust,B=D.langs.blood;
+const num=n=>n.toLocaleString('en-US'),ms=v=>v<10?v.toFixed(2)+' ms':v<1000?v.toFixed(1)+' ms':(v/1000).toFixed(1)+' s',mb=v=>(v/1048576).toFixed(2)+' MB';
+const stamp=(t,c='')=>'<span class="stamp '+c+'">'+t+'</span>';
+const host=R.builds.local?'local':'linux-x86_64',rb=R.builds[host],bb=B.builds[host],T=B.test,full=T.passed===T.applicable;
+$('lead').innerHTML='one command line tool, written twice: '+stamp(num(R.loc)+' lines')+' of Rust and '+stamp(num(B.loc)+' lines')+' of Blood.<br>both have to pass the '+stamp('same '+T.applicable+' tests')+'. Blood passes '+stamp(T.passed+' of them')+' today.';
+$('parity-big').innerHTML=(T.passed/T.applicable*100).toFixed(full?0:1)+'<span>%</span>';
+$('parity-side').innerHTML='<p>the tests start the real program and check what it prints, writes and sends. we run them, unedited, on the Blood binary.</p><p>'+num(T.not_binary)+' tests that pass with no working binary are left out of the score.</p>';
+const suites=Object.entries(T.suites).sort((a,b)=>b[1].applicable-a[1].applicable||(a[0]<b[0]?-1:1));
+for(const [name,s] of suites){const d=document.createElement('div');d.className='suite';d.dataset.tip=name.replace(/_/g,' ')+': '+s.passed+' of '+s.applicable;d.innerHTML='<div class="cells">'+Array.from({length:s.applicable},(_,i)=>'<i'+(i<s.passed?' class="p"':'')+'></i>').join('')+'</div>';$('waffle').append(d)}
+$('suites').innerHTML='<tr><th>test file</th><th>Blood</th><th>all</th></tr>'+suites.map(([n,s])=>'<tr><td>'+n+'</td><td>'+s.passed+'</td><td>'+s.applicable+'</td></tr>').join('');
+const cmds=D.bench.commands.filter(c=>c.rust&&c.blood),row=(l,r,b,f)=>({l,r,b,f});
+const local=/^(--version|--help|schema|completion|agents|claude|config)/;
+const groups={Startup:cmds.filter(c=>local.test(c.command)).map(c=>row(c.command,c.rust.median_ms,c.blood.median_ms,ms)),
+'API calls':cmds.filter(c=>!local.test(c.command)).map(c=>row(c.command,c.rust.median_ms,c.blood.median_ms,ms)),
+Memory:cmds.filter(c=>c.rust.peak_rss_bytes&&c.blood.peak_rss_bytes).map(c=>row(c.command,c.rust.peak_rss_bytes,c.blood.peak_rss_bytes,mb)),
+Build:rb&&bb?[row('clean build',rb.clean.wall_ms,bb.clean.wall_ms,ms),row('after one edit',rb.warm.wall_ms,bb.warm.wall_ms,ms),row('CPU time, clean',rb.clean.cpu_ms,bb.clean.cpu_ms,ms),row('compiler memory',rb.clean.peak_rss_bytes,bb.clean.peak_rss_bytes,mb)]:[],
+Size:rb&&bb?[row('stripped binary',rb.bytes,bb.bytes,mb)]:[]};
+const words={Startup:['less time','more time'],'API calls':['less time','more time'],Memory:['less','more'],Build:['less','more'],Size:['smaller','bigger']};
+function gain(r,g){const x=r.r/r.b,w=words[g];if(x>=.98&&x<=1.02)return['the same','g'];return x>1?[(x).toFixed(2)+'× '+w[0],'r']:[(1/x).toFixed(2)+'× '+w[1],'g']}
+function draw(g){for(const b of $('tabs').children)b.setAttribute('aria-selected',b.textContent===g);
+$('chart').innerHTML='<div class="row head"><span>'+({Build:'step',Size:'file'}[g]||'command')+'</span><span class="k"><span class="r">Blood</span><span>Rust (100%)</span></span><span></span><span class="n">Blood</span><span class="n">Rust</span></div>'+groups[g].map(r=>{const m=Math.max(r.r,r.b),loss=r.b>r.r*1.02,[t,c]=gain(r,g);return '<div class="row" data-tip="'+r.l+': Blood '+r.f(r.b)+', Rust '+r.f(r.r)+'"><span>'+r.l+'</span><span class="bar'+(loss?' loss':'')+'"><i style="width:'+(r.b/m*100)+'%"></i>'+(loss?'<u style="left:'+(r.r/m*100)+'%"></u>':'')+'</span><span class="n gain '+c+'">'+t+'</span><span class="n" data-l="Blood">'+r.f(r.b)+'</span><span class="n rust" data-l="Rust">'+r.f(r.r)+'</span></div>'}).join('')+'<p class="cap">'+(groups[g].some(r=>r.b>r.r*1.02)?'a grey bar is a loss: Blood needs more, and the white tick is where Rust stops. ':'')+({Startup:'median of '+D.bench.rounds+' runs each, taken in turns.','API calls':'median of '+D.bench.rounds+' runs each, taken in turns, against a mock API on the same machine.',Memory:'peak memory of the whole process.',Build:'both are release builds from a clean checkout of the sources.',Size:full?'both do the same work.':'the Blood binary does not have every feature yet ('+T.passed+' of '+T.applicable+' tests), so part of this gap is missing code.'}[g])+'</p>'}
+for(const g in groups)if(groups[g].length){const b=document.createElement('button');b.type='button';b.setAttribute('role','tab');b.textContent=g;b.onclick=()=>draw(g);$('tabs').append(b)}
+draw($('tabs').firstChild.textContent);
+$('tabs').addEventListener('keydown',e=>{const d={ArrowRight:1,ArrowLeft:-1}[e.key];if(!d)return;const a=[...$('tabs').children],n=a[(a.indexOf(document.activeElement)+d+a.length)%a.length];n.focus();n.click()});
+const geo=a=>Math.exp(a.reduce((s,r)=>s+Math.log(r.r/r.b),0)/a.length),timed=[...groups.Startup,...groups['API calls']],G=geo(timed),wins=timed.filter(r=>r.r/r.b>1.02).length;
+$('speed-h').textContent=G>1.02?'Blood is faster':G<.98?'Rust is faster':'A draw on speed';
+$('speed-side').innerHTML='<p>'+stamp((G>=1?G:1/G).toFixed(2)+'×',G>=1?'':'grey')+' '+(G>=1?'faster':'slower')+' than Rust on average over '+timed.length+' commands. Blood wins '+wins+' of them.</p>'+(bb?'<p>'+stamp((rb.clean.wall_ms/bb.clean.wall_ms).toFixed(0)+'×')+' quicker to build from nothing.</p>':'');
+const targets=[...new Set([...Object.keys(R.builds),...Object.keys(B.builds)])].filter(t=>t!=='local'||Object.keys(R.builds).length===1);
+const cell=(L,t,k)=>{const b=L.builds[t];return b?(k==='bytes'?mb(b.bytes):ms(b.clean.wall_ms)):'<span class="g">no</span>'};
+$('plat').innerHTML='<tr><th>target</th><th>Rust size</th><th>Blood size</th><th>Rust build</th><th>Blood build</th></tr>'+targets.map(t=>'<tr><td>'+t+'</td><td>'+cell(R,t,'bytes')+'</td><td>'+cell(B,t,'bytes')+'</td><td>'+cell(R,t)+'</td><td>'+cell(B,t)+'</td></tr>').join('');
+$('plat-side').textContent='GitHub builds both on '+targets.length+' targets, next to each other, on the same kind of machine.';
+const pts=H.filter(h=>h.langs.blood&&h.langs.blood.test).map(h=>({d:h.date.slice(0,10),c:h.commit.slice(0,7),p:h.langs.blood.test.passed,a:h.langs.blood.test.applicable}));
+if(pts.length>1){const W=820,Hh=260,L=52,m=Math.max(...pts.map(p=>p.a)),x=i=>L+i*(W-L-70)/(pts.length-1),y=v=>18+(1-v/m)*(Hh-52),last=pts.at(-1);
+$('hist').innerHTML='<svg viewBox="0 0 '+W+' '+Hh+'" role="img" aria-label="tests passed on Blood by commit" style="width:100%;height:auto">'+[0,Math.round(m/2),m].map(v=>'<line x1="'+L+'" x2="'+(W-70)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="#262626"/><text x="'+(L-10)+'" y="'+(y(v)+4)+'" text-anchor="end">'+v+'</text>').join('')+'<path d="M'+pts.map((p,i)=>x(i)+' '+y(p.p)).join('L')+'" fill="none" stroke="#dc1f3a" stroke-width="2"/>'+pts.map((p,i)=>'<circle data-tip="'+p.d+' '+p.c+': '+p.p+' of '+p.a+'" cx="'+x(i)+'" cy="'+y(p.p)+'" r="5" fill="#dc1f3a" stroke="#0a0a0a" stroke-width="2"/>').join('')+'<text x="'+(x(pts.length-1)+12)+'" y="'+(y(last.p)+5)+'" style="fill:#fff">'+last.p+'</text><text x="'+L+'" y="'+(Hh-6)+'">'+pts[0].c+'</text><text x="'+(W-70)+'" y="'+(Hh-6)+'" text-anchor="end">'+last.c+'</text></svg><p class="cap">tests passed on the Blood binary at each measured commit. the top line is all '+m+'.</p>'}else $('time').remove();
+$('method-text').textContent='measured on '+D.cpu+', '+D.os+'. Rust: '+rb.compiler+', opt-level z, fat LTO. Blood: '+bb.compiler.split(' (')[0]+', default release build for a generic CPU. sources are counted without blank lines.';
+$('foot').innerHTML='AnyRouter CLI, commit '+D.commit.slice(0,7)+', '+D.date.slice(0,10)+'. <a href="https://github.com/AnyRouterHQ/cli">source and harness</a>. look and fonts (OpenMono, Anton, OFL) after <a href="https://blood-lang.org">blood-lang.org</a>.';
+const tip=$('tip');addEventListener('pointermove',e=>{const t=e.target.closest&&e.target.closest('[data-tip]');if(!t){tip.style.display='none';return}tip.textContent=t.dataset.tip;tip.style.display='block';tip.style.left=Math.min(e.clientX+14,innerWidth-tip.offsetWidth-8)+'px';tip.style.top=Math.max(8,e.clientY-tip.offsetHeight-12)+'px'});
+</script>
+</body>
+</html>
