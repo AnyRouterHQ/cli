@@ -603,7 +603,7 @@ const IDEMPOTENT: &[&str] = &[
 /// `assets/schema/outputs.json`: the `--json` stdout shape of each path
 /// whose JSON anyr builds itself.
 fn outputs() -> Value {
-    serde_json::from_str(&crate::help::doc("outputs")).unwrap_or_default()
+    serde_json::from_str(include_str!("../assets/schema/outputs.json")).unwrap_or_default()
 }
 
 /// `schema` with the shared `$defs` it reaches, so one entry validates on
