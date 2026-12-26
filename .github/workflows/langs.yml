@@ -27,8 +27,9 @@ on:
 permissions:
   contents: read
 
+# One run at a time on main: of the pushes that wait, only the newest is measured.
 concurrency:
-  group: langs-${{ github.event.pull_request.number || github.run_id }}
+  group: langs-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
