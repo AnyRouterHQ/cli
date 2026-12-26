@@ -62,7 +62,7 @@ details{margin-top:20px;color:var(--ink2)}summary{cursor:pointer;color:var(--red
 details .scroll{max-height:420px;margin-top:14px}
 .notes{display:grid;gap:26px;margin:0;padding:0;list-style:none}
 .notes b{display:block;font-weight:400;color:#fff}.notes li{color:var(--ink2);max-width:76ch}
-code,.cmd{font-variant-ligatures:contextual}
+code{font:inherit;color:#fff}
 .cmd{background:#151311;padding:22px clamp(16px,3vw,32px);overflow-x:auto;white-space:pre;margin:0;font:inherit}
 .cmd em{font-style:normal;color:var(--ink3)}
 svg text{font:13px var(--text);fill:var(--ink3)}
@@ -96,14 +96,15 @@ footer{margin-top:112px;color:var(--ink3);border-top:1px solid var(--rule);paddi
 
 <section id="platforms"><div class="side"><h2>Every platform</h2><p id="plat-side"></p></div><div class="scroll"><table id="plat"></table></div></section>
 
-<section id="time"><div class="side"><h2>Over time</h2><p>each push to main builds, tests and times both. the record is kept, so a slip shows.</p></div><div id="hist"></div></section>
+<section id="time"><div class="side"><h2>Over time</h2><p>GitHub builds, tests and times both again as the code changes. every result is kept, so a slip shows.</p></div><div id="hist"></div></section>
 
 <section id="notes"><div class="side"><h2>What we learned</h2></div><ul class="notes">
-<li><b>writing it twice found 5 bugs in the first one.</b> porting every line meant reading every line. all 5 were in the shipped Rust CLI. each now has a test, and both versions are fixed.</li>
-<li><b>early numbers flatter.</b> with 7% of the tests passing, Blood was a third of the size of Rust and won almost every row. at 96% it is the bigger file and the race is close.</li>
-<li><b>a compiler that names the fix is good for agents.</b> a full check takes one to three seconds, and the error often says what to write instead. the launcher's screens matched the Rust ones byte for byte on the first run.</li>
+<li><b>writing it twice found 6 bugs in the first one.</b> five came from reading every line to port it, one from running both side by side: with its terminal gone and no hangup signal, the Rust chat kept a CPU core busy for good. all 6 were in the CLI we ship. each has a test now.</li>
+<li><b>early numbers flatter.</b> with 7% of the tests passing, Blood was a third of the size of Rust. at 96% it is the bigger file, and it uses more memory.</li>
+<li><b>a compiler that names the fix is good for agents.</b> AI agents wrote the port. a full check takes seconds and the error often says what to write instead. the launcher's screens matched the Rust ones byte for byte on the first run.</li>
 <li><b>linear types caught real leaks.</b> a child process and a signal watcher left open on an error path would not compile.</li>
-<li><b>one slow helper hid in plain sight.</b> a JSON lookup copied the whole document each time. borrowing it instead made <code>anyr schema</code> go from twice as slow as Rust to faster.</li>
+<li><b>one slow helper hid in plain sight.</b> a JSON lookup copied the whole document each time. borrowing it instead took <code>anyr schema</code> from twice as slow as Rust to faster.</li>
+<li><b>why <code>whoami</code> loses.</b> it makes two calls at once. the first time Blood starts a task, its runtime reads about 40 system files to size its thread pool.</li>
 <li><b>what Blood lacks today.</b> no hook to record a crash, no Intel Mac build, no proxy support in its HTTP package (we wrote it), and TLS that nobody has audited.</li>
 </ul></section>
 
@@ -120,7 +121,7 @@ python3 compare/run.py bench rust blood</pre>
 <script>
 const {record:D,history:H}=JSON.parse(document.getElementById('data').textContent);
 const $=id=>document.getElementById(id),R=D.langs.rust,B=D.langs.blood;
-const num=n=>n.toLocaleString('en-US'),ms=v=>v<10?v.toFixed(2)+' ms':v<1000?v.toFixed(1)+' ms':(v/1000).toFixed(1)+' s',mb=v=>(v/1048576).toFixed(2)+' MB';
+const num=n=>n.toLocaleString('en-US'),ms=v=>v<10?v.toFixed(2)+' ms':v<1000?v.toFixed(1)+' ms':(v/1000).toFixed(1)+' s',mb=v=>(v/1048576).toFixed(2)+' MiB';
 const stamp=(t,c='')=>'<span class="stamp '+c+'">'+t+'</span>';
 const host=R.builds.local?'local':'linux-x86_64',rb=R.builds[host],bb=B.builds[host],T=B.test,full=T.passed===T.applicable;
 const OP=B.on_purpose||{tests:[],why:''},meant=T.failed.filter(id=>OP.tests.some(t=>id.startsWith(t))),left=T.applicable-T.passed-meant.length,meantIn=n=>meant.filter(id=>id.startsWith(n+'::')).length;
@@ -130,31 +131,34 @@ $('parity-side').innerHTML='<p>the tests start the real program and check what i
 const suites=Object.entries(T.suites).sort((a,b)=>b[1].applicable-a[1].applicable||(a[0]<b[0]?-1:1));
 for(const [name,s] of suites){const d=document.createElement('div');d.className='suite';const o=meantIn(name);d.dataset.tip=name.replace(/_/g,' ')+': '+s.passed+' of '+s.applicable+(o?', '+o+' on purpose':'');d.innerHTML='<div class="cells">'+Array.from({length:s.applicable},(_,i)=>'<i'+(i<s.passed?' class="p"':i<s.passed+o?' class="o"':'')+'></i>').join('')+'</div>';$('waffle').append(d)}
 $('suites').innerHTML='<tr><th>test file</th><th>Blood</th><th>all</th></tr>'+suites.map(([n,s])=>'<tr><td>'+n+'</td><td>'+s.passed+'</td><td>'+s.applicable+'</td></tr>').join('');
-const cmds=D.bench.commands.filter(c=>c.rust&&c.blood),row=(l,r,b,f)=>({l,r,b,f});
+const cmds=D.bench.commands.filter(c=>c.rust&&c.blood),row=(l,r,b,f)=>({l:l.replace(' --json',''),r,b,f});
+// The platforms come from CI: for each target the newest build on record, since
+// a run can miss one when GitHub has no free machine.
+const newest=id=>{const all={};for(const d of [D,...[...H].reverse()])for(const [t,b] of Object.entries(d.langs[id].builds))if(t!=='local'&&!all[t])all[t]=b;return all};
+const PR=newest('rust'),PB=newest('blood'),targets=[...new Set([...Object.keys(PR),...Object.keys(PB)])].sort();
 const local=/^(--version|--help|schema|completion|agents|claude|config)/;
 const groups={Startup:cmds.filter(c=>local.test(c.command)).map(c=>row(c.command,c.rust.median_ms,c.blood.median_ms,ms)),
 'API calls':cmds.filter(c=>!local.test(c.command)).map(c=>row(c.command,c.rust.median_ms,c.blood.median_ms,ms)),
 Memory:cmds.filter(c=>c.rust.peak_rss_bytes&&c.blood.peak_rss_bytes).map(c=>row(c.command,c.rust.peak_rss_bytes,c.blood.peak_rss_bytes,mb)),
 Build:rb&&bb?[row('clean build',rb.clean.wall_ms,bb.clean.wall_ms,ms),row('after one edit',rb.warm.wall_ms,bb.warm.wall_ms,ms),row('CPU time, clean',rb.clean.cpu_ms,bb.clean.cpu_ms,ms),row('compiler memory',rb.clean.peak_rss_bytes,bb.clean.peak_rss_bytes,mb)]:[],
-Size:rb&&bb?[row('stripped binary',rb.bytes,bb.bytes,mb)]:[]};
+Size:targets.filter(t=>PR[t]&&PB[t]).map(t=>row(t,PR[t].bytes,PB[t].bytes,mb))};
 const words={Startup:['less time','more time'],'API calls':['less time','more time'],Memory:['less','more'],Build:['less','more'],Size:['smaller','bigger']};
 function gain(r,g){const x=r.r/r.b,w=words[g];if(x>=.98&&x<=1.02)return['the same','g'];return x>1?[(x).toFixed(2)+'× '+w[0],'r']:[(1/x).toFixed(2)+'× '+w[1],'g']}
 function draw(g){for(const b of $('tabs').children)b.setAttribute('aria-selected',b.textContent===g);
-$('chart').innerHTML='<div class="row head"><span>'+({Build:'step',Size:'file'}[g]||'command')+'</span><span class="k"><span class="r">Blood</span><span>Rust (100%)</span></span><span></span><span class="n">Blood</span><span class="n">Rust</span></div>'+groups[g].map(r=>{const m=Math.max(r.r,r.b),loss=r.b>r.r*1.02,[t,c]=gain(r,g);return '<div class="row" data-tip="'+r.l+': Blood '+r.f(r.b)+', Rust '+r.f(r.r)+'"><span>'+r.l+'</span><span class="bar'+(loss?' loss':'')+'"><i style="width:'+(r.b/m*100)+'%"></i>'+(loss?'<u style="left:'+(r.r/m*100)+'%"></u>':'')+'</span><span class="n gain '+c+'">'+t+'</span><span class="n" data-l="Blood">'+r.f(r.b)+'</span><span class="n rust" data-l="Rust">'+r.f(r.r)+'</span></div>'}).join('')+'<p class="cap">'+(groups[g].some(r=>r.b>r.r*1.02)?'a grey bar is a loss: Blood needs more, and the white tick is where Rust stops. ':'')+({Startup:'median of '+D.bench.rounds+' runs each, taken in turns.','API calls':'median of '+D.bench.rounds+' runs each, taken in turns, against a mock API on the same machine.',Memory:'peak memory of the whole process.',Build:'both are release builds from a clean checkout of the sources.',Size:full?'both do the same work.':'both have the same commands. at 7% of the tests the Blood file was 1.3 MB; most of that lead was code not written yet.'}[g])+'</p>'}
+$('chart').innerHTML='<div class="row head"><span>'+({Build:'step',Size:'target'}[g]||'command')+'</span><span class="k"><span class="r">Blood</span><span>Rust (100%)</span></span><span></span><span class="n">Blood</span><span class="n">Rust</span></div>'+groups[g].map(r=>{const m=Math.max(r.r,r.b),loss=r.b>r.r*1.02,[t,c]=gain(r,g);return '<div class="row" data-tip="'+r.l+': Blood '+r.f(r.b)+', Rust '+r.f(r.r)+'"><span>'+r.l+'</span><span class="bar'+(loss?' loss':'')+'"><i style="width:'+(r.b/m*100)+'%"></i>'+(loss?'<u style="left:'+(r.r/m*100)+'%"></u>':'')+'</span><span class="n gain '+c+'">'+t+'</span><span class="n" data-l="Blood">'+r.f(r.b)+'</span><span class="n rust" data-l="Rust">'+r.f(r.r)+'</span></div>'}).join('')+'<p class="cap">'+(groups[g].some(r=>r.b>r.r*1.02)?'a grey bar is a loss: Blood needs more, and the white tick is where Rust stops. ':'')+({Startup:'median of '+D.bench.rounds+' runs each, taken in turns.','API calls':'median of '+D.bench.rounds+' runs each, taken in turns, against a mock API on the same machine.',Memory:'peak memory of the whole process.',Build:'both are release builds from a clean checkout of the sources.',Size:full?'both do the same work.':'the files GitHub builds, stripped. both have the same commands. at 7% of the tests the Blood file was 1.27 MiB; that lead was code not written yet.'}[g])+'</p>'}
 for(const g in groups)if(groups[g].length){const b=document.createElement('button');b.type='button';b.setAttribute('role','tab');b.textContent=g;b.onclick=()=>draw(g);$('tabs').append(b)}
 draw($('tabs').firstChild.textContent);
 $('tabs').addEventListener('keydown',e=>{const d={ArrowRight:1,ArrowLeft:-1}[e.key];if(!d)return;const a=[...$('tabs').children],n=a[(a.indexOf(document.activeElement)+d+a.length)%a.length];n.focus();n.click()});
 const geo=a=>Math.exp(a.reduce((s,r)=>s+Math.log(r.r/r.b),0)/a.length),timed=[...groups.Startup,...groups['API calls']],G=geo(timed),wins=timed.filter(r=>r.r/r.b>1.02).length;
-$('speed-h').textContent=G>1.02?'Blood is faster':G<.98?'Rust is faster':'A draw on speed';
-$('speed-side').innerHTML='<p>'+stamp((G>=1?G:1/G).toFixed(2)+'×',G>=1?'':'grey')+' '+(G>=1?'faster':'slower')+' than Rust on average over '+timed.length+' commands. Blood wins '+wins+' of them.</p>'+(bb?'<p>'+stamp((rb.clean.wall_ms/bb.clean.wall_ms).toFixed(0)+'×')+' quicker to build from nothing.</p>':'');
-const targets=[...new Set([...Object.keys(R.builds),...Object.keys(B.builds)])].filter(t=>t!=='local'||Object.keys(R.builds).length===1);
-const cell=(L,t,k)=>{const b=L.builds[t];return b?(k==='bytes'?mb(b.bytes):ms(b.clean.wall_ms)):'<span class="g">no</span>'};
-$('plat').innerHTML='<tr><th>target</th><th>Rust size</th><th>Blood size</th><th>Rust build</th><th>Blood build</th></tr>'+targets.map(t=>'<tr><td>'+t+'</td><td>'+cell(R,t,'bytes')+'</td><td>'+cell(B,t,'bytes')+'</td><td>'+cell(R,t)+'</td><td>'+cell(B,t)+'</td></tr>').join('');
-$('plat-side').textContent='GitHub builds both on '+targets.length+' targets, next to each other, on the same kind of machine.';
+$('speed-h').textContent=G>1.25?'Blood is faster':G>1.02?'Blood is a bit faster':G<.98?'Rust is faster':'A draw on speed';
+$('speed-side').innerHTML='<p>'+stamp((G>=1?G:1/G).toFixed(2)+'×',G>=1?'':'grey')+' '+(G>=1?'faster':'slower')+' than Rust on average over '+timed.length+' commands. Blood wins '+wins+' of them.</p>'+(bb?'<p>'+stamp((rb.clean.wall_ms/bb.clean.wall_ms).toFixed(1)+'×')+' quicker to build from nothing.</p>':'');
+if(targets.length){const cell=(b,k)=>b?(k?mb(b.bytes):ms(b.clean.wall_ms)):'<span class="g">no</span>';
+$('plat').innerHTML='<tr><th>target</th><th>Rust size</th><th>Blood size</th><th>Rust build</th><th>Blood build</th></tr>'+targets.map(t=>'<tr><td>'+t+'</td><td>'+cell(PR[t],1)+'</td><td>'+cell(PB[t],1)+'</td><td>'+cell(PR[t])+'</td><td>'+cell(PB[t])+'</td></tr>').join('');
+$('plat-side').textContent='GitHub builds Rust for '+Object.keys(PR).length+' targets and Blood for '+Object.keys(PB).length+', each pair on the same kind of machine.'}else $('platforms').remove();
 const pts=H.filter(h=>h.langs.blood&&h.langs.blood.test).map(h=>({d:h.date.slice(0,10),c:h.commit.slice(0,7),p:h.langs.blood.test.passed,a:h.langs.blood.test.applicable}));
 if(pts.length>1){const W=820,Hh=260,L=52,m=Math.max(...pts.map(p=>p.a)),x=i=>L+i*(W-L-70)/(pts.length-1),y=v=>18+(1-v/m)*(Hh-52),last=pts.at(-1);
-$('hist').innerHTML='<svg viewBox="0 0 '+W+' '+Hh+'" role="img" aria-label="tests passed on Blood by commit" style="width:100%;height:auto">'+[0,Math.round(m/2),m].map(v=>'<line x1="'+L+'" x2="'+(W-70)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="#262626"/><text x="'+(L-10)+'" y="'+(y(v)+4)+'" text-anchor="end">'+v+'</text>').join('')+'<path d="M'+pts.map((p,i)=>x(i)+' '+y(p.p)).join('L')+'" fill="none" stroke="#dc1f3a" stroke-width="2"/>'+pts.map((p,i)=>'<circle data-tip="'+p.d+' '+p.c+': '+p.p+' of '+p.a+'" cx="'+x(i)+'" cy="'+y(p.p)+'" r="5" fill="#dc1f3a" stroke="#0a0a0a" stroke-width="2"/>').join('')+'<text x="'+(x(pts.length-1)+12)+'" y="'+(y(last.p)+5)+'" style="fill:#fff">'+last.p+'</text><text x="'+L+'" y="'+(Hh-6)+'">'+pts[0].c+'</text><text x="'+(W-70)+'" y="'+(Hh-6)+'" text-anchor="end">'+last.c+'</text></svg><p class="cap">tests passed on the Blood binary at each measured commit. the top line is all '+m+'.</p>'}else $('time').remove();
-$('method-text').textContent='measured on '+D.cpu+', '+D.os+'. Rust: '+rb.compiler+', opt-level z, fat LTO. Blood: '+bb.compiler.split(' (')[0]+', release build, opt-level z, generic CPU. sources are counted without blank lines.';
+$('hist').innerHTML='<div class="scroll"><svg viewBox="0 0 '+W+' '+Hh+'" role="img" aria-label="tests passed on Blood by commit" style="width:100%;min-width:560px;height:auto">'+[0,Math.round(m/2),m].map(v=>'<line x1="'+L+'" x2="'+(W-70)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="#262626"/><text x="'+(L-10)+'" y="'+(y(v)+4)+'" text-anchor="end">'+v+'</text>').join('')+'<path d="M'+pts.map((p,i)=>x(i)+' '+y(p.p)).join('L')+'" fill="none" stroke="#dc1f3a" stroke-width="2"/>'+pts.map((p,i)=>'<circle data-tip="'+p.d+' '+p.c+': '+p.p+' of '+p.a+'" cx="'+x(i)+'" cy="'+y(p.p)+'" r="5" fill="#dc1f3a" stroke="#0a0a0a" stroke-width="2"/>').join('')+'<text x="'+(x(pts.length-1)+12)+'" y="'+(y(last.p)+5)+'" style="fill:#fff">'+last.p+'</text><text x="'+L+'" y="'+(Hh-6)+'">'+pts[0].c+'</text><text x="'+(W-70)+'" y="'+(Hh-6)+'" text-anchor="end">'+last.c+'</text></svg></div><p class="cap">tests passed on the Blood binary at each measured commit. the top line is all '+m+'.</p>'}else $('time').remove();
+$('method-text').textContent='measured on '+D.cpu+', '+D.os+'. Rust: '+rb.compiler+', opt-level z, fat LTO. Blood: '+bb.compiler.split(' (')[0]+', release build, opt-level z, generic CPU. sources are counted without blank lines and unit tests.';
 $('foot').innerHTML='AnyRouter CLI, commit '+D.commit.slice(0,7)+', '+D.date.slice(0,10)+'. <a href="https://github.com/AnyRouterHQ/cli">source and harness</a>. look and fonts (OpenMono, Anton, OFL) after <a href="https://blood-lang.org">blood-lang.org</a>.';
 const tip=$('tip');addEventListener('pointermove',e=>{const t=e.target.closest&&e.target.closest('[data-tip]');if(!t){tip.style.display='none';return}tip.textContent=t.dataset.tip;tip.style.display='block';tip.style.left=Math.min(e.clientX+14,innerWidth-tip.offsetWidth-8)+'px';tip.style.top=Math.max(8,e.clientY-tip.offsetHeight-12)+'px'});
 </script>

@@ -585,10 +585,12 @@ def cmd_bench(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------- report
 
 def count_loc(lang: dict) -> int:
-    """Non-blank lines of the sources; comments and inline unit tests count."""
+    """Non-blank lines of the sources without unit tests; comments count."""
     files = {p for pattern in lang["sources"] for p in ROOT.glob(pattern) if p.is_file()}
     files -= {p for pattern in lang["exclude"] for p in ROOT.glob(pattern)}
-    return sum(1 for f in files for line in f.read_text(errors="replace").splitlines()
+    # Rust keeps unit tests inside the source file; other languages exclude theirs above.
+    tests = re.compile(r"^#\[cfg\((?:test|all\(test\b.*)\)\]\n(?:#\[.*\]\n)*(?:pub(?:\(\w+\))? )?mod \w+ \{\n.*?^\}\n", re.M | re.S)
+    return sum(1 for f in files for line in tests.sub("", f.read_text(errors="replace")).splitlines()
                if line.strip())
 
 
