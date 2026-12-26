@@ -1,0 +1,54 @@
+/// The live screen of `relay start` on a terminal (src/relay/live.rs): the
+/// alternate screen, redrawn by the main loop, and its p/r/q keys.
+namespace anyr.relay.screen
+
+const ENTER: str = "\x1b[?1049h\x1b[?25l"
+const LEAVE: str = "\x1b[?25h\x1b[?1049l"
+
+pub enum Press { Stop(u8), Rescan, Pool }
+
+pub fn wanted(quiet: bool, detached: bool) -> bool needs { anyr.Cli } {
+    let kind: str = anyr.env("TERM") ?? ""
+    !quiet && !detached && kind != "dumb" && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+}
+
+/// Raw mode and the alternate screen; both come back on every way out.
+pub fn enter() -> bool needs { anyr.Cli, anyr.relay.live.Log } {
+    let up = anyr.tui.raw_on(1, ENTER, LEAVE)
+    if up { anyr.relay.live.Log.set_live(true) }
+    up
+}
+
+pub fn leave() needs { anyr.Cli, anyr.relay.live.Log } {
+    anyr.relay.live.Log.set_live(false)
+    anyr.tui.raw_off(1)
+}
+
+/// The keys typed since the last look. Raw mode gives Ctrl-C as a byte.
+pub fn presses() -> Vec<Press> needs { anyr.Cli } {
+    let out: Vec<Press> = []
+    while anyr.chat.stdin_has_pending() {
+        let bytes = std.bytes.Bytes.new()
+        let got = (try std.sys.Stdio.read_in_max(mut bytes, 64)).ok() ?? 0
+        if got == 0 { break }
+        let read = bytes.view_of()
+        // An escape sequence (an arrow key) is not the Esc key.
+        if read.len() > 1 && read[0] == 27 { continue }
+        for i in 0..read.len() {
+            let c = read[i]
+            if c == 3 { out.push(Press.Stop(130)) }
+            else if c == 'q' || c == 27 { out.push(Press.Stop(1)) }
+            else if c == 'r' { out.push(Press.Rescan) }
+            else if c == 'p' { out.push(Press.Pool) }
+        }
+    }
+    out
+}
+
+pub fn draw(snap: anyr.relay.state.Snapshot) needs { anyr.Cli, anyr.relay.live.Log } {
+    let p = anyr.relay.view.painter()
+    let body = anyr.relay.view.render_running(snap, anyr.relay.state.now_secs(), p)
+    let footer = anyr.relay.view.render_live_footer(anyr.relay.live.Log.events(), p)
+    let frame = anyr.term.raw_frame_bytes("$body$footer", anyr.term.width())
+    anyr.out.text("\x1b[H\x1b[J$frame")
+}

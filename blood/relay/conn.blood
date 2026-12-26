@@ -95,6 +95,9 @@ struct Run {
     pool_key: Option<str> = .None
     confirmed: Vec<str>
     signature: str = ""
+    /// The live screen is up.
+    live_screen: bool = false
+    drawn_at: u64 = 0
 }
 
 fn write_snapshot(mut r: Run) needs { anyr.Cli } {
@@ -152,9 +155,40 @@ fn pool_failed(on: bool, why: str) needs { anyr.Cli, anyr.relay.live.Log } {
 
 /// The work that goes on whether or not a socket is up: signals, the state
 /// file, the saved pool pref and the servers the relay started.
-fn beat(mut r: Run, signals: std.sys.SignalWatcher, mut supervisor: anyr.relay.servers.Supervisor) needs { anyr.Cli, anyr.relay.live.Log } {
+/// What the live screen's keys ask for.
+fn on_keys(mut r: Run, jobs: std.sync.Channel<anyr.relay.worker.Job>) needs { anyr.Cli, anyr.relay.live.Log } {
+    for press in anyr.relay.screen.presses() {
+        match press {
+            .Stop(code) => {
+                if r.stop != 0 && code == 130 {
+                    anyr.relay.screen.leave()
+                    std.sys.Process.exit(130)
+                }
+                r.stop = code
+            }
+            .Rescan => {
+                r.rescan = true
+                anyr.relay.live.log("rescanning local servers")
+            }
+            .Pool => {
+                let on = !r.stats.pool
+                r.stats.pool = on
+                sync_pool(mut r, on, jobs)
+            }
+        }
+    }
+}
+
+fn beat(mut r: Run, signals: std.sys.SignalWatcher, mut supervisor: anyr.relay.servers.Supervisor, jobs: std.sync.Channel<anyr.relay.worker.Job>) needs { anyr.Cli, anyr.relay.live.Log } {
     take_signals(mut r, signals)
     let now = std.sys.Clock.now()
+    if r.live_screen {
+        on_keys(mut r, jobs)
+        if now - r.drawn_at >= 500_000_000 {
+            r.drawn_at = now
+            anyr.relay.screen.draw(r.stats.snapshot(r.meta, anyr.relay.state.now_secs()))
+        }
+    }
     // `relay pool on|off` from another terminal shows up here.
     if r.follow_pool_pref && now - r.prefs_at >= 2_000_000_000 {
         r.prefs_at = now
@@ -514,7 +548,7 @@ fn serve(
             let secs = (t.dead_after + 500_000_000) / 1_000_000_000
             return .Dropped("no reply from the cloud in ${secs}s")
         }
-        beat(mut r, signals, mut supervisor)
+        beat(mut r, signals, mut supervisor, jobs)
         if r.stop != 0 { return .Stop }
         if r.rescan {
             r.rescan = false
@@ -647,13 +681,13 @@ fn backoff_delay(attempt: u64, t: Timing) -> u64 needs { anyr.Cli } {
     full / 2 + full / 2000 * unit
 }
 
-fn pause(mut r: Run, delay: u64, up: std.sync.Channel<anyr.relay.worker.Up>, signals: std.sys.SignalWatcher, mut supervisor: anyr.relay.servers.Supervisor) needs { anyr.Cli, anyr.relay.live.Log } {
+fn pause(mut r: Run, delay: u64, jobs: std.sync.Channel<anyr.relay.worker.Job>, up: std.sync.Channel<anyr.relay.worker.Up>, signals: std.sys.SignalWatcher, mut supervisor: anyr.relay.servers.Supervisor) needs { anyr.Cli, anyr.relay.live.Log } {
     let until = std.sys.Clock.now() + delay
     while r.stop == 0 && !r.rescan {
         // Frames of the dropped socket are read and thrown away, so no worker
         // stays blocked on a full queue.
         while up.try_recv() is .Ok(m) { let _ = take_up(mut r, move m) }
-        beat(mut r, signals, mut supervisor)
+        beat(mut r, signals, mut supervisor, jobs)
         let now = std.sys.Clock.now()
         if now >= until { break }
         std.sys.Clock.sleep(std.time.nanos(std.num.min(until - now, 100_000_000)))
@@ -707,6 +741,7 @@ pub fn run(parsed: anyr.parse.ParsedArgs, f: Foreground) -> u8 needs { anyr.Cli,
         }
         refused = session(mut r, f, ws_base, jobs, up, signals, mut supervisor, live)
         let _ids = abort_flights(mut r, live)
+        if r.live_screen { anyr.relay.screen.leave() }
         jobs.close()
         up.close()
         for task in move tasks { task.join_ok() }
@@ -749,6 +784,7 @@ fn session(
     let t = timing()
     let router = refresh_router(mut r, f, supervisor.tags())
     if !f.quiet { print_start_summary(router, f) }
+    if anyr.relay.screen.wanted(f.quiet, f.detached) { r.live_screen = anyr.relay.screen.enter() }
     write_snapshot(mut r)
     let attempt: u64 = 0
     let orphans: Vec<str> = []
@@ -826,7 +862,7 @@ fn session(
         r.written_at = 0
         let tenths = (ms + 50) / 100
         anyr.relay.live.log("reconnecting in ${tenths / 10}.${tenths % 10}s (attempt $attempt)")
-        pause(mut r, delay, up, signals, mut supervisor)
+        pause(mut r, delay, jobs, up, signals, mut supervisor)
         if r.stop != 0 { break }
         r.rescan = false
         r.stats.conn = .Connecting
