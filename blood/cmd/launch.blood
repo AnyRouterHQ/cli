@@ -1,6 +1,937 @@
-/// `anyr <agent>` (src/cmd/launch.rs). Not in the Blood build yet.
+/// `anyr <agent>` (src/cmd/launch.rs): resolve the account, model and agent,
+/// prepare what the agent reads, run it, and put back what it changed.
+///
+/// The lookups Rust runs side by side run one after another here: a thread in
+/// Blood cannot use the run's state.
 namespace anyr.cmd.launch
 
+const APPLE_MODEL_ID: str = "apple/foundation-model"
+/// How long a cold launch waits on one model's window.
+const MODEL_WINDOW_FETCH_MS: u64 = 2000
+/// An exit this soon after spawn is a launch failure, not a session ending.
+const LAUNCH_FAILURE_WINDOW_NS: i64 = 5_000_000_000
+const ENV_LAUNCHER_CHILD: str = "ANYR_LAUNCHER_CHILD"
+const SCREEN_ENV: str = "ANYR_TUI_SCREEN"
+
+pub struct ResolvedModel {
+    id: str
+    context_window: Option<i64> = .None
+    /// The catalog read to resolve `id`, kept so pi does not read it again.
+    catalog: Option<Vec<anyr.http.CatalogModel>> = .None
+    refresh: bool = false
+    /// The model's window was asked for and nobody answered in time.
+    lookup_failed: bool = false
+}
+
+/// Where the launch caches live: next to the config file.
+pub struct CacheSpot {
+    dir: str
+    dry_run: bool = false
+}
+
 pub fn run_launch(command: str, parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built(command)
+    launch(command, parsed, .None)?
+}
+
+/// A headless one-shot run for `anyr delegate`: the agent gets the task through
+/// its non-interactive mode and the saved config is left alone.
+pub struct Headless {
+    args: Vec<str>
+    extra_env: Vec<(str, str)>
+}
+
+/// The process environment.
+pub fn process_env() -> std.BTreeMap<str, str> needs { anyr.Cli } {
+    let env: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for e in std.sys.Env.vars() { env.insert(e.0.clone(), e.1.clone()) }
+    env
+}
+
+pub fn catalog_lookup_enabled(env: std.BTreeMap<str, str>) -> bool {
+    let v: str = env.get_cloned("ANYR_NO_CATALOG") ?? ""
+    !anyr.one_of(v, ["1", "true", "TRUE", "yes"])
+}
+
+fn copy_models(models: Vec<anyr.http.CatalogModel>) -> Vec<anyr.http.CatalogModel> { models.clone() }
+
+/// The catalog the model resolution already read, or the cached one. None
+/// means it could not be loaded, so no list may be written as if complete.
+fn take_catalog(mut resolved: ResolvedModel, spot: CacheSpot, base: str, key: str, quiet: bool) -> Option<Vec<anyr.http.CatalogModel>> needs { anyr.Cli } {
+    let models: Option<Vec<anyr.http.CatalogModel>> = .None
+    match resolved.catalog {
+        .Some(m) => { models = .Some(copy_models(m)) }
+        .None => {
+            let launch = anyr.launch_cache.catalog_for_list(spot.dir, base, .Some(key.clone()), spot.dry_run, quiet)
+            resolved.refresh = resolved.refresh || launch.refresh
+            match launch.models {
+                .Some(m) => { models = .Some(copy_models(m)) }
+                .None => {}
+            }
+        }
+    }
+    resolved.catalog = .None
+    match models {
+        .Some(m) => if m.is_empty() { .None } else { .Some(copy_models(m)) }
+        .None => .None
+    }
+}
+
+/// The agents a launch hands the whole model list.
+fn lists_models(agent: str) -> bool { anyr.one_of(agent, ["pi", "crush", "fx", "opencode", "kilo"]) }
+
+fn catalog_or_selected(mut resolved: ResolvedModel, spot: CacheSpot, base: str, key: str, quiet: bool, agent: str) -> Vec<anyr.http.CatalogModel> needs { anyr.Cli } {
+    match take_catalog(mut resolved, spot, base, key, quiet) {
+        .Some(m) => copy_models(m)
+        .None => {
+            if !quiet && !spot.dry_run {
+                std.sys.Stdio.eprintln("${anyr.term.dim("anyr:")} the model list is unavailable; $agent lists only the selected model.")
+            }
+            let none: Vec<anyr.http.CatalogModel> = []
+            none
+        }
+    }
+}
+
+fn plain(id: str) -> ResolvedModel { ResolvedModel { id: id.clone() } }
+
+fn model_window(base: str, key: str, id: str) -> Option<anyr.http.ModelWindow> needs { anyr.Cli } {
+    try {
+        .Some(anyr.http.fetch_model_window(base, .Some(key.clone()), id, MODEL_WINDOW_FETCH_MS)?)
+    } catch {
+        anyr.exit.Fail { .. } => .None
+    }
+}
+
+fn resolve_from_catalog(id: str, base: str, key: str, spot: CacheSpot) -> ResolvedModel needs { anyr.Cli } {
+    let launch = anyr.launch_cache.catalog_for_launch(spot.dir, base, .Some(key.clone()), spot.dry_run)
+    let out = plain(id)
+    out.lookup_failed = launch.models.is_none() && !spot.dry_run
+    out.refresh = launch.refresh
+    match launch.models {
+        .Some(m) => {
+            out.context_window = anyr.spawn.catalog_context_window(id, m)
+            out.catalog = .Some(copy_models(m))
+        }
+        .None => {}
+    }
+    out
+}
+
+pub fn resolve_session_model(requested: str, base: str, key: str, env: std.BTreeMap<str, str>, spot: CacheSpot, needs_list: bool) -> ResolvedModel needs { anyr.Cli } {
+    let wanted = anyr.spawn.catalog_model_id(requested)
+    let id = if anyr.spawn.is_auto_model(wanted) { anyr.spawn.display_model_id(wanted) } else { wanted }
+    // Virtual anyrouter/* stays the preset plus floor suffix.
+    if anyr.spawn.is_virtual_preset(id) || anyr.spawn.is_user_preset(id) || !catalog_lookup_enabled(env) { return plain(id) }
+    let now = anyr.launch_cache.now_secs()
+    // A window saved by an earlier launch needs no network at all.
+    if anyr.launch_cache.cached_window(spot.dir, base, .Some(key.clone()), id, now) is .Some(window) {
+        let out = plain(id)
+        out.context_window = .Some(window)
+        return out
+    }
+    if spot.dry_run || needs_list || anyr.launch_cache.catalog_is_cached(spot.dir, base, .Some(key.clone())) {
+        let resolved = resolve_from_catalog(id, base, key, spot)
+        // The copy has no such row: ask for this one model.
+        if resolved.context_window.is_none() && !spot.dry_run {
+            if model_window(base, key, resolved.id) is .Some(w) {
+                if w is .Known(window) {
+                    anyr.launch_cache.save_window(spot.dir, base, .Some(key.clone()), resolved.id, window, now)
+                    resolved.context_window = .Some(window)
+                }
+            }
+        }
+        return resolved
+    }
+    // Cold: ask for this one model first, a few KB instead of the whole list.
+    match model_window(base, key, id) {
+        .Some(w) => match w {
+            .Known(window) => {
+                anyr.launch_cache.save_window(spot.dir, base, .Some(key.clone()), id, window, now)
+                let out = plain(id)
+                out.context_window = .Some(window)
+                return out
+            }
+            .Unlisted => return plain(id)
+            // An alias or an unknown id: only the list can resolve it.
+            .NotFound => {}
+        }
+        // No answer: no window, and never a guessed one.
+        .None => {
+            let out = plain(id)
+            out.lookup_failed = true
+            return out
+        }
+    }
+    resolve_from_catalog(id, base, key, spot)
+}
+
+fn launch_model_id(raw: str) -> str {
+    let t = "${raw.trim()}"
+    if anyr.config.parse_context_window_suffix(t).is_some() && anyr.spawn.is_virtual_preset(t) {
+        let stem = anyr.config.strip_context_window_suffix(t)
+        let suffix = "${t[stem.len()..]}"
+        let shown = anyr.spawn.display_model_id(stem)
+        return "$shown$suffix"
+    }
+    anyr.spawn.display_model_id(t)
+}
+
+/// `--model`, then the agent's bound id, then the profile default.
+pub fn resolve_launch_model(flags: Map<str, anyr.parse.FlagValue>, config: Option<anyr.config.Config>, profile: anyr.config.Profile, tool: str) -> str {
+    if anyr.parse.string_flag(flags, "model") is .Some(m) { return launch_model_id(m) }
+    let id = anyr.spawn.canonical_tool(tool)
+    match config {
+        .Some(c) => {
+            if c.agent_binding(id) is .Some(b) {
+                if b.default_model is .Some(m) {
+                    if !m.trim().is_empty() { return launch_model_id("${m.trim()}") }
+                }
+            }
+        }
+        .None => {}
+    }
+    launch_model_id(profile.default_model_or_default())
+}
+
+fn is_systemone_model(model: str) -> bool {
+    let routing = anyr.config.RoutingConstraints { require_params: [] }
+    let id = anyr.spawn.apply_model_id_routing(model, mut routing)
+    id == "anyrouter/decision" || id == "typesafe/jev" || id.starts_with("typesafe/jev-") || id == "fastino/gliner2.5-multi-v1" || id == "fastino/gliner2.5-decide" || id.starts_with("fastino/gliner2.5-")
+}
+
+fn chat_model_error(model: str, tool_name: str) -> str needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    "Model \"$model\" is a Decisions model, not a chat model. Refusing to launch it as $tool_name. Use `$bin decision --model $model --state <text|json> --questions <json>` (POST /api/v1/decisions)."
+}
+
+fn apple_chat_only(agent: str) -> str { "$APPLE_MODEL_ID runs only in anyr chat; launching $agent with anyrouter/auto" }
+
+fn apply_claude_alias_flags(mut profile: anyr.config.Profile, parsed: anyr.parse.ParsedArgs) -> bool {
+    let changed = false
+    if anyr.parse.string_flag(parsed.flags, "haiku") is .Some(v) {
+        profile.claude_haiku = .Some(v.clone())
+        changed = true
+    }
+    if anyr.parse.string_flag(parsed.flags, "sonnet") is .Some(v) {
+        profile.claude_sonnet = .Some(v.clone())
+        changed = true
+    }
+    if anyr.parse.string_flag(parsed.flags, "opus") is .Some(v) {
+        profile.claude_opus = .Some(v.clone())
+        changed = true
+    }
+    if anyr.parse.string_flag(parsed.flags, "fable") is .Some(v) {
+        profile.claude_fable = .Some(v.clone())
+        changed = true
+    }
+    changed
+}
+
+fn valid_slug(slug: str) -> bool {
+    if slug.is_empty() { return false }
+    for i in 0..slug.len() {
+        let c = slug.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if !plain && (i == 0 || c != '-') { return false }
+    }
+    true
+}
+
+fn copy_parsed(p: anyr.parse.ParsedArgs) -> anyr.parse.ParsedArgs { p.copy_of() }
+
+/// `--preset <slug>` launches with the model id `@preset/<slug>`.
+fn preset_args(parsed: anyr.parse.ParsedArgs) -> (anyr.parse.ParsedArgs, Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let slug = match anyr.parse.string_flag(parsed.flags, "preset") {
+        .Some(s) => s.clone()
+        .None => return (copy_parsed(parsed), .None)
+    }
+    if anyr.parse.string_flag(parsed.flags, "model").is_some() {
+        fail anyr.cmd.dispatch.hint("--preset and --model cannot be combined: a preset already chooses the models. Use one of them.")
+    }
+    if !valid_slug(slug) {
+        fail anyr.cmd.dispatch.hint("Invalid preset slug \"$slug\": use lowercase letters, digits and dashes, starting with a letter or digit.")
+    }
+    let next = copy_parsed(parsed)
+    let _ = next.flags.remove("preset")
+    next.flags.insert("model", .Value("@preset/$slug"))
+    (move next, .Some(slug))
+}
+
+fn verify_preset(parsed: anyr.parse.ParsedArgs, base: str, api_key: str, slug: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let ctx = anyr.api.context(parsed)
+    let has_management = ctx.management_key.is_some()
+    let key: str = ctx.management_key.clone() ?? api_key.clone()
+    let path = anyr.api.encode(slug)
+    let url = anyr.http.join_api(base, "/v1/presets/$path")
+    let status: u16 = 0
+    try {
+        let reply = anyr.http.http_get_timeout(url, .Some(key.clone()), anyr.launch_cache.LOOKUP_CAP_MS)?
+        status = reply.status
+    } catch {
+        // A gateway that does not answer is no reason to hold the launch.
+        anyr.exit.Fail { message, .. } => {
+            std.sys.Stdio.eprintln("${anyr.term.dim("note:")} could not check preset \"$slug\" ($message); launching anyway. A missing preset fails on the first request.")
+            return
+        }
+    }
+    let bin = anyr.help.invoked_bin()
+    if status >= 200 && status <= 299 { return }
+    if status == 404 {
+        fail anyr.exit.tag(anyr.exit.NOT_FOUND, "${anyr.term.err("error:")} preset \"$slug\" not found. Nothing was launched.\n${anyr.term.dim("hint:")} list yours with `$bin presets`, or create it: `$bin presets create $slug --model <a,b>`")
+    }
+    // An inference key cannot read /presets, but the gateway still resolves
+    // `@preset/<slug>` for it.
+    if (status == 401 || status == 403) && !has_management {
+        std.sys.Stdio.eprintln("${anyr.term.dim("note:")} could not check preset \"$slug\" without a management key (ak_…); launching anyway. A missing preset fails on the first request.")
+        return
+    }
+    fail anyr.exit.err("${anyr.term.err("error:")} could not verify preset \"$slug\" (HTTP $status). Nothing was launched.")
+}
+
+/// Spawn the agent. When it fails right away, name a forwarded flag its
+/// `--help` does not list.
+fn run_agent(tool_name: str, resolved: str, args: Vec<str>, env: std.BTreeMap<str, str>, env_map: std.BTreeMap<str, str>, unset: Vec<str>, forwarded: Vec<str>, raw_from: u64) -> u8 needs { anyr.Cli } {
+    let started = std.sys.Clock.wall().ns
+    // The launcher's screen name is for the launcher, not the agent.
+    let drop: Vec<str> = [SCREEN_ENV.clone()]
+    for name in unset { drop.push(name.clone()) }
+    let spec = anyr.proc.Spec { program: resolved.clone(), args: args.clone(), set: anyr.lu.copy_env(env_map), unset: drop }
+    let ran = if tool_name == "claude" { anyr.claude_settings.run(env, spec) } else { anyr.proc.run(spec) }
+    let code: u8 = match ran {
+        .Ok(c) => c
+        .Err(e) => {
+            std.sys.Stdio.eprintln("Could not start \"$resolved\": $e")
+            1
+        }
+    }
+    let flags = false
+    for a in forwarded {
+        if a.starts_with("--") { flags = true }
+    }
+    let elapsed = std.sys.Clock.wall().ns - started
+    if code != 0 && flags && elapsed < LAUNCH_FAILURE_WINDOW_NS {
+        if help_text(resolved) is .Some(help) {
+            if anyr.cmd.portable.unknown_flag_hint(tool_name, help, forwarded, raw_from) is .Some(hint) {
+                std.sys.Stdio.eprintln("${anyr.term.dim("anyr:")} $hint")
+            }
+        }
+    }
+    code
+}
+
+/// The agent's `--help` (stdout and stderr), or None if it does not finish
+/// within 3 s.
+fn help_text(command: str) -> Option<str> needs { anyr.Cli } {
+    let cmd = std.sys.command(command)
+    std.sys.arg(mut cmd, "--help")
+    std.sys.timeout(mut cmd, 3_000_000_000)
+    match (try std.sys.Process.run_status(cmd)).ok() {
+        .Some(out) => {
+            let text = out.stdout.clone()
+            text.push(out.stderr)
+            .Some(text)
+        }
+        .None => .None
+    }
+}
+
+struct Plan {
+    tool_name: str
+    command: str
+    args: Vec<str>
+    env: std.BTreeMap<str, str>
+    model: str
+    base_url: str
+    key: str
+    effort: Option<str>
+    context_window: Option<i64>
+    unset: Vec<str>
+    mcp_summary: str
+    fx_preview: Option<str>
+    notice: Option<str>
+    banner: Vec<str>
+    agent_mode: bool
+}
+
+/// 0 launched, 3 no key, 7 agent not installed, 1 unsupported.
+fn settle(p: Plan) -> u8 {
+    if p.model.is_empty() || p.base_url.is_empty() { return anyr.exit.ERROR }
+    if p.key.trim().is_empty() { return anyr.exit.AUTH }
+    if p.command.is_empty() { return anyr.exit.AGENT_NOT_INSTALLED }
+    anyr.exit.OK
+}
+
+fn masked(v: str) -> std.json.Value { anyr.json.s(anyr.key.mask_secrets(v)) }
+
+/// The settled plan as one object, with nothing secret in it.
+fn plan_json(p: Plan) -> std.json.Value {
+    let args: Vec<std.json.Value> = []
+    for a in p.args { args.push(masked(a)) }
+    let env = anyr.json.object()
+    for e in p.env.entries_cloned() { env.push(e.0, masked(anyr.spawn.redact_value(e.0, e.1))) }
+    let out = anyr.json.object()
+    out.push("agent", anyr.json.s(p.tool_name))
+    out.push("command", masked(p.command))
+    out.push("args", anyr.json.array(move args))
+    out.push("env", (move env).finish())
+    out.push("model", masked(p.model))
+    out.push("base_url", masked(p.base_url))
+    out.push("key_masked", anyr.json.s(anyr.key.mask_api_key(.Some(p.key.clone()))))
+    let effort: std.json.Value = match p.effort {
+        .Some(e) => anyr.json.s(e)
+        .None => anyr.json.null()
+    }
+    out.push("effort", effort)
+    let window: std.json.Value = match p.context_window {
+        .Some(n) => anyr.json.i(n)
+        .None => anyr.json.null()
+    }
+    out.push("context_window", window)
+    out.push("unset", anyr.lu.jstrs(p.unset))
+    out.push("dry_run", anyr.json.b(true))
+    let mcp = p.mcp_summary.clone()
+    if mcp.starts_with("mcp: ") { mcp = "${mcp[5..]}" }
+    out.push("mcp", masked(mcp))
+    out.push("agent_mode", anyr.json.b(p.agent_mode))
+    if p.notice is .Some(n) { out.push("notice", anyr.json.s(n)) }
+    if !p.banner.is_empty() { out.push("banner", anyr.lu.jstrs(p.banner)) }
+    if p.fx_preview is .Some(f) { out.push("fx_settings", masked(f)) }
+    (move out).finish()
+}
+
+/// Files that live only as long as one launch, in a private directory.
+fn write_run_dir(dir: str, files: Vec<(str, str)>, agent: str, plugin: Option<anyr.team.skills.Plugin>) -> bool needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let copy = false
+    match plugin {
+        .Some(p) => { copy = p.to_copy(agent) }
+        .None => {}
+    }
+    if files.is_empty() && !copy { return false }
+    // A killed run that had this process id may have left its own.
+    anyr.lu.remove_tree(dir)
+    let why = ""
+    try {
+        anyr.config.ensure_private_dir(dir)?
+        for f in files { anyr.config.write_private(f.0, f.1)? }
+        if copy {
+            match plugin {
+                .Some(p) => p.copy_to(agent, dir)?
+                .None => {}
+            }
+        }
+        return true
+    } catch {
+        std.os.Errno { code } => { why = "${std.os.Errno.message(std.os.Errno { code })} (os error $code)" }
+        std.sys.IoError { kind, .. } => { why = anyr.config.io_text(kind) }
+    }
+    anyr.lu.remove_tree(dir)
+    fail anyr.exit.err("Could not prepare the launch files in $dir: $why")
+}
+
+/// The skills `agent` gets: none with `--no-skills`, and not AnyRouter's own
+/// for a Claude Code user who has the AnyRouter plugin.
+fn session_skills(agent: str, parsed: anyr.parse.ParsedArgs, env: std.BTreeMap<str, str>, cfg: Option<anyr.config.Config>, home: str) -> Option<anyr.team.skills.Plugin> needs { anyr.Cli } {
+    let raw_from: u64 = parsed.raw_from ?? parsed.passthrough.len()
+    let words: Vec<str> = []
+    for i in 0..parsed.passthrough.len() {
+        if i < raw_from { words.push(parsed.passthrough[i].clone()) }
+    }
+    let setting: Option<str> = .None
+    match cfg {
+        .Some(c) => {
+            setting = c.skills.clone()
+            if c.agent_binding(agent) is .Some(b) {
+                for a in b.args { words.push(a.clone()) }
+            }
+        }
+        .None => {}
+    }
+    let off = parsed.flag_true("skills-off")
+    for a in words {
+        if anyr.one_of(a, ["--no-skills", "--skills-off", "-ns"]) { off = true }
+    }
+    if off || !anyr.team.skills.supports(agent) { return .None }
+    let plugin = anyr.team.skills.find(setting, home)?
+    if agent == "claude" && plugin.bundled && anyr.claude_settings.has_anyrouter_plugin(env) { return .None }
+    .Some(anyr.team.skills.Plugin { dir: plugin.dir.clone(), skills: plugin.skills, bundled: plugin.bundled })
+}
+
+fn copy_plugin(p: Option<anyr.team.skills.Plugin>) -> Option<anyr.team.skills.Plugin> {
+    match p {
+        .Some(p) => .Some(anyr.team.skills.Plugin { dir: p.dir.clone(), skills: p.skills, bundled: p.bundled })
+        .None => .None
+    }
+}
+
+fn load(path: str) -> Option<anyr.config.Config> needs { anyr.Cli } fails { anyr.exit.Fail } { anyr.config.load_config(path)? }
+
+fn stored_profile(existing: Option<anyr.config.Config>, flags: Map<str, anyr.parse.FlagValue>, tool: str) -> Option<anyr.config.Profile> needs { anyr.Cli } {
+    match existing {
+        .Some(c) => anyr.key.profile_for_agent(c, flags, tool)
+        .None => .None
+    }
+}
+
+fn not_empty(v: str) -> Option<str> { if v.is_empty() { .None } else { .Some(v.clone()) } }
+
+pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Headless>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let env = process_env()
+    let preset = preset_args(given)?
+    let preset_slug: Option<str> = preset.1.clone()
+    let parsed = preset.0.copy_of()
+    let path = anyr.config.path_for(parsed)
+    let existing = load(path)?
+    // Reject a known Decisions model before acquiring a key.
+    let guard_stored = stored_profile(existing, parsed.flags, tool_name)
+    let guard_profile = match guard_stored {
+        .Some(p) => p.clone()
+        .None => anyr.spawn.default_profile_for_env(.Some(anyr.key.resolve_base_url(parsed.flags, .None)), .None)
+    }
+    let guard_model = resolve_launch_model(parsed.flags, existing, guard_profile, tool_name)
+    if is_systemone_model(guard_model) { fail anyr.exit.err(chat_model_error(guard_model, tool_name)) }
+    // On-device is chat-only: an explicit pick is an error.
+    if guard_model == APPLE_MODEL_ID && anyr.parse.string_flag(parsed.flags, "model").is_some() {
+        fail anyr.exit.tag(anyr.exit.USAGE, apple_chat_only(tool_name))
+    }
+    let team = anyr.team.resolve(parsed.flags, existing, tool_name)
+    for m in team.members() {
+        if is_systemone_model(m.1) { fail anyr.exit.err(chat_model_error(m.1, tool_name)) }
+        if m.1 == APPLE_MODEL_ID {
+            fail anyr.exit.tag(anyr.exit.USAGE, "$APPLE_MODEL_ID runs only in anyr chat; choose another ${m.0.name()} model")
+        }
+    }
+    if !anyr.term.machine_output(parsed) && anyr.team.supports(tool_name) {
+        let known = anyr.team.roles(tool_name)
+        for role in anyr.team.all_roles() {
+            let has = false
+            for k in known {
+                if k.name() == role.name() { has = true }
+            }
+            let name = role.name()
+            if !has && anyr.parse.string_flag(parsed.flags, name).is_some() {
+                std.sys.Stdio.eprintln("${anyr.term.dim("note:")} $tool_name has no place for a $name model; ignoring --$name")
+            }
+        }
+    }
+    // Keys from `--key` or ANYROUTER_API_KEY never reach config.yaml.
+    let key = ""
+    let ephemeral_key = false
+    match anyr.key.resolve_launch_key(parsed.flags, existing, tool_name) {
+        .Some(found) => {
+            key = found.0.clone()
+            ephemeral_key = match found.1 {
+                .Flag => true
+                .Env => true
+                _ => false
+            }
+        }
+        .None => {
+            let base = anyr.key.resolve_base_url(parsed.flags, stored_profile(existing, parsed.flags, tool_name))
+            let acquired = anyr.auth.acquire_api_key(parsed, base, .Some(tool_name.clone()))?
+            anyr.cmd.launch.persist_login(parsed, acquired)?
+            key = acquired.api_key.clone()
+        }
+    }
+    let existing = load(path)?
+    let stored = stored_profile(existing, parsed.flags, tool_name)
+    let base = anyr.key.resolve_base_url(parsed.flags, stored)
+    let profile = match stored {
+        .Some(p) => p.clone()
+        .None => anyr.spawn.default_profile_for_env(.Some(base.clone()), .Some(key.clone()))
+    }
+    profile.base_url = .Some(base.clone())
+    let aliases_changed = apply_claude_alias_flags(mut profile, parsed)
+    let tool = anyr.spawn.resolve_tool(existing, tool_name)?
+    let command: str = anyr.parse.string_flag(parsed.flags, "command-path") ?? anyr.spawn.env_command_path(tool_name, env) ?? tool.command.clone()
+    // A missing agent ends the run before any gateway request.
+    if !parsed.flag_true("dry-run") && !parsed.flag_true("install") && anyr.term.agent_mode(parsed) {
+        let _found = anyr.install.ensure_tool_installed(tool_name, command, .Never)?
+    }
+    let routing = anyr.config.RoutingConstraints { require_params: [] }
+    let saved_effort: Option<str> = .None
+    let saved_args: Vec<str> = []
+    match existing {
+        .Some(c) => {
+            if c.agent_binding(tool_name) is .Some(b) {
+                routing = b.routing.clone()
+                saved_effort = b.effort.clone()
+                saved_args = b.args.clone()
+            }
+        }
+        .None => {}
+    }
+    let requested = resolve_launch_model(parsed.flags, existing, profile, tool_name)
+    let notice: Option<str> = .None
+    if requested == APPLE_MODEL_ID {
+        requested = "anyrouter/auto"
+        notice = .Some(apple_chat_only(tool_name))
+    }
+    if notice is .Some(n) { std.sys.Stdio.eprintln("${anyr.term.dim("note:")} $n") }
+    let requested_id = anyr.spawn.apply_model_id_routing(requested, mut routing)
+    let quiet = anyr.term.machine_output(parsed)
+    let dry_run = parsed.flag_true("dry-run")
+    let spot = CacheSpot { dir: anyr.lu.parent(path), dry_run }
+    let no_preflight: str = env.get_cloned("ANYR_NO_PREFLIGHT") ?? ""
+    let probe = !dry_run && preset_slug.is_none() && catalog_lookup_enabled(env) && (no_preflight.is_empty() || no_preflight == "0") && !anyr.spawn.is_auto_model(requested_id)
+    if probe { anyr.preflight.probe(base, key, tool_name, requested_id)? }
+    if preset_slug is .Some(slug) { verify_preset(parsed, base, key, slug)? }
+    let resolved = resolve_session_model(requested_id, base, key, env, spot, lists_models(tool_name))
+    let mcp_auto: Option<bool> = match existing {
+        .Some(c) => c.mcp_auto
+        .None => .None
+    }
+    let mcp_decision = anyr.mcp_wiring.decide(anyr.mcp_wiring.DecideInput {
+        tool: tool_name.clone()
+        no_mcp_flag: parsed.flag_true("no-mcp")
+        mcp_auto
+        base: base.clone()
+        key: key.clone()
+        cache_dir: .Some(spot.dir.clone())
+        dry_run
+    })
+    let model = resolved.id.clone()
+    if !quiet {
+        // Agents that list models wait longer and say so themselves.
+        if resolved.lookup_failed && !lists_models(tool_name) {
+            std.sys.Stdio.eprintln("${anyr.term.dim("anyr:")} the model lookup for $model did not answer in time, so its context window is unknown; $tool_name will use its default.")
+        }
+        if anyr.mcp_wiring.skipped_notice(mcp_decision) is .Some(n) { std.sys.Stdio.eprintln(n) }
+    }
+    let context_window = resolved.context_window
+    if is_systemone_model(model) { fail anyr.exit.err(chat_model_error(model, tool_name)) }
+    let typed_effort: Option<str> = anyr.parse.string_flag(parsed.flags, "effort")
+    if typed_effort.is_none() { typed_effort = saved_effort }
+    let effort = anyr.spawn.normalize_effort(typed_effort)?
+    let model_mode: str = if anyr.spawn.is_auto_model(model) { "auto" } else { "concrete" }
+    // A copy: the team is this launch's, and `profile` can be saved below.
+    let team_profile = profile.clone()
+    anyr.team.claude.fill_slots(mut team_profile, team)
+    let env_map = anyr.spawn.build_tool_env(anyr.spawn.ToolEnvInput {
+        tool_name: tool_name.clone()
+        tool: tool.clone()
+        profile: team_profile
+        api_key: key.clone()
+        model: model.clone()
+        effort: effort.clone()
+        context_window
+        min_context: routing.min_context
+    })
+    // Discovery remaps a preset id onto a catalog model, a role's included.
+    if tool_name == "claude" {
+        for m in team.members() {
+            if anyr.spawn.is_virtual_preset(m.1) || anyr.spawn.is_user_preset(m.1) {
+                anyr.lu.set(mut env_map, "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "0")
+            }
+        }
+    }
+    anyr.spawn.apply_routing_env(mut env_map, routing, tool_name)
+    // An `anyr` the agent runs itself must not update or print mid-session.
+    anyr.lu.set(mut env_map, ENV_LAUNCHER_CHILD, "1")
+    let plugin = session_skills(tool_name, parsed, env, existing, spot.dir)
+    if !dry_run {
+        let failed: Option<str> = .None
+        match plugin {
+            .Some(p) => {
+                try { p.unpack()? } catch { anyr.exit.Fail { message, .. } => { failed = .Some(message.clone()) } }
+            }
+            .None => {}
+        }
+        if failed is .Some(e) {
+            if !quiet { std.sys.Stdio.eprintln("${anyr.term.dim("note:")} could not unpack AnyRouter's skills: $e") }
+            plugin = .None
+        }
+    }
+    if tool_name == "pi" {
+        let catalog = catalog_or_selected(mut resolved, spot, base, key, quiet, "pi")
+        anyr.spawn.prepare_pi_wrapper(mut env_map, path, profile, tool, model, catalog)?
+    }
+    if anyr.spawn.inline_config_env(tool_name) is .Some(var) {
+        let none: Vec<anyr.http.CatalogModel> = []
+        let catalog = if catalog_lookup_enabled(env) { catalog_or_selected(mut resolved, spot, base, key, quiet, tool_name) } else { none }
+        if env_map.get_cloned(var.clone()) is .Some(text) {
+            anyr.lu.set(mut env_map, var, anyr.team.opencode.configure(text, team, catalog))
+        }
+    }
+    if tool_name == "grok" {
+        let user_home = anyr.spawn.grok_user_home(env)
+        let skills: Option<str> = match plugin {
+            .Some(p) => .Some(p.skills_dir())
+            .None => .None
+        }
+        anyr.spawn.prepare_grok_home(mut env_map, path, key, user_home, model, skills)?
+    }
+    let args: Vec<str> = anyr.spawn.provider_args_for(tool_name, profile)
+    let user_picked_model = false
+    if tool_name == "kilo" {
+        for a in parsed.passthrough {
+            if a == "-m" || a == "--model" || a.starts_with("--model=") { user_picked_model = true }
+        }
+    }
+    if !user_picked_model {
+        for a in anyr.spawn.model_args_for(tool_name, model, model_mode, context_window) { args.push(a.clone()) }
+    }
+    if tool_name == "grok" {
+        anyr.team.grok.configure(anyr.spawn.grok_home_dir(path), team, anyr.spawn.tool_base_url(profile, tool))?
+    }
+    // Wire the AnyRouter MCP gateway in when the workspace asks for it.
+    let mcp_summary = anyr.mcp_wiring.apply(anyr.mcp_wiring.ApplyInput {
+        tool: tool_name.clone()
+        key: key.clone()
+        env: anyr.lu.copy_env(env)
+        config_path: path.clone()
+        dry_run
+    }, mcp_decision, mut args, mut env_map)
+    if tool_name == "crush" {
+        let none: Vec<anyr.http.CatalogModel> = []
+        let catalog = if catalog_lookup_enabled(env) { catalog_or_selected(mut resolved, spot, base, key, quiet, "crush") } else { none }
+        let mcp_url: Option<str> = match mcp_decision {
+            .On { url } => .Some(url.clone())
+            _ => .None
+        }
+        let skills: Option<str> = match plugin {
+            .Some(p) => .Some(p.skills_dir())
+            .None => .None
+        }
+        anyr.spawn.prepare_crush_config(mut env_map, anyr.spawn.CrushInput {
+            config_path: path.clone()
+            profile: profile.clone()
+            tool: tool.clone()
+            model: model.clone()
+            small: team.get(.Fast)
+            user_dir: anyr.spawn.crush_user_dir(env)
+            mcp_url
+            skills
+        }, catalog)?
+    }
+    // Saved `launcher.<agent>.args` come before headless and user args.
+    let agent_args: Vec<str> = saved_args.clone()
+    // Written only once the binary is found, so a missing fx leaves ~/.fx alone.
+    let fx_settings: Option<(str, std.json.Value)> = .None
+    if tool_name == "fx" {
+        let settings = match anyr.spawn.fx_settings_path(env) {
+            .Some(s) => s.clone()
+            .None => fail anyr.exit.err("fx keeps its settings in $$HOME/.fx; set HOME.")
+        }
+        let none: Vec<anyr.http.CatalogModel> = []
+        let loaded: Option<Vec<anyr.http.CatalogModel>> = if catalog_lookup_enabled(env) { take_catalog(mut resolved, spot, base, key, quiet) } else { .Some(none) }
+        let listed: Vec<anyr.http.CatalogModel> = []
+        let failed = true
+        match loaded {
+            .Some(m) => {
+                listed = copy_models(m)
+                failed = false
+            }
+            .None => {}
+        }
+        let connection = anyr.spawn.fx_connection(anyr.spawn.tool_base_url(profile, tool), tool.auth_env, model, listed)
+        if failed {
+            // Keep what an earlier launch listed rather than shrink `/model`.
+            let previous = anyr.spawn.fx_listed_models(settings)
+            if !quiet && !dry_run {
+                let from: str = if previous.is_none() { "the model list is unavailable; fx lists only the selected model." } else { "the model list is unavailable; fx keeps the list from the last launch." }
+                std.sys.Stdio.eprintln("${anyr.term.dim("anyr:")} $from")
+            }
+            connection = anyr.spawn.fx_keep_listed_models(connection, previous)
+        }
+        fx_settings = .Some((settings, connection))
+    }
+    let is_headless = headless.is_some()
+    match headless {
+        .Some(h) => {
+            for a in h.args { agent_args.push(a.clone()) }
+            for e in h.extra_env { anyr.lu.set(mut env_map, e.0, e.1) }
+        }
+        .None => {}
+    }
+    let user_raw: u64 = parsed.raw_from ?? parsed.passthrough.len()
+    let raw_from = agent_args.len() + user_raw
+    for a in parsed.passthrough { agent_args.push(a.clone()) }
+    let lead: Vec<(str, Option<str>)> = []
+    if effort is .Some(e) { lead.push(("effort", .Some(e.clone()))) }
+    if parsed.flag_true("yolo") || tool.extra_flag("yolo") { lead.push(("yolo", .None)) }
+    for switch in ["skills-off", "tools-off"] {
+        if parsed.flag_true(switch) { lead.push((switch.clone(), .None)) }
+    }
+    let mapped = anyr.cmd.portable.apply(tool_name, lead, agent_args, raw_from)?
+    if !quiet {
+        for n in mapped.notices { std.sys.Stdio.eprintln("${anyr.term.dim("note:")} $n") }
+    }
+    for a in mapped.args { args.push(a.clone()) }
+    for e in mapped.env { anyr.lu.set(mut env_map, e.0, e.1) }
+    let pid = std.sys.Process.pid()
+    let run_dir = anyr.lu.join(anyr.lu.join(spot.dir, "run"), "$pid")
+    let main = anyr.spawn.model_id_for_tool(tool_name, model, routing.min_context)
+    let own_picker = anyr.claude_settings.own_picker(env)
+    let claude_team = if tool_name == "claude" { anyr.team.resolve(parsed.flags, existing, tool_name) } else { anyr.team.Team {} }
+    let rendered = anyr.team.claude.render(anyr.team.claude.Input {
+        team: claude_team
+        main: main.clone()
+        args: args.clone()
+        own_picker
+        run_dir: run_dir.clone()
+    })
+    if tool_name == "codex" {
+        rendered = anyr.team.codex.render(team, run_dir, rendered.args)
+    }
+    args = rendered.args.clone()
+    if !quiet {
+        for n in rendered.notices { std.sys.Stdio.eprintln("${anyr.term.dim("note:")} $n") }
+    }
+    let why: Option<str> = .None
+    match plugin {
+        .Some(ours) => {
+            let major: Option<u64> = .None
+            if tool_name == "opencode" {
+                if anyr.install.resolve_executable(command) is .Some(found) { major = anyr.launch_cache.opencode_major(spot.dir, found) }
+            }
+            why = ours.attach(tool_name, run_dir, major, env, mut args, mut env_map)
+        }
+        .None => {}
+    }
+    if why is .Some(w) {
+        if !quiet { std.sys.Stdio.eprintln("${anyr.term.dim("note:")} $w") }
+        plugin = .None
+    }
+    let skill_count: u64 = match plugin {
+        .Some(p) => p.skills
+        .None => 0
+    }
+    let banner: Vec<str> = []
+    if !team.is_empty() || plugin.is_some() {
+        let on = mcp_decision is .On { .. }
+        banner = anyr.team.banner(tool_name, team, main, on, skill_count)
+    }
+    let unset: Vec<str> = []
+    if tool_name == "grok" { unset = anyr.spawn.grok_unset_env() }
+    if dry_run {
+        if tool_name == "opencode" {
+            if anyr.install.resolve_executable(command) is .Some(found) {
+                args = anyr.spawn.opencode_standalone_args(args, anyr.launch_cache.opencode_major(spot.dir, found))
+            }
+        }
+        let want: str = env.get_cloned("ANYR_OUTPUT") ?? ""
+        if parsed.flag_true("json") || std.text.eq_ignore_ascii_case(want.trim(), "json") {
+            let preview: Option<str> = .None
+            match fx_settings {
+                .Some(f) => { preview = .Some(anyr.spawn.prepare_fx_settings(f.0, f.1, true)?) }
+                .None => {}
+            }
+            let p = Plan {
+                tool_name: tool_name.clone()
+                command: command.clone()
+                args: args.clone()
+                env: anyr.lu.copy_env(env_map)
+                model: model.clone()
+                base_url: base.clone()
+                key: key.clone()
+                effort: effort.clone()
+                context_window
+                unset: unset.clone()
+                mcp_summary: mcp_summary.clone()
+                fx_preview: preview
+                notice: notice.clone()
+                banner: banner.clone()
+                agent_mode: anyr.term.agent_mode(parsed)
+            }
+            anyr.cmd.view.print_json(plan_json(p))
+            return settle(p)
+        }
+        anyr.out.line(anyr.spawn.render_dry_run(command, args, env_map))
+        anyr.out.line(mcp_summary)
+        match fx_settings {
+            .Some(f) => anyr.out.line(anyr.spawn.prepare_fx_settings(f.0, f.1, true)?)
+            .None => {}
+        }
+        for l in banner { anyr.out.line(l) }
+        return 0
+    }
+    let scripted = anyr.term.agent_mode(parsed)
+    if !is_headless && !scripted {
+        if anyr.mcp_wiring.unsupported_hint(tool_name, mcp_decision) is .Some(hint) { std.sys.Stdio.eprintln(hint) }
+    }
+    let install: anyr.install.Install = if parsed.flag_true("install") { .Yes } else if scripted { .Never } else { .Ask }
+    if is_headless {
+        anyr.api.confirm(parsed, "Run $tool_name headlessly with model $model? An agent run can make many model calls.")?
+        let found = anyr.install.ensure_tool_installed(tool_name, command, install)?
+        ready_fx(fx_settings, found)?
+        let made = write_run_dir(run_dir, rendered.files, tool_name, plugin)?
+        if tool_name == "opencode" {
+            args = anyr.spawn.opencode_standalone_args(args, anyr.launch_cache.opencode_major(spot.dir, found))
+        }
+        let code = run_agent(tool_name, found, args, env, env_map, unset, parsed.passthrough, user_raw)
+        if made { anyr.lu.remove_tree(run_dir) }
+        finish(resolved, spot, base, key)
+        return code
+    }
+    let found = anyr.install.ensure_tool_installed(tool_name, command, install)?
+    ready_fx(fx_settings, found)?
+    // Persist on top of the existing config; a fresh setup gets one so the
+    // last tool and the model are remembered.
+    let cfg = match load(path)? {
+        .Some(c) => move c
+        .None => anyr.config.Config.empty()
+    }
+    if cfg.active_profile.is_empty() { cfg.active_profile = anyr.config.DEFAULT_PROFILE.clone() }
+    let active = cfg.active_profile.clone()
+    if cfg.profiles.get_cloned(active.clone()).is_none() {
+        let seeded = profile.clone()
+        // An ephemeral key is dropped: only the login flow saves secrets.
+        if ephemeral_key { seeded.api_key = .None }
+        cfg.profiles.insert(active.clone(), move seeded)
+    }
+    cfg.last_tool = .Some(tool_name.clone())
+    if aliases_changed {
+        if cfg.profiles.get_cloned(active.clone()) is .Some(p) {
+            let next = p.clone()
+            next.claude_haiku = profile.claude_haiku.clone()
+            next.claude_sonnet = profile.claude_sonnet.clone()
+            next.claude_opus = profile.claude_opus.clone()
+            next.claude_fable = profile.claude_fable.clone()
+            cfg.profiles.insert(active.clone(), move next)
+        }
+    }
+    // Remember the model this launch used. A preset launch is one-off.
+    let flag_model: Option<str> = if preset_slug.is_none() { anyr.parse.string_flag(parsed.flags, "model") } else { .None }
+    if flag_model is .Some(m) {
+        let id = anyr.spawn.catalog_model_id(m)
+        if cfg.profiles.get_cloned(active.clone()) is .Some(p) {
+            let next = p.clone()
+            next.default_model = .Some(anyr.spawn.display_model_id(id))
+            cfg.profiles.insert(active.clone(), move next)
+        }
+        let setting = anyr.cmd.settings.Setting.Model(anyr.spawn.canonical_tool(tool_name))
+        try { anyr.cmd.settings.set(mut cfg, setting.key(), setting, .Some(id.clone()))? } catch { anyr.exit.Fail { .. } => {} }
+    }
+    try { anyr.config.write_config(cfg, path)? } catch { anyr.exit.Fail { .. } => {} }
+    if tool_name == "opencode" {
+        args = anyr.spawn.opencode_standalone_args(args, anyr.launch_cache.opencode_major(spot.dir, found))
+    }
+    let made = write_run_dir(run_dir, rendered.files, tool_name, plugin)?
+    if !scripted {
+        for l in banner { std.sys.Stdio.eprintln(anyr.term.dim(l)) }
+    }
+    let code = run_agent(tool_name, found, args, env, env_map, unset, parsed.passthrough, user_raw)
+    if made { anyr.lu.remove_tree(run_dir) }
+    finish(resolved, spot, base, key)
+    code
+}
+
+/// What Rust does beside the agent: a stale catalog copy is fetched again.
+fn finish(resolved: ResolvedModel, spot: CacheSpot, base: str, key: str) needs { anyr.Cli } {
+    if resolved.refresh && !spot.dry_run { anyr.launch_cache.refresh_catalog(spot.dir, base, .Some(key.clone())) }
+}
+
+fn ready_fx(settings: Option<(str, std.json.Value)>, found: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match settings {
+        .Some(f) => {
+            anyr.spawn.check_fx_version(anyr.spawn.fx_version(found))?
+            let _line = anyr.spawn.prepare_fx_settings(f.0, f.1, false)?
+        }
+        .None => {}
+    }
+}
+
+/// Save a key this launch had to ask for, and say so (src/cmd/login.rs).
+pub fn persist_login(parsed: anyr.parse.ParsedArgs, acquired: anyr.auth.AcquiredKey) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    fail anyr.cmd.dispatch.not_built("login")
 }

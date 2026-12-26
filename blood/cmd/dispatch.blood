@@ -147,7 +147,7 @@ pub fn value_choices(flag: str) -> Vec<str> needs { anyr.Cli } {
 }
 
 /// Levenshtein distance in chars.
-fn edit_distance(a: str, b: str) -> u64 {
+pub fn edit_distance(a: str, b: str) -> u64 {
     let bs: Vec<std.text.Char> = []
     for c in std.text.chars(b) { bs.push(c) }
     let prev: Vec<u64> = []

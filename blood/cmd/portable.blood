@@ -1,8 +1,6 @@
-/// Portable launcher flags (src/cmd/portable.rs). Owned by the launcher port.
-///
-/// STUB: `help_lines` is text captured from the Rust CLI's `<agent> --help`
-/// (0.1.58). Replace it with the ALIASES table when launching is ported, and
-/// keep these two signatures.
+/// Portable launcher flags (src/cmd/portable.rs): one spelling for an idea most
+/// coding agents share, mapped to each agent's own argv. `help_lines` is the
+/// text of `anyr <agent> --help`; `native` is what each alias passes.
 namespace anyr.cmd.portable
 
 /// The alias names, for completion.
@@ -170,5 +168,662 @@ pub fn help_lines(agent: str) -> str {
   --no-skills, --skills-off Leave out AnyRouter's skills
 "#
         _ => ""
+    }
+}
+
+/// What an alias takes after it.
+enum Takes { Nothing, Value, Optional }
+
+struct Argv {
+    argv: Vec<str>
+    /// For `Optional` given no value. None: the agent needs one.
+    bare: Option<Vec<str>> = .None
+    /// Subcommand the agent needs; inserted once, `argv` right after it.
+    sub: str = ""
+    /// When the user runs this subcommand, `argv` must follow it.
+    after: str = ""
+    /// Global flag: placed right before this subcommand, not after it.
+    before: str = ""
+    /// With a value-less alias under this subcommand: these tokens instead.
+    under: str = ""
+    under_tokens: Vec<str> = []
+    under_note: str = ""
+    /// The agent's own spellings: any of them already present wins.
+    same: Vec<str> = []
+    /// Values the agent accepts; others clamp to the nearest lower one.
+    levels: Vec<str> = []
+}
+
+enum Native {
+    Pass(Argv),
+    /// anyr sets this env var (or leaves a switch to the launcher).
+    Handled,
+    /// anyr sets `NAME=value` on the child.
+    EnvSet(str, str),
+    Unsupported(str),
+}
+
+fn simple(argv: Vec<str>, same: Vec<str>) -> Native { .Pass(Argv { argv: argv.clone(), same: same.clone() }) }
+
+fn yolo(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "claude" => simple(["--dangerously-skip-permissions"], ["--dangerously-skip-permissions"])
+        "codex" => simple(["--dangerously-bypass-approvals-and-sandbox"], ["--dangerously-bypass-approvals-and-sandbox"])
+        "opencode" | "kilo" => .Pass(Argv { argv: ["--auto"], same: ["--auto"], after: "run" })
+        "pi" => .Unsupported("no flag to skip permission prompts")
+        "fx" => .EnvSet("FX_PERMISSION_MODE", "full-access")
+        "grok" => simple(["--always-approve"], ["--always-approve"])
+        "pool" => simple(["--mode", "always-allow"], ["--mode"])
+        "qwen" => simple(["--approval-mode", "yolo"], ["--approval-mode"])
+        "goose" => .EnvSet("GOOSE_MODE", "auto")
+        "aider" => simple(["--yes-always"], ["--yes-always"])
+        "crush" => .Pass(Argv { argv: ["-y"], same: ["-y"], under: "run", under_note: "no flag to skip permission prompts" })
+        _ => return .None
+    })
+}
+
+fn effort(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "claude" => .Handled
+        "codex" => .Pass(Argv { argv: ["-c", "model_reasoning_effort=\"{}\""], same: ["model_reasoning_effort"], levels: ["minimal", "low", "medium", "high"] })
+        "opencode" => .Unsupported("no reasoning-effort flag")
+        "pi" => .Pass(Argv { argv: ["--thinking", "{}"], same: ["--thinking"], levels: ["minimal", "low", "medium", "high", "xhigh"] })
+        "fx" => .Unsupported("no reasoning effort over a custom connection")
+        "grok" => .Pass(Argv { argv: ["--reasoning-effort", "{}"], same: ["--reasoning-effort"], levels: ["low", "medium", "high", "xhigh"] })
+        "pool" | "qwen" | "goose" => .Unsupported("no reasoning-effort flag")
+        "aider" => simple(["--reasoning-effort", "{}"], ["--reasoning-effort"])
+        "crush" => .Unsupported("a reasoning-effort flag only on `crush run`")
+        "kilo" => .Unsupported("a reasoning-effort flag only on `kilo run`")
+        _ => return .None
+    })
+}
+
+fn print_alias(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "claude" | "pi" => simple(["-p"], ["-p", "--print"])
+        "codex" => .Pass(Argv { argv: [], sub: "exec" })
+        "opencode" | "crush" | "kilo" => .Pass(Argv { argv: [], sub: "run" })
+        "fx" => .Pass(Argv { argv: [], sub: "ask" })
+        "grok" => simple(["--single"], ["-p", "--single"])
+        "pool" => .Unsupported("no one-shot flag that takes the prompt as an argument")
+        "qwen" => simple(["-p"], ["-p", "--prompt"])
+        "goose" => .Unsupported("no flag that takes the prompt as an argument")
+        "aider" => simple(["--message"], ["-m", "--message", "--msg"])
+        _ => return .None
+    })
+}
+
+fn continue_alias(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "claude" | "pi" | "grok" | "qwen" => simple(["--continue"], ["-c", "--continue"])
+        "codex" => .Pass(Argv { argv: ["--last"], same: ["--last"], sub: "resume", after: "exec" })
+        "opencode" | "kilo" => .Pass(Argv { argv: ["--continue"], same: ["-c", "--continue"], after: "run" })
+        "fx" => .Pass(Argv { argv: ["--continue"], same: ["-c", "--continue"], under: "ask", under_tokens: ["--resume", "last"] })
+        "pool" => .Unsupported("no flag to continue an interactive session")
+        "goose" => .Unsupported("no flag to continue without naming a subcommand")
+        "aider" => simple(["--restore-chat-history"], ["--restore-chat-history"])
+        "crush" => simple(["--continue"], ["-C", "--continue"])
+        _ => return .None
+    })
+}
+
+fn resume_alias(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "claude" | "grok" | "pool" | "qwen" => .Pass(Argv { argv: ["--resume", "{}"], same: ["-r", "--resume"], bare: .Some(["--resume"]) })
+        "codex" => .Pass(Argv { argv: ["{}"], bare: .Some([]), under: "exec", under_tokens: ["--last"], sub: "resume", after: "exec" })
+        "opencode" | "kilo" => .Pass(Argv { argv: ["--session", "{}"], same: ["-s", "--session"], after: "run" })
+        "pi" => .Pass(Argv { argv: ["--session", "{}"], same: ["--session", "-r", "--resume"], bare: .Some(["--resume"]) })
+        "fx" => .Pass(Argv { argv: ["--resume", "{}"], same: ["--resume", "--resume-last"], bare: .Some(["--resume"]), under: "ask", under_tokens: ["--resume", "last"] })
+        "goose" => .Pass(Argv { argv: ["--resume", "--session-id", "{}"], same: ["--session-id"], bare: .Some(["--resume"]), after: "run" })
+        "aider" => .Unsupported("no flag to resume a session by id")
+        "crush" => simple(["--session", "{}"], ["-s", "--session"])
+        _ => return .None
+    })
+}
+
+fn system_alias(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "claude" | "pi" | "qwen" => simple(["--system-prompt", "{}"], ["--system-prompt"])
+        "fx" => .Pass(Argv { argv: ["--system", "{}"], same: ["--system"], after: "ask" })
+        "grok" => simple(["--system-prompt-override", "{}"], ["--system-prompt-override", "--system-prompt"])
+        "goose" => .Pass(Argv { argv: ["--system", "{}"], same: ["--system"], after: "run" })
+        "codex" | "opencode" | "pool" | "aider" | "crush" | "kilo" => .Unsupported("no system-prompt flag")
+        _ => return .None
+    })
+}
+
+fn append_system(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "claude" | "pi" | "qwen" => simple(["--append-system-prompt", "{}"], ["--append-system-prompt"])
+        "fx" => .Unsupported("no flag to append to the system prompt")
+        "grok" => simple(["--rules", "{}"], ["--rules"])
+        "goose" => .Pass(Argv { argv: ["--system", "{}"], same: ["--system"], after: "run" })
+        "codex" | "opencode" | "pool" | "aider" | "crush" | "kilo" => .Unsupported("no system-prompt flag")
+        _ => return .None
+    })
+}
+
+fn add_dir(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "claude" | "fx" => simple(["--add-dir", "{}"], ["--add-dir"])
+        "codex" => .Pass(Argv { argv: ["--add-dir", "{}"], same: ["--add-dir"], before: "resume" })
+        "qwen" => simple(["--add-dir={}"], ["--add-dir", "--include-directories"])
+        "opencode" | "pi" | "grok" | "pool" | "goose" | "aider" | "crush" | "kilo" => .Unsupported("no flag to add a directory")
+        _ => return .None
+    })
+}
+
+fn cwd_alias(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "codex" => .Pass(Argv { argv: ["--cd", "{}"], same: ["-C", "--cd"], before: "resume" })
+        "grok" => simple(["--cwd", "{}"], ["--cwd"])
+        "pool" => simple(["--directory", "{}"], ["-C", "-d", "--directory"])
+        "crush" => simple(["--cwd", "{}"], ["-c", "--cwd"])
+        "claude" | "opencode" | "pi" | "fx" | "qwen" | "goose" | "aider" | "kilo" => .Unsupported("no working-directory flag")
+        _ => return .None
+    })
+}
+
+fn max_turns(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "claude" | "grok" => simple(["--max-turns", "{}"], ["--max-turns"])
+        "qwen" => simple(["--max-session-turns", "{}"], ["--max-session-turns"])
+        "goose" => .Pass(Argv { argv: ["--max-turns", "{}"], same: ["--max-turns"], after: "run" })
+        "codex" | "opencode" | "pi" | "fx" | "pool" | "aider" | "crush" | "kilo" => .Unsupported("no turn-limit flag")
+        _ => return .None
+    })
+}
+
+fn no_tools(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "claude" => simple(["--tools="], ["--tools"])
+        "pi" => simple(["--no-tools"], ["--no-tools", "-nt"])
+        "codex" | "opencode" | "fx" | "grok" | "pool" | "qwen" | "goose" | "aider" | "crush" | "kilo" => .Unsupported("no tools switch")
+        _ => return .None
+    })
+}
+
+fn no_skills(agent: str) -> Option<Native> {
+    .Some(match agent {
+        "claude" => simple(["--disable-slash-commands"], ["--disable-slash-commands"])
+        "pi" => simple(["--no-skills"], ["--no-skills", "-ns"])
+        "opencode" | "grok" | "crush" | "kilo" => .Handled
+        "codex" | "fx" | "pool" | "qwen" | "goose" | "aider" => .Unsupported("no skills switch")
+        _ => return .None
+    })
+}
+
+fn native(rank: u64, agent: str) -> Option<Native> {
+    match rank {
+        0 => yolo(agent)
+        1 => effort(agent)
+        2 => print_alias(agent)
+        3 => continue_alias(agent)
+        4 => resume_alias(agent)
+        5 => system_alias(agent)
+        6 => append_system(agent)
+        7 => add_dir(agent)
+        8 => cwd_alias(agent)
+        9 => max_turns(agent)
+        10 => no_tools(agent)
+        11 => no_skills(agent)
+        _ => .None
+    }
+}
+
+fn takes(rank: u64) -> Takes {
+    match rank {
+        0 | 2 | 3 | 10 | 11 => .Nothing
+        4 => .Optional
+        _ => .Value
+    }
+}
+
+/// The alias with this name or other spelling, by its place in the table.
+fn rank_of(name: str) -> Option<u64> {
+    let all = names()
+    for i in 0..all.len() {
+        if all[i] == name { return .Some(i) }
+    }
+    if name == "tools-off" { return .Some(10) }
+    if name == "skills-off" { return .Some(11) }
+    .None
+}
+
+pub struct Translated {
+    args: Vec<str> = []
+    /// One line per alias the agent has no flag for.
+    notices: Vec<str> = []
+    /// Env vars to set on the child.
+    env: Vec<(str, str)> = []
+}
+
+struct Piece {
+    user: bool = true
+    text: str = ""
+    tokens: Vec<str> = []
+    anchor: str = ""
+    anchor_always: bool = false
+    anchor_before: bool = false
+    under: str = ""
+    under_tokens: Vec<str> = []
+    under_note: str = ""
+    typed: str = ""
+}
+
+struct Used {
+    rank: u64
+    typed: str
+    value: Option<str>
+    at: u64
+}
+
+struct Hit {
+    rank: u64
+    name: str
+    inline: Option<str>
+}
+
+/// `--name` / `--name=value` naming a portable alias anyr does not already own.
+fn alias_at(token: str, owned: Vec<str>) -> Option<Hit> {
+    if !token.starts_with("--") { return .None }
+    let body = "${token[2..]}"
+    let name = body.clone()
+    let inline: Option<str> = .None
+    match (try std.text.find(body, "=")).ok() {
+        .Some(at) => {
+            name = "${body[..at]}"
+            inline = .Some("${body[at + 1..]}")
+        }
+        .None => {}
+    }
+    let rank = rank_of(name)?
+    if owned.contains(name) { return .None }
+    if takes(rank) is .Nothing && inline.is_some() { return .None }
+    .Some(Hit { rank, name, inline })
+}
+
+fn chain(pieces: Vec<Piece>, known: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..pieces.len() {
+        if !pieces[i].user { continue }
+        if pieces[i].text.starts_with("-") { continue }
+        if !known.contains(pieces[i].text) { break }
+        out.push(i)
+    }
+    out
+}
+
+fn is_user(p: Piece, word: str) -> bool { p.user && p.text == word }
+
+fn push_piece(mut out: Vec<str>, p: Piece) {
+    if p.user {
+        out.push(p.text.clone())
+    } else {
+        for t in p.tokens { out.push(t.clone()) }
+    }
+}
+
+fn subcommands(agent: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for rank in 0..12 {
+        match native(rank, agent) {
+            .Some(n) => match n {
+                .Pass(a) => {
+                    if !a.sub.is_empty() { out.push(a.sub.clone()) }
+                    if !a.after.is_empty() { out.push(a.after.clone()) }
+                }
+                _ => {}
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+fn present(same: Vec<str>, pieces: Vec<Piece>) -> bool {
+    for p in pieces {
+        if !p.user { continue }
+        for s in same {
+            let eq = "$s="
+            if p.text == s || p.text.starts_with(eq) { return true }
+        }
+    }
+    false
+}
+
+struct SubUse {
+    rank: u64
+    sub: str
+    after: str
+}
+
+/// Map portable aliases in an agent's args to the agent's own argv. `lead`
+/// holds aliases anyr already parsed; they go first. Tokens from `raw_from`
+/// (the `--` boundary) on stay raw.
+pub fn apply(agent: str, lead: Vec<(str, Option<str>)>, args: Vec<str>, raw_from: u64) -> Translated needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let owned = match anyr.cmd.dispatch.launch_flags(agent) {
+        .Some(f) => f
+        .None => return Translated { args: args.clone() }
+    }
+    let raw = if raw_from < args.len() { raw_from } else { args.len() }
+    let pieces: Vec<Piece> = []
+    let uses: Vec<Used> = []
+    for l in lead {
+        if rank_of(l.0) is .Some(rank) {
+            uses.push(Used { rank, typed: l.0.clone(), value: l.1.clone(), at: pieces.len() })
+            pieces.push(Piece { user: false })
+        }
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let hit: Option<Hit> = if i < raw { alias_at(args[i], owned) } else { .None }
+        let h = match hit {
+            .Some(h) => move h
+            .None => {
+                pieces.push(Piece { text: args[i].clone() })
+                i += 1
+                continue
+            }
+        }
+        let next: Option<str> = if i + 1 < raw { .Some(args[i + 1].clone()) } else { .None }
+        let value: Option<str> = match takes(h.rank) {
+            .Nothing => .None
+            .Value => match h.inline {
+                .Some(v) => .Some(v.clone())
+                .None => {
+                    let v: Option<str> = match next {
+                        .Some(n) => if n.starts_with("--") { .None } else { .Some(n.clone()) }
+                        .None => .None
+                    }
+                    if v is .None {
+                        fail anyr.exit.err("Flag --${h.name} requires a value.")
+                    }
+                    i += 1
+                    v
+                }
+            }
+            .Optional => match h.inline {
+                .Some(v) => .Some(v.clone())
+                .None => {
+                    let v: Option<str> = match next {
+                        .Some(n) => if n.starts_with("-") { .None } else { .Some(n.clone()) }
+                        .None => .None
+                    }
+                    if v.is_some() { i += 1 }
+                    v
+                }
+            }
+        }
+        uses.push(Used { rank: h.rank, typed: h.name.clone(), value, at: pieces.len() })
+        pieces.push(Piece { user: false })
+        i += 1
+    }
+
+    let out = Translated {}
+    let subs: Vec<SubUse> = []
+    for u in uses {
+        let what = match native(u.rank, agent) {
+            .Some(n) => n
+            .None => continue
+        }
+        let typed = u.typed.clone()
+        let a = match what {
+            .Handled => continue
+            .EnvSet(name, value) => {
+                out.env.push((name.clone(), value.clone()))
+                continue
+            }
+            .Unsupported(reason) => {
+                out.notices.push("$agent has $reason; ignoring --$typed.")
+                continue
+            }
+            .Pass(a) => a.clone()
+        }
+        // Only `append-system` and `add-dir` forward every use.
+        let repeatable = u.rank == 6 || u.rank == 7
+        if !repeatable && present(a.same, pieces) { continue }
+        let bare = takes(u.rank) is .Optional && u.value.is_none()
+        let template: Vec<str> = if bare {
+            match a.bare {
+                .Some(b) => b.clone()
+                .None => {
+                    out.notices.push("$agent needs a value for --$typed; ignoring --$typed.")
+                    continue
+                }
+            }
+        } else {
+            a.argv.clone()
+        }
+        let value: Option<str> = match u.value {
+            .Some(v) => .Some(if a.levels.is_empty() { v.clone() } else { anyr.spawn.clamp_level(a.levels, v) })
+            .None => .None
+        }
+        let tokens: Vec<str> = []
+        for t in template {
+            match value {
+                .Some(v) => tokens.push(t.replace("{}", v))
+                .None => tokens.push(t.clone())
+            }
+        }
+        let anchor = ""
+        let always = false
+        let before = false
+        if !a.sub.is_empty() {
+            anchor = a.sub.clone()
+            always = true
+        } else if !a.after.is_empty() {
+            anchor = a.after.clone()
+        } else if !a.before.is_empty() {
+            anchor = a.before.clone()
+            always = true
+            before = true
+        }
+        let has_under = !a.under.is_empty() && value.is_none()
+        let piece = Piece {
+            user: false
+            tokens
+            anchor
+            anchor_always: always
+            anchor_before: before
+            under: if has_under { a.under.clone() } else { "" }
+            under_tokens: a.under_tokens.clone()
+            under_note: a.under_note.clone()
+            typed: typed.clone()
+        }
+        let at = u.at
+        pieces[at] = move piece
+        if !a.sub.is_empty() { subs.push(SubUse { rank: u.rank, sub: a.sub.clone(), after: a.after.clone() }) }
+    }
+
+    let known = subcommands(agent)
+    // By place in the table, so codex `--print --continue` is `exec resume`.
+    for rank in 0..12 {
+        for s in subs {
+            if s.rank != rank { continue }
+            let c = chain(pieces, known)
+            let have = false
+            for k in c {
+                if is_user(pieces[k], s.sub) { have = true }
+            }
+            if have { continue }
+            let at: u64 = 0
+            if !s.after.is_empty() {
+                let found = false
+                for k in c {
+                    if !found && is_user(pieces[k], s.after) {
+                        at = k + 1
+                        found = true
+                    }
+                }
+            }
+            let next: Vec<Piece> = []
+            for j in 0..pieces.len() + 1 {
+                if j == at { next.push(Piece { text: s.sub.clone() }) }
+                if j < pieces.len() { next.push(copy_piece(pieces[j])) }
+            }
+            pieces = move next
+        }
+    }
+
+    let c = chain(pieces, known)
+    let in_chain: Vec<str> = []
+    for k in c { in_chain.push(pieces[k].text.clone()) }
+    let user_tokens: Vec<str> = []
+    for p in pieces {
+        if p.user { user_tokens.push(p.text.clone()) }
+    }
+    for i in 0..pieces.len() {
+        if pieces[i].user || pieces[i].under.is_empty() { continue }
+        if !in_chain.contains(pieces[i].under) { continue }
+        // #221: a token the user already typed is not added again.
+        let typed_already = false
+        for t in pieces[i].under_tokens {
+            if user_tokens.contains(t) { typed_already = true }
+        }
+        let none: Vec<str> = []
+        let replacement: Vec<str> = if typed_already { none } else { pieces[i].under_tokens.clone() }
+        if !pieces[i].under_note.is_empty() {
+            let under = pieces[i].under.clone()
+            let note = pieces[i].under_note.clone()
+            let typed = pieces[i].typed.clone()
+            out.notices.push("$agent $under has $note; ignoring --$typed.")
+        }
+        pieces[i].tokens = move replacement
+    }
+
+    // Where each anchored piece moves: (index of the subcommand, before it).
+    let targets: Vec<Option<(u64, bool)>> = []
+    for i in 0..pieces.len() {
+        let target: Option<(u64, bool)> = .None
+        if !pieces[i].user && !pieces[i].anchor.is_empty() {
+            for k in c {
+                if target.is_none() && is_user(pieces[k], pieces[i].anchor) {
+                    if pieces[i].anchor_always || i < k { target = .Some((k, pieces[i].anchor_before)) }
+                    break
+                }
+            }
+        }
+        targets.push(move target)
+    }
+    for i in 0..pieces.len() {
+        for j in 0..pieces.len() {
+            if targets[j] is .Some(t) {
+                if t.0 == i && t.1 { push_piece(mut out.args, pieces[j]) }
+            }
+        }
+        if targets[i].is_none() { push_piece(mut out.args, pieces[i]) }
+        for j in 0..pieces.len() {
+            if targets[j] is .Some(t) {
+                if t.0 == i && !t.1 { push_piece(mut out.args, pieces[j]) }
+            }
+        }
+    }
+    out
+}
+
+fn copy_piece(p: Piece) -> Piece {
+    Piece {
+        user: p.user
+        text: p.text.clone()
+        tokens: p.tokens.clone()
+        anchor: p.anchor.clone()
+        anchor_always: p.anchor_always
+        anchor_before: p.anchor_before
+        under: p.under.clone()
+        under_tokens: p.under_tokens.clone()
+        under_note: p.under_note.clone()
+        typed: p.typed.clone()
+    }
+}
+
+/// A flag's words, sorted, with `off` / `disable` read as `no`.
+fn words(name: str) -> str {
+    let w: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for p in name.split("-") {
+        let word: str = if p == "off" || p == "disable" { "no" } else { p.clone() }
+        let n: u64 = w.get_cloned(word.clone()) ?? 0
+        w.insert(word, n + 1)
+    }
+    let out = ""
+    for e in w.entries_cloned() {
+        for _ in 0..e.1 { out.push("${e.0} ") }
+    }
+    out
+}
+
+fn is_name_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-'
+}
+
+/// Long flag names in help text, without the `--`.
+fn long_flags(help: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = help.len()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= n {
+        if i < n && is_name_byte(help.byte(i)) {
+            i += 1
+            continue
+        }
+        if i > start + 2 && help.byte(start) == '-' && help.byte(start + 1) == '-' {
+            let name = "${help[start + 2..i]}"
+            while name.ends_with("-") { name = "${name[..name.len() - 1]}" }
+            if !name.is_empty() && name.byte(0) != '-' && !out.contains(name) { out.push(name) }
+        }
+        i += 1
+        start = i
+    }
+    out
+}
+
+/// One hint line after the agent failed right at launch: the first flag the
+/// user forwarded that the agent's `--help` does not list, and the listed flag
+/// closest to it.
+pub fn unknown_flag_hint(agent: str, help: str, forwarded: Vec<str>, raw_from: u64) -> Option<str> {
+    let none: Vec<str> = []
+    let owned = anyr.cmd.dispatch.launch_flags(agent) ?? none
+    let listed = long_flags(help)
+    let mapped: Vec<str> = []
+    for rank in 0..12 {
+        match native(rank, agent) {
+            .Some(n) => match n {
+                .Pass(a) => { for t in a.argv { mapped.push(t.clone()) } }
+                _ => {}
+            }
+            .None => {}
+        }
+    }
+    let unknown: Option<str> = .None
+    for i in 0..forwarded.len() {
+        if i < raw_from && alias_at(forwarded[i], owned).is_some() { continue }
+        if !forwarded[i].starts_with("--") { continue }
+        let parts = "${forwarded[i][2..]}".split("=")
+        let name = parts[0].clone()
+        let flag = "--$name"
+        if !name.is_empty() && !listed.contains(name) && !mapped.contains(flag) {
+            unknown = .Some(name)
+            break
+        }
+    }
+    let name = unknown?
+    let closest: Option<str> = .None
+    for l in listed {
+        if closest.is_none() && words(l) == words(name) { closest = .Some(l.clone()) }
+    }
+    if closest.is_none() {
+        let best: u64 = 3
+        for l in listed {
+            let d = anyr.cmd.dispatch.edit_distance(name, l)
+            if d < best {
+                best = d
+                closest = .Some(l.clone())
+            }
+        }
+    }
+    match closest {
+        .Some(l) => .Some("$agent does not list --$name in its --help. Did you mean --$l?")
+        .None => .Some("$agent does not list --$name in its --help.")
     }
 }
