@@ -21,7 +21,7 @@ on:
       - ".github/workflows/langs.yml"
       - ".github/actions/setup-blood/**"
   schedule:
-    - cron: "43 4 * * 1"
+    - cron: "43 4 * * *"
   workflow_dispatch:
 
 permissions:
