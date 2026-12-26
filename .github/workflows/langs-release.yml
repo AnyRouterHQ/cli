@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+# A rerun of release-binaries starts this again: never two uploads at once.
+concurrency:
+  group: langs-release-${{ inputs.tag }}
+
 jobs:
   plan:
     runs-on: ubuntu-latest

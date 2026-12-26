@@ -186,6 +186,18 @@ fn workflow_files_exist_and_do_not_auto_merge() {
         binaries.contains("release not found"),
         "uploads must retry release-not-found inline (historical tags lack helper scripts)"
     );
+    // A public binary without its checksum makes the installer stop, so only
+    // the last job publishes, and the checksums go first.
+    let (builds, publish) = binaries.split_once("\n  checksums:\n").unwrap();
+    assert!(
+        !builds.contains("gh release upload"),
+        "build jobs must hand their binary to the checksums job"
+    );
+    let checksums = publish.find("upload dist/checksums.txt");
+    assert!(
+        checksums.is_some() && checksums < publish.find("upload dist/anyr*"),
+        "checksums.txt must be public before the binaries"
+    );
     // A tag checkout may predate a helper script, so each one runs only
     // behind an existence check.
     for call in binaries.split("bash scripts/").skip(1) {

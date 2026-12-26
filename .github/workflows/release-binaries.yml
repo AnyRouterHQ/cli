@@ -13,9 +13,8 @@ on:
 permissions:
   contents: write
 
-# Upload retry is inlined in each gh release upload step so
-# workflow_dispatch of an older tag still uploads. The tag checkout used
-# to compile binaries may not contain helper scripts added later.
+# The upload retry is inlined so workflow_dispatch of an older tag still
+# uploads: its checkout may not contain helper scripts added later.
 
 jobs:
   build:
@@ -146,30 +145,11 @@ jobs:
         with:
           subject-path: ${{ matrix.asset }}
 
-      - name: upload ${{ matrix.asset }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          n=1
-          while true; do
-            if out=$(gh release upload "${RELEASE_TAG}" "${{ matrix.asset }}" --clobber 2>&1); then
-              printf '%s\n' "$out"
-              break
-            fi
-            printf '%s\n' "$out" >&2
-            if ! printf '%s\n' "$out" | grep -qi 'release not found'; then
-              exit 1
-            fi
-            if [ "$n" -ge 3 ]; then
-              echo "gh release upload failed: release not found after 3 attempts (${RELEASE_TAG})" >&2
-              exit 1
-            fi
-            sleep $((n * 5))
-            n=$((n + 1))
-          done
+      # Not to the release: a binary there without checksums.txt breaks installs.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-${{ matrix.asset }}
+          path: ${{ matrix.asset }}
 
       - uses: actions/upload-artifact@v4
         with:
@@ -222,30 +202,10 @@ jobs:
         with:
           subject-path: anyr.wasm
 
-      - name: upload wasm assets
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          n=1
-          while true; do
-            if out=$(gh release upload "${RELEASE_TAG}" anyr.wasm --clobber 2>&1); then
-              printf '%s\n' "$out"
-              break
-            fi
-            printf '%s\n' "$out" >&2
-            if ! printf '%s\n' "$out" | grep -qi 'release not found'; then
-              exit 1
-            fi
-            if [ "$n" -ge 3 ]; then
-              echo "gh release upload failed: release not found after 3 attempts (${RELEASE_TAG})" >&2
-              exit 1
-            fi
-            sleep $((n * 5))
-            n=$((n + 1))
-          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-anyr.wasm
+          path: anyr.wasm
 
       - uses: actions/upload-artifact@v4
         with:
@@ -267,7 +227,13 @@ jobs:
           # Workflow revision, not the tag: historical tags lack newer scripts.
           ref: ${{ github.sha }}
 
-      - name: generate and upload checksums.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: asset-*
+          path: dist
+          merge-multiple: true
+
+      - name: publish checksums.txt, then the binaries
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -275,7 +241,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          gh release download "${RELEASE_TAG}" --dir dist --pattern 'anyr-*' || true
+          # A rerun may bring one platform only: keep the ones already released.
+          gh release download "${RELEASE_TAG}" --dir released --pattern 'anyr-*' || true
+          for f in released/anyr-*; do
+            case "$f" in *'*' | */anyr-blood-* | */anyr-rust-* | */anyr-langs-*) continue ;; esac
+            [ -e "dist/${f##*/}" ] || cp "$f" dist/
+          done
           count="$(find dist -maxdepth 1 -type f -name 'anyr-*' | wc -l | tr -d ' ')"
           echo "binaries on ${RELEASE_TAG}: ${count}"
           ls -la dist || true
@@ -286,23 +257,29 @@ jobs:
           ( cd dist && sha256sum anyr-* > checksums.txt )
           test -s dist/checksums.txt
           cat dist/checksums.txt
-          n=1
-          while true; do
-            if out=$(gh release upload "${RELEASE_TAG}" dist/checksums.txt --clobber 2>&1); then
-              printf '%s\n' "$out"
-              break
-            fi
-            printf '%s\n' "$out" >&2
-            if ! printf '%s\n' "$out" | grep -qi 'release not found'; then
-              exit 1
-            fi
-            if [ "$n" -ge 3 ]; then
-              echo "gh release upload failed: release not found after 3 attempts (${RELEASE_TAG})" >&2
-              exit 1
-            fi
-            sleep $((n * 5))
-            n=$((n + 1))
-          done
+          upload() {
+            local n=1 out
+            while true; do
+              if out=$(gh release upload "${RELEASE_TAG}" "$@" --clobber 2>&1); then
+                printf '%s\n' "$out"
+                return
+              fi
+              printf '%s\n' "$out" >&2
+              if ! printf '%s\n' "$out" | grep -qi 'release not found'; then
+                exit 1
+              fi
+              if [ "$n" -ge 3 ]; then
+                echo "gh release upload failed: release not found after 3 attempts (${RELEASE_TAG})" >&2
+                exit 1
+              fi
+              sleep $((n * 5))
+              n=$((n + 1))
+            done
+          }
+          # In this order: with no binary yet the installer takes the release
+          # before, but a binary without a checksum makes it stop.
+          upload dist/checksums.txt
+          upload dist/anyr*
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
