@@ -1,0 +1,597 @@
+/// `anyr config get|set|unset <key>`: launcher and update settings by one
+/// dotted name each (src/cmd/settings.rs). Values live in the existing
+/// config.yaml fields, which the TypeScript CLI also reads.
+namespace anyr.cmd.settings
+
+@derive(Copy, Eq)
+pub enum Tier {
+    Haiku
+    Sonnet
+    Opus
+    Fable
+}
+
+pub const TIERS: [Tier; 4] = [.Haiku, .Sonnet, .Opus, .Fable]
+
+pub fn Tier.name(t: Tier) -> str {
+    match t {
+        .Haiku => "haiku"
+        .Sonnet => "sonnet"
+        .Opus => "opus"
+        .Fable => "fable"
+    }
+}
+
+@derive(Eq)
+pub enum Setting {
+    /// `launcher.agent` → `profiles.<active>.default_tool`
+    DefaultAgent
+    /// `launcher.<agent>.model` → `agents.<id>.default_model`
+    Model(str)
+    /// `launcher.<agent>.effort` → `agents.<id>.effort`
+    Effort(str)
+    /// `launcher.<agent>.args` → `agents.<id>.args`
+    Args(str)
+    /// `launcher.<agent>.yolo` → `tools.<id>.yolo`
+    Yolo(str)
+    /// `launcher.<agent>.account` → `agents.<id>.profile`
+    Account(str)
+    /// `launcher.<agent>.exacto` → `agents.<id>.provider.sort`
+    Exacto(str)
+    /// `launcher.<agent>.tools` → `agents.<id>.require_params`
+    Tools(str)
+    /// `launcher.<agent>.context_1m` → `agents.<id>.min_context`
+    Context1m(str)
+    /// `launcher.claude.<tier>` → `profiles.<active>.claude_<tier>`
+    ClaudeTier(Tier)
+    /// `launcher.team.<role>` → `team.<role>`
+    TeamRole(anyr.team.Role)
+    /// `launcher.<agent>.<role>` → `agents.<id>.<role>`
+    AgentRole(str, anyr.team.Role)
+    /// `launcher.skills` → `skills`
+    Skills
+    /// `launcher.mcp_auto` → `mcp.auto`
+    McpAuto
+    /// `launcher.show_uninstalled` → `show_uninstalled`
+    ShowUninstalled
+    /// `update.auto` → `auto_update`
+    UpdateAuto
+    /// `update.channel` → `channel`
+    UpdateChannel
+}
+
+const KEYS_HELP: str = "launcher.agent, launcher.<agent>.model, launcher.<agent>.effort, launcher.<agent>.args, launcher.<agent>.yolo, launcher.<agent>.account, launcher.<agent>.exacto, launcher.<agent>.tools, launcher.<agent>.context_1m, launcher.claude.{haiku,sonnet,opus,fable}, launcher.team.{think,code,fast}, launcher.<agent>.{think,code,fast}, launcher.skills, launcher.mcp_auto, launcher.show_uninstalled, update.auto, update.channel"
+
+/// The dotted name `config set` takes for this setting.
+pub fn Setting.key(s: Setting) -> str {
+    match s {
+        .DefaultAgent => "launcher.agent"
+        .Model(id) => field(id, "model")
+        .Effort(id) => field(id, "effort")
+        .Args(id) => field(id, "args")
+        .Yolo(id) => field(id, "yolo")
+        .Account(id) => field(id, "account")
+        .Exacto(id) => field(id, "exacto")
+        .Tools(id) => field(id, "tools")
+        .Context1m(id) => field(id, "context_1m")
+        .ClaudeTier(tier) => field("claude", tier.name())
+        .TeamRole(role) => field("team", role.name())
+        .AgentRole(id, role) => field(id, role.name())
+        .Skills => "launcher.skills"
+        .McpAuto => "launcher.mcp_auto"
+        .ShowUninstalled => "launcher.show_uninstalled"
+        .UpdateAuto => "update.auto"
+        .UpdateChannel => "update.channel"
+    }
+}
+
+fn field(id: str, f: str) -> str { "launcher.$id.$f" }
+
+fn known_agent(id: str) -> Option<str> { anyr.agents.canonical_id(id) }
+
+fn agent_ids() -> str { std.text.join(anyr.agents.ids(), ", ") }
+
+fn role_named(name: str) -> Option<anyr.team.Role> {
+    for role in anyr.team.all_roles() {
+        if role.name() == name { return .Some(role) }
+    }
+    .None
+}
+
+fn tier_named(name: str) -> Option<Tier> {
+    for tier in TIERS {
+        if tier.name() == name { return .Some(tier) }
+    }
+    .None
+}
+
+pub fn parse_key(key: str) -> Setting needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let unknown = anyr.cmd.dispatch.hint("unknown setting \"$key\"; settings: ${KEYS_HELP}")
+    let parts = key.split(".")
+    let n = parts.len()
+    if n < 2 { fail unknown }
+    if parts[0] == "update" && n == 2 {
+        if parts[1] == "auto" { return .UpdateAuto }
+        if parts[1] == "channel" { return .UpdateChannel }
+        fail unknown
+    }
+    if parts[0] != "launcher" { fail unknown }
+    if n == 2 {
+        if parts[1] == "agent" { return .DefaultAgent }
+        if parts[1] == "skills" { return .Skills }
+        if parts[1] == "mcp_auto" { return .McpAuto }
+        if parts[1] == "show_uninstalled" { return .ShowUninstalled }
+        fail unknown
+    }
+    if n != 3 { fail unknown }
+    let second = "${parts[1]}"
+    let third = "${parts[2]}"
+    if second == "team" {
+        match role_named(third) {
+            .Some(role) => return .TeamRole(role)
+            .None => fail unknown
+        }
+    }
+    if second == "claude" {
+        if tier_named(third) is .Some(tier) { return .ClaudeTier(tier) }
+    }
+    let id = match known_agent(second) {
+        .Some(id) => id
+        .None => fail anyr.cmd.dispatch.hint("unknown agent \"$second\" in \"$key\"; agents: ${agent_ids()}")
+    }
+    if third == "model" { return .Model(move id) }
+    if third == "effort" { return .Effort(move id) }
+    if third == "args" { return .Args(move id) }
+    if third == "yolo" { return .Yolo(move id) }
+    if third == "account" { return .Account(move id) }
+    if third == "exacto" { return .Exacto(move id) }
+    if third == "tools" { return .Tools(move id) }
+    if third == "context_1m" { return .Context1m(move id) }
+    // Only an agent that can run a team has roles to set.
+    match role_named(third) {
+        .Some(role) => {
+            if !anyr.team.roles(id).contains(role) { fail unknown }
+            .AgentRole(move id, role)
+        }
+        .None => fail unknown
+    }
+}
+
+fn tier_get(p: anyr.config.Profile, tier: Tier) -> Option<str> {
+    match tier {
+        .Haiku => p.claude_haiku.clone()
+        .Sonnet => p.claude_sonnet.clone()
+        .Opus => p.claude_opus.clone()
+        .Fable => p.claude_fable.clone()
+    }
+}
+
+fn tier_set(mut p: anyr.config.Profile, tier: Tier, value: Option<str>) {
+    match tier {
+        .Haiku => { p.claude_haiku = value.clone() }
+        .Sonnet => { p.claude_sonnet = value.clone() }
+        .Opus => { p.claude_opus = value.clone() }
+        .Fable => { p.claude_fable = value.clone() }
+    }
+}
+
+/// The account whose profile holds Claude's tier models: its bound account
+/// when it has one, else the active one.
+pub fn tier_account(cfg: anyr.config.Config) -> str {
+    if cfg.agent_binding("claude") is .Some(b) {
+        if b.profile is .Some(name) {
+            let name = "${name.trim()}"
+            if cfg.profiles.contains(name) { return name }
+        }
+    }
+    cfg.active_profile.clone()
+}
+
+fn nonempty(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => {
+            let t = s.trim()
+            if t.is_empty() { .None } else { .Some("$t") }
+        }
+        .None => .None
+    }
+}
+
+fn binding(cfg: anyr.config.Config, id: str) -> anyr.config.AgentBinding {
+    cfg.agent_binding(id) ?? anyr.config.AgentBinding.empty()
+}
+
+fn on_off(v: Option<bool>) -> Option<str> {
+    match v {
+        .Some(on) => .Some("$on")
+        .None => .None
+    }
+}
+
+fn when_true(on: bool) -> Option<str> { if on { .Some("true") } else { .None } }
+
+/// The stored value, or None when the setting is not set on this machine.
+pub fn get(cfg: anyr.config.Config, setting: Setting) -> Option<str> {
+    match setting {
+        .DefaultAgent => {
+            let p = cfg.profiles.get_cloned(cfg.active_profile) ?? anyr.config.Profile.empty()
+            nonempty(p.default_tool)
+        }
+        .Model(id) => nonempty(binding(cfg, id).default_model)
+        .Effort(id) => nonempty(binding(cfg, id).effort)
+        .Args(id) => {
+            let joined = std.text.join(binding(cfg, id).args, " ")
+            if joined.is_empty() { .None } else { .Some(joined) }
+        }
+        .Yolo(id) => match cfg.tools.get_cloned(id) {
+            .Some(t) => if t.extra.contains("yolo") { .Some(if extra_flag(t, "yolo") { "true" } else { "false" }) } else { .None }
+            .None => .None
+        }
+        .Account(id) => nonempty(binding(cfg, id).profile)
+        .Exacto(id) => when_true(binding(cfg, id).routing.wants_exacto())
+        .Tools(id) => when_true(binding(cfg, id).routing.requires_tools())
+        .Context1m(id) => when_true(binding(cfg, id).routing.requires_1m_context())
+        .ClaudeTier(tier) => match cfg.profiles.get_cloned(tier_account(cfg)) {
+            .Some(p) => nonempty(tier_get(p, tier))
+            .None => .None
+        }
+        .TeamRole(role) => nonempty(cfg.team.get(role))
+        .AgentRole(id, role) => nonempty(binding(cfg, id).team.get(role))
+        .Skills => nonempty(cfg.skills)
+        .McpAuto => on_off(cfg.mcp_auto)
+        .ShowUninstalled => on_off(cfg.show_uninstalled)
+        .UpdateAuto => on_off(cfg.auto_update)
+        .UpdateChannel => nonempty(cfg.channel)
+    }
+}
+
+/// `ToolConfig::extra_flag` (src/spawn.rs).
+pub fn extra_flag(t: anyr.spawn.ToolConfig, key: str) -> bool {
+    match t.extra.get_cloned(key) {
+        .Some(v) => match v {
+            .Bool(b) => b
+            .Int(n) => n != 0
+            .Str(s) => {
+                let s = s.trim()
+                s == "1" || std.text.eq_ignore_ascii_case(s, "true") || std.text.eq_ignore_ascii_case(s, "yes")
+            }
+            _ => false
+        }
+        .None => false
+    }
+}
+
+fn parse_bool(key: str, value: str) -> bool needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let v = std.text.ascii_lower_str(value.trim())
+    if anyr.one_of(v, ["true", "on", "yes", "1"]) { return true }
+    if anyr.one_of(v, ["false", "off", "no", "0"]) { return false }
+    fail anyr.cmd.dispatch.hint("$key takes true or false, not \"$value\"")
+}
+
+fn parse_opt_bool(key: str, value: Option<str>) -> Option<bool> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match value {
+        .Some(v) => .Some(parse_bool(key, v)?)
+        .None => .None
+    }
+}
+
+/// `spawn::normalize_effort`: a known level in lower case.
+pub fn normalize_effort(key: str, raw: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let value = std.text.ascii_lower_str(raw.trim())
+    let levels = anyr.spawn.reasoning_levels()
+    if !levels.contains(value) {
+        fail anyr.cmd.dispatch.hint("Invalid $key \"$raw\". Expected one of: ${std.text.join(levels, ", ")}.")
+    }
+    value
+}
+
+/// `launcher.skills` as it is saved: a plugin directory, spelled in full.
+fn absolute_dir(dir: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let full = try {
+        std.path.resolve(dir)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail anyr.cmd.dispatch.hint("launcher.skills is off or a plugin directory; $dir: ${anyr.config.io_text(kind)}")
+    }
+    if anyr.cmd.settings.skill_count(full) == 0 {
+        fail anyr.cmd.dispatch.hint("$dir is not a plugin directory: it has no skills/<name>/SKILL.md.")
+    }
+    full
+}
+
+/// How many `skills/<name>/SKILL.md` a plugin directory holds.
+pub fn skill_count(dir: str) -> u64 needs { anyr.Cli } {
+    let skills = std.path.join(dir, "skills")
+    let entries = try {
+        std.sys.Fs.list(skills)?
+    } catch {
+        std.sys.IoError { .. } => return 0
+    }
+    let n: u64 = 0
+    for e in entries {
+        if std.sys.Fs.exists(std.path.join(std.path.join(skills, e.name), "SKILL.md")) ?? false { n += 1 }
+    }
+    n
+}
+
+fn put_binding(mut cfg: anyr.config.Config, id: str, move b: anyr.config.AgentBinding) {
+    cfg.agents.insert(anyr.spawn.canonical_tool(id), b)
+}
+
+fn binding_mut_copy(cfg: anyr.config.Config, id: str) -> anyr.config.AgentBinding {
+    cfg.agents.get_cloned(anyr.spawn.canonical_tool(id)) ?? anyr.config.AgentBinding.empty()
+}
+
+fn set_tool_yolo(mut cfg: anyr.config.Config, id: str, on: Option<bool>) needs { anyr.Cli } {
+    let tool = match cfg.tools.get_cloned(id) {
+        .Some(t) => t
+        .None => anyr.spawn.resolve_tool(.None, id) ?? anyr.spawn.ToolConfig.empty()
+    }
+    match on {
+        .Some(b) => tool.extra.insert("yolo", .Bool(b))
+        .None => { let _ = tool.extra.remove("yolo") }
+    }
+    cfg.tools.insert("$id", move tool)
+}
+
+/// Store `value`, or clear the setting when `value` is None.
+pub fn set(mut cfg: anyr.config.Config, key: str, setting: Setting, value: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let value: Option<str> = match value {
+        .Some(v) => .Some("${v.trim()}")
+        .None => .None
+    }
+    let active = cfg.active_profile.clone()
+    match setting {
+        .DefaultAgent => {
+            let agent: Option<str> = match value {
+                .Some(v) => match known_agent(v) {
+                    .Some(id) => .Some(id)
+                    .None => fail anyr.cmd.dispatch.hint("unknown agent \"$v\"; agents: ${agent_ids()}")
+                }
+                .None => .None
+            }
+            let p = cfg.profiles.get_cloned(active) ?? anyr.config.Profile.empty()
+            p.default_tool = agent
+            cfg.profiles.insert(move active, move p)
+        }
+        .Model(id) => {
+            // `set` pins what the user typed, auto included, so an agent can
+            // opt out of a shared default. Only `unset` returns to inheriting.
+            let b = binding_mut_copy(cfg, id)
+            b.default_model = saved_model(value)
+            put_binding(mut cfg, id, move b)
+        }
+        .Effort(id) => {
+            let effort: Option<str> = match value {
+                .Some(v) => if v.is_empty() { .None } else { .Some(normalize_effort(key, v)?) }
+                .None => .None
+            }
+            let b = binding_mut_copy(cfg, id)
+            b.effort = effort
+            put_binding(mut cfg, id, move b)
+        }
+        .Args(id) => {
+            let b = binding_mut_copy(cfg, id)
+            b.args = match value {
+                .Some(v) => anyr.config.split_args(v)
+                .None => []
+            }
+            put_binding(mut cfg, id, move b)
+        }
+        .Yolo(id) => set_tool_yolo(mut cfg, id, parse_opt_bool(key, value)?)
+        .Account(id) => {
+            if value is .Some(name) {
+                if !cfg.profiles.contains(name) {
+                    fail anyr.cmd.dispatch.hint("account \"$name\" was not found; accounts: ${std.text.join(cfg.profiles.keys_cloned(), ", ")}")
+                }
+            }
+            let b = binding_mut_copy(cfg, id)
+            b.profile = value.clone()
+            put_binding(mut cfg, id, move b)
+        }
+        // Turning a field off clears only what it turns on, so a hand-written
+        // `sort: price` or `min_context: 500000` survives `exacto false`.
+        .Exacto(id) => {
+            let on = parse_opt_bool(key, value)? ?? false
+            let b = binding_mut_copy(cfg, id)
+            if on || b.routing.wants_exacto() { b.routing.set_exacto(on) }
+            put_binding(mut cfg, id, move b)
+        }
+        .Tools(id) => {
+            let on = parse_opt_bool(key, value)? ?? false
+            let b = binding_mut_copy(cfg, id)
+            b.routing.set_require_tools(on)
+            put_binding(mut cfg, id, move b)
+        }
+        .Context1m(id) => {
+            let on = parse_opt_bool(key, value)? ?? false
+            let b = binding_mut_copy(cfg, id)
+            if on || b.routing.requires_1m_context() { b.routing.set_require_1m(on) }
+            put_binding(mut cfg, id, move b)
+        }
+        .ClaudeTier(tier) => {
+            let account = tier_account(cfg)
+            let p = cfg.profiles.get_cloned(account) ?? anyr.config.Profile.empty()
+            let model: Option<str> = match value {
+                .Some(v) => if v.is_empty() { .None } else { .Some(v.clone()) }
+                .None => .None
+            }
+            tier_set(mut p, tier, model)
+            cfg.profiles.insert(move account, move p)
+        }
+        .TeamRole(role) => cfg.team.set(role, saved_model(value))
+        .AgentRole(id, role) => {
+            let model = saved_model(value)
+            let b = binding_mut_copy(cfg, id)
+            b.team.set(role, model)
+            put_binding(mut cfg, id, move b)
+        }
+        .Skills => {
+            cfg.skills = match value {
+                .Some(v) => if v.is_empty() { .None } else if v == "off" { .Some(v.clone()) } else { .Some(absolute_dir(v)?) }
+                .None => .None
+            }
+        }
+        .McpAuto => { cfg.mcp_auto = parse_opt_bool(key, value)? }
+        .ShowUninstalled => { cfg.show_uninstalled = parse_opt_bool(key, value)? }
+        .UpdateAuto => { cfg.auto_update = parse_opt_bool(key, value)? }
+        .UpdateChannel => {
+            cfg.channel = match value {
+                .Some(ch) => {
+                    if ch != "stable" && ch != "beta" {
+                        fail anyr.cmd.dispatch.hint("update.channel is stable or beta, not \"$ch\"")
+                    }
+                    .Some(ch.clone())
+                }
+                .None => .None
+            }
+        }
+    }
+    cfg.prune_empty_agents()
+}
+
+/// A model as it is saved: its catalog id, with `auto` spelled out.
+fn saved_model(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(m) => if anyr.spawn.catalog_model_id(m).is_empty() { .None } else { .Some(anyr.spawn.display_model_id(m)) }
+        .None => .None
+    }
+}
+
+/// Where the model an agent launches with comes from: the model and `agent`,
+/// `account` or `default`.
+pub fn launch_model(cfg: anyr.config.Config, agent: str) -> (str, str) {
+    if get(cfg, .Model("$agent")) is .Some(m) { return (m, "agent") }
+    let p = cfg.profiles.get_cloned(cfg.active_profile) ?? anyr.config.Profile.empty()
+    match nonempty(p.default_model) {
+        .Some(m) => (m, "account")
+        .None => (anyr.config.DEFAULT_MODEL.clone(), "default")
+    }
+}
+
+fn saved_team(cfg: anyr.config.Config, agent: str) -> anyr.team.Team {
+    let own = binding(cfg, agent)
+    let team = anyr.team.Team {}
+    for role in anyr.team.roles(agent) {
+        let mine = own.team.get(role)
+        team.set(role, if mine.is_some() { mine } else { cfg.team.get(role) })
+    }
+    team
+}
+
+/// The launcher section of `anyr config --json`.
+pub fn launcher_json(cfg: anyr.config.Config) -> std.json.Value {
+    let agents = anyr.json.object()
+    for id in anyr.agents.ids() {
+        let (model, source) = launch_model(cfg, id)
+        let args: Vec<std.json.Value> = []
+        for a in binding(cfg, id).args { args.push(anyr.json.s(a)) }
+        let yolo = (get(cfg, .Yolo(id.clone())) ?? "") == "true"
+        let row = anyr.json.object()
+        row.push("model", anyr.json.s(model))
+        row.push("model_source", anyr.json.s(source))
+        row.push("args", anyr.json.array(move args))
+        row.push("yolo", anyr.json.b(yolo))
+        if anyr.team.supports(id) { row.push("team", saved_team(cfg, id).to_json()) }
+        agents.push(id, (move row).finish())
+    }
+    let profile = cfg.profiles.get_cloned(cfg.active_profile) ?? anyr.config.Profile.empty()
+    let claude = anyr.json.object()
+    claude.push("haiku", anyr.json.s(profile.claude_haiku_or_default()))
+    claude.push("sonnet", anyr.json.s(profile.claude_sonnet_or_default()))
+    claude.push("opus", anyr.json.s(profile.claude_opus_or_default()))
+    claude.push("fable", anyr.json.s(profile.claude_fable_or_default()))
+    let o = anyr.json.object()
+    o.push("agent", anyr.json.opt_s(get(cfg, .DefaultAgent)))
+    o.push("last_agent", anyr.json.opt_s(cfg.last_tool))
+    o.push("mcp_auto", match cfg.mcp_auto {
+        .Some(b) => anyr.json.b(b)
+        .None => anyr.json.null()
+    })
+    o.push("team", cfg.team.to_json())
+    o.push("skills", anyr.json.opt_s(cfg.skills))
+    o.push("agents", (move agents).finish())
+    o.push("claude", (move claude).finish())
+    (move o).finish()
+}
+
+/// Text rows for `anyr config`: agents with something set, plus the default.
+pub fn launcher_rows(cfg: anyr.config.Config) -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = []
+    if get(cfg, .DefaultAgent) is .Some(agent) { rows.push(("launch", agent.clone())) }
+    for id in anyr.agents.ids() {
+        let (model, source) = launch_model(cfg, id)
+        let args = get(cfg, .Args(id.clone()))
+        let yolo = (get(cfg, .Yolo(id.clone())) ?? "") == "true"
+        if source != "agent" && args.is_none() && !yolo { continue }
+        let detail = anyr.spawn.display_model_id(model)
+        if args is .Some(a) {
+            detail.push("  ·  ")
+            detail.push(a)
+        }
+        if yolo { detail.push("  ·  yolo") }
+        rows.push((id.clone(), detail))
+    }
+    rows
+}
+
+/// Why `config get` exits 1: a script reads the exit code, a person this line.
+fn not_set_sentence(key: str, setting: Setting) -> str {
+    match setting {
+        .Model(id) => "$key is not set; $id uses the shared default model."
+        .Account(id) => "$key is not set; $id uses the active account."
+        _ => "$key is not set."
+    }
+}
+
+/// `anyr config get <key>`, `set <key> <value>`, `unset <key>`.
+pub fn run(verb: str, parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bin_usage = if verb == "set" { "Usage: {bin} config set <key> <value>" } else { "Usage: {bin} config get|unset <key>" }
+    let key = match parsed.passthrough.get_cloned(1) {
+        .Some(k) => k
+        .None => fail anyr.cmd.dispatch.hint(bin_usage)
+    }
+    let setting = parse_key(key)?
+    let path = anyr.config.path_for(parsed)
+    let json_out = parsed.flag_true("json")
+    if verb == "get" {
+        let cfg = anyr.config.load_config(path)? ?? anyr.config.Config.empty()
+        let value = get(cfg, setting)
+        if json_out {
+            anyr.cmd.view.print_json(answer(key, value))
+            return 0
+        }
+        match value {
+            .Some(v) => anyr.out.line(v)
+            .None => fail anyr.exit.tag(anyr.exit.ERROR, not_set_sentence(key, setting))
+        }
+        return 0
+    }
+    let text: Option<str> = if verb == "set" {
+        if parsed.passthrough.len() < 3 { fail anyr.cmd.dispatch.hint(bin_usage) }
+        let rest: Vec<str> = []
+        for i in 2..parsed.passthrough.len() { rest.push(parsed.passthrough[i].clone()) }
+        .Some(std.text.join(rest, " "))
+    } else {
+        .None
+    }
+    let cfg = anyr.config.load_config(path)? ?? anyr.config.Config.empty()
+    set(mut cfg, key, setting, text)?
+    let stored = get(cfg, setting)
+    anyr.config.write_config(cfg, path)?
+    if json_out {
+        anyr.cmd.view.print_json(answer(key, stored))
+    } else {
+        match stored {
+            .Some(v) => anyr.out.line("$key = $v")
+            .None => anyr.out.line("$key unset")
+        }
+    }
+    0
+}
+
+fn answer(key: str, value: Option<str>) -> std.json.Value {
+    let o = anyr.json.object()
+    o.push("key", anyr.json.s(key))
+    o.push("value", anyr.json.opt_s(value))
+    (move o).finish()
+}
