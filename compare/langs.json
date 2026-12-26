@@ -16,7 +16,7 @@
       {
         "target": "linux-x86_64",
         "triple": "x86_64-unknown-linux-gnu",
-        "runner": "ubuntu-latest",
+        "runner": "ubuntu-24.04",
         "blocking": true,
         "run": true,
         "cross": false,
@@ -112,7 +112,7 @@
       {
         "target": "linux-x86_64",
         "triple": "x86_64-unknown-linux-gnu",
-        "runner": "ubuntu-latest",
+        "runner": "ubuntu-24.04",
         "blocking": true,
         "run": true,
         "cross": false,

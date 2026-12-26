@@ -384,6 +384,15 @@ def find_target(lang: dict, name: str | None) -> dict:
     die(f"{lang['id']} has no target {name}")
 
 
+def check_glibc(binary: Path) -> None:
+    """A build on a newer system than users have starts there and nowhere else."""
+    newest = max((tuple(map(int, v)) for v in
+                  re.findall(rb"GLIBC_(\d+)\.(\d+)", binary.read_bytes())), default=(0, 0))
+    baseline = re.search(r'^GLIBC_BASELINE="(\d+)\.(\d+)"', (ROOT / "setup.sh").read_text(), re.M)
+    if newest > tuple(map(int, baseline.groups())):
+        die(f"{binary.name} needs glibc {newest[0]}.{newest[1]}, setup.sh promises {'.'.join(baseline.groups())}")
+
+
 def cmd_build(args: argparse.Namespace) -> None:
     lang = get_lang(args.lang)
     if not lang["build"]:
@@ -425,6 +434,8 @@ def cmd_build(args: argparse.Namespace) -> None:
     if os.name != "nt":
         subprocess.run(["strip", str(dest)], check=False)
         codesign(dest)
+    if target.get("triple", "").endswith("-linux-gnu"):
+        check_glibc(dest)
     if args.dist:
         if not target:
             die("--dist needs --target: the asset name comes from the target")
