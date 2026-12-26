@@ -86,3 +86,35 @@ fn show_prints_detail_and_unknown_id_exits_1() {
         "{out}"
     );
 }
+
+/// Each slot save used to start from the config as first read, so only the
+/// last flag survived.
+#[test]
+fn two_alias_flags_save_both_slots() {
+    let dir = common::unique_temp_dir("anyr-models-slots");
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        "active_profile: default\nprofiles:\n  default:\n    api_key: sk-ar-v1-testkey0123456789\n",
+    )
+    .unwrap();
+    let catalog = r#"{"data":[{"id":"z/alpha"},{"id":"z/beta"}]}"#;
+    let (base, _rx) = serve(vec![(200, catalog.into())]);
+    let (code, out, err) = run(
+        &base,
+        &[
+            "models",
+            "--haiku",
+            "z/alpha",
+            "--opus",
+            "z/beta",
+            "--config",
+            config.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let saved = std::fs::read_to_string(&config).unwrap();
+    assert!(saved.contains("claude_haiku: z/alpha"), "{saved}");
+    assert!(saved.contains("claude_opus: z/beta"), "{saved}");
+}

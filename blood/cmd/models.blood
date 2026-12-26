@@ -269,15 +269,14 @@ pub fn run_models_cli(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fa
     if use_id || has_alias_flags {
         if agent.is_some() { fail anyr.cmd.dispatch.hint(AGENT_USE) }
         let assigned = false
-        // As Rust: every alias flag is saved onto the config read at the start,
-        // so of several only the last one stays.
+        // Each save reads the file again, so several alias flags all stay.
         for slot in slots {
             let id = match anyr.parse.string_flag(parsed.flags, slot) {
                 .Some(v) => v.clone()
                 .None => continue
             }
             if !known_model_id(models, id) { fail anyr.cmd.dispatch.hint("Unknown model \"$id\". Run: {bin} models") }
-            let _ = save_model_slot(existing.clone(), path, slot, anyr.spawn.catalog_model_id(id))?
+            let _ = save_model_slot(anyr.key.load_config_if_present(path), path, slot, anyr.spawn.catalog_model_id(id))?
             assigned = true
         }
         if !positional.is_empty() {

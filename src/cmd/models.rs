@@ -770,7 +770,12 @@ pub(crate) fn run_models(
                     "Unknown model \"{id}\". Run: {{bin}} models"
                 )));
             }
-            save_model_slot(existing.clone(), &path, slot, &catalog_model_id(&id))?;
+            save_model_slot(
+                load_config_if_present(&path),
+                &path,
+                slot,
+                &catalog_model_id(&id),
+            )?;
             assigned = true;
         }
         let positional = parsed.passthrough.get(1).cloned().filter(|s| !s.is_empty());
