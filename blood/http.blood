@@ -761,13 +761,70 @@ fn redirect_of(status: u16, method: http.Method) -> bool {
     (status == 307 || status == 308) && reads
 }
 
+/// `location` as seen from `base`, as ureq's `Url::join` resolves it.
 fn absolute(base: str, location: str) -> str {
-    if location.contains("://") { return location.clone() }
-    let at = try { std.text.find(base, "://")? } catch { std.NotFound => return location.clone() }
+    if has_scheme(location) { return location.clone() }
+    let at = try { std.text.find(base, "://")? } catch { std.NotFound =>  return location.clone() }
+    if location.starts_with("//") { return "${base[..at + 1]}$location" }
     let authority = authority_with_user("${base[at + 3..]}")
     let origin = "${base[..at + 3]}$authority"
-    if location.starts_with("/") { return "$origin$location" }
-    "$origin/$location"
+    let (path, query) = split_at_byte(before_byte("${base[at + 3 + authority.len()..]}", '#'), '?')
+    if location.is_empty() { return "$origin$path$query" }
+    if location.starts_with("?") || location.starts_with("#") {
+        let kept: str = if location.starts_with("#") { query.clone() } else { "" }
+        return "$origin$path$kept$location"
+    }
+    let cut: u64 = 0
+    while cut < location.len() && location.byte(cut) != '?' && location.byte(cut) != '#' { cut += 1 }
+    let target = "${location[..cut]}"
+    let rest = "${location[cut..]}"
+    let full: str = if target.starts_with("/") {
+        target.clone()
+    } else {
+        let folder: u64 = path.len()
+        while folder > 0 && path.byte(folder - 1) != '/' { folder -= 1 }
+        if folder == 0 { "/$target" } else { "${path[..folder]}$target" }
+    }
+    let clean = without_dot_segments(full)
+    "$origin$clean$rest"
+}
+
+/// `http:`, `https:` and the rest: a letter, then letters, digits, `+`, `-` or `.`.
+fn has_scheme(location: str) -> bool {
+    for i in 0..location.len() {
+        let c = location.byte(i)
+        if c == ':' { return i > 0 }
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if !letter && (i == 0 || !((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) { return false }
+    }
+    false
+}
+
+fn before_byte(s: str, stop: u8) -> str { split_at_byte(s, stop).0.clone() }
+
+/// `s` cut before the first `stop`, which stays with the second part.
+fn split_at_byte(s: str, stop: u8) -> (str, str) {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) != stop { i += 1 }
+    ("${s[..i]}", "${s[i..]}")
+}
+
+/// An absolute path with its `.` and `..` segments applied.
+fn without_dot_segments(path: str) -> str {
+    let parts: Vec<str> = std.text.split(path, "/")
+    let kept: Vec<str> = []
+    for i in 1..parts.len() {
+        let part = parts[i].clone()
+        let last = i + 1 == parts.len()
+        if part == "." || part == ".." {
+            if part == ".." { let _ = kept.pop() ?? "" }
+            if last { kept.push("") }
+        } else {
+            kept.push(move part)
+        }
+    }
+    let joined = std.text.join(kept, "/")
+    "/$joined"
 }
 
 /// `open`, following redirects as ureq does in the Rust build: a 307 or 308 is
