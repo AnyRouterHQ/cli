@@ -650,7 +650,6 @@ fn schema_entry(command: &'static str, sub: Option<&'static str>, out: &Value) -
         "summary": summary,
         "aliases": if sub.is_none() { aliases(command) } else { Vec::new() },
         "subcommands": if sub.is_none() { subcommands(command) } else { &[] },
-        "flags": flags(command).iter().map(|f| typed_flag(command, &path, f)).collect::<Vec<_>>(),
         "args": s.args,
         "auth": auth_name(s.auth),
         "mutating": s.mutating,
@@ -658,6 +657,12 @@ fn schema_entry(command: &'static str, sub: Option<&'static str>, out: &Value) -
         "json": has_json_output(command),
         "exits": exits(command, &s),
     });
+    // Moved in: `json!` deep-copies a `Value` it is given, which made building
+    // this map about twice the work.
+    e["flags"] = flags(command)
+        .iter()
+        .map(|f| typed_flag(command, &path, f))
+        .collect();
     if let Some(schema) = out["commands"].get(&path) {
         e["output"] = with_defs(schema, &out["$defs"]);
     } else if out["passthrough"]
@@ -693,14 +698,15 @@ pub fn schema(path: &[String]) -> Result<Value, String> {
                 f
             })
             .collect();
-        return Ok(json!({
+        let mut all = json!({
             "schema": SCHEMA_V2,
             "version": crate::VERSION,
             "bin": crate::help::invoked_bin(),
-            "global_flags": global,
             "exit_codes": crate::exit::CODES.iter().map(|(c, n, d)| json!({"code": c, "name": n, "meaning": d})).collect::<Vec<_>>(),
-            "commands": schema_entries(),
-        }));
+        });
+        all["global_flags"] = Value::Array(global);
+        all["commands"] = Value::Array(schema_entries());
+        return Ok(all);
     };
     let unknown = || {
         crate::exit::tag(
