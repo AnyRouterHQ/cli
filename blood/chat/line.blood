@@ -1,0 +1,192 @@
+/// A minimal line editor for the `anyr chat` REPL (src/chat/line.rs): a char
+/// buffer, a cursor, prompt history and the key chords that move between them.
+namespace anyr.chat.line
+
+/// One editing action, independent of how the terminal spelled it.
+pub enum Action {
+    Insert(std.text.Char)
+    Backspace
+    Delete
+    Left
+    Right
+    WordLeft
+    WordRight
+    DeleteWordBack
+    DeleteWordForward
+    Home
+    End
+    KillToStart
+    KillToEnd
+    HistoryPrev
+    HistoryNext
+    Submit
+    /// Ctrl-C: clear the buffer; on an empty line the caller decides.
+    Interrupt
+    /// Ctrl-D: EOF on an empty line, delete-under-cursor otherwise.
+    Eof
+    /// Ctrl-L: clear the screen and redraw.
+    ClearScreen
+    Ignore
+}
+
+/// The prompt's text and cursor, plus history the way a shell keeps it.
+pub struct Editor {
+    chars: Vec<std.text.Char> = []
+    /// A char index in `0..=chars.len()`.
+    cursor: u64 = 0
+    history: Vec<str> = []
+    /// Set while browsing history.
+    recall: Option<u64> = .None
+    /// The line that was being typed when browsing began.
+    draft: str = ""
+    /// Input typed before the prompt drew, not yet handled.
+    queued: Vec<u8> = []
+    queued_at: u64 = 0
+}
+
+fn is_word_char(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) || c == '_' }
+
+pub fn Editor.text(e: Editor) -> str {
+    let out = ""
+    for c in e.chars { out.push_char(c) }
+    out
+}
+
+pub fn Editor.is_empty(e: Editor) -> bool { e.chars.is_empty() }
+
+pub fn Editor.set_text(mut e: Editor, text: str) {
+    let next: Vec<std.text.Char> = []
+    for c in std.text.chars(text) { next.push(c) }
+    e.cursor = next.len()
+    e.chars = move next
+}
+
+pub fn Editor.clear(mut e: Editor) {
+    e.chars = []
+    e.cursor = 0
+}
+
+/// Display columns from the start of the line to the cursor.
+pub fn Editor.cursor_columns(e: Editor) -> u64 {
+    let n: u64 = 0
+    for i in 0..e.cursor { n += std.text.char_width(e.chars[i]) }
+    n
+}
+
+/// Drop the chars in `from..to`.
+fn Editor.cut(mut e: Editor, from: u64, to: u64) {
+    let next: Vec<std.text.Char> = []
+    for i in 0..e.chars.len() {
+        if i < from || i >= to { next.push(e.chars[i]) }
+    }
+    e.chars = move next
+}
+
+fn Editor.insert(mut e: Editor, c: std.text.Char) {
+    let next: Vec<std.text.Char> = []
+    for i in 0..e.cursor { next.push(e.chars[i]) }
+    next.push(c)
+    for i in e.cursor..e.chars.len() { next.push(e.chars[i]) }
+    e.chars = move next
+    e.cursor += 1
+}
+
+fn Editor.word_left_index(e: Editor) -> u64 {
+    let i = e.cursor
+    while i > 0 && !is_word_char(e.chars[i - 1]) { i -= 1 }
+    while i > 0 && is_word_char(e.chars[i - 1]) { i -= 1 }
+    i
+}
+
+fn Editor.word_right_index(e: Editor) -> u64 {
+    let i = e.cursor
+    let n = e.chars.len()
+    while i < n && !is_word_char(e.chars[i]) { i += 1 }
+    while i < n && is_word_char(e.chars[i]) { i += 1 }
+    i
+}
+
+/// Record a submitted line. Consecutive duplicates and blank lines are dropped.
+pub fn Editor.remember(mut e: Editor, line: str) {
+    let t = "${line.trim()}"
+    if t.is_empty() { return }
+    if !e.history.is_empty() && e.history[e.history.len() - 1] == t { return }
+    e.history.push(move t)
+    e.recall = .None
+    e.draft = ""
+}
+
+fn Editor.up(mut e: Editor) {
+    if e.history.is_empty() { return }
+    let next: u64 = 0
+    match e.recall {
+        .Some(i) => { next = if i == 0 { 0 } else { i - 1 } }
+        .None => {
+            e.draft = e.text()
+            next = e.history.len() - 1
+        }
+    }
+    e.recall = .Some(next)
+    let t = e.history[next].clone()
+    e.set_text(t)
+}
+
+fn Editor.down(mut e: Editor) {
+    let i: u64 = match e.recall {
+        .Some(i) => i
+        .None => return
+    }
+    if i + 1 < e.history.len() {
+        e.recall = .Some(i + 1)
+        let t = e.history[i + 1].clone()
+        e.set_text(t)
+    } else {
+        e.recall = .None
+        let draft = e.draft.clone()
+        e.draft = ""
+        e.set_text(draft)
+    }
+}
+
+/// Apply one action to the buffer. `Submit` and `Interrupt` do not mutate; the
+/// caller owns what they mean.
+pub fn Editor.apply(mut e: Editor, action: Action) {
+    match action {
+        .Insert(c) => {
+            e.insert(c)
+            e.recall = .None
+        }
+        .Backspace => {
+            if e.cursor > 0 {
+                e.cursor -= 1
+                e.cut(e.cursor, e.cursor + 1)
+            }
+        }
+        .Delete => {
+            if e.cursor < e.chars.len() { e.cut(e.cursor, e.cursor + 1) }
+        }
+        .Left => { if e.cursor > 0 { e.cursor -= 1 } }
+        .Right => { if e.cursor < e.chars.len() { e.cursor += 1 } }
+        .WordLeft => { e.cursor = e.word_left_index() }
+        .WordRight => { e.cursor = e.word_right_index() }
+        .DeleteWordBack => {
+            let start = e.word_left_index()
+            e.cut(start, e.cursor)
+            e.cursor = start
+        }
+        .DeleteWordForward => {
+            let end = e.word_right_index()
+            e.cut(e.cursor, end)
+        }
+        .Home => { e.cursor = 0 }
+        .End => { e.cursor = e.chars.len() }
+        .KillToStart => {
+            e.cut(0, e.cursor)
+            e.cursor = 0
+        }
+        .KillToEnd => { e.cut(e.cursor, e.chars.len()) }
+        .HistoryPrev => { e.up() }
+        .HistoryNext => { e.down() }
+        _ => {}
+    }
+}

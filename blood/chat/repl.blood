@@ -1,0 +1,283 @@
+/// Reading one line at the `anyr chat` prompt (src/chat/repl.rs). On a real
+/// terminal this drives the line editor over raw-mode key bytes and always puts
+/// the terminal back; off a terminal it reads a plain line.
+namespace anyr.chat.repl
+
+/// Prompt prefix. Kept narrow so the cursor math is simple.
+pub const PROMPT: str = "> "
+
+/// What the prompt produced.
+pub enum Input {
+    /// A submitted line (may be empty: the caller decides what that means).
+    Line(str)
+    /// Ctrl-D on an empty line, or the input stream ended.
+    Eof
+    /// Ctrl-C on an empty line. The REPL exits on a second one in a row.
+    Interrupt
+}
+
+/// The next key: one typed before the editor took over, then the live terminal.
+fn key_byte(mut e: anyr.chat.line.Editor) -> Option<u8> needs { anyr.Cli } {
+    if e.queued_at < e.queued.len() {
+        let b = e.queued[e.queued_at]
+        e.queued_at += 1
+        return .Some(b)
+    }
+    read_byte()
+}
+
+fn read_byte() -> Option<u8> needs { anyr.Cli } {
+    let one = std.bytes.Bytes.new()
+    try {
+        if std.sys.Stdio.read_in_max(mut one, 1)? == 0 { return .None }
+    } catch { std.sys.IoError { .. } => return .None }
+    if one.len() == 0 { return .None }
+    .Some(one.view_of()[0])
+}
+
+/// One line from stdin with its newline cut, or None at end of input. One byte
+/// at a time, so the next line stays in the pipe.
+pub fn read_line() -> Option<str> needs { anyr.Cli } {
+    let line = std.bytes.Bytes.new()
+    let any = false
+    loop {
+        match read_byte() {
+            .None => break
+            .Some(b) => {
+                any = true
+                if b == '\n' { break }
+                line.push_byte(b)
+            }
+        }
+    }
+    if !any { return .None }
+    let text: str = line.to_str() ?? ""
+    let end = text.len()
+    while end > 0 && (text.byte(end - 1) == '\r' || text.byte(end - 1) == '\n') { end -= 1 }
+    .Some("${text[..end]}")
+}
+
+/// Can the line editor take over? A pipe or `TERM=dumb` says no, and neither
+/// does a machine-output run.
+pub fn can_use_editor(parsed: anyr.parse.ParsedArgs) -> bool needs { anyr.Cli } {
+    anyr.term.is_interactive() && !anyr.term.dumb_terminal() && !anyr.term.machine_output(parsed)
+}
+
+pub fn read_plain() -> Input needs { anyr.Cli } {
+    say(PROMPT)
+    match read_line() {
+        .Some(l) => .Line(l.clone())
+        .None => .Eof
+    }
+}
+
+/// Columns the terminal has; 80 when it cannot say.
+fn cols() -> u64 needs { anyr.Cli } {
+    match anyr.term.width() {
+        .Some(n) => if n > 0 { n } else { 80 }
+        .None => 80
+    }
+}
+
+pub fn say(s: str) needs { anyr.Cli } {
+    try { std.sys.Stdio.write_err_bytes(std.bytes.of_str(s))? } catch { std.sys.IoError { .. } => {} }
+}
+
+fn text_width(s: str) -> u64 { std.text.str_width(s) }
+
+/// Redraw the prompt and buffer, leaving the caret at the cursor position.
+/// `caret_row` is where the previous draw left it; returns the new one.
+fn redraw(editor: anyr.chat.line.Editor, caret_row: u64) -> u64 needs { anyr.Cli } {
+    let width = cols()
+    let text = editor.text()
+    let total = PROMPT.len() + text_width(text)
+    let end_row = total / width
+    let end_col = total % width
+    let at = PROMPT.len() + editor.cursor_columns()
+    let new_row = at / width
+    let col = at % width
+    // Back to the first row of the previous draw, then clear downward.
+    let out = "\x1b[1G"
+    if caret_row > 0 { out.push("\x1b[${caret_row}A") }
+    out.push("\x1b[J")
+    out.push(PROMPT)
+    out.push(text)
+    // Text that ends exactly at the last column waits to wrap: force it.
+    if end_col == 0 { out.push(" \r") }
+    out.push("\x1b[1G")
+    if end_row > new_row {
+        let up = end_row - new_row
+        out.push("\x1b[${up}A")
+    }
+    let column = col + 1
+    out.push("\x1b[${column}G")
+    say(out)
+    new_row
+}
+
+/// Leave the prompt: drop to the row after the buffer's last row, so the line
+/// stays in the scrollback, then start a fresh one.
+fn finish_line(editor: anyr.chat.line.Editor, caret_row: u64) needs { anyr.Cli } {
+    let width = cols()
+    let total = PROMPT.len() + text_width(editor.text())
+    let end_row = total / width
+    let out = "\x1b[1G"
+    if end_row > caret_row {
+        let down = end_row - caret_row
+        out.push("\x1b[${down}B")
+    }
+    out.push(if total % width == 0 { "\r" } else { "\r\n" })
+    say(out)
+}
+
+/// The key behind an escape sequence's final byte and modifier.
+fn csi(final: u8, number: u64, modified: bool) -> anyr.chat.line.Action {
+    if final == 'A' { return .HistoryPrev }
+    if final == 'B' { return .HistoryNext }
+    if final == 'C' { return if modified { .WordRight } else { .Right } }
+    if final == 'D' { return if modified { .WordLeft } else { .Left } }
+    if final == 'H' { return .Home }
+    if final == 'F' { return .End }
+    if final == '~' {
+        if number == 1 || number == 7 { return .Home }
+        if number == 4 || number == 8 { return .End }
+        if number == 3 { return if modified { .DeleteWordForward } else { .Delete } }
+    }
+    .Ignore
+}
+
+fn escape(mut editor: anyr.chat.line.Editor) -> anyr.chat.line.Action needs { anyr.Cli } {
+    let first: u8 = match key_byte(mut editor) {
+        .Some(b) => b
+        .None => return .Ignore
+    }
+    // Alt chords arrive as ESC then the key.
+    if first == 'b' { return .WordLeft }
+    if first == 'f' { return .WordRight }
+    if first == 'd' { return .DeleteWordForward }
+    if first == 127 || first == 8 { return .DeleteWordBack }
+    if first != '[' && first != 'O' { return .Ignore }
+    let number: u64 = 0
+    let field: u64 = 0
+    let modifier: u64 = 0
+    loop {
+        let b: u8 = match key_byte(mut editor) {
+            .Some(b) => b
+            .None => return .Ignore
+        }
+        if std.text.is_ascii_digit(b) {
+            let d = (b - '0').to_u64()
+            if field == 0 { number = number * 10 + d } else { modifier = modifier * 10 + d }
+        } else if b == ';' {
+            field += 1
+        } else {
+            // Modifier 3 is Alt, 5 is Ctrl (each with 1 added for Shift).
+            return csi(b, number, modifier >= 3)
+        }
+    }
+}
+
+/// The next key press as an editing action, or None when input ended.
+fn next_action(mut editor: anyr.chat.line.Editor, empty: bool) -> Option<anyr.chat.line.Action> needs { anyr.Cli } {
+    let b: u8 = match key_byte(mut editor) {
+        .Some(b) => b
+        .None => return .None
+    }
+    let a: anyr.chat.line.Action = .Ignore
+    if b == '\r' || b == '\n' { a = .Submit }
+    else if b == 9 { a = .Insert(std.text.Char(9)) }
+    else if b == 127 { a = .Backspace }
+    else if b == 8 { a = .Backspace }
+    else if b == 27 { a = escape(mut editor) }
+    else if b == 1 { a = .Home }
+    else if b == 5 { a = .End }
+    else if b == 2 { a = .Left }
+    else if b == 6 { a = .Right }
+    else if b == 4 { a = if empty { .Eof } else { .Delete } }
+    else if b == 23 { a = .DeleteWordBack }
+    else if b == 21 { a = .KillToStart }
+    else if b == 11 { a = .KillToEnd }
+    else if b == 12 { a = .ClearScreen }
+    else if b == 3 { a = .Interrupt }
+    else if b >= 32 {
+        // A whole UTF-8 character.
+        let more: u64 = if b >= 0xf0 { 3 } else if b >= 0xe0 { 2 } else if b >= 0xc0 { 1 } else { 0 }
+        let buf = std.bytes.Bytes.new()
+        buf.push_byte(b)
+        for _ in 0..more {
+            if key_byte(mut editor) is .Some(next) { buf.push_byte(next) }
+        }
+        let s: str = buf.to_str() ?? ""
+        if !s.is_empty() {
+            for c in std.text.chars(s) { a = .Insert(c) }
+        }
+    }
+    .Some(a)
+}
+
+fn edit(mut editor: anyr.chat.line.Editor) -> Input needs { anyr.Cli } {
+    say("\x1b[?25h")
+    let row = redraw(editor, 0)
+    loop {
+        let empty = editor.is_empty()
+        let action: anyr.chat.line.Action = match next_action(mut editor, empty) {
+            .Some(a) => a
+            .None => {
+                finish_line(editor, row)
+                return .Eof
+            }
+        }
+        match action {
+            .Submit => {
+                finish_line(editor, row)
+                return .Line(editor.text())
+            }
+            .Eof => {
+                finish_line(editor, row)
+                return .Eof
+            }
+            .Interrupt => {
+                if editor.is_empty() {
+                    say("^C\r\n")
+                    return .Interrupt
+                }
+                editor.clear()
+                row = redraw(editor, row)
+            }
+            .ClearScreen => {
+                say("\x1b[2J\x1b[1;1H")
+                row = redraw(editor, 0)
+            }
+            other => {
+                editor.apply(other)
+                row = redraw(editor, row)
+            }
+        }
+    }
+}
+
+/// Read one submitted line from the terminal, with editing and history. Draws on
+/// stderr, so a reply on stdout stays parseable.
+pub fn read_with_editor(mut editor: anyr.chat.line.Editor) -> Input needs { anyr.Cli } fails { anyr.exit.Fail } {
+    editor.clear()
+    let stdin: std.os.Fd = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move stdin) }
+    // Raw mode here discards unread input, so take what was typed during the
+    // last reply first.
+    while anyr.chat.stdin_has_pending() {
+        match read_byte() {
+            .Some(b) => editor.queued.push(b)
+            .None => break
+        }
+    }
+    let mode: std.sys.TtyMode = try { std.sys.Tty.raw_mode(stdin)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("Could not enable raw mode: $why")
+        }
+    }
+    let got = edit(mut editor)
+    say("\x1b[?25h")
+    try { std.sys.Tty.restore(stdin, mode)? } catch { std.sys.IoError { .. } => {} }
+    got
+}

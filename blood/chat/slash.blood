@@ -1,0 +1,425 @@
+/// Slash commands for the `anyr chat` REPL (src/chat/slash.rs). Their own output
+/// goes to stderr, keeping stdout for model text.
+namespace anyr.chat.slash
+
+/// One `/command` and its words, aliases resolved.
+pub struct Command {
+    name: str
+    args: Vec<str>
+}
+
+/// What the handlers need that is not on the session.
+pub struct Context {
+    parsed: anyr.parse.ParsedArgs
+    config_path: str
+    base: str
+    profile: Option<str>
+}
+
+const HELP_LINES: [(str, str); 14] = [
+    ("/help [cmd]", "This list, or details for one command"),
+    ("/model [id]", "Show or switch the model (alias: /m)"),
+    ("/models", "Browse the catalog and switch to a pick"),
+    ("/reasoning [lvl]", "Show or set effort: minimal|low|medium|high|xhigh|max|off"),
+    ("/login", "Sign in without leaving the chat"),
+    ("/logout", "Forget the stored key for this profile"),
+    ("/whoami", "Account, masked key and balance (aliases: /auth, /account)"),
+    ("/clear", "Drop the conversation, keeping the system prompt (alias: /reset)"),
+    ("/system [prompt]", "Show or set the system prompt"),
+    ("/usage", "Session token totals and cost (alias: /stats)"),
+    ("/save [path]", "Write the transcript to .md or .json"),
+    ("/copy", "Copy the last answer to the clipboard"),
+    ("/footer [mode]", "ephemeral | persistent | off"),
+    ("/exit", "Leave the chat (aliases: /quit, Ctrl-D)"),
+]
+
+const CLIPBOARD: [(str, str); 5] = [("wl-copy", ""), ("pbcopy", ""), ("xclip", "-selection clipboard"), ("xsel", "--clipboard --input"), ("clip.exe", "")]
+
+/// Canonical name for an alias the user typed.
+pub fn canonical(name: str) -> str {
+    if name == "?" { "help" }
+    else if name == "m" { "model" }
+    else if name == "effort" || name == "think" { "reasoning" }
+    else if name == "auth" || name == "account" { "whoami" }
+    else if name == "reset" { "clear" }
+    else if name == "stats" { "usage" }
+    else if name == "quit" || name == "q" { "exit" }
+    else { name.clone() }
+}
+
+fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in std.text.chars(line) {
+        if std.text.is_whitespace(c) {
+            if !word.is_empty() { out.push(word.clone()) }
+            word = ""
+        } else {
+            word.push_char(c)
+        }
+    }
+    if !word.is_empty() { out.push(move word) }
+    out
+}
+
+/// A line that starts with `/`; None for anything else, a bare `/` included.
+pub fn parse(line: str) -> Option<Command> {
+    let t = "${line.trim()}"
+    if !t.starts_with("/") { return .None }
+    let parts = words("${t[1..]}")
+    if parts.is_empty() { return .None }
+    let name = canonical(std.text.ascii_lower_str(parts[0]))
+    let args: Vec<str> = []
+    for i in 1..parts.len() { args.push(parts[i].clone()) }
+    .Some(Command { name, args })
+}
+
+fn help_text(topic: Option<str>) -> str {
+    if topic is .Some(t) {
+        let start: u64 = 0
+        while start < t.len() && t.byte(start) == '/' { start += 1 }
+        let name = canonical(std.text.ascii_lower_str("${t[start..]}"))
+        for row in HELP_LINES {
+            let usage = words(row.0)
+            if canonical("${usage[0][1..]}") == name {
+                let u = row.0.clone()
+                let blurb = row.1.clone()
+                return "$u\n  $blurb"
+            }
+        }
+        return "No help for \"/$name\". Try /help."
+    }
+    let out = "Commands:\n"
+    for row in HELP_LINES {
+        let usage = row.0.clone()
+        while usage.len() < 20 { usage.push(" ") }
+        let blurb = row.1.clone()
+        out.push("  $usage $blurb\n")
+    }
+    out.push("\nPlain text (no leading /) is sent to the model.")
+    out
+}
+
+fn say(s: str) needs { anyr.Cli } { std.sys.Stdio.eprintln(s) }
+
+/// Run one slash command. True leaves the REPL.
+pub fn run(mut session: anyr.chat.Session, command: Command, ctx: Context) -> bool needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let first: Option<str> = command.args.get_cloned(0)
+    let name = command.name.clone()
+    if name == "exit" { return true }
+    if name == "help" {
+        say(help_text(first))
+    } else if name == "model" || (name == "models" && first.is_some()) {
+        switch_model(mut session, first)?
+    } else if name == "models" {
+        fail anyr.cmd.dispatch.not_built("chat /models")
+    } else if name == "reasoning" {
+        set_reasoning(mut session, first)?
+    } else if name == "login" {
+        login(mut session, ctx)?
+    } else if name == "logout" {
+        logout(mut session, ctx)?
+    } else if name == "whoami" {
+        whoami(session, ctx)
+    } else if name == "clear" {
+        session.keep_system(true)
+        say(anyr.term.dim("Conversation cleared."))
+    } else if name == "system" {
+        set_system(mut session, command.args)
+    } else if name == "usage" {
+        say(session.usage.report())
+    } else if name == "save" {
+        save(session, first)?
+    } else if name == "copy" {
+        copy(session)?
+    } else if name == "footer" {
+        set_footer(mut session, first)?
+    } else {
+        let label = anyr.term.err("error:")
+        say("$label Unknown command /$name. Try /help.")
+    }
+    false
+}
+
+/// `openai` for `openai/gpt-5`; none for a bare id, a preset or `anyrouter/auto`.
+fn provider_of(model: str) -> Option<str> {
+    let at = try { model.find("/")? } catch { std.NotFound => return .None }
+    let provider = "${model[..at]}"
+    if provider.is_empty() || provider.starts_with("@") || provider == "anyrouter" { .None } else { .Some(move provider) }
+}
+
+fn switch_model(mut session: anyr.chat.Session, arg: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if arg is .Some(raw) {
+        let id = anyr.spawn.catalog_model_id(raw)
+        if id.is_empty() { fail anyr.exit.err("Model id is empty.") }
+        // The conversation stays; only the next request's model changes.
+        session.model = id.clone()
+        let shown = anyr.term.model_id(id)
+        say("Switched model to $shown")
+        return
+    }
+    let shown = anyr.term.model_id(session.model)
+    say("Model: $shown")
+    if provider_of(session.model) is .Some(provider) { say(anyr.term.dim("Provider: $provider")) }
+    if session.model.starts_with("@preset/") {
+        let preset = "${session.model[8..]}"
+        say(anyr.term.dim("Preset: $preset"))
+    }
+}
+
+fn set_reasoning(mut session: anyr.chat.Session, arg: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let levels = std.text.join(anyr.chat.REASONING_LEVELS.to_vec(), " | ")
+    let raw: str = match arg {
+        .Some(a) => a.clone()
+        .None => {
+            let current: str = session.reasoning_effort.clone() ?? "off"
+            let shown = anyr.term.accent(current)
+            say("Reasoning effort: $shown")
+            say(anyr.term.dim("Levels: $levels | off"))
+            return
+        }
+    }
+    let value = std.text.ascii_lower_str(raw.trim())
+    if value == "off" || value == "none" || value == "disabled" {
+        session.reasoning_effort = .None
+        say("Reasoning effort disabled.")
+        return
+    }
+    if !anyr.one_of(value, anyr.chat.REASONING_LEVELS.to_vec()) {
+        let list = std.text.join(anyr.chat.REASONING_LEVELS.to_vec(), ", ")
+        fail anyr.exit.err("Invalid reasoning effort \"$raw\". Expected one of: $list, or off.")
+    }
+    session.reasoning_effort = .Some(value.clone())
+    let shown = anyr.term.accent(value)
+    say("Reasoning effort set to $shown (applies to supported reasoning models)")
+}
+
+fn login(mut session: anyr.chat.Session, ctx: Context) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let next = ctx.parsed.copy_of()
+    next.command = "login"
+    next.passthrough = []
+    next.raw_from = .None
+    if ctx.profile is .Some(profile) {
+        next.flags.insert("profile", anyr.parse.FlagValue.Value(profile.clone()))
+    }
+    let _ = anyr.cmd.login.run_login(next)?
+    reload_key(mut session, ctx)
+    if session.key is .Some(key) {
+        let ready = anyr.term.ok("Ready to chat.")
+        let masked = anyr.term.dim(anyr.key.mask_api_key(.Some(key.clone())))
+        say("$ready $masked")
+    }
+}
+
+fn reload_key(mut session: anyr.chat.Session, ctx: Context) needs { anyr.Cli } {
+    if anyr.key.load_config_if_present(ctx.config_path) is .Some(cfg) {
+        let profile = cfg.profiles.get_cloned(cfg.active_profile)
+        if anyr.key.resolve_api_key(ctx.parsed.flags, profile) is .Some(key) { session.key = .Some(key.clone()) }
+    }
+}
+
+/// Drop the active profile's keys from the config file. Returns whether there
+/// was anything to clear.
+fn clear_stored_key(ctx: Context) -> bool needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let found = anyr.key.load_config_if_present(ctx.config_path)
+    let cfg: anyr.config.Config = match move found {
+        .Some(c) => move c
+        .None => return false
+    }
+    let name = cfg.active_profile.clone()
+    let profile: anyr.config.Profile = match cfg.profiles.get_cloned(name) {
+        .Some(p) => p.clone()
+        .None => return false
+    }
+    let had = profile.api_key.is_some() || profile.management_key.is_some()
+    profile.api_key = .None
+    profile.management_key = .None
+    if had {
+        cfg.profiles.insert(move name, move profile)
+        anyr.config.write_config(cfg, ctx.config_path)?
+    }
+    had
+}
+
+fn logout(mut session: anyr.chat.Session, ctx: Context) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    // `anyr logout` prints to stdout, the model's stream, so clear it here. A
+    // key from `--key` or the environment cannot be cleared.
+    let cleared = clear_stored_key(ctx)?
+    session.key = .None
+    reload_key(mut session, ctx)
+    if session.key.is_some() {
+        say(anyr.term.warn("The key comes from --key or ANYROUTER_API_KEY; unset it to sign out fully."))
+    } else if !cleared {
+        say(anyr.term.dim("No stored credential was found to clear."))
+    }
+    say("Signed out of this chat. Type /login to sign in again.")
+}
+
+fn whoami(session: anyr.chat.Session, ctx: Context) needs { anyr.Cli } {
+    let key: str = match session.key {
+        .Some(k) => k.clone()
+        .None => {
+            say("Not signed in. Type /login.")
+            return
+        }
+    }
+    let account: str = ctx.profile.clone() ?? "default"
+    say("Account   $account")
+    let masked = anyr.key.mask_api_key(.Some(key.clone()))
+    say("Key       $masked")
+    let base = ctx.base.clone()
+    say("Base URL  $base")
+    try {
+        let me = anyr.http.fetch_me(ctx.base, key)?
+        if me.plan is .Some(label) { say("Plan      $label") }
+        if me.balance is .Some(balance) {
+            let shown = anyr.http.format_usd(balance)
+            say("Balance   $shown")
+        }
+    } catch {
+        anyr.exit.Fail { message, .. } => {
+            let why = message.clone()
+            say(anyr.term.dim("Balance unavailable: $why"))
+        }
+    }
+}
+
+fn set_system(mut session: anyr.chat.Session, args: Vec<str>) needs { anyr.Cli } {
+    if args.is_empty() {
+        match session.system {
+            .Some(system) => say(system)
+            .None => say(anyr.term.dim("No system prompt set."))
+        }
+        return
+    }
+    let joined = std.text.join(args, " ")
+    let prompt = "${joined.trim()}"
+    session.keep_system(false)
+    if prompt == "clear" || prompt == "off" || prompt == "none" {
+        session.system = .None
+        say("System prompt cleared.")
+        return
+    }
+    session.system = .Some(prompt.clone())
+    let o = anyr.json.object()
+    o.push("role", anyr.json.s("system"))
+    o.push("content", anyr.json.s(prompt))
+    let next: Vec<std.json.Value> = [(move o).finish()]
+    for m in session.messages { next.push(m.clone()) }
+    session.messages = move next
+    say("System prompt set.")
+}
+
+/// `chat-2026-12-02-134501.md` (UTC), so two saves in a day never collide.
+fn default_save_name(now: i64) -> str {
+    let secs = now % 86_400
+    let day = anyr.civil.ymd(now)
+    let h = two(secs / 3600)
+    let m = two(secs % 3600 / 60)
+    let s = two(secs % 60)
+    "chat-$day-$h$m$s.md"
+}
+
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn transcript_markdown(session: anyr.chat.Session) -> str {
+    let model = session.model.clone()
+    let out = "# Chat transcript\n\nModel: `$model`\n"
+    for m in session.messages {
+        let role: str = anyr.json.str_at(m, "/role") ?? "unknown"
+        let content: str = anyr.json.str_at(m, "/content") ?? ""
+        let title = if role == "system" { "System" } else if role == "user" { "You" } else if role == "assistant" { "Assistant" } else { role.clone() }
+        out.push("\n## $title\n\n$content\n")
+    }
+    out
+}
+
+fn float(x: f64) -> std.json.Value {
+    let text = ""
+    std.text.push_f64_shortest(mut text, x)
+    if !text.contains(".") && !text.contains("e") { text.push(".0") }
+    .Number(std.json.Number { text })
+}
+
+fn transcript_json(session: anyr.chat.Session) -> str {
+    let usage = anyr.json.object()
+    usage.push("turns", anyr.json.n(session.usage.turns))
+    usage.push("prompt_tokens", anyr.json.n(session.usage.prompt_tokens))
+    usage.push("completion_tokens", anyr.json.n(session.usage.completion_tokens))
+    usage.push("reasoning_tokens", anyr.json.n(session.usage.reasoning_tokens))
+    usage.push("cost", float(session.usage.cost))
+    let list: Vec<std.json.Value> = []
+    for m in session.messages { list.push(m.clone()) }
+    let o = anyr.json.object()
+    o.push("model", anyr.json.s(session.model))
+    o.push("messages", anyr.json.array(move list))
+    o.push("usage", (move usage).finish())
+    anyr.json.pretty((move o).finish())
+}
+
+fn save(session: anyr.chat.Session, arg: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path: str = match arg {
+        .Some(p) => p.clone()
+        .None => default_save_name(anyr.civil.now_secs())
+    }
+    let body = if path.ends_with(".json") { transcript_json(session) } else { transcript_markdown(session) }
+    try { std.sys.Fs.write(path, std.bytes.of_str(body))? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("Could not write $path: $why")
+        }
+    }
+    let shown = anyr.term.accent(path)
+    say("Saved to $shown")
+}
+
+/// Pipe `text` into the first clipboard tool that works.
+fn copy_to_clipboard(text: str) -> bool needs { anyr.Cli } {
+    for tool in CLIPBOARD {
+        let cmd = std.sys.command(tool.0.clone())
+        let args: Vec<str> = []
+        for a in tool.1.split(" ") {
+            if !a.is_empty() { args.push("$a") }
+        }
+        cmd.args = move args
+        let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
+        try {
+            let child = std.sys.spawn_io(cmd, options)?
+            try { child.write_all(std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => {} }
+            child.close_stdin()
+            if child.close_exit()? is .Code { code } {
+                if code == 0 { return true }
+            }
+        } catch { std.sys.IoError { .. } => {} }
+    }
+    false
+}
+
+fn copy(session: anyr.chat.Session) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let reply: str = match session.last_reply {
+        .Some(r) => r.clone()
+        .None => fail anyr.exit.err("No assistant reply to copy yet.")
+    }
+    if !copy_to_clipboard(reply) {
+        fail anyr.exit.err("No clipboard tool found (tried wl-copy, pbcopy, xclip, xsel, clip.exe).")
+    }
+    say(anyr.term.dim("Copied the last answer."))
+}
+
+fn set_footer(mut session: anyr.chat.Session, arg: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let mode: str = match arg {
+        .Some(a) => a.clone()
+        .None => {
+            let shown = anyr.term.accent(session.footer.label())
+            say("Footer: $shown")
+            say(anyr.term.dim("Modes: ephemeral | persistent | off"))
+            return
+        }
+    }
+    match anyr.chat.FooterMode.parse(mode) {
+        .Ok(m) => { session.footer = m.clone() }
+        .Err(why) => fail anyr.exit.err(why)
+    }
+    let shown = anyr.term.accent(session.footer.label())
+    say("Footer set to $shown.")
+}

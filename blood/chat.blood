@@ -1,6 +1,950 @@
-/// `anyr chat` (src/chat.rs, src/chat/). Not in the Blood build yet.
+/// `anyr chat [prompt]` (src/chat.rs): minimal streaming chat over
+/// `POST /v1/chat/completions`. One-shot with a prompt argument (or piped
+/// stdin); a REPL on a terminal. Slash commands are in `chat/slash.blood`.
+///
+/// The Apple system model is macOS only and is not in the Blood build: every
+/// model goes to the gateway.
 namespace anyr.chat
 
+/// What the gateway reported on one stream chunk.
+pub struct Meta {
+    model: Option<str> = .None
+    /// `anyrouter_metadata.requestId`.
+    request_id: Option<str> = .None
+    /// The upstream `id` of the chunk, the last resort for an id.
+    chunk_id: Option<str> = .None
+    usage: Option<(u64, u64)> = .None
+    reasoning_tokens: Option<u64> = .None
+    cost: Option<f64> = .None
+}
+
+/// Facts about the latest reply.
+pub struct TurnStats {
+    model: Option<str> = .None
+    prompt_tokens: Option<u64> = .None
+    completion_tokens: Option<u64> = .None
+    /// The share of `completion_tokens` spent thinking, when the gateway says.
+    reasoning_tokens: Option<u64> = .None
+    /// Request sent to first text, in ns.
+    ttft: Option<u64> = .None
+    total: u64 = 0
+    /// USD, as the gateway reported it.
+    cost: Option<f64> = .None
+    request_id: Option<str> = .None
+    /// Requests the prompt took; above 1 when tools ran.
+    rounds: u64 = 0
+}
+
+/// Running totals for `/usage`.
+pub struct Usage {
+    turns: u64 = 0
+    prompt_tokens: u64 = 0
+    completion_tokens: u64 = 0
+    reasoning_tokens: u64 = 0
+    cost: f64 = 0.0
+}
+
+/// What to do with the dim stats line under each reply.
+pub enum FooterMode {
+    /// Erase the previous turn's line when the next prompt is submitted.
+    Ephemeral
+    /// Leave each line in the scrollback above its reply.
+    Persistent
+    /// Print no line at all.
+    Off
+}
+
+pub fn FooterMode.parse(raw: str) -> std.Result<FooterMode, str> {
+    let t = std.text.ascii_lower_str(raw.trim())
+    if t == "ephemeral" || t == "default" { return .Ok(.Ephemeral) }
+    if t == "persistent" || t == "sticky" || t == "on" { return .Ok(.Persistent) }
+    if t == "off" || t == "none" || t == "hidden" { return .Ok(.Off) }
+    .Err("Unknown footer mode \"$t\". Use: ephemeral | persistent | off.")
+}
+
+pub fn FooterMode.label(m: FooterMode) -> str {
+    match m {
+        .Ephemeral => "ephemeral"
+        .Persistent => "persistent"
+        .Off => "off"
+    }
+}
+
+/// A chat session: connection, conversation, and the knobs slash commands change
+/// while it runs.
+pub struct Session {
+    url: str
+    key: Option<str>
+    profile: Option<str>
+    model: str
+    messages: Vec<std.json.Value> = []
+    /// Set with `--system` or `/system`, kept across `/clear`.
+    system: Option<str> = .None
+    reasoning_effort: Option<str> = .None
+    footer: FooterMode
+    usage: Usage
+    last_reply: Option<str> = .None
+    /// Tool use; None is plain chat.
+    agent: Option<anyr.chat.agent.Agent> = .None
+    /// Ctrl-C stops the reply and keeps the session (the REPL).
+    cancellable: bool = false
+}
+
+pub const REASONING_LEVELS: [str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+fn message(role: str, content: str) -> std.json.Value {
+    let o = anyr.json.object()
+    o.push("role", anyr.json.s(role))
+    o.push("content", anyr.json.s(content))
+    (move o).finish()
+}
+
+pub fn role_of(m: std.json.Value) -> str { anyr.json.str_at(m, "/role") ?? "" }
+
+/// Keep only the messages that are (or are not) the system prompt.
+pub fn Session.keep_system(mut s: Session, system: bool) {
+    let next: Vec<std.json.Value> = []
+    for m in s.messages {
+        if (role_of(m) == "system") == system { next.push(m.clone()) }
+    }
+    s.messages = move next
+}
+
+fn Session.truncate(mut s: Session, len: u64) {
+    let next: Vec<std.json.Value> = []
+    for i in 0..std.num.min(len, s.messages.len()) { next.push(s.messages[i].clone()) }
+    s.messages = move next
+}
+
+/// Rough token budget for an Anthropic-style `thinking` block.
+fn effort_budget(effort: str) -> u64 {
+    if effort == "minimal" { 1024 }
+    else if effort == "low" { 2048 }
+    else if effort == "medium" { 4096 }
+    else if effort == "high" { 8192 }
+    else if effort == "xhigh" { 16384 }
+    else { 32768 }
+}
+
+fn Session.request_body(s: Session, stream: bool) -> std.json.Value {
+    let list: Vec<std.json.Value> = []
+    for m in s.messages { list.push(m.clone()) }
+    let body = anyr.json.object()
+    body.push("model", anyr.json.s(s.model))
+    body.push("messages", anyr.json.array(move list))
+    body.push("stream", anyr.json.b(stream))
+    if stream {
+        let o = anyr.json.object()
+        o.push("include_usage", anyr.json.b(true))
+        body.push("stream_options", (move o).finish())
+        if s.agent.is_some() { body.push("tools", anyr.chat.tools.definitions()) }
+    }
+    if s.reasoning_effort is .Some(effort) {
+        body.push("reasoning_effort", anyr.json.s(effort))
+        let t = anyr.json.object()
+        t.push("type", anyr.json.s("enabled"))
+        t.push("budget_tokens", anyr.json.n(effort_budget(effort)))
+        body.push("thinking", (move t).finish())
+    }
+    (move body).finish()
+}
+
+/// A turn is impossible without a key; `/login` sets one.
+fn Session.require_key(s: Session) -> str fails { anyr.exit.Fail } {
+    match s.key {
+        .Some(k) => k.clone()
+        .None => fail anyr.exit.err("No API key configured. Type /login to sign in, or /help.")
+    }
+}
+
+fn header(headers: Vec<(str, str)>, name: str) -> Option<str> {
+    for h in headers {
+        if h.0 == name { return .Some(h.1.clone()) }
+    }
+    .None
+}
+
+fn text_at(v: std.json.Value, pointer: str) -> Option<str> {
+    match anyr.json.str_at(v, pointer) {
+        .Some(t) => .Some(t.clone())
+        .None => .None
+    }
+}
+
+fn u64_at(v: std.json.Value, pointer: str) -> Option<u64> {
+    match anyr.json.at_view(v, pointer) {
+        .Some(x) => x.as_u64()
+        .None => .None
+    }
+}
+
+fn value_at(v: std.json.Value, pointer: str) -> std.json.Value {
+    match anyr.json.at_view(v, pointer) {
+        .Some(x) => x.to_owned()
+        .None => .Null
+    }
+}
+
+/// `--json` output for one non-streamed reply. `id` is the generation id
+/// `anyr generation <id>` takes.
+fn reply_json(headers: Vec<(str, str)>, body: std.json.Value, fallback_model: str) -> std.json.Value {
+    let id: Option<str> = header(headers, "x-anyrouter-generation-id")
+    if id.is_none() { id = text_at(body, "/anyrouter_metadata/requestId") }
+    if id.is_none() { id = text_at(body, "/id") }
+    let o = anyr.json.object()
+    o.push("id", anyr.json.opt_s(id))
+    o.push("model", anyr.json.s(text_at(body, "/model") ?? fallback_model.clone()))
+    o.push("content", anyr.json.s(text_at(body, "/choices/0/message/content") ?? ""))
+    o.push("finish_reason", value_at(body, "/choices/0/finish_reason"))
+    o.push("usage", value_at(body, "/usage"))
+    (move o).finish()
+}
+
+/// One non-streamed turn; returns the `reply_json` shape plus `timing`.
+fn Session.ask(mut s: Session, user: str) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let key = s.require_key()?
+    s.messages.push(message("user", user))
+    let body = anyr.json.compact(s.request_body(false))
+    let start = std.sys.Clock.now()
+    let reply = anyr.http.http_post_json_headers(s.url, key, body)?
+    if !reply.is_success() { fail reply.status_error() }
+    let value: std.json.Value = try { anyr.json.parse(reply.body)? } catch {
+        std.json.Bad { .. } => fail anyr.exit.err("Invalid chat response: the body is not JSON")
+    }
+    let total = (std.sys.Clock.now() - start) / 1_000_000
+    let out = reply_json(reply.headers, value, s.model)
+    let timing = anyr.json.object()
+    timing.push("total_ms", anyr.json.n(total))
+    out = anyr.json.with(out, "timing", (move timing).finish())
+    let content: str = text_at(out, "/content") ?? ""
+    s.messages.push(message("assistant", content))
+    s.last_reply = .Some(content.clone())
+    out
+}
+
+fn chunk_meta(v: std.json.Value) -> Meta {
+    let usage: Option<(u64, u64)> = .None
+    for base in [("/usage/prompt_tokens", "/usage/completion_tokens"), ("/anyrouter_metadata/usage/inputTokens", "/anyrouter_metadata/usage/outputTokens")] {
+        if usage.is_some() { break }
+        let p = u64_at(v, base.0)
+        let c = u64_at(v, base.1)
+        if p.is_some() && c.is_some() { usage = .Some((p ?? 0, c ?? 0)) }
+    }
+    let reasoning = u64_at(v, "/usage/completion_tokens_details/reasoning_tokens")
+    if reasoning.is_none() { reasoning = u64_at(v, "/anyrouter_metadata/usage/reasoningTokens") }
+    let cost: Option<f64> = match anyr.json.at_view(v, "/usage/cost") {
+        .Some(x) => x.as_f64()
+        .None => .None
+    }
+    Meta {
+        model: text_at(v, "/model")
+        request_id: text_at(v, "/anyrouter_metadata/requestId")
+        chunk_id: text_at(v, "/id")
+        usage
+        reasoning_tokens: reasoning
+        cost
+    }
+}
+
+/// Take every field `other` carries.
+fn Meta.absorb(mut m: Meta, other: Meta) {
+    if other.model is .Some(v) { m.model = .Some(v.clone()) }
+    if other.request_id is .Some(v) { m.request_id = .Some(v.clone()) }
+    if other.chunk_id is .Some(v) { m.chunk_id = .Some(v.clone()) }
+    if other.usage is .Some(v) { m.usage = .Some(v) }
+    if other.reasoning_tokens is .Some(v) { m.reasoning_tokens = .Some(v) }
+    if other.cost is .Some(v) { m.cost = .Some(v) }
+}
+
+fn thinking(text: str) -> str needs { anyr.Cli } {
+    let dim = anyr.term.dim(text)
+    if dim == text { dim } else { "\x1b[3m$dim" }
+}
+
+fn fmt_dur(ns: u64) -> str {
+    if ns < 1_000_000_000 {
+        let ms = ns / 1_000_000
+        "${ms}ms"
+    } else {
+        let secs = std.text.fmt_f64_fixed_ties_even(ns.to_f64() / 1000000000.0, 1)
+        "${secs}s"
+    }
+}
+
+/// One streamed reply as it builds up. Deltas print as they arrive; the dim
+/// `Thought` box holds a thinking model's reasoning and closes when the answer
+/// starts.
+struct Live {
+    reply: str = ""
+    /// Calls by their stream index, joined from fragments.
+    calls: std.BTreeMap<u64, anyr.chat.agent.ToolCall>
+    meta: Meta
+    start: u64
+    ttft: Option<u64> = .None
+    /// Off for pipes, where only the answer may appear.
+    show_reasoning: bool
+    /// When the first reasoning text arrived; None while the box is shut.
+    opened: Option<u64> = .None
+    mid_line: bool = false
+    done: bool = false
+}
+
+fn Live.seen(mut l: Live) needs { anyr.Cli } {
+    if l.ttft.is_none() { l.ttft = .Some(std.sys.Clock.now() - l.start) }
+}
+
+fn Live.think(mut l: Live, text: str) needs { anyr.Cli } {
+    if l.opened.is_none() {
+        l.opened = .Some(std.sys.Clock.now())
+        anyr.out.line(thinking("╭─ Thought ─────"))
+    }
+    let parts = text.split("\n")
+    for i in 0..parts.len() {
+        if i > 0 {
+            anyr.out.text("\n")
+            l.mid_line = false
+        }
+        if parts[i].is_empty() { continue }
+        if !l.mid_line {
+            anyr.out.text(thinking("│ "))
+            l.mid_line = true
+        }
+        let part = "${parts[i]}"
+        anyr.out.text(thinking(part))
+    }
+}
+
+fn Live.close_thought(mut l: Live) needs { anyr.Cli } {
+    let since: u64 = match l.opened {
+        .Some(t) => t
+        .None => return
+    }
+    l.opened = .None
+    if l.mid_line {
+        anyr.out.text("\n")
+        l.mid_line = false
+    }
+    let spent = fmt_dur(std.sys.Clock.now() - since)
+    anyr.out.line(thinking("╰─ $spent"))
+}
+
+/// Decode one server-sent-event line.
+fn Live.take_line(mut l: Live, line: str) needs { anyr.Cli } {
+    if !line.starts_with("data:") { return }
+    let data = "${line[5..].trim()}"
+    if data == "[DONE]" {
+        l.done = true
+        return
+    }
+    let v: std.json.Value = try { anyr.json.parse(data)? } catch { std.json.Bad { .. } => return }
+    // Some gateways spell it `reasoning`.
+    let reasoning: Option<str> = text_at(v, "/choices/0/delta/reasoning_content")
+    if reasoning.is_none() { reasoning = text_at(v, "/choices/0/delta/reasoning") }
+    if reasoning is .Some(t) {
+        if !t.is_empty() {
+            l.seen()
+            if l.show_reasoning { l.think(t) }
+        }
+    }
+    if text_at(v, "/choices/0/delta/content") is .Some(t) {
+        if !t.is_empty() {
+            l.seen()
+            l.close_thought()
+            l.reply.push(t)
+            anyr.out.text(t)
+        }
+    }
+    if anyr.json.at_view(v, "/choices/0/delta/tool_calls") is .Some(calls) {
+        if calls.is_array() {
+            for i in 0..calls.len() {
+                if calls.at_view(i) is .Some(c) { l.take_call(c.to_owned()) }
+            }
+        }
+    }
+    l.meta.absorb(chunk_meta(v))
+}
+
+fn Live.take_call(mut l: Live, c: std.json.Value) needs { anyr.Cli } {
+    l.seen()
+    let index = u64_at(c, "/index") ?? 0
+    let call: anyr.chat.agent.ToolCall = match l.calls.get_cloned(index) {
+        .Some(known) => known.clone()
+        .None => anyr.chat.agent.ToolCall { id: "", name: "", arguments: "" }
+    }
+    call.id.push(text_at(c, "/id") ?? "")
+    call.name.push(text_at(c, "/function/name") ?? "")
+    call.arguments.push(text_at(c, "/function/arguments") ?? "")
+    l.calls.insert(index, move call)
+}
+
+/// Split the wire into lines and feed them in. Returns false once the reply is
+/// over.
+fn Live.take_bytes(mut l: Live, mut pending: std.bytes.Bytes, bytes: [u8]) -> std.Result<bool, str> needs { anyr.Cli } {
+    for i in 0..bytes.len {
+        if bytes[i] != '\n' {
+            pending.push_byte(bytes[i])
+            continue
+        }
+        if l.flush_line(mut pending) is .Some(why) { return .Err(why.clone()) }
+        if l.done { return .Ok(false) }
+    }
+    .Ok(true)
+}
+
+fn Live.flush_line(mut l: Live, mut pending: std.bytes.Bytes) -> Option<str> needs { anyr.Cli } {
+    let line: str = try { pending.to_str()? } catch {
+        std.Malformed { .. } => return .Some("Stream interrupted: stream did not contain valid UTF-8")
+    }
+    pending = std.bytes.Bytes.new()
+    let end = line.len()
+    if end > 0 && line.byte(end - 1) == '\r' { end -= 1 }
+    let text = "${line[..end]}"
+    l.take_line(text)
+    .None
+}
+
+/// While this is open, Ctrl-C stops the reply instead of ending the process.
+fn watch_interrupt(cancellable: bool) -> Option<std.sys.SignalWatcher> needs { anyr.Cli } {
+    if !cancellable { return .None }
+    try { .Some(std.sys.Signals.open([std.sys.Signal.Int])?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn unwatch(move w: std.sys.SignalWatcher) needs { anyr.Cli } {
+    try { std.sys.Signals.close(move w)? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// Set by Ctrl-C while a cancellable reply streams.
+fn stopped(watcher: std.sys.SignalWatcher) -> bool needs { anyr.Cli } {
+    let got: Option<std.sys.Signal> = try { std.sys.Signals.try_recv(watcher)? } catch {
+        std.sys.IoError { .. } => .None
+    }
+    got.is_some()
+}
+
+struct RoundEnd {
+    headers: Vec<(str, str)>
+    live: Live
+    cancelled: bool
+}
+
+/// POST one streamed round and print the reply as it arrives.
+fn Session.round(s: Session, key: str, show_reasoning: bool) -> RoundEnd needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let body = anyr.json.compact(s.request_body(true))
+    let start = std.sys.Clock.now()
+    let sent = anyr.http.http_post_stream_headers(s.url, key, body)?
+    let (head, wire) = anyr.http.split_streamed(move sent)
+    let status = head.status
+    let live = Live { calls: std.BTreeMap.new(), meta: Meta {}, start, show_reasoning }
+    let pending = std.bytes.Bytes.new()
+    let ok = status >= 200 && status < 300
+    let failure: Option<str> = .None
+    let cancelled = false
+    let refused = std.bytes.Bytes.new()
+    match move wire {
+        .None => {
+            if ok {
+                match live.take_bytes(mut pending, std.bytes.of_str(head.body)) {
+                    .Ok(_) => {}
+                    .Err(why) => { failure = .Some(why.clone()) }
+                }
+            }
+        }
+        .Some(stream) => {
+            let watcher = watch_interrupt(s.cancellable)
+            loop {
+                if watcher is .Some(w) {
+                    if stopped(w) {
+                        cancelled = true
+                        break
+                    }
+                }
+                let chunk: Option<Vec<u8>> = try { stream.next_chunk()? } catch {
+                    e => {
+                        let why = std.text.show(e)
+                        failure = .Some("Stream interrupted: ${why}")
+                        break
+                    }
+                }
+                match chunk {
+                    .None => break
+                    .Some(bytes) => {
+                        if !ok {
+                            if refused.len() < 1_048_576 {
+                                for byte in bytes { refused.push_byte(byte) }
+                            }
+                            continue
+                        }
+                        match live.take_bytes(mut pending, bytes) {
+                            .Ok(more) => { if !more { break } }
+                            .Err(why) => {
+                                failure = .Some(why.clone())
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            match move watcher {
+                .Some(w) => unwatch(move w)
+                .None => {}
+            }
+            stream.close()
+        }
+    }
+    if !ok {
+        if !refused.is_empty() { head.body = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move refused)) }
+        fail head.status_error()
+    }
+    // A last line the server did not end.
+    if failure.is_none() && !cancelled && !live.done && pending.len() > 0 {
+        failure = live.flush_line(mut pending)
+    }
+    live.close_thought()
+    if failure is .Some(why) {
+        anyr.out.line("")
+        fail anyr.exit.err(why)
+    }
+    RoundEnd { headers: head.headers.clone(), live, cancelled }
+}
+
+fn add_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match a {
+        .Some(x) => .Some(x + (b ?? 0))
+        .None => b
+    }
+}
+
+/// Send one user turn, stream the answer to stdout, remember both sides. With
+/// tools on, a reply that asks for tools runs them and asks again, up to
+/// `--max-turns` times. Returns the terminal size when a footer was printed
+/// under the reply and can be erased later.
+fn Session.turn(mut s: Session, user: str) -> Option<(u64, u64)> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let key = s.require_key()?
+    let checkpoint = s.messages.len()
+    s.messages.push(message("user", user))
+    let start = std.sys.Clock.now()
+    let rounds: u64 = 0
+    let spent = Meta {}
+    let first_token: Option<u64> = .None
+    let headers: Vec<(str, str)> = []
+    let answer = ""
+    loop {
+        rounds += 1
+        let round_start = std.sys.Clock.now()
+        // Reasoning is shown only to a person: never into a pipe.
+        let show = std.sys.Stdio.is_tty(1)
+        let round: RoundEnd = try { s.round(key, show)? } catch {
+            anyr.exit.Fail { code, message, request_id } => {
+                s.truncate(checkpoint)
+                fail anyr.exit.Fail { code, message, request_id }
+            }
+        }
+        anyr.out.line("")
+        if round.cancelled {
+            s.truncate(checkpoint)
+            anyr.out.line(anyr.term.dim("(stopped)"))
+            return .None
+        }
+        if first_token.is_none() {
+            if round.live.ttft is .Some(t) { first_token = .Some(round_start - start + t) }
+        }
+        // Tokens and cost add up over the rounds; the rest is the last round's.
+        let meta = round.live.meta.clone()
+        if meta.usage is .Some(b) {
+            spent.usage = match spent.usage {
+                .Some(a) => .Some((a.0 + b.0, a.1 + b.1))
+                .None => .Some(b)
+            }
+        }
+        spent.reasoning_tokens = add_opt(spent.reasoning_tokens, meta.reasoning_tokens)
+        if meta.cost is .Some(b) { spent.cost = .Some((spent.cost ?? 0.0) + b) }
+        if meta.model is .Some(v) { spent.model = .Some(v.clone()) }
+        if meta.request_id is .Some(v) { spent.request_id = .Some(v.clone()) }
+        if meta.chunk_id is .Some(v) { spent.chunk_id = .Some(v.clone()) }
+
+        let calls: Vec<anyr.chat.agent.ToolCall> = []
+        for (index, c) in round.live.calls.entries_cloned() {
+            let call = c.clone()
+            if call.id.is_empty() {
+                let n = index.clone()
+                call.id = "call_$n"
+            }
+            calls.push(move call)
+        }
+        if calls.is_empty() || s.agent.is_none() {
+            headers = round.headers.clone()
+            answer = round.live.reply.clone()
+            break
+        }
+        let agent: anyr.chat.agent.Agent = match s.agent {
+            .Some(a) => a.clone()
+            .None => break
+        }
+        let max_rounds = agent.max_rounds
+        if rounds >= max_rounds {
+            s.truncate(checkpoint)
+            fail anyr.exit.err("Stopped after $max_rounds rounds of tool calls without a final answer. Raise --max-turns to allow more.")
+        }
+        s.messages.push(anyr.chat.agent.assistant_message(round.live.reply, calls))
+        for result in agent.run_calls(calls) { s.messages.push(result.clone()) }
+        s.agent = .Some(move agent)
+    }
+    s.messages.push(message("assistant", answer))
+    s.last_reply = .Some(answer.clone())
+    let model: Option<str> = spent.model.clone()
+    if model.is_none() { model = header(headers, "x-anyrouter-model") }
+    let request_id: Option<str> = header(headers, "x-anyrouter-generation-id")
+    if request_id.is_none() { request_id = spent.request_id.clone() }
+    if request_id.is_none() { request_id = header(headers, "x-request-id") }
+    if request_id.is_none() { request_id = spent.chunk_id.clone() }
+    let stats = TurnStats {
+        model
+        ttft: first_token
+        total: std.sys.Clock.now() - start
+        reasoning_tokens: spent.reasoning_tokens
+        cost: spent.cost
+        request_id
+        rounds
+    }
+    if spent.usage is .Some(u) {
+        stats.prompt_tokens = .Some(u.0)
+        stats.completion_tokens = .Some(u.1)
+    }
+    s.usage.add(stats)
+    if s.footer is .Off { return .None }
+    print_footer(stats.footer())
+}
+
+fn Usage.add(mut u: Usage, stats: TurnStats) {
+    u.turns += 1
+    u.prompt_tokens += stats.prompt_tokens ?? 0
+    u.completion_tokens += stats.completion_tokens ?? 0
+    u.reasoning_tokens += stats.reasoning_tokens ?? 0
+    u.cost = u.cost + (stats.cost ?? 0.0)
+}
+
+/// One paragraph for `/usage`.
+pub fn Usage.report(u: Usage) -> str {
+    if u.turns == 0 { return "No completed turns yet." }
+    let turns = u.turns
+    let plural = if turns == 1 { "" } else { "s" }
+    let prompt = u.prompt_tokens
+    let done = u.completion_tokens
+    let out = "$turns turn$plural: $prompt→$done tokens"
+    if u.reasoning_tokens > 0 {
+        let n = u.reasoning_tokens
+        out.push(" · $n reasoning")
+    }
+    if u.cost > 0.0 {
+        let cost = anyr.http.format_usd(u.cost)
+        out.push(" · $cost")
+    }
+    out
+}
+
+/// The one dim line shown under the newest reply.
+fn TurnStats.footer(t: TurnStats) -> str {
+    let parts: Vec<str> = []
+    if t.model is .Some(m) { parts.push(m.clone()) }
+    if t.rounds > 1 {
+        let n = t.rounds
+        parts.push("$n turns")
+    }
+    if t.prompt_tokens is .Some(p) {
+        if t.completion_tokens is .Some(c) {
+            let r = t.reasoning_tokens ?? 0
+            parts.push(if r > 0 { "$p→$c tokens ($r reasoning)" } else { "$p→$c tokens" })
+        }
+    }
+    if t.ttft is .Some(ns) {
+        let d = fmt_dur(ns)
+        parts.push("first token $d")
+    }
+    parts.push(fmt_dur(t.total))
+    let first = t.ttft ?? 0
+    let generating = if t.total > first { t.total - first } else { 0 }
+    let c = t.completion_tokens ?? 0
+    if c > 0 && generating >= 50_000_000 {
+        let rate = std.text.fmt_f64_fixed_ties_even(c.to_f64() / (generating.to_f64() / 1000000000.0), 0)
+        parts.push("$rate tok/s")
+    }
+    if t.cost is .Some(cost) {
+        parts.push(if cost > 0.0 { anyr.http.format_usd(cost) } else { "free" })
+    }
+    if t.request_id is .Some(id) {
+        let short = ""
+        let n: u64 = 0
+        for ch in std.text.chars(id) {
+            if n == 12 { break }
+            short.push_char(ch)
+            n += 1
+        }
+        parts.push(move short)
+    }
+    std.text.join(parts, " · ")
+}
+
+/// Terminal size (columns, rows), when stdout is a terminal that says.
+pub fn terminal_size() -> Option<(u64, u64)> needs { anyr.Cli } {
+    let stdout: std.os.Fd = std.os.from_raw(1)
+    defer { let _ = std.os.into_raw(move stdout) }
+    let size: std.sys.Winsize = try { std.sys.Tty.winsize(stdout)? } catch { std.sys.IoError { .. } => return .None }
+    if size.cols == 0 { return .None }
+    .Some((size.cols.to_u64(), size.rows.to_u64()))
+}
+
+/// Print the dim footer line, cut so it can never wrap. Returns the terminal
+/// size to erase it by.
+fn print_footer(footer: str) -> Option<(u64, u64)> needs { anyr.Cli } {
+    let size = terminal_size()
+    let line = ""
+    let used: u64 = 0
+    for c in std.text.chars(footer) {
+        if c < ' ' || c == std.text.Char(127) { continue }
+        if size is .Some(z) {
+            // Outside ASCII (bar the two separators) counts double.
+            used += if c < std.text.Char(128) || c == std.text.Char(0x2192) || c == std.text.Char(0xb7) { 1 } else { 2 }
+            if used >= z.0 { break }
+        }
+        line.push_char(c)
+    }
+    anyr.out.line(anyr.term.dim(line))
+    size
+}
+
+/// True when stdin already holds input (or cannot be asked): its echo is on
+/// screen, so the screen no longer matches what the erase assumes.
+pub fn stdin_has_pending() -> bool needs { anyr.Cli } {
+    let stdin: std.os.Fd = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move stdin) }
+    let batch: std.os.PollBatch = std.os.poll_batch_fd(std.os.Fd.borrow(stdin), std.os.POLLIN)
+    try { std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 0)? != 0 } catch { std.os.Errno { .. } => true }
+}
+
+/// How many rows to step up to erase the footer above the prompt the user just
+/// submitted, or None when erasing is not certain.
+fn erase_rows(mark: (u64, u64), now: Option<(u64, u64)>, submitted: str, pending: bool) -> Option<u64> {
+    for i in 0..submitted.len() {
+        let b = submitted.byte(i)
+        if b < 0x20 || b >= 0x7f { return .None }
+    }
+    let same = match now {
+        .Some(n) => n.0 == mark.0 && n.1 == mark.1
+        .None => false
+    }
+    if pending || !same { return .None }
+    // "> " prompt plus the echoed input, wrapped at the terminal width.
+    .Some(std.num.max((2 + submitted.len() + mark.0 - 1) / mark.0, 1))
+}
+
+fn read_stdin_text() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bytes: std.bytes.Bytes = try { std.sys.Stdio.read_all_bytes(anyr.api.MAX_INPUT_BYTES)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("Could not read stdin: $why")
+        }
+    }
+    try { bytes.to_str()? } catch {
+        std.Malformed { .. } => fail anyr.exit.err("Could not read stdin: stream did not contain valid UTF-8")
+    }
+}
+
+/// The prompt from the words after `chat`. A lone `-` stands for stdin, so
+/// `git diff | anyr chat "review this" -` sends both. None: no words.
+fn read_prompt(words: Vec<str>) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if words.is_empty() { return .None }
+    let parts: Vec<str> = []
+    for w in words {
+        if w == "-" {
+            let piped = read_stdin_text()?
+            parts.push(std.text.trim_end(piped))
+        } else {
+            parts.push(w.clone())
+        }
+    }
+    .Some(std.text.join(parts, " "))
+}
+
+const CHAT_USAGE: str = "Usage: {bin} chat [\"<prompt>\"|-] [--model <id>] [--system <text>] [--effort <level>] [--footer ephemeral|persistent|off] [--yolo|--auto-approve] [--no-tools] [--max-turns <n>] [--json|--no-stream]\n  With no prompt on a terminal, opens an editing REPL: arrows, Alt/Ctrl+word motion and deletion, Ctrl-A/E/U/K/L, Up/Down history, and /help for commands."
+
+fn flag(parsed: anyr.parse.ParsedArgs, name: str) -> Option<str> { anyr.parse.string_flag(parsed.flags, name) }
+
 pub fn run_chat(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("chat")
+    let path = anyr.config.resolve_config_path(flag(parsed, "config"))
+    let profile: Option<anyr.config.Profile> = .None
+    let profile_name: Option<str> = .None
+    if anyr.key.load_config_if_present(path) is .Some(c) {
+        profile_name = .Some(c.active_profile.clone())
+        profile = c.profiles.get_cloned(c.active_profile)
+    }
+    let base = anyr.key.resolve_base_url(parsed.flags, profile.clone())
+    // `anyr chat` without a key still opens the REPL: `/login` is one command
+    // away. A non-interactive run has nowhere to type it, so it stays an error.
+    let key = anyr.key.resolve_api_key(parsed.flags, profile.clone())
+    let interactive = anyr.term.is_interactive()
+    let model: str = match flag(parsed, "model") {
+        .Some(m) => m.clone()
+        .None => match profile {
+            .Some(p) => p.default_model_or_default()
+            .None => anyr.config.DEFAULT_MODEL.clone()
+        }
+    }
+    if key.is_none() && !interactive { fail anyr.key.no_key_error() }
+    let machine = anyr.term.machine_output(parsed)
+
+    // A footer needs the whole run on a terminal, and no machine output.
+    let on_terminal = std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2) && !machine
+    let footer: FooterMode = if on_terminal { .Ephemeral } else { .Off }
+    if flag(parsed, "footer") is .Some(mode) {
+        match FooterMode.parse(mode) {
+            .Ok(m) => { footer = m.clone() }
+            .Err(why) => fail anyr.exit.err(why)
+        }
+    }
+
+    let yolo = parsed.flag_true("yolo") || parsed.flag_true("auto-approve")
+    let max_rounds = anyr.chat.agent.DEFAULT_MAX_ROUNDS
+    if flag(parsed, "max-turns") is .Some(n) {
+        let parsed_n: Option<u64> = try std.num.parse_u64(n)
+        max_rounds = parsed_n ?? 0
+        if max_rounds == 0 { fail anyr.exit.usage("Invalid --max-turns \"$n\". Expected a positive number.") }
+    }
+    let json_out = parsed.flag_true("json")
+    let buffered = json_out || parsed.flag_true("no-stream")
+    // Tools need someone to approve them (a terminal) or `--yolo`; machine
+    // output and `--no-tools` keep plain chat.
+    let agent: Option<anyr.chat.agent.Agent> = .None
+    if !buffered && !parsed.flag_true("no-tools") && (interactive || yolo) {
+        agent = .Some(anyr.chat.agent.Agent { yolo, max_rounds })
+    }
+    let session = Session {
+        url: anyr.http.join_api(base, "/v1/chat/completions")
+        key
+        profile: profile_name
+        model: anyr.spawn.catalog_model_id(model)
+        system: match flag(parsed, "system") {
+            .Some(t) => .Some(t.clone())
+            .None => .None
+        }
+        footer
+        usage: Usage {}
+        agent
+    }
+    if flag(parsed, "effort") is .Some(effort) {
+        if !anyr.one_of(effort, REASONING_LEVELS.to_vec()) {
+            let levels = std.text.join(REASONING_LEVELS.to_vec(), ", ")
+            fail anyr.exit.err("Invalid --effort \"$effort\". Expected one of: $levels.")
+        }
+        session.reasoning_effort = .Some(effort.clone())
+    }
+    if session.system is .Some(system) {
+        session.messages.push(message("system", system))
+    }
+
+    let prompt = read_prompt(parsed.passthrough)?
+    if prompt.is_none() && !interactive { prompt = .Some(read_stdin_text()?) }
+    if prompt is .Some(raw) {
+        let text = "${raw.trim()}"
+        if text.is_empty() { fail anyr.cmd.dispatch.hint(CHAT_USAGE) }
+        if !buffered {
+            let _ = session.turn(text)?
+            return 0
+        }
+        let reply = session.ask(text)?
+        if json_out {
+            anyr.exit.print_data(move reply)
+        } else {
+            anyr.out.line(anyr.json.str_at(reply, "/content") ?? "")
+        }
+        return 0
+    }
+    if buffered { fail anyr.cmd.dispatch.hint(CHAT_USAGE) }
+    run_repl(mut session, parsed, path, base)?
+}
+
+fn show_error(message: str) needs { anyr.Cli } {
+    let label = anyr.term.err("error:")
+    let why = anyr.term.dim(anyr.key.mask_secrets(message))
+    std.sys.Stdio.eprintln("$label $why")
+}
+
+/// The interactive loop. Owns footer erasure, history and slash commands.
+fn run_repl(mut session: Session, parsed: anyr.parse.ParsedArgs, config_path: str, base: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let use_editor = anyr.chat.repl.can_use_editor(parsed)
+    if session.key.is_none() {
+        std.sys.Stdio.eprintln(anyr.term.warn("No API key configured. Type /login to sign in, or /help."))
+    }
+    let model = session.model.clone()
+    std.sys.Stdio.eprintln(anyr.term.dim("$model  (type /help for commands, /exit or Ctrl-D to quit)"))
+    session.cancellable = true
+
+    let ctx = anyr.chat.slash.Context { parsed: parsed.copy_of(), config_path: config_path.clone(), base: base.clone(), profile: session.profile.clone() }
+
+    let editor = anyr.chat.line.Editor {}
+    let footer_up: Option<(u64, u64)> = .None
+    // Ctrl-C on an empty line asks again before it quits.
+    let interrupted = false
+    loop {
+        // Check for typed-ahead input before the read consumes it.
+        let pending = footer_up.is_some() && (editor.queued_at < editor.queued.len() || stdin_has_pending())
+        let input: anyr.chat.repl.Input = if use_editor {
+            anyr.chat.repl.read_with_editor(mut editor)?
+        } else {
+            anyr.chat.repl.read_plain()
+        }
+        let typed: str = match input {
+            .Eof => {
+                std.sys.Stdio.eprintln("")
+                return 0
+            }
+            .Interrupt => {
+                if interrupted { return 0 }
+                interrupted = true
+                std.sys.Stdio.eprintln(anyr.term.dim("(press Ctrl-C again, or Ctrl-D, to exit)"))
+                continue
+            }
+            .Line(l) => l.clone()
+        }
+        interrupted = false
+        if footer_up is .Some(mark) {
+            if session.footer is .Ephemeral {
+                if erase_rows(mark, terminal_size(), typed, pending) is .Some(rows) {
+                    // The cursor sits below the echoed input; the footer is
+                    // the line right above that.
+                    let up = rows + 1
+                    anyr.out.text("\x1b[${up}A\r\x1b[M\x1b[${rows}B")
+                }
+            }
+        }
+        footer_up = .None
+        let line = "${typed.trim()}"
+        if line.is_empty() { continue }
+        // The words alone also leave, as they did before slash commands.
+        if line == "exit" || line == "quit" { return 0 }
+        if line.starts_with("/") {
+            match anyr.chat.slash.parse(line) {
+                .Some(command) => {
+                    if command.name != "exit" { editor.remember(line) }
+                    try {
+                        if anyr.chat.slash.run(mut session, command, ctx)? { return 0 }
+                    } catch {
+                        anyr.exit.Fail { message, .. } => show_error(message)
+                    }
+                }
+                .None => {
+                    let label = anyr.term.err("error:")
+                    std.sys.Stdio.eprintln("$label A lone \"/\" is not a command. Type /help.")
+                }
+            }
+            continue
+        }
+        editor.remember(line)
+        // A failed turn must not end the session.
+        try {
+            footer_up = session.turn(line)?
+        } catch {
+            anyr.exit.Fail { message, .. } => show_error(message)
+        }
+    }
+    0
 }

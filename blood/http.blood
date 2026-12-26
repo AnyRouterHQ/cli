@@ -408,6 +408,21 @@ pub linear struct Streamed {
     body: Body
 }
 
+/// `s` taken apart for a caller outside this namespace: the head as a `Reply`,
+/// and the body still on the wire. A body already read (through an `http://`
+/// proxy) is in the reply instead. Close the stream.
+pub fn split_streamed(move s: Streamed) -> (Reply, Option<http.HttpStream>) {
+    let Streamed { status, headers, request_id, body } = move s
+    let head = Reply { status, headers: move headers, request_id: move request_id }
+    match move body {
+        .Live(stream) => (move head, .Some(move stream))
+        .Read(bytes) => {
+            head.body = std.sys.decode_utf8_lossy(bytes)
+            (move head, .None)
+        }
+    }
+}
+
 /// Send `c` and hand back the reply with its body unread. No redirects, no
 /// decompression. Close the body on every path.
 pub fn open(c: Call) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } {

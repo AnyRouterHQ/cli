@@ -1,0 +1,165 @@
+/// The tool-calling half of a chat turn (src/chat/agent.rs): show each call, ask
+/// permission for the ones that change things, run it, show a folded result, and
+/// build the `tool` messages that go back to the model.
+namespace anyr.chat.agent
+
+/// How many request rounds one prompt may take before the loop stops
+/// (`--max-turns` changes it).
+pub const DEFAULT_MAX_ROUNDS: u64 = 25
+/// Tool output longer than this is folded in the terminal (the model still gets
+/// all of it).
+const FOLD_LINES: u64 = 15
+
+/// A tool call the model finished asking for.
+pub struct ToolCall {
+    id: str
+    name: str
+    arguments: str
+}
+
+/// Tool use for one session.
+pub struct Agent {
+    /// `--yolo` / `--auto-approve`: never ask.
+    yolo: bool
+    /// The user answered `always`.
+    always: bool = false
+    /// Request rounds one prompt may take; `--max-turns`.
+    max_rounds: u64
+}
+
+fn message(role: str, content: std.json.Value) -> std.json.Value {
+    let o = anyr.json.object()
+    o.push("role", anyr.json.s(role))
+    o.push("content", content)
+    (move o).finish()
+}
+
+/// The assistant message that carries `calls`, as the API expects it.
+pub fn assistant_message(reply: str, calls: Vec<ToolCall>) -> std.json.Value {
+    let list: Vec<std.json.Value> = []
+    for c in calls {
+        let f = anyr.json.object()
+        f.push("name", anyr.json.s(c.name))
+        f.push("arguments", anyr.json.s(c.arguments))
+        let o = anyr.json.object()
+        o.push("type", anyr.json.s("function"))
+        o.push("id", anyr.json.s(c.id))
+        o.push("function", (move f).finish())
+        list.push((move o).finish())
+    }
+    let content: std.json.Value = if reply.is_empty() { .Null } else { anyr.json.s(reply) }
+    let o = anyr.json.object()
+    o.push("role", anyr.json.s("assistant"))
+    o.push("content", content)
+    o.push("tool_calls", anyr.json.array(move list))
+    (move o).finish()
+}
+
+/// Run every call and return one `tool` message per call, in order.
+pub fn Agent.run_calls(mut a: Agent, calls: Vec<ToolCall>) -> Vec<std.json.Value> needs { anyr.Cli } {
+    let out: Vec<std.json.Value> = []
+    for call in calls {
+        let content = a.run_one(call)
+        let o = anyr.json.object()
+        o.push("role", anyr.json.s("tool"))
+        o.push("tool_call_id", anyr.json.s(call.id))
+        o.push("content", anyr.json.s(content))
+        out.push((move o).finish())
+    }
+    out
+}
+
+fn Agent.run_one(mut a: Agent, call: ToolCall) -> str needs { anyr.Cli } {
+    let name = call.name.clone()
+    let raw: str = if call.arguments.trim().is_empty() { "{}" } else { "${call.arguments}" }
+    let args: std.json.Value = try { anyr.json.parse(raw)? } catch {
+        std.json.Bad { .. } => {
+            let bolt = anyr.term.err("⚡")
+            let note = anyr.term.dim("$name: invalid arguments")
+            anyr.out.line("$bolt $note")
+            return "Error: the arguments of $name are not valid JSON"
+        }
+    }
+    let what = anyr.chat.tools.summary(name, args)
+    anyr.out.line("⚡ $name: $what")
+    if name == "edit_file" {
+        if anyr.chat.tools.diff_preview(args) is .Some(diff) {
+            for l in std.text.lines(diff) {
+                let shown = colour_diff(l)
+                anyr.out.line("   $shown")
+            }
+        }
+    }
+    if anyr.chat.tools.is_mutating(name) && !a.yolo && !a.always {
+        anyr.out.text("   Run it? [y/N/always/skip]: ")
+        let answer: str = anyr.chat.repl.read_line() ?? ""
+        let t = std.text.ascii_lower_str(answer.trim())
+        if t == "a" || t == "always" {
+            a.always = true
+        } else if t == "s" || t == "skip" {
+            let note = anyr.term.dim("skipped")
+            anyr.out.line("   $note")
+            return "Tool call skipped by user"
+        } else if t != "y" && t != "yes" {
+            let note = anyr.term.dim("aborted")
+            anyr.out.line("   $note")
+            return "Command aborted by user"
+        }
+    }
+    match anyr.chat.tools.run(name, args) {
+        .Ok(text) => {
+            show_result(name, text)
+            text.clone()
+        }
+        .Err(e) => {
+            let label = anyr.term.err("error:")
+            let why = anyr.term.dim(e)
+            anyr.out.line("   $label $why")
+            "Error: $e"
+        }
+    }
+}
+
+fn colour_diff(line: str) -> str needs { anyr.Cli } {
+    if line.starts_with("-") { anyr.term.err(line) }
+    else if line.starts_with("+") { anyr.term.ok(line) }
+    else { anyr.term.dim(line) }
+}
+
+fn show_result(name: str, text: str) needs { anyr.Cli } {
+    let lines = std.text.lines(text)
+    let count = lines.len()
+    if name == "read_file" {
+        anyr.out.line("   ↳ read $count lines")
+        return
+    }
+    if name == "write_file" || name == "edit_file" {
+        anyr.out.line("   ↳ $text")
+        return
+    }
+    let folded = anyr.chat.tools.fold(text, FOLD_LINES)
+    let title = "Output ($count lines)"
+    let head: str = lines.get_cloned(0) ?? ""
+    if head.starts_with("exit: ") {
+        let code = "${head[6..]}"
+        title = "Output (exit: $code, $count lines)"
+    }
+    anyr.out.line("   ┌── $title ──")
+    for l in std.text.lines(folded.0) { anyr.out.line("   │ $l") }
+    let tail = ""
+    if folded.1 > 0 {
+        let n = folded.1
+        let size = human_bytes(text.len())
+        tail = "(folded $n lines; captured $size)"
+    }
+    anyr.out.line("   └── $tail")
+}
+
+fn human_bytes(n: u64) -> str {
+    if n >= 1024 {
+        let kb = std.text.fmt_f64_fixed_ties_even(n.to_f64() / 1024.0, 1)
+        "$kb KB"
+    } else {
+        "$n B"
+    }
+}

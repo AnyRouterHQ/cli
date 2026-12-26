@@ -1,0 +1,364 @@
+/// The built-in coding tools of `anyr chat` (src/chat/tools.rs): `bash`,
+/// `read_file`, `write_file`, `edit_file` and `list_dir`. Each returns the text
+/// sent back to the model; `.Err` is a tool error the model can read and recover
+/// from.
+namespace anyr.chat.tools
+
+const BASH_TIMEOUT_NS: u64 = 30_000_000_000
+const MAX_OUTPUT_BYTES: u64 = 40960
+const MAX_OUTPUT_LINES: u64 = 500
+/// Most bytes kept from one stream of a command; the rest is read and dropped.
+const MAX_CAPTURE_BYTES: u64 = 1_048_576
+const NOISY_DIRS: [str; 4] = [".git", "target", "node_modules", "dist"]
+
+/// The `tools` array of a chat request.
+const DEFINITIONS: str = "[{\"type\":\"function\",\"function\":{\"name\":\"bash\",\"description\":\"Run a shell command with sh -c in the working directory. 30 second timeout.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"Read a UTF-8 file. Lines come back numbered.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"line_count\":{\"type\":\"integer\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"description\":\"Create or replace a file, creating missing parent directories.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"edit_file\",\"description\":\"Replace one exact occurrence of target with replacement. Fails if target is missing or ambiguous.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"target\":{\"type\":\"string\"},\"replacement\":{\"type\":\"string\"}},\"required\":[\"path\",\"target\",\"replacement\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"list_dir\",\"description\":\"List a directory tree (default depth 2), skipping .git, target, node_modules and dist.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"depth\":{\"type\":\"integer\"}},\"required\":[]}}}]"
+
+pub fn definitions() -> std.json.Value {
+    anyr.json.parse(DEFINITIONS) ?? .Null
+}
+
+/// Mutating tools need the user's approval; the read-only ones do not.
+pub fn is_mutating(name: str) -> bool {
+    name == "bash" || name == "write_file" || name == "edit_file"
+}
+
+fn text_arg(args: std.json.Value, key: str) -> Option<str> {
+    match args.get_view(key) {
+        .Some(x) => match x.as_str() {
+            .Some(s) => .Some(s.clone())
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+fn number_arg(args: std.json.Value, key: str) -> Option<u64> {
+    match args.get_view(key) {
+        .Some(x) => x.as_u64()
+        .None => .None
+    }
+}
+
+/// One line naming the call, for the `⚡ name: …` notice.
+pub fn summary(name: str, args: std.json.Value) -> str {
+    if name == "bash" {
+        let command: str = text_arg(args, "command") ?? "?"
+        let lines = std.text.lines(command)
+        return lines.get_cloned(0) ?? ""
+    }
+    if name == "read_file" {
+        let path: str = text_arg(args, "path") ?? "?"
+        return match number_arg(args, "start_line") {
+            .Some(start) => {
+                let n = number_arg(args, "line_count") ?? 200
+                let last = start + std.num.max(n, 1) - 1
+                "$path (lines $start–$last)"
+            }
+            .None => path
+        }
+    }
+    if name == "write_file" || name == "edit_file" { return text_arg(args, "path") ?? "?" }
+    if name == "list_dir" { return text_arg(args, "path") ?? "." }
+    anyr.json.compact(args)
+}
+
+/// The unified-diff preview shown before an `edit_file` runs.
+pub fn diff_preview(args: std.json.Value) -> Option<str> needs { anyr.Cli } {
+    let path: str = match text_arg(args, "path") {
+        .Some(p) => p.clone()
+        .None => return .None
+    }
+    let target: str = match text_arg(args, "target") {
+        .Some(p) => p.clone()
+        .None => return .None
+    }
+    let replacement: str = match text_arg(args, "replacement") {
+        .Some(p) => p.clone()
+        .None => return .None
+    }
+    let text: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let at = try { text.find(target)? } catch { std.NotFound => return .None }
+    let first: u64 = 1
+    for i in 0..at {
+        if text.byte(i) == '\n' { first += 1 }
+    }
+    let old = std.text.lines(target)
+    let new = std.text.lines(replacement)
+    let before = std.num.max(old.len(), 1)
+    let after = new.len()
+    let out = "@@ -$first,$before +$first,$after @@\n"
+    for l in old { out.push("-$l\n") }
+    for l in new { out.push("+$l\n") }
+    .Some(move out)
+}
+
+pub fn run(name: str, args: std.json.Value) -> std.Result<str, str> needs { anyr.Cli } {
+    let first = if name == "bash" { "command" } else { "path" }
+    let value: str = ""
+    if name == "bash" || name == "read_file" || name == "write_file" || name == "edit_file" {
+        match text_arg(args, first) {
+            .Some(v) => { value = v.clone() }
+            .None => return .Err("Missing string argument \"$first\".")
+        }
+    }
+    if name == "bash" { return bash(value) }
+    if name == "read_file" { return read_file(value, number_arg(args, "start_line"), number_arg(args, "line_count")) }
+    if name == "write_file" {
+        return match text_arg(args, "content") {
+            .Some(content) => write_file(value, content)
+            .None => .Err("Missing string argument \"content\".")
+        }
+    }
+    if name == "edit_file" {
+        let target: str = match text_arg(args, "target") {
+            .Some(v) => v.clone()
+            .None => return .Err("Missing string argument \"target\".")
+        }
+        let replacement: str = match text_arg(args, "replacement") {
+            .Some(v) => v.clone()
+            .None => return .Err("Missing string argument \"replacement\".")
+        }
+        return edit_file(value, target, replacement)
+    }
+    if name == "list_dir" { return list_dir(text_arg(args, "path") ?? ".", number_arg(args, "depth") ?? 2) }
+    .Err("Unknown tool \"$name\".")
+}
+
+/// Cap `text` at 500 lines / 40 KB, saying so when it cuts.
+fn cap(text: str) -> str {
+    let lines = std.text.lines(text)
+    let cut = lines.len() > MAX_OUTPUT_LINES
+    let joined = ""
+    for i in 0..std.num.min(lines.len(), MAX_OUTPUT_LINES) {
+        if i > 0 { joined.push("\n") }
+        joined.push(lines[i])
+    }
+    if joined.len() > MAX_OUTPUT_BYTES {
+        let end = MAX_OUTPUT_BYTES
+        while !joined.is_char_boundary(end) { end -= 1 }
+        joined = "${joined[..end]}"
+        cut = true
+    }
+    if cut { joined.push("\n[output truncated]") }
+    joined
+}
+
+fn keep(mut into: std.bytes.Bytes, chunk: std.bytes.Bytes) {
+    let room = if into.len() < MAX_CAPTURE_BYTES { MAX_CAPTURE_BYTES - into.len() } else { 0 }
+    let n = std.num.min(chunk.len(), room)
+    for i in 0..n { into.push_byte(chunk.view_of()[i]) }
+}
+
+struct Ran { out: std.bytes.Bytes, err: std.bytes.Bytes, status: Option<str> }
+
+fn bash(command: str) -> std.Result<str, str> needs { anyr.Cli } {
+    let shell: str = anyr.env("SHELL") ?? ""
+    if shell.is_empty() { shell = "sh" }
+    let cmd = std.sys.command(shell)
+    cmd.args = ["-c", command.clone()]
+    // Its own process group, so a timeout can stop the whole tree.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let ran: Ran = try { drive(move cmd, options)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            return .Err("Could not start $shell: $why")
+        }
+    }
+    let text = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(ran.out.clone()))
+    let err = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(ran.err.clone()))
+    if !err.is_empty() {
+        if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
+        text.push(err)
+    }
+    let capped = cap(text)
+    match ran.status {
+        .Some(code) => .Ok("exit: $code\n$capped")
+        .None => .Err("Command timed out after 30s and was killed.\n$capped")
+    }
+}
+
+/// Drain both pipes until they close; past the deadline kill the group.
+fn drive(move cmd: std.sys.Command, options: std.sys.SpawnOptions) -> Ran needs { anyr.Cli } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, options)?
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let out_open = true
+    let err_open = true
+    let exit: Option<std.sys.Exit> = .None
+    let deadline = std.sys.Clock.now() + BASH_TIMEOUT_NS
+    let timed_out = false
+    loop {
+        if exit.is_none() {
+            try { exit = child.try_wait()? } catch { std.sys.IoError { .. } => { exit = .Some(.Unknown) } }
+        }
+        if exit.is_some() && !out_open && !err_open { break }
+        if exit.is_none() && std.sys.Clock.now() >= deadline {
+            timed_out = true
+            break
+        }
+        if out_open {
+            let chunk = std.bytes.Bytes.new()
+            try {
+                if child.read_stdout_within(mut chunk, 10_000_000)? == 0 { out_open = false }
+            } catch {
+                std.sys.IoError { kind, .. } => { if !(kind is .TimedOut) { out_open = false } }
+            }
+            keep(mut out, chunk)
+        }
+        if err_open {
+            let chunk = std.bytes.Bytes.new()
+            try {
+                if child.read_stderr_within(mut chunk, 1_000_000)? == 0 { err_open = false }
+            } catch {
+                std.sys.IoError { kind, .. } => { if !(kind is .TimedOut) { err_open = false } }
+            }
+            keep(mut err, chunk)
+        }
+        if !out_open && !err_open && exit.is_none() { std.sys.Clock.sleep(std.time.millis(10)) }
+    }
+    if timed_out {
+        std.sys.IoChild.abort(move child)
+        return Ran { out, err, status: .None }
+    }
+    let _ = child.close_exit()?
+    let status: str = match exit {
+        .Some(e) => match e {
+            .Code { code } => "$code"
+            _ => "signal"
+        }
+        .None => "signal"
+    }
+    Ran { out, err, status: .Some(status) }
+}
+
+fn read_bytes(path: str) -> std.Result<str, str> needs { anyr.Cli } {
+    try { .Ok(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            .Err("Could not read $path: $why")
+        }
+        std.Malformed { .. } => .Err("$path is not UTF-8 text.")
+    }
+}
+
+fn read_file(path: str, start: Option<u64>, count: Option<u64>) -> std.Result<str, str> needs { anyr.Cli } {
+    let text: str = match read_bytes(path) {
+        .Ok(t) => t.clone()
+        .Err(e) => return .Err(e.clone())
+    }
+    let first = std.num.max(start ?? 1, 1)
+    let n = std.num.min(count ?? MAX_OUTPUT_LINES, MAX_OUTPUT_LINES)
+    let lines = std.text.lines(text)
+    let total = lines.len()
+    if first > std.num.max(total, 1) {
+        return .Err("$path has $total lines; start_line $first is past the end.")
+    }
+    let body = ""
+    let taken: u64 = 0
+    let i = first - 1
+    while i < total && taken < n {
+        if taken > 0 { body.push("\n") }
+        let number = i + 1
+        let line = lines[i].clone()
+        body.push("$number | $line")
+        taken += 1
+        i += 1
+    }
+    .Ok(cap(body))
+}
+
+fn write_file(path: str, content: str) -> std.Result<str, str> needs { anyr.Cli } {
+    let parent: str = std.path.parent(path) ?? ""
+    if !parent.is_empty() {
+        try { std.sys.Fs.make_dir_all(parent)? } catch {
+            std.sys.IoError { kind, .. } => {
+                let why = anyr.config.io_text(kind)
+                return .Err("Could not create $parent: $why")
+            }
+        }
+    }
+    try { std.sys.Fs.write(path, std.bytes.of_str(content))? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            return .Err("Could not write $path: $why")
+        }
+    }
+    let n = content.len()
+    .Ok("Wrote $n bytes to $path")
+}
+
+fn edit_file(path: str, target: str, replacement: str) -> std.Result<str, str> needs { anyr.Cli } {
+    let text: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            return .Err("Could not read $path: $why")
+        }
+        std.Malformed { .. } => return .Err("Could not read $path: stream did not contain valid UTF-8")
+    }
+    if target.is_empty() { return .Err("target must not be empty.") }
+    let n = std.text.count(text, target)
+    if n == 0 { return .Err("target was not found in $path.") }
+    if n > 1 { return .Err("target appears $n times in $path; add context so it is unique.") }
+    let next = text.replace(target, replacement)
+    try { std.sys.Fs.write(path, std.bytes.of_str(next))? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            return .Err("Could not write $path: $why")
+        }
+    }
+    .Ok("Edited $path")
+}
+
+fn walk(dir: str, level: u64, depth: u64, mut out: Vec<str>) -> Option<str> needs { anyr.Cli } {
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            return .Some("Could not list $dir: $why")
+        }
+    }
+    entries.sort_by({ a, b => a.name.cmp(b.name) })
+    for e in entries {
+        if anyr.one_of(e.name, NOISY_DIRS.to_vec()) { continue }
+        let is_dir = e.kind is .Dir
+        let pad = ""
+        for _ in 0..level { pad.push("  ") }
+        let name = e.name.clone()
+        let slash = if is_dir { "/" } else { "" }
+        out.push("$pad$name$slash")
+        if is_dir && level + 1 < depth {
+            if walk(std.path.join(dir, name), level + 1, depth, mut out) is .Some(why) { return .Some(why.clone()) }
+        }
+    }
+    .None
+}
+
+fn list_dir(path: str, depth: u64) -> std.Result<str, str> needs { anyr.Cli } {
+    let out: Vec<str> = []
+    if walk(path, 0, std.num.max(depth, 1), mut out) is .Some(why) { return .Err(why.clone()) }
+    .Ok(cap(std.text.join(out, "\n")))
+}
+
+/// At most `max` lines of `text`: head and tail around a fold note. The second
+/// value is how many lines were folded away.
+pub fn fold(text: str, max: u64) -> (str, u64) {
+    let lines = std.text.lines(text)
+    if lines.len() <= max { return (text.clone(), 0) }
+    let tail = max / 3
+    let head = max - tail - 1
+    let folded = lines.len() - head - tail
+    let shown = ""
+    for i in 0..head {
+        shown.push(lines[i])
+        shown.push("\n")
+    }
+    shown.push("... [$folded lines folded] ...")
+    for i in lines.len() - tail..lines.len() {
+        shown.push("\n")
+        shown.push(lines[i])
+    }
+    (shown, folded)
+}
