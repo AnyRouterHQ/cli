@@ -509,11 +509,11 @@ fn idempotent() -> Vec<str> {
 }
 
 /// `schema` with the shared `$$defs` it reaches, so one entry validates on its own.
-fn with_defs(schema: std.json.Value, defs: std.json.Value) -> std.json.Value {
+fn with_defs(schema: std.json.Value, outputs: std.json.Value) -> std.json.Value {
     let used = anyr.json.object()
     let names: Vec<str> = []
     let text = anyr.json.compact(schema)
-    if defs is .Object { keys, values } {
+    if anyr.json.at_view(outputs, "/$$defs") is .Some(defs) && defs is .Object { keys, values } {
         loop {
             let before = names.len()
             for i in 0..keys.len() {
@@ -567,11 +567,10 @@ fn schema_entry(command: str, sub: Option<str>, out: std.json.Value, rows: Vec<S
     o.push("idempotent", anyr.json.b(!s.mutating || idempotent().contains(path)))
     o.push("json", anyr.json.b(has_json_output(command)))
     o.push("exits", exits(command, s))
-    let defs = anyr.json.at(out, "/$$defs") ?? .Null
-    match anyr.json.at(out, "/commands") {
+    match anyr.json.at_view(out, "/commands") {
         .Some(all) => match all.get_view(path) {
-            .Some(schema) => o.push("output", with_defs(schema, defs))
-            .None => match anyr.json.at(out, "/passthrough") {
+            .Some(schema) => o.push("output", with_defs(schema, out))
+            .None => match anyr.json.at_view(out, "/passthrough") {
                 .Some(list) => {
                     if list is .List(items) {
                         for i in 0..items.len() {

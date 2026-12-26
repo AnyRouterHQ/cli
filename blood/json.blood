@@ -34,31 +34,32 @@ pub fn array(move items: Vec<std.json.Value>) -> std.json.Value {
 /// The value at a serde pointer such as `/error/code`; a segment of digits
 /// also indexes a list.
 pub fn at(v: std.json.Value, pointer: str) -> Option<std.json.Value> {
-    let cur = v.clone()
-    for part in pointer.split("/") {
-        if part.is_empty() { continue }
-        let next: Option<std.json.Value> = if cur is .List(_) {
-            let i = std.num.parse_u64(part) ?? std.u64.MAX
-            match cur.at_view(i) {
-                .Some(x) => .Some(x.to_owned())
-                .None => .None
-            }
-        } else {
-            match cur.get_view(part.clone()) {
-                .Some(x) => .Some(x.to_owned())
-                .None => .None
-            }
-        }
-        match move next {
-            .Some(x) => { cur = move x }
-            .None => return .None
-        }
+    match at_view(v, pointer) {
+        .Some(x) => .Some(x.to_owned())
+        .None => .None
     }
-    .Some(move cur)
+}
+
+/// `at` without the copy: use it on a big document.
+pub fn at_view(v: std.json.Value, pointer: str) -> Option<view std.json.Value> {
+    let parts: Vec<str> = []
+    for part in pointer.split("/") {
+        if !part.is_empty() { parts.push(part.clone()) }
+    }
+    walk(v, parts, 0)
+}
+
+fn walk(v: std.json.Value, parts: Vec<str>, i: u64) -> Option<view std.json.Value> {
+    if i == parts.len() { return .Some(v) }
+    let next = if v is .List(_) { v.at_view(std.num.parse_u64(parts[i]) ?? std.u64.MAX) } else { v.get_view(parts[i]) }
+    match next {
+        .Some(x) => walk(x, parts, i + 1)
+        .None => .None
+    }
 }
 
 pub fn str_at(v: std.json.Value, pointer: str) -> Option<str> {
-    match at(v, pointer) {
+    match at_view(v, pointer) {
         .Some(x) => x.as_str()
         .None => .None
     }
