@@ -67,9 +67,10 @@ which is what Rust does when stdout is not a terminal.
   `channel`.
 
 Cross-lane calls that are still interface only (they fail "not in the Blood build yet"): the owner fills the
-body and keeps the signature. `cmd/login::persist_login` (launch, t3). `cmd/models::warm_picker_catalog`
-and `cmd/model_picker` wait on the table view in `tui/` (Rust `tui::table::PickTable`), as do
-`models --pick` and `models --dump-tui`.
+body and keeps the signature. `cmd/login::persist_login` (launch, t3). The picker's data is ready in
+`cmd/models` (`models_for_picker`, `pick_ids`, `slot_title`, …; it loads in the foreground, so a caller
+that must not wait runs it late). `cmd/model_picker` (rows and columns), `models --pick` and
+`models --dump-tui` wait on the table view in `tui/` (Rust `tui::table::PickTable`).
 Already real, do not write again: `cmd/key_audit` (login, keys), `cmd/keys::set_agent_key`,
 `cmd/decision::{is_systemone_model, chat_model_error}`, `cmd/models::{apply_claude_alias_flags, gateway_host,
 APPLE_MODEL_ID}`, `cmd/dispatch::{tool_command_for, persist_tool_command, catalog_lookup_enabled}`.

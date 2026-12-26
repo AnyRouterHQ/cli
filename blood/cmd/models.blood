@@ -6,6 +6,81 @@ const AGENT_USE: str = "Usage: {bin} models use <id> --agent <claude|codex|grok|
 
 const SLOT_USE: str = "Usage: {bin} models use <id>   or   {bin} models use --haiku|--sonnet|--opus <id>"
 
+/// How long a picker with no cached catalog waits for the gateway.
+const PICKER_WAIT_MS: u64 = 3000
+
+/// What the model picker lists: `anyrouter/auto`, then the catalog ids in order.
+/// The Apple system model is macOS only, so `local` adds it where a caller can
+/// run it.
+pub fn pick_ids(models: Vec<anyr.http.CatalogModel>, local: bool) -> Vec<str> {
+    let ids: Vec<str> = ["anyrouter/auto"]
+    if local { ids.push(APPLE_MODEL_ID.clone()) }
+    let catalog: Vec<str> = []
+    for m in models {
+        let id = anyr.spawn.catalog_model_id(m.id)
+        if !id.is_empty() && !anyr.spawn.is_auto_model(id) { catalog.push(id) }
+    }
+    catalog.sort()
+    for id in catalog {
+        if !ids.contains(id) { ids.push(id.clone()) }
+    }
+    ids
+}
+
+/// Where `current` sits in `ids`.
+pub fn shown_index(ids: Vec<str>, current: Option<str>) -> Option<u64> {
+    let id = match current {
+        .Some(c) => anyr.spawn.catalog_model_id(c)
+        .None => return .None
+    }
+    for i in 0..ids.len() {
+        if ids[i] == id || (anyr.spawn.is_auto_model(id) && anyr.spawn.is_auto_model(ids[i])) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn slot_title(slot: str) -> str {
+    match slot {
+        "haiku" => "Haiku model"
+        "sonnet" => "Sonnet model"
+        "opus" => "Opus model"
+        "fable" => "Fable model"
+        _ => "Default model"
+    }
+}
+
+pub fn slot_current(profile: anyr.config.Profile, slot: str) -> str {
+    match slot {
+        "haiku" => profile.claude_haiku_or_default()
+        "sonnet" => profile.claude_sonnet_or_default()
+        "opus" => profile.claude_opus_or_default()
+        "fable" => profile.claude_fable_or_default()
+        _ => profile.default_model_or_default()
+    }
+}
+
+/// What the model picker shows: the catalog plus intelligence scores by id.
+pub struct PickerCatalog {
+    models: Vec<anyr.http.CatalogModel>
+    smart: std.BTreeMap<str, f64>
+}
+
+/// The catalog and scores from the disk cache, each fetched only when there is
+/// no usable copy. Empty when lookups are off or the gateway does not answer.
+/// `dir` holds the cache: the config file's directory.
+pub fn models_for_picker(dir: str, base: str, key: Option<str>) -> PickerCatalog needs { anyr.Cli } {
+    let out = PickerCatalog { models: [], smart: std.BTreeMap.new() }
+    if !anyr.cmd.dispatch.catalog_lookup_enabled() { return out }
+    let found = anyr.launch_cache.catalog_for_picker(dir, base, key, PICKER_WAIT_MS).models
+    if found is .Some(models) {
+        for m in models {
+            if m.is_routable() { out.models.push(m.clone()) }
+        }
+        out.smart = anyr.launch_cache.scores(dir, base)
+    }
+    out
+}
+
 pub fn set_model_slot(mut profile: anyr.config.Profile, slot: str, id: str) {
     let id = anyr.spawn.catalog_model_id(id)
     match slot {
@@ -114,13 +189,15 @@ pub fn run_models_cli(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fa
     if use_id || has_alias_flags {
         if agent.is_some() { fail anyr.cmd.dispatch.hint(AGENT_USE) }
         let assigned = false
+        // As Rust: every alias flag is saved onto the config read at the start,
+        // so of several only the last one stays.
         for slot in slots {
             let id = match anyr.parse.string_flag(parsed.flags, slot) {
                 .Some(v) => v.clone()
                 .None => continue
             }
             if !known_model_id(models, id) { fail anyr.cmd.dispatch.hint("Unknown model \"$id\". Run: {bin} models") }
-            let _ = save_model_slot(anyr.key.load_config_if_present(path), path, slot, anyr.spawn.catalog_model_id(id))?
+            let _ = save_model_slot(existing.clone(), path, slot, anyr.spawn.catalog_model_id(id))?
             assigned = true
         }
         if !positional.is_empty() {

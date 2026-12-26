@@ -38,6 +38,7 @@ pub fn write_json(path: str, value: std.json.Value) needs { anyr.Cli } {
 
 const CATALOG_FILE: str = "models-cache.json"
 const WINDOWS_FILE: str = "model-windows.json"
+const SCORES_FILE: str = "model-scores.json"
 const VERSIONS_FILE: str = "tool-versions.json"
 /// A row from another version of this file is ignored.
 const CATALOG_VERSION: u64 = 2
@@ -222,6 +223,37 @@ pub fn catalog_for_list(dir: str, base: str, key: Option<str>, dry_run: bool, qu
         std.sys.Stdio.eprintln("${anyr.term.dim("anyr:")} loading the model list")
     }
     catalog_with(dir, base, key, dry_run, LIST_FETCH_MS)
+}
+
+/// The model picker's catalog: the cached copy, else fetched within `ms`.
+pub fn catalog_for_picker(dir: str, base: str, key: Option<str>, ms: u64) -> LaunchCatalog needs { anyr.Cli } {
+    catalog_with(dir, base, key, false, ms)
+}
+
+/// Benchmark scores by model id, with the catalog's freshness rules. Empty when
+/// there is no copy and the fetch fails.
+pub fn scores(dir: str, base: str) -> std.BTreeMap<str, f64> needs { anyr.Cli } {
+    let c = Cache { path: anyr.lu.join(dir, SCORES_FILE), row: base.clone() }
+    let now = now_secs()
+    let held: std.BTreeMap<str, f64> = std.BTreeMap.new()
+    if load_value(c, now) is .Some(found) {
+        for id in anyr.lu.keys_of(found.0) {
+            if anyr.lu.jget(found.0, id) is .Some(v) {
+                if v.as_f64() is .Some(score) { let _ = held.insert(id.clone(), score) }
+            }
+        }
+        if found.1 { return held }
+    }
+    try {
+        let fetched = anyr.http.fetch_intelligence(base)?
+        let data = anyr.json.object()
+        for id in fetched.keys_cloned() { data.push(id, anyr.json.f(fetched.get_cloned(id) ?? 0.0)) }
+        save_value(c, (move data).finish(), now)
+        return fetched
+    } catch {
+        _ => {}
+    }
+    held
 }
 
 /// Fetch the catalog again into the cache.
