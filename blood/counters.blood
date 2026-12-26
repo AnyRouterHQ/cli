@@ -1,7 +1,412 @@
-/// Local run counters (src/counters.rs). STUB.
+/// Local usage counters (src/counters.rs): one aggregate per UTC day, carried by
+/// the next day's `cli_daily` ping and then deleted.
+///
+/// Recorded once at process exit and never over the network. Every key comes
+/// from a closed set compiled into the binary; a file edited by hand cannot add
+/// one.
 namespace anyr.counters
 
-/// Called right after argument parsing.
-pub fn start(command: str) needs { anyr.Cli } {}
+/// Wall time from argument parsing to exit; for a launcher, to the spawn.
+pub const BUCKETS: [str; 5] = ["<100ms", "<1s", "<10s", "<1m", ">=1m"]
 
-pub fn note_error(code: u8, message: str) needs { anyr.Cli } {}
+/// HTTP statuses counted on their own; any other is `http_other`.
+const HTTP: [str; 15] = ["http_400", "http_401", "http_402", "http_403", "http_404", "http_408", "http_409", "http_413", "http_422", "http_429", "http_500", "http_502", "http_503", "http_504", "http_other"]
+
+const FILE: str = "usage.json"
+
+/// What this run has noted so far (the Rust statics).
+pub struct Tally {
+    started: bool = false
+    command: str = ""
+    started_ns: u64 = 0
+    agent: str = ""
+    spawned_ns: u64 = 0
+    agent_returned: bool = false
+    answered: bool = false
+    error_code: u8 = 0
+    error_message: str = ""
+}
+
+pub service Book default Book.Live {
+    fn start_run(command: str, now: u64);
+    fn spawn_agent(agent: str, now: u64);
+    fn returned();
+    fn answer();
+    fn error(code: u8, message: str);
+    fn tally() -> Tally;
+}
+
+pub layer Book.Live: Book {
+    let cell: std.sync.Mutex<Tally> = std.sync.Mutex.new(Tally {})
+    fn start_run(command: str, now: u64) {
+        cell.with({ t => {
+            if !t.started {
+                t.started = true
+                t.command = command.clone()
+                t.started_ns = now
+            }
+        } })
+    }
+    fn spawn_agent(agent: str, now: u64) {
+        cell.with({ t => {
+            if t.agent.is_empty() {
+                t.agent = agent.clone()
+                t.spawned_ns = now
+            }
+        } })
+    }
+    fn returned() { cell.with({ t => { t.agent_returned = true } }) }
+    fn answer() { cell.with({ t => { t.answered = true } }) }
+    fn error(code: u8, message: str) {
+        cell.with({ t => {
+            t.error_code = code
+            t.error_message = message.clone()
+        } })
+    }
+    fn tally() -> Tally { cell.with({ t => t.clone() }) }
+}
+
+pub fn bucket(ms: u64) -> u64 {
+    if ms < 100 { 0 } else if ms < 1_000 { 1 } else if ms < 10_000 { 2 } else if ms < 60_000 { 3 } else { 4 }
+}
+
+/// The registry name for `command`, or `other`.
+pub fn command_slot(command: str) -> str {
+    let canonical = anyr.cmd.dispatch.canonical_command(command)
+    for c in anyr.cmd.dispatch.COMMANDS {
+        if c.0 == canonical { return c.0.clone() }
+    }
+    "other"
+}
+
+/// Exit class: the exit-code name, `agent` for a launched agent's own non-zero
+/// code, else `other`.
+pub fn exit_slot(code: i64, agent: bool) -> str {
+    if agent && code != 0 { return "agent" }
+    for c in anyr.exit.codes() {
+        if c.code.to_i64() == code { return c.name.clone() }
+    }
+    "other"
+}
+
+/// Error code for a failed run: the HTTP status the message names, else the
+/// exit class.
+pub fn error_slot(code: i64, message: str) -> str {
+    let at = try { message.find("HTTP ")? } catch { std.NotFound => return exit_slot(code, false) }
+    let key = "http_"
+    let taken: u64 = 0
+    let rest = "${message[at + 5..]}"
+    for c in std.text.chars(rest) {
+        if taken == 3 { break }
+        key.push_char(c)
+        taken += 1
+    }
+    for k in HTTP {
+        if k == key { return k.clone() }
+    }
+    "http_other"
+}
+
+fn known_command_key(k: str) -> bool {
+    if k == "other" { return true }
+    for c in anyr.cmd.dispatch.COMMANDS {
+        if c.0 == k { return true }
+    }
+    false
+}
+
+fn known_exit(k: str) -> bool {
+    if k == "agent" || k == "other" { return true }
+    for c in anyr.exit.codes() {
+        if c.name == k { return true }
+    }
+    false
+}
+
+fn known_error(k: str) -> bool {
+    if known_exit(k) { return true }
+    for h in HTTP {
+        if h == k { return true }
+    }
+    false
+}
+
+fn known_agent_key(k: str) -> bool { anyr.one_of(k, anyr.agents.ids()) }
+
+/// One UTC day of counts, as it is sent.
+pub struct Day {
+    commands: std.BTreeMap<str, u64>
+    exits: std.BTreeMap<str, u64>
+    errors: std.BTreeMap<str, u64>
+    agents: std.BTreeMap<str, u64>
+    slowest: Option<u64> = .None
+}
+
+pub fn Day.empty() -> Day {
+    Day { commands: std.BTreeMap.new(), exits: std.BTreeMap.new(), errors: std.BTreeMap.new(), agents: std.BTreeMap.new() }
+}
+
+/// What one run adds.
+pub struct Run {
+    command: str
+    exit: str
+    error: Option<str> = .None
+    agent: Option<str> = .None
+    bucket: u64
+}
+
+fn bump(mut m: std.BTreeMap<str, u64>, key: str, n: u64) {
+    let now = m.get_cloned(key) ?? 0
+    let _ = m.insert(key.clone(), now + n)
+}
+
+fn worst(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    let x: u64 = match a {
+        .Some(v) => v + 1
+        .None => 0
+    }
+    let y: u64 = match b {
+        .Some(v) => std.num.min(v, 4) + 1
+        .None => 0
+    }
+    let top = std.num.max(x, y)
+    if top == 0 { .None } else { .Some(top - 1) }
+}
+
+pub fn Day.add(mut d: Day, run: Run) {
+    bump(mut d.commands, run.command, 1)
+    bump(mut d.exits, run.exit, 1)
+    if run.error is .Some(e) { bump(mut d.errors, e, 1) }
+    if run.agent is .Some(a) { bump(mut d.agents, a, 1) }
+    d.slowest = worst(d.slowest, .Some(run.bucket))
+}
+
+fn merge_map(mut into: std.BTreeMap<str, u64>, from: std.BTreeMap<str, u64>) {
+    for k in from.keys_cloned() {
+        bump(mut into, k, from.get_cloned(k) ?? 0)
+    }
+}
+
+pub fn Day.merge(mut d: Day, other: Day) {
+    merge_map(mut d.commands, other.commands)
+    merge_map(mut d.exits, other.exits)
+    merge_map(mut d.errors, other.errors)
+    merge_map(mut d.agents, other.agents)
+    d.slowest = worst(d.slowest, other.slowest)
+}
+
+fn map_json(m: std.BTreeMap<str, u64>) -> std.json.Value {
+    let o = anyr.json.object()
+    for k in m.keys_cloned() { o.push(k, anyr.json.n(m.get_cloned(k) ?? 0)) }
+    (move o).finish()
+}
+
+/// The `cli_daily` properties: always all five, empty when idle.
+pub fn Day.to_json(d: Day) -> std.json.Value {
+    let o = anyr.json.object()
+    o.push("commands", map_json(d.commands))
+    o.push("exit", map_json(d.exits))
+    o.push("errors", map_json(d.errors))
+    o.push("agents", map_json(d.agents))
+    let slowest: std.json.Value = match d.slowest {
+        .Some(i) => anyr.json.s(BUCKETS[std.num.min(i, 4)])
+        .None => .Null
+    }
+    o.push("slowest", slowest)
+    (move o).finish()
+}
+
+/// The members of `v[field]` that are known keys with a count.
+fn read_map(v: std.json.Value, field: str, known: (str) -> bool) -> std.BTreeMap<str, u64> {
+    let out: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    if v.get_view(field) is .Some(m) {
+        if m is .Object { keys, values } {
+            for i in 0..std.buf.len(keys) {
+                let k = std.buf.view_of(keys)[i].clone()
+                if !known(k) { continue }
+                let n = std.buf.view_of(values)[i].clone()
+                if n.as_u64() is .Some(count) { bump(mut out, k, count) }
+            }
+        }
+    }
+    out
+}
+
+fn bucket_named(name: str) -> Option<u64> {
+    for i in 0..5 {
+        if BUCKETS[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Reads a day back, keeping only keys from the closed sets.
+pub fn day_from_json(v: std.json.Value) -> Day {
+    let slowest: Option<u64> = match anyr.json.str_at(v, "/slowest") {
+        .Some(s) => bucket_named(s)
+        .None => .None
+    }
+    Day {
+        commands: read_map(v, "commands", { k => known_command_key(k) })
+        exits: read_map(v, "exit", { k => known_exit(k) })
+        errors: read_map(v, "errors", { k => known_error(k) })
+        agents: read_map(v, "agents", { k => known_agent_key(k) })
+        slowest
+    }
+}
+
+/// The counters file: UTC day index -> that day's counts. Keys that are not day
+/// numbers are dropped.
+pub fn parse(raw: str) -> std.BTreeMap<str, Day> {
+    let out: std.BTreeMap<str, Day> = std.BTreeMap.new()
+    let doc: std.json.Value = anyr.json.parse(raw) ?? .Null
+    if doc is .Object { keys, values } {
+        for i in 0..std.buf.len(keys) {
+            let k = std.buf.view_of(keys)[i].clone()
+            let day: Option<u64> = try std.num.parse_u64(k)
+            if day.is_none() { continue }
+            let v = std.buf.view_of(values)[i].clone()
+            let _ = out.insert(k, day_from_json(v))
+        }
+    }
+    out
+}
+
+fn day_of(key: str) -> u64 { std.num.parse_u64(key) ?? std.u64.MAX }
+
+/// Every day before `today`, merged; None when there is none.
+pub fn before(days: std.BTreeMap<str, Day>, today: u64) -> Option<Day> {
+    let all = Day.empty()
+    let any = false
+    for k in days.keys_cloned() {
+        if day_of(k) < today {
+            any = true
+            if days.get_cloned(k) is .Some(d) { all.merge(d) }
+        }
+    }
+    if any { .Some(move all) } else { .None }
+}
+
+pub fn path(dir: str) -> str { std.path.join(dir, FILE) }
+
+/// Called right after argument parsing; nothing is counted before it.
+pub fn start(command: str) needs { anyr.Cli } {
+    anyr.counters.Book.start_run(command_slot(command), std.sys.Clock.now())
+}
+
+/// The registry name of this run's command, once parsed.
+pub fn command() -> Option<str> needs { anyr.Cli } {
+    let t = anyr.counters.Book.tally()
+    if t.started { .Some(t.command.clone()) } else { .None }
+}
+
+/// A launcher is about to spawn its agent: anyr's own time ends here.
+pub fn spawning(launcher: str) needs { anyr.Cli } {
+    let id = anyr.cmd.dispatch.canonical_command(launcher)
+    if known_agent_key(id) { anyr.counters.Book.spawn_agent(id, std.sys.Clock.now()) }
+}
+
+/// The agent exited; the run's code is now the agent's own.
+pub fn agent_returned() needs { anyr.Cli } { anyr.counters.Book.returned() }
+
+/// The run exits non-zero as a normal answer (`config get` on an unset key).
+pub fn answered() needs { anyr.Cli } { anyr.counters.Book.answer() }
+
+pub fn note_error(code: u8, message: str) needs { anyr.Cli } { anyr.counters.Book.error(code, message) }
+
+/// This run as a counter row, or None before argument parsing.
+pub fn this_run(code: u8) -> Option<Run> needs { anyr.Cli } {
+    let t = anyr.counters.Book.tally()
+    if !t.started { return .None }
+    let ended = if t.agent.is_empty() { std.sys.Clock.now() } else { t.spawned_ns }
+    let elapsed = if ended > t.started_ns { (ended - t.started_ns) / 1_000_000 } else { 0 }
+    let error: Option<str> = if code != 0 && !t.agent_returned { .Some(error_slot(code.to_i64(), t.error_message)) } else { .None }
+    .Some(Run {
+        command: t.command.clone()
+        exit: exit_slot(code.to_i64(), t.agent_returned)
+        error
+        agent: if t.agent.is_empty() { .None } else { .Some(t.agent.clone()) }
+        bucket: bucket(elapsed)
+    })
+}
+
+pub fn load(dir: str) -> std.BTreeMap<str, Day> needs { anyr.Cli } {
+    let raw: str = try { std.sys.Fs.read_text(path(dir))? } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    parse(raw)
+}
+
+/// Replace the file in one rename, so a parallel run never reads half of it; an
+/// empty map deletes it.
+pub fn store(dir: str, days: std.BTreeMap<str, Day>) needs { anyr.Cli } {
+    let target = path(dir)
+    if days.is_empty() {
+        remove_quiet(target)
+        return
+    }
+    let pid = std.sys.Process.pid()
+    let tmp = std.path.join(dir, ".$FILE.$pid")
+    let doc = anyr.json.object()
+    for k in days.keys_cloned() {
+        if days.get_cloned(k) is .Some(d) { doc.push(k, d.to_json()) }
+    }
+    let text = anyr.json.compact((move doc).finish())
+    try {
+        anyr.config.ensure_private_dir(dir)?
+    } catch {
+        std.os.Errno { .. } => {}
+        std.sys.IoError { .. } => {}
+    }
+    try {
+        anyr.config.write_private(tmp, "$text\n")?
+        std.sys.Fs.rename(tmp, target)?
+    } catch {
+        std.os.Errno { .. } => remove_quiet(tmp)
+        std.sys.IoError { .. } => remove_quiet(tmp)
+    }
+}
+
+pub fn remove_quiet(file: str) needs { anyr.Cli } {
+    try { std.sys.Fs.remove(file)? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// The OS lock on `usage.lock`, so a parallel run never drops counts or resends
+/// a day it read before this one took it. Release it when done.
+pub fn lock(dir: str) -> std.sys.Fs.Lock from {} needs { anyr.Cli } fails { std.sys.IoError } {
+    try {
+        anyr.config.ensure_private_dir(dir)?
+    } catch {
+        std.os.Errno { .. } => {}
+        std.sys.IoError { .. } => {}
+    }
+    let file = std.path.join(dir, "usage.lock")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .ReadWriteCreate, 0o600)?
+    std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock_path(file)?
+}
+
+/// Callers hold `lock`.
+pub fn record(dir: str, today: u64, run: Run) needs { anyr.Cli } {
+    let days = load(dir)
+    let key = "$today"
+    let day = days.get_cloned(key) ?? Day.empty()
+    day.add(run)
+    let _ = days.insert(key, move day)
+    store(dir, days)
+}
+
+/// Every finished day, merged, removed from the file. Callers hold `lock`.
+pub fn take_before(dir: str, today: u64) -> Option<Day> needs { anyr.Cli } {
+    let days = load(dir)
+    let past = before(days, today)
+    if past.is_none() { return .None }
+    let kept: std.BTreeMap<str, Day> = std.BTreeMap.new()
+    for k in days.keys_cloned() {
+        if day_of(k) >= today {
+            if days.get_cloned(k) is .Some(d) { let _ = kept.insert(k.clone(), d.clone()) }
+        }
+    }
+    store(dir, kept)
+    past
+}

@@ -1,6 +1,242 @@
-/// `anyr report` (src/cmd/report.rs). Not in the Blood build yet.
+/// `anyr report [--last] [--title T] [--json] [--file]` (src/cmd/report.rs): print
+/// the redacted bug report, and with `--file` file it on GitHub: through `gh` when
+/// it is on PATH, or as a prefilled issue URL. Nothing is filed without
+/// `--file`.
 namespace anyr.cmd.report
 
+const REPO: str = "AnyRouterHQ/cli"
+/// Longest prefilled issue URL; browsers and GitHub cut longer ones.
+const MAX_URL: u64 = 8000
+
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("report")
+    let bundle = anyr.report.bundle(parsed.flag_true("last"))
+    let body = markdown(bundle)
+    let json = parsed.flag_true("json")
+    if !parsed.flag_true("file") {
+        if json {
+            anyr.exit.print_data(bundle.clone())
+        } else {
+            anyr.out.text(body)
+        }
+        return 0
+    }
+    let title = title(parsed, bundle)
+    if !json { anyr.out.text(body) }
+    anyr.api.confirm(parsed, "File this report as a GitHub issue?")?
+    let fp: str = member(bundle, "fingerprint").as_str() ?? ""
+    let how = "url"
+    let url = ""
+    let tool = find_gh()
+    if tool is .Some(gh_bin) {
+        let filed = file_with_gh(gh_bin, fp, title, body)?
+        how = filed.0.clone()
+        url = filed.1.clone()
+    } else {
+        url = issue_url(title, body)
+    }
+    if json {
+        let o = anyr.json.object()
+        o.push("filed", anyr.json.s(how))
+        o.push("url", anyr.json.s(url))
+        o.push("fingerprint", member(bundle, "fingerprint"))
+        anyr.exit.print_data((move o).finish())
+    } else if how == "url" {
+        anyr.out.line("Open this to file it (gh is not installed):\n$url")
+    } else {
+        anyr.out.line(url)
+    }
+    0
+}
+
+fn member(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(x) => x.to_owned()
+        .None => .Null
+    }
+}
+
+/// `--title`, redacted, or one built from closed-set fields.
+fn title(parsed: anyr.parse.ParsedArgs, b: std.json.Value) -> str needs { anyr.Cli } {
+    if anyr.parse.string_flag(parsed.flags, "title") is .Some(t) {
+        if !t.trim().is_empty() { return anyr.report.redact(t) }
+    }
+    let fp: str = member(b, "fingerprint").as_str() ?? "no fingerprint"
+    let crash = member(b, "crash")
+    if crash.is_object() {
+        let command: str = member(crash, "command").as_str() ?? "other"
+        return "crash in anyr $command ($fp)"
+    }
+    let error = member(b, "last_error")
+    if error.is_object() {
+        let command: str = member(error, "command").as_str() ?? "other"
+        let what: str = member(error, "error").as_str() ?? "error"
+        return "anyr $command failed: $what ($fp)"
+    }
+    "anyr report"
+}
+
+fn show(v: std.json.Value, key: str) -> str {
+    let x = member(v, key)
+    if x.is_null() { return "-" }
+    match x.as_str() {
+        .Some(s) => s.clone()
+        .None => anyr.json.compact(x)
+    }
+}
+
+fn markdown(b: std.json.Value) -> str {
+    let version = show(b, "version")
+    let channel = show(b, "channel")
+    let os = show(b, "os")
+    let arch = show(b, "arch")
+    let method = show(b, "install_method")
+    let fp = show(b, "fingerprint")
+    let out = "## anyr report\n\n- version: $version ($channel)\n- os: $os $arch\n- install: $method\n- fingerprint: $fp\n"
+    let e = member(b, "last_error")
+    if e.is_object() {
+        let command = show(e, "command")
+        let exit = show(e, "exit")
+        let code = show(e, "code")
+        let error = show(e, "error")
+        let message = show(e, "message")
+        let built = show(e, "version")
+        out.push("\n### Last error\n\n- command: $command\n- exit: $exit ($code), error: $error\n- message: $message\n- version: $built\n")
+    }
+    let c = member(b, "crash")
+    if c.is_object() {
+        let crumbs: Vec<str> = []
+        let list = member(c, "breadcrumbs")
+        if list.is_array() {
+            for i in 0..list.len() {
+                if list.at_view(i) is .Some(x) {
+                    if x.as_str() is .Some(s) { crumbs.push(s.clone()) }
+                }
+            }
+        }
+        let trail = std.text.join(crumbs, " > ")
+        let command = show(c, "command")
+        let location = show(c, "location")
+        let message = show(c, "message")
+        let count = show(c, "count")
+        let built = show(c, "version")
+        out.push("\n### Crash\n\n- command: $command\n- location: $location\n- message: $message\n- count: $count, version: $built\n- breadcrumbs: $trail\n")
+    }
+    let u = member(b, "update")
+    let uc = show(u, "channel")
+    let seen = show(u, "latest_seen")
+    let pending = show(u, "pending_version")
+    let skipped = show(u, "skip_version")
+    let failed = show(u, "last_error")
+    out.push("\n### Update\n\n- channel: $uc, latest seen: $seen, pending: $pending, skipped: $skipped\n- last error: $failed\n")
+    let agents: Vec<str> = []
+    let rows = member(b, "agents")
+    if rows is .Object { keys, values } {
+        for i in 0..std.buf.len(keys) {
+            let k = std.buf.view_of(keys)[i].clone()
+            let v = anyr.json.compact(std.buf.view_of(values)[i].clone())
+            agents.push("$k $v")
+        }
+    }
+    if !agents.is_empty() {
+        let joined = std.text.join(agents, ", ")
+        out.push("\n### Agents\n\n- $joined\n")
+    }
+    out
+}
+
+/// `gh` on the run's PATH. Relative entries such as `.` are skipped, so a `gh` in
+/// a cloned repo never runs.
+fn find_gh() -> Option<str> needs { anyr.Cli } {
+    let path: str = anyr.env("PATH") ?? ""
+    for dir in path.split(":") {
+        if !dir.starts_with("/") { continue }
+        let candidate = std.path.join(dir, "gh")
+        let file: bool = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(candidate))?.kind is .File } catch {
+            std.sys.IoError { .. } => false
+        }
+        if file { return .Some(candidate) }
+    }
+    .None
+}
+
+/// Run `gh args…` with `input` on stdin, returning its trimmed stdout on success.
+fn gh(bin: str, args: Vec<str>, input: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cmd = std.sys.command(bin)
+    cmd.args = args.clone()
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
+    let out: std.sys.Output = try {
+        let child = std.sys.spawn_io(cmd, options)?
+        try { child.write_all(std.bytes.of_str(input))? } catch { std.sys.IoError { .. } => {} }
+        child.close_stdin()
+        child.close()?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("could not run gh: $why")
+        }
+    }
+    if out.status is .Code { code } {
+        if code == 0 { return "${out.stdout.trim()}" }
+    }
+    let verb: str = args.get_cloned(0) ?? ""
+    let why = anyr.report.redact("${out.stderr.trim()}")
+    fail anyr.exit.err("gh $verb failed: $why")
+}
+
+/// Comment on an open issue that names this fingerprint, or open one.
+fn file_with_gh(bin: str, fp: str, title: str, body: str) -> (str, str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !fp.is_empty() {
+        let search: Vec<str> = ["issue", "list", "-R", REPO.clone(), "--search", fp.clone(), "--state", "open", "--json", "number", "--jq", ".[0].number"]
+        let found: str = try { gh(bin, search, "")? } catch { anyr.exit.Fail { .. } => "" }
+        let number: Option<u64> = try std.num.parse_u64(found)
+        if number is .Some(n) {
+            let comment: Vec<str> = ["issue", "comment", "$n", "-R", REPO.clone(), "--body-file", "-"]
+            let url = gh(bin, comment, body)?
+            return ("comment", url)
+        }
+    }
+    // `--title=<t>`: a title can never be read as another flag.
+    let flag = "--title=$title"
+    let labelled: Vec<str> = ["issue", "create", "-R", REPO.clone(), flag.clone(), "--body-file", "-", "--label", "captured"]
+    let url: str = try { gh(bin, labelled, body)? } catch { anyr.exit.Fail { .. } => "" }
+    // A repo without the label still gets the issue.
+    if url.is_empty() {
+        let plain: Vec<str> = ["issue", "create", "-R", REPO.clone(), flag, "--body-file", "-"]
+        url = gh(bin, plain, body)?
+    }
+    ("issue", url)
+}
+
+/// A prefilled new-issue URL, the body cut so the whole URL fits.
+fn issue_url(title: str, body: str) -> str {
+    let head = "https://github.com/$REPO/issues/new?labels=captured&title=${encode(title)}&body="
+    let tail = ""
+    for c in std.text.chars(body) {
+        let one = ""
+        one.push_char(c)
+        let piece = encode(one)
+        if head.len() + tail.len() + piece.len() > MAX_URL {
+            tail.push(encode("\n…"))
+            break
+        }
+        tail.push(piece)
+    }
+    head.push(tail)
+    head
+}
+
+fn encode(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 0x0f).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
 }

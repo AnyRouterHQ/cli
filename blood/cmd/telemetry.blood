@@ -1,6 +1,186 @@
-/// `anyr telemetry` (src/cmd/telemetry.rs). Not in the Blood build yet.
+/// `anyr telemetry status|on|off|reset` (src/cmd/telemetry.rs): show and change
+/// what the anonymous pings send. Runs without the startup ping, so `telemetry
+/// off` as the first command ever sends nothing.
 namespace anyr.cmd.telemetry
 
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("telemetry")
+    let json_out = parsed.flag_true("json")
+    let sub: str = parsed.passthrough.get_cloned(0) ?? "status"
+    let out: std.json.Value = .Null
+    match sub {
+        "status" => { out = if parsed.flag_true("dry-run") { samples() } else { status() } }
+        "on" => { out = set(true)? }
+        "off" => { out = set(false)? }
+        "reset" => { out = reset() }
+        other => {
+            let bin = anyr.help.invoked_bin()
+            fail anyr.exit.usage("unknown telemetry subcommand \"$other\". Use: $bin telemetry [status|on|off|reset]")
+        }
+    }
+    if json_out {
+        anyr.exit.print_data(move out)
+    } else {
+        anyr.out.text(text(out))
+    }
+    0
+}
+
+fn status() -> std.json.Value needs { anyr.Cli } {
+    let st = anyr.telemetry.status()
+    let id = anyr.telemetry.load_state().install_id
+    // While off nothing is sent, so there is no next payload to show.
+    let today = anyr.telemetry.now_secs() / anyr.telemetry.SECS_PER_DAY
+    let usage = anyr.counters.before(anyr.counters.load(anyr.telemetry.state_dir()), today)
+    let next: std.json.Value = .Null
+    if st.on && id.is_some() { next = event(st, id ?? "", .Daily, usage) }
+    let o = anyr.json.object()
+    o.push("enabled", anyr.json.b(st.on))
+    o.push("reason", anyr.json.s(st.why))
+    o.push("install_id", anyr.json.opt_s(id))
+    o.push("endpoint", anyr.json.s(st.url))
+    o.push("next_daily", next)
+    (move o).finish()
+}
+
+fn event(st: anyr.telemetry.Status, id: str, kind: anyr.telemetry.Kind, usage: Option<anyr.counters.Day>) -> std.json.Value needs { anyr.Cli } {
+    let os = anyr.telemetry.os_name()
+    let arch = anyr.telemetry.arch_name()
+    if st.otlp { return anyr.telemetry.otlp_payload(id, kind, anyr.VERSION, os, arch) }
+    anyr.telemetry.payload(id, kind, anyr.VERSION, os, arch, anyr.telemetry.extra(kind, usage))
+}
+
+/// A made-up day, so the sample shows every counter field filled in.
+fn sample_day() -> anyr.counters.Day {
+    let day = anyr.counters.Day.empty()
+    day.add(anyr.counters.Run { command: "claude", exit: "agent", agent: .Some("claude"), bucket: 0 })
+    day.add(anyr.counters.Run { command: "models", exit: "network", error: .Some("network"), bucket: 1 })
+    day
+}
+
+/// One sample of every event type, with this install's id when it has one.
+fn samples() -> std.json.Value needs { anyr.Cli } {
+    let st = anyr.telemetry.status()
+    let id: str = anyr.telemetry.load_state().install_id ?? "00000000000000000000000000000000"
+    let events: Vec<std.json.Value> = []
+    events.push(event(st, id, .Install, .Some(sample_day())))
+    events.push(event(st, id, .Update { from: "0.1.0" }, .Some(sample_day())))
+    events.push(event(st, id, .Daily, .Some(sample_day())))
+    if !st.otlp {
+        let crash = anyr.crash.record("models", "anyr-cli/src/commands.rs:42", "called `Option::unwrap()` on a `None` value", ["config.read", "http:/v1/models"], anyr.VERSION)
+        events.push(anyr.crash.payload(id, crash))
+    }
+    let o = anyr.json.object()
+    o.push("enabled", anyr.json.b(st.on))
+    o.push("endpoint", anyr.json.s(st.url))
+    o.push("events", anyr.json.array(move events))
+    (move o).finish()
+}
+
+fn set(on: bool) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.resolve_config_path(.None)
+    let found = anyr.key.load_config_if_present(path)
+    let cfg: anyr.config.Config = match move found {
+        .Some(c) => move c
+        .None => anyr.config.Config.empty()
+    }
+    cfg.telemetry = .Some(on)
+    anyr.config.write_config(cfg, path)?
+    if !on {
+        // Counts not yet sent are dropped with the switch, under the lock a run
+        // exiting right now writes them with. Crash reports not yet sent and the
+        // last error go too.
+        let dir = anyr.telemetry.state_dir()
+        try { std.sys.Fs.remove_tree(anyr.crash.dir(dir))? } catch { std.sys.IoError { .. } => {} }
+        anyr.counters.remove_quiet(anyr.report.last_error_path(dir))
+        let usage = anyr.counters.path(dir)
+        let there: bool = try { std.sys.Fs.exists(usage)? } catch { std.sys.IoError { .. } => false }
+        if there {
+            try {
+                let lock = anyr.counters.lock(dir)?
+                anyr.counters.remove_quiet(usage)
+                lock.release()
+            } catch { std.sys.IoError { .. } => {} }
+        }
+    }
+    let st = anyr.telemetry.status()
+    let o = anyr.json.object()
+    o.push("enabled", anyr.json.b(st.on))
+    o.push("reason", anyr.json.s(st.why))
+    (move o).finish()
+}
+
+/// A new random id while on; while off the old id is deleted and none written.
+fn reset() -> std.json.Value needs { anyr.Cli } {
+    let o = anyr.json.object()
+    if anyr.telemetry.status().on {
+        let state = anyr.telemetry.load_state()
+        state.install_id = .Some(anyr.telemetry.new_install_id())
+        anyr.telemetry.save(state)
+        o.push("install_id", anyr.json.opt_s(state.install_id))
+    } else {
+        anyr.counters.remove_quiet(anyr.telemetry.state_path())
+        o.push("install_id", anyr.json.null())
+    }
+    (move o).finish()
+}
+
+fn member(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(x) => x.to_owned()
+        .None => .Null
+    }
+}
+
+fn str_of(v: std.json.Value, key: str) -> str { member(v, key).as_str() ?? "" }
+
+fn text(v: std.json.Value) -> str needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    if v.get_view("events") is .Some(events) {
+        let endpoint = str_of(v, "endpoint")
+        let out = "Samples of every event (sent to $endpoint):\n"
+        for i in 0..events.len() {
+            if events.at_view(i) is .Some(e) {
+                out.push(anyr.json.pretty(e))
+                out.push("\n")
+            }
+        }
+        return out
+    }
+    let on = member(v, "enabled").as_bool()
+    if v.get_view("endpoint").is_none() {
+        // on / off / reset
+        if on is .Some(enabled) {
+            let state = if enabled { "on" } else { "off" }
+            let line = "Telemetry is $state"
+            let reason = str_of(v, "reason")
+            if !enabled && reason != "telemetry: false in the config" { line.push(" ($reason)") }
+            line.push(".\n")
+            return line
+        }
+        let id = str_of(v, "install_id")
+        if id.is_empty() { return "Telemetry is off; the install id was removed.\n" }
+        return "New install id: $id\n"
+    }
+    let enabled = on ?? false
+    let state = if enabled { "on" } else { "off" }
+    let reason = str_of(v, "reason")
+    let id: str = member(v, "install_id").as_str() ?? "none yet"
+    let endpoint = str_of(v, "endpoint")
+    let out = "Telemetry: $state ($reason)\nInstall id: $id\nEndpoint: $endpoint\n"
+    let next = member(v, "next_daily")
+    if !next.is_null() {
+        let shown = anyr.json.pretty(next)
+        out.push("Next daily ping:\n$shown\n")
+    } else if enabled {
+        out.push("Next daily ping: none yet (no install id)\n")
+    } else {
+        out.push("Nothing is sent while it is off.\n")
+    }
+    out.push("Every event: `$bin telemetry status --dry-run`.\n")
+    if enabled {
+        out.push("Turn off: `$bin telemetry off`.\n")
+    } else if reason == "telemetry: false in the config" {
+        out.push("Turn on: `$bin telemetry on`.\n")
+    }
+    out
 }

@@ -1,0 +1,484 @@
+/// What a crash report or bug report may say about this machine (src/report.rs),
+/// and the one redaction function every outgoing payload and printed report
+/// goes through.
+///
+/// `redact` keeps the shape of a message and drops anything that could identify a
+/// person, a machine or a secret. The result is capped at 200 characters.
+namespace anyr.report
+
+/// Longest free text that leaves the machine.
+pub const MAX_TEXT: u64 = 200
+
+/// Hosts a URL may keep; any other becomes `<url>`.
+const HOSTS: [str; 3] = ["anyrouter.dev", "github.com", "posthog.com"]
+
+/// Placeholders this module writes; they pass through a second run.
+const PLACEHOLDERS: [str; 12] = ["<key>", "<path>", "<url>", "<email>", "<flag>", "<file>", "<id>", "<user>", "<host>", "<tmp>", "~", "…"]
+
+const KEYISH: [str; 8] = ["sk-", "ak_", "rk_", "pk_", "ghp_", "gho_", "xox", "bearer"]
+
+/// One machine-specific string to replace wherever it appears.
+pub struct Literal { value: str, label: str }
+
+fn add(mut list: Vec<Literal>, value: str, label: str) {
+    let v = value.trim()
+    let end = v.len()
+    while end > 0 && (v.byte(end - 1) == '/' || v.byte(end - 1) == '\\') { end -= 1 }
+    let kept = "${v[..end]}"
+    // A one- or two-letter name would mangle ordinary words.
+    if std.text.char_count(kept) < 3 { return }
+    for l in list {
+        if l.value == kept { return }
+    }
+    // Longest first, so a home dir is replaced before the username inside it.
+    let out: Vec<Literal> = []
+    let placed = false
+    for l in list {
+        if !placed && l.value.len() < kept.len() {
+            out.push(Literal { value: kept.clone(), label: label.clone() })
+            placed = true
+        }
+        out.push(l.clone())
+    }
+    if !placed { out.push(Literal { value: kept, label: label.clone() }) }
+    list = move out
+}
+
+/// This process: its environment, the temp dir and the hostname.
+pub fn scrub() -> Vec<Literal> needs { anyr.Cli } {
+    let out: Vec<Literal> = []
+    for pair in [("HOME", "~"), ("USERPROFILE", "~"), ("TMPDIR", "<tmp>"), ("TEMP", "<tmp>"), ("TMP", "<tmp>"), ("USER", "<user>"), ("USERNAME", "<user>"), ("LOGNAME", "<user>"), ("HOSTNAME", "<host>"), ("COMPUTERNAME", "<host>")] {
+        if anyr.env(pair.0) is .Some(v) { add(mut out, v, pair.1) }
+    }
+    add(mut out, anyr.env("TMPDIR") ?? "/tmp", "<tmp>")
+    let host: str = try { std.sys.Env.hostname()? } catch { std.sys.IoError { .. } => "" }
+    // `alice-mbp.local` also appears as `alice-mbp`.
+    let dot = try { host.find(".")? } catch { std.NotFound => host.len() }
+    if dot < host.len() { add(mut out, "${host[..dot]}", "<host>") }
+    add(mut out, host, "<host>")
+    out
+}
+
+/// The one redaction pass for this process.
+pub fn redact(text: str) -> str needs { anyr.Cli } { redact_with(text, scrub()) }
+
+/// Safe to run twice; the output never contains a key prefix, a path separator
+/// inside a word, or more than `MAX_TEXT` characters.
+pub fn redact_with(text: str, literals: Vec<Literal>) -> str {
+    let s = text.clone()
+    for l in literals {
+        if s.contains(l.value) { s = s.replace(l.value, l.label) }
+    }
+    let quoted = strip_quoted(s)
+    let out = ""
+    let word = ""
+    for c in std.text.chars(quoted) {
+        if std.text.is_whitespace(c) {
+            out.push(redact_word(word))
+            word = ""
+            out.push_char(c)
+        } else {
+            word.push_char(c)
+        }
+    }
+    out.push(redact_word(word))
+    cap(out, MAX_TEXT)
+}
+
+/// Quoted spans become `"…"`: they hold arguments, model ids, file names,
+/// prompts and command lines.
+fn strip_quoted(s: str) -> str {
+    let out = ""
+    let none: std.text.Char = '\0'
+    let close = none
+    let prev: std.text.Char = ' '
+    for c in std.text.chars(s) {
+        if close != none {
+            if c == close {
+                out.push("…\"")
+                close = none
+            }
+        } else {
+            let starts_word = std.text.is_whitespace(prev) || prev == '(' || prev == '[' || prev == '{' || prev == '=' || prev == ':'
+            if c == '"' || c == '`' {
+                close = c
+            } else if c == '“' {
+                close = std.text.Char(0x201d)
+            } else if c == '\'' && starts_word {
+                close = std.text.Char(39)
+            } else if c == '‘' && starts_word {
+                close = std.text.Char(0x2019)
+            }
+            if close != none { out.push("\"") } else { out.push_char(c) }
+        }
+        prev = c
+    }
+    if close != none { out.push("…\"") }
+    out
+}
+
+fn is_edge(c: u8) -> bool {
+    c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '\'' || c == '"' || c == ',' || c == ';' || c == ':' || c == '.' || c == '!' || c == '?'
+}
+
+fn redact_word(word: str) -> str {
+    let start: u64 = 0
+    let end = word.len()
+    while start < end && is_edge(word.byte(start)) { start += 1 }
+    while end > start && is_edge(word.byte(end - 1)) { end -= 1 }
+    if start == end { return word.clone() }
+    let core = "${word[start..end]}"
+    match classify(core) {
+        .Some(r) => "${word[..start]}$r${word[end..]}"
+        .None => word.clone()
+    }
+}
+
+fn ours(host: str) -> bool {
+    for h in HOSTS {
+        if host == h { return true }
+        if host.len() > h.len() && host.ends_with(h) && host[..host.len() - h.len()].ends_with(".") { return true }
+    }
+    false
+}
+
+/// `launcher.claude.model` is one of our own setting names, not a file.
+fn is_setting_name(core: str) -> bool {
+    if !core.contains(".") { return false }
+    let parts = core.split(".")
+    let n = parts.len()
+    if n == 2 {
+        if parts[0] == "update" { return parts[1] == "auto" || parts[1] == "channel" }
+        return parts[0] == "launcher" && (parts[1] == "agent" || parts[1] == "skills" || parts[1] == "mcp_auto" || parts[1] == "show_uninstalled")
+    }
+    if n != 3 || parts[0] != "launcher" { return false }
+    if parts[1] == "team" { return anyr.one_of(parts[2], ["think", "code", "fast"]) }
+    if parts[1] == "claude" && anyr.one_of(parts[2], ["haiku", "sonnet", "opus", "fable"]) { return true }
+    let id: str = match anyr.agents.agent(parts[1]) {
+        .Some(a) => a.id.clone()
+        .None => return false
+    }
+    if anyr.one_of(parts[2], ["model", "effort", "args", "yolo", "account", "exacto", "tools", "context_1m"]) { return true }
+    for r in anyr.team.roles(id) {
+        if r.name() == parts[2] { return true }
+    }
+    false
+}
+
+/// What a word becomes, or None to keep it. Only plain words survive.
+fn classify(core: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(core)
+    let scheme = try { lower.find("://")? } catch { std.NotFound => lower.len() }
+    if scheme < lower.len() {
+        let end = scheme + 3
+        while end < lower.len() && lower.byte(end) != '/' && lower.byte(end) != ':' && lower.byte(end) != '?' && lower.byte(end) != '#' { end += 1 }
+        let host = "${lower[scheme + 3..end]}"
+        if ours(host) && !host.contains("@") { return .Some("${lower[..scheme]}://$host") }
+        return .Some("<url>")
+    }
+    for p in PLACEHOLDERS {
+        if p == core { return .None }
+    }
+    if ours(lower) || is_setting_name(core) { return .None }
+    let keyish = lower.contains("eyj")
+    for m in KEYISH {
+        if lower.contains(m) { keyish = true }
+    }
+    if keyish { return .Some("<key>") }
+    if core.contains("/") || core.contains("\\") || core.starts_with("~") { return .Some("<path>") }
+    if core.contains("@") { return .Some("<email>") }
+    if core.starts_with("-") && core.len() > 1 {
+        let c = std.text.decode_char(core, 1).c
+        if std.text.is_alphabetic(c) || c == '-' { return .Some("<flag>") }
+    }
+    let letters = true
+    let numeric = true
+    let dots: u64 = 0
+    let count: u64 = 0
+    for c in std.text.chars(core) {
+        count += 1
+        if !std.text.is_alphabetic(c) { letters = false }
+        if c == '.' { dots += 1 } else if c < '0' || c > '9' { numeric = false }
+    }
+    if letters && count <= 20 { return .None }
+    // Numbers and versions; four dotted parts is an IP address.
+    if numeric && dots <= 2 { return .None }
+    if looks_like_file(core) { .Some("<file>") } else { .Some("<id>") }
+}
+
+/// `name.ext` with a short alphabetic-led extension.
+fn looks_like_file(core: str) -> bool {
+    let dot = core.len()
+    while dot > 0 && core.byte(dot - 1) != '.' { dot -= 1 }
+    if dot < 2 { return false }
+    let n = core.len() - dot
+    if n < 1 || n > 5 || !std.text.is_ascii_alpha(core.byte(dot)) { return false }
+    for i in dot..core.len() {
+        if !std.text.is_ascii_alnum(core.byte(i)) { return false }
+    }
+    true
+}
+
+fn cap(s: str, max: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in std.text.chars(s) {
+        if n == max {
+            out.push("…")
+            return out
+        }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+fn path_chars(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '/' || c == '.' || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+fn last_segment(p: str) -> str {
+    let at = p.len()
+    while at > 0 && p.byte(at - 1) != '/' { at -= 1 }
+    "${p[at..]}"
+}
+
+/// `file:line` of a crash, cut down to `crate/src/...`: a registry checkout or a
+/// build directory never leaves.
+pub fn location(file: str, line: u64) -> str needs { anyr.Cli } {
+    let p = file.replace("\\", "/")
+    let relative = !p.starts_with("/") && !p.starts_with("~") && !p.starts_with(".") && !p.contains(":")
+    let managed = relative || p.starts_with("/rustc/") || p.contains("/.cargo/") || p.contains("/.rustup/")
+    let at = p.len()
+    while at >= 5 && p[at - 5..at] != "/src/" { at -= 1 }
+    let short = ""
+    if p.starts_with("src/") {
+        short = "anyr-cli/src/${p[4..]}"
+    } else if managed && at >= 5 {
+        let krate = last_segment("${p[..at - 5]}")
+        short = "$krate/src/${p[at..]}"
+    } else {
+        short = last_segment(p)
+    }
+    // Whatever is left must be a plain relative source path that names no user
+    // or machine.
+    let named = false
+    for l in scrub() {
+        if !l.value.contains("/") && !l.value.contains("\\") && short.contains(l.value) { named = true }
+    }
+    let safe = !named && !short.is_empty() && !short.contains(":") && !short.starts_with("/") && !short.starts_with(".") && !short.starts_with("~") && path_chars(short)
+    if safe { "$short:$line" } else { "<path>:$line" }
+}
+
+/// `location` for a `file:line` string read back from a file.
+pub fn location_checked(loc: str) -> str needs { anyr.Cli } {
+    let colon = loc.len()
+    while colon > 0 && loc.byte(colon - 1) != ':' { colon -= 1 }
+    if colon == 0 { return "<path>:0" }
+    let line: Option<u64> = try std.num.parse_u64(loc[colon..])
+    match line {
+        .Some(n) => location("${loc[..colon - 1]}", n)
+        .None => "<path>:0"
+    }
+}
+
+/// 12 hex chars naming one bug across versions and machines: the location plus
+/// the redacted message with every number folded to `0`.
+pub fn fingerprint(at: str, redacted: str) -> str {
+    let data = std.bytes.Bytes.new()
+    data.push_str(at)
+    data.push_byte('\n')
+    let digits = false
+    for i in 0..redacted.len() {
+        let c = redacted.byte(i)
+        if std.text.is_ascii_digit(c) {
+            if !digits { data.push_byte('0') }
+            digits = true
+        } else {
+            data.push_byte(c)
+            digits = false
+        }
+    }
+    let digest = std.crypto.sha256(data.view_of())
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for i in 0..6 {
+        out.push_byte(hex.byte((digest[i] >> 4).to_u64()))
+        out.push_byte(hex.byte((digest[i] & 0x0f).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+/// A `last-error.json` record, every field from a closed set except the redacted
+/// message.
+pub fn last_error(command: str, code: i64, message: str, version: str, time: u64) -> std.json.Value needs { anyr.Cli } {
+    let text = redact(message)
+    let slot = anyr.counters.command_slot(command)
+    let o = anyr.json.object()
+    o.push("command", anyr.json.s(slot))
+    o.push("exit", anyr.json.i(code))
+    o.push("code", anyr.json.s(anyr.counters.exit_slot(code, false)))
+    o.push("error", anyr.json.s(anyr.counters.error_slot(code, text)))
+    o.push("message", anyr.json.s(text))
+    o.push("version", anyr.json.s(version))
+    o.push("time", anyr.json.n(time))
+    o.push("fingerprint", anyr.json.s(fingerprint("error:$slot:$code", text)))
+    (move o).finish()
+}
+
+fn u64_at(v: std.json.Value, key: str) -> Option<u64> {
+    match v.get_view(key) {
+        .Some(x) => x.as_u64()
+        .None => .None
+    }
+}
+
+fn str_of(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(x) => x.as_str()
+        .None => .None
+    }
+}
+
+/// A record read back from disk, rebuilt so an edited file cannot add text.
+pub fn sanitize_last_error(v: std.json.Value) -> Option<std.json.Value> needs { anyr.Cli } {
+    let version: str = str_of(v, "version") ?? ""
+    if !clean_version(version) { return .None }
+    let command: str = match str_of(v, "command") {
+        .Some(c) => c.clone()
+        .None => return .None
+    }
+    let code: i64 = match v.get_view("exit") {
+        .Some(x) => match x.as_i64() {
+            .Some(n) => n
+            .None => return .None
+        }
+        .None => return .None
+    }
+    let message: str = str_of(v, "message") ?? ""
+    .Some(last_error(command, code, message, version, u64_at(v, "time") ?? 0))
+}
+
+/// A release version read back from a user-writable file: `0.1.44`,
+/// `0.1.44-beta.7`, `0.1.44-rc.1` or this build's own version, nothing else.
+pub fn clean_version(s: str) -> bool {
+    if s == anyr.VERSION { return true }
+    if s.is_empty() || s.len() > 40 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '.' || c == '+' || c == '-') { return false }
+    }
+    let core = if s.starts_with("v") { "${s[1..]}" } else { s.clone() }
+    let dash = try { core.find("-")? } catch { std.NotFound => core.len() }
+    if dash < core.len() {
+        let pre = "${core[dash + 1..]}"
+        if !pre.starts_with("beta") && !pre.starts_with("rc") { return false }
+    }
+    let numbers = "${core[..dash]}"
+    let parts = numbers.split(".")
+    if parts.len() != 3 { return false }
+    for p in parts {
+        if p.is_empty() { return false }
+        for i in 0..p.len() {
+            if !std.text.is_ascii_digit(p.byte(i)) { return false }
+        }
+    }
+    true
+}
+
+pub fn last_error_path(dir: str) -> str { std.path.join(dir, "last-error.json") }
+
+pub fn save_last_error(dir: str, run: anyr.counters.Run, code: i64, message: str) needs { anyr.Cli } {
+    let rec = last_error(run.command, code, message, anyr.VERSION, anyr.telemetry.now_secs())
+    let text = anyr.json.compact(rec)
+    try { anyr.config.write_private(last_error_path(dir), "$text\n")? } catch {
+        std.os.Errno { .. } => {}
+        std.sys.IoError { .. } => {}
+    }
+}
+
+fn read(file: str) -> Option<std.json.Value> needs { anyr.Cli } {
+    let raw: str = try { std.sys.Fs.read_text(file)? } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    try { .Some(anyr.json.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// A version string or null.
+fn version_or_null(v: std.json.Value, key: str) -> std.json.Value {
+    match str_of(v, key) {
+        .Some(s) => if clean_version(s) { anyr.json.s(s) } else { .Null }
+        .None => .Null
+    }
+}
+
+fn update_block(dir: str) -> std.json.Value needs { anyr.Cli } {
+    let state: std.json.Value = read(std.path.join(dir, "update-state.json")) ?? .Null
+    let o = anyr.json.object()
+    let channel: str = str_of(state, "channel") ?? ""
+    o.push("channel", if channel == "stable" || channel == "beta" { anyr.json.s(channel) } else { .Null })
+    o.push("latest_seen", version_or_null(state, "latest_seen"))
+    o.push("pending_version", version_or_null(state, "pending_version"))
+    o.push("skip_version", version_or_null(state, "skip_version"))
+    let error: std.json.Value = match str_of(state, "last_error") {
+        .Some(e) => anyr.json.s(redact(e))
+        .None => .Null
+    }
+    o.push("last_error", error)
+    let checked = u64_at(state, "last_check") ?? 0
+    let now = anyr.telemetry.now_secs()
+    let age: std.json.Value = if checked > 0 { anyr.json.n(if now > checked { now - checked } else { 0 }) } else { .Null }
+    o.push("last_check_age_secs", age)
+    (move o).finish()
+}
+
+fn agents_block(dir: str) -> std.json.Value needs { anyr.Cli } {
+    let o = anyr.json.object()
+    let rows: std.json.Value = read(std.path.join(dir, "tool-versions.json")) ?? .Null
+    if rows is .Object { keys, values } {
+        for i in 0..std.buf.len(keys) {
+            let base = last_segment(std.buf.view_of(keys)[i].replace("\\", "/"))
+            if base.ends_with(".exe") { base = "${base[..base.len() - 4]}" }
+            if !anyr.one_of(base, anyr.agents.ids()) { continue }
+            let row = std.buf.view_of(values)[i].clone()
+            if u64_at(row, "major") is .Some(major) { o.push(base, anyr.json.n(major)) }
+        }
+    }
+    (move o).finish()
+}
+
+/// The one report bundle (`anyr report`): this machine's anyr facts and, with
+/// `last`, the last error and the newest crash.
+pub fn bundle(last: bool) -> std.json.Value needs { anyr.Cli } {
+    let dir = anyr.telemetry.state_dir()
+    let error: std.json.Value = .Null
+    let crash: std.json.Value = .Null
+    if last {
+        if read(last_error_path(dir)) is .Some(v) {
+            if sanitize_last_error(v) is .Some(clean) { error = clean.clone() }
+        }
+        if anyr.crash.newest(anyr.crash.dir(dir)) is .Some(c) { crash = c.clone() }
+    }
+    let source = if crash.is_null() { error.clone() } else { crash.clone() }
+    let fp: std.json.Value = match source.get_view("fingerprint") {
+        .Some(x) => x.to_owned()
+        .None => .Null
+    }
+    let o = anyr.json.object()
+    o.push("version", anyr.json.s(anyr.VERSION))
+    o.push("channel", anyr.json.s(anyr.telemetry.channel_of(anyr.VERSION)))
+    o.push("os", anyr.json.s(anyr.telemetry.os_name()))
+    o.push("arch", anyr.json.s(anyr.telemetry.arch_name()))
+    o.push("install_method", anyr.json.s(anyr.telemetry.this_install_method()))
+    o.push("fingerprint", fp)
+    o.push("last_error", error)
+    o.push("crash", crash)
+    o.push("update", update_block(dir))
+    o.push("agents", agents_block(dir))
+    (move o).finish()
+}

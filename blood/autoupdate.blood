@@ -2,4 +2,19 @@
 /// build never checks for updates.
 namespace anyr.autoupdate
 
-pub fn on_startup(command: str, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } {}
+pub fn on_startup(command: str, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } {
+    // `anyr telemetry off` as the very first command must not ping first.
+    if command != "telemetry" { anyr.telemetry.on_startup(machine_output(parsed)) }
+}
+
+fn on(name: str) -> bool needs { std.sys.Env } {
+    let v: str = anyr.env(name) ?? ""
+    let t = v.trim()
+    !t.is_empty() && t != "0" && t != "false"
+}
+
+/// The run asks for machine output (`term::machine_output`).
+fn machine_output(parsed: anyr.parse.ParsedArgs) -> bool needs { std.sys.Env } {
+    let format: str = anyr.env("ANYR_OUTPUT") ?? ""
+    parsed.flag_true("json") || parsed.flag_true("quiet") || std.text.eq_ignore_ascii_case(format.trim(), "json") || on("ANYR_QUIET")
+}

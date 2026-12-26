@@ -1,9 +1,631 @@
-/// Anonymous usage pings (src/telemetry.rs). STUB: the Blood build counts and
-/// sends nothing.
+/// Anonymous install, update and daily ping to PostHog (src/telemetry.rs).
+///
+/// It carries a random install id, the version, the OS and the CPU
+/// architecture; never a key, a path, a hostname, an IP address or a prompt.
+/// The install and update pings send synchronously; the daily ping is handed to
+/// a detached `anyr __telemetry-daily` child that reads it from stdin.
+///
+/// Off with `anyr telemetry off`, `ANYR_TELEMETRY=0`, `ANYR_NO_TELEMETRY=1` or
+/// `DO_NOT_TRACK=1`, in CI, in dev builds and when `ANYR_NO_UPDATE` is set, and
+/// nothing is written while it is off.
 namespace anyr.telemetry
 
-/// Runs once at process exit.
-pub fn on_exit(code: u8) needs { anyr.Cli } {}
+/// Project 392700 public project key, the one the website already ships.
+pub const POSTHOG_KEY: str = "phc_zDtvVmy8TQ257DSQ9kRm54s4bmUw8PvUnXCa9LhmhYNZ"
+pub const POSTHOG_CAPTURE_URL: str = "https://us.i.posthog.com/i/v0/e/"
+const STATE_FILE: str = "telemetry.json"
+const SEND_TIMEOUT_MS: u64 = 1500
+/// Seconds in one UTC day; the daily ping fires when the day moves on.
+pub const SECS_PER_DAY: u64 = 86_400
 
-/// The detached daily sender (`__telemetry-daily`).
-pub fn send_from_stdin() needs { anyr.Cli } {}
+const ENV_AUTO_CHILD: str = "ANYR_AUTO_CHILD"
+const ENV_LAUNCHER_CHILD: str = "ANYR_LAUNCHER_CHILD"
+
+pub fn now_secs() -> u64 needs { anyr.Cli } {
+    let ns = std.sys.Clock.wall().ns
+    if ns > 0 { (ns / 1_000_000_000).to_u64() } else { 0 }
+}
+
+fn now_nanos() -> u64 needs { anyr.Cli } {
+    let ns = std.sys.Clock.wall().ns
+    if ns > 0 { ns.to_u64() } else { 0 }
+}
+
+pub fn state_dir() -> str needs { anyr.Cli } {
+    std.path.parent(anyr.config.resolve_config_path(.None)) ?? "."
+}
+
+pub fn os_name() -> str {
+    if std.os.linux() { "linux" } else if std.os.macos() { "macos" } else { "windows" }
+}
+
+pub fn arch_name() -> str needs { std.sys.Env } {
+    match std.os.uname_arch() {
+        .Some(a) => if a is .X86_64 { "x86_64" } else { "aarch64" }
+        .None => "unknown"
+    }
+}
+
+pub fn channel_of(version: str) -> str { if version.contains("beta") { "beta" } else { "stable" } }
+
+pub enum Kind {
+    Install
+    Update { from: str }
+    Daily
+}
+
+pub fn Kind.event(k: Kind) -> str {
+    match k {
+        .Install => "cli_install"
+        .Update { .. } => "cli_update"
+        .Daily => "cli_daily"
+    }
+}
+
+/// What was last recorded on this machine.
+pub struct State {
+    install_id: Option<str> = .None
+    last_version: Option<str> = .None
+    /// UTC day index of the last ping.
+    last_daily: Option<u64> = .None
+    /// The one-line notice was printed on a terminal; it never prints again.
+    notice_shown: bool = false
+    /// UTC day of the last crash upload and how many went out that day.
+    crash_day: Option<u64> = .None
+    crash_sent: u64 = 0
+}
+
+fn text_member(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => x.as_str() ?? ""
+        .None => ""
+    }
+}
+
+fn count_member(v: std.json.Value, key: str) -> Option<u64> {
+    match v.get_view(key) {
+        .Some(x) => x.as_u64()
+        .None => .None
+    }
+}
+
+fn hex_only(s: str) -> bool {
+    for i in 0..s.len() {
+        if !std.text.is_ascii_hexdigit(s.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn state_from_json(raw: str) -> State {
+    let v: std.json.Value = anyr.json.parse(raw) ?? .Null
+    if !v.is_object() { return State {} }
+    let id = text_member(v, "install_id")
+    // The file is user-writable and `last_version` rides `cli_update`: only a
+    // version-shaped string may come back.
+    let last = text_member(v, "last_version")
+    let shown = match v.get_view("notice_shown") {
+        .Some(x) => x.as_bool() ?? false
+        .None => false
+    }
+    State {
+        install_id: if !id.is_empty() && id.len() <= 64 && hex_only(id) { .Some(id.clone()) } else { .None }
+        last_version: if anyr.report.clean_version(last) { .Some(last.clone()) } else { .None }
+        last_daily: count_member(v, "last_daily")
+        notice_shown: shown
+        crash_day: count_member(v, "crash_day")
+        crash_sent: count_member(v, "crash_sent") ?? 0
+    }
+}
+
+fn opt_n(v: Option<u64>) -> std.json.Value {
+    match v {
+        .Some(n) => anyr.json.n(n)
+        .None => .Null
+    }
+}
+
+pub fn State.to_json(s: State) -> std.json.Value {
+    let o = anyr.json.object()
+    o.push("install_id", anyr.json.opt_s(s.install_id))
+    o.push("last_version", anyr.json.opt_s(s.last_version))
+    o.push("last_daily", opt_n(s.last_daily))
+    o.push("notice_shown", anyr.json.b(s.notice_shown))
+    o.push("crash_day", opt_n(s.crash_day))
+    o.push("crash_sent", anyr.json.n(s.crash_sent))
+    (move o).finish()
+}
+
+/// Which event, if any, this run owes.
+pub fn decide(state: State, version: str, today: u64) -> Option<Kind> {
+    if state.install_id.is_none() { return .Some(.Install) }
+    let last: str = match state.last_version {
+        .Some(v) => v.clone()
+        .None => return .Some(.Install)
+    }
+    if last != version { return .Some(.Update { from: last }) }
+    match state.last_daily {
+        .Some(day) => if day >= today { .None } else { .Some(.Daily) }
+        .None => .Some(.Daily)
+    }
+}
+
+fn attr(key: str, value: str) -> std.json.Value {
+    let v = anyr.json.object()
+    v.push("stringValue", anyr.json.s(value))
+    let o = anyr.json.object()
+    o.push("key", anyr.json.s(key))
+    o.push("value", (move v).finish())
+    (move o).finish()
+}
+
+fn one(key: str, value: std.json.Value) -> std.json.Value {
+    let o = anyr.json.object()
+    o.push(key, value)
+    (move o).finish()
+}
+
+fn list1(value: std.json.Value) -> std.json.Value {
+    let items: Vec<std.json.Value> = [value.clone()]
+    anyr.json.array(move items)
+}
+
+/// OTLP/HTTP/JSON body for a single metric data point.
+pub fn otlp_payload(install_id: str, kind: Kind, version: str, os: str, arch: str) -> std.json.Value needs { anyr.Cli } {
+    let now = now_nanos()
+    let from: str = match kind {
+        .Update { from } => from.clone()
+        _ => ""
+    }
+    let point = anyr.json.object()
+    let attrs: Vec<std.json.Value> = [attr("channel", channel_of(version)), attr("from_version", from)]
+    point.push("attributes", anyr.json.array(move attrs))
+    point.push("startTimeUnixNano", anyr.json.n(now))
+    point.push("timeUnixNano", anyr.json.n(now))
+    point.push("asInt", anyr.json.s("1"))
+    let sum = anyr.json.object()
+    sum.push("aggregationTemporality", anyr.json.n(1))
+    sum.push("isMonotonic", anyr.json.b(true))
+    sum.push("dataPoints", list1((move point).finish()))
+    let metric = anyr.json.object()
+    metric.push("name", anyr.json.s(kind.event()))
+    metric.push("unit", anyr.json.s("1"))
+    metric.push("sum", (move sum).finish())
+    let scope_metrics = anyr.json.object()
+    scope_metrics.push("scope", one("name", anyr.json.s("anyr.telemetry")))
+    scope_metrics.push("metrics", list1((move metric).finish()))
+    let described: Vec<std.json.Value> = [attr("service.name", "anyr-cli"), attr("service.version", version), attr("os.type", os), attr("host.arch", arch), attr("cli.install_id", install_id)]
+    let row = anyr.json.object()
+    row.push("resource", one("attributes", anyr.json.array(move described)))
+    row.push("scopeMetrics", list1((move scope_metrics).finish()))
+    one("resourceMetrics", list1((move row).finish()))
+}
+
+fn env_flag(key: str) -> Option<bool> needs { std.sys.Env } {
+    let raw: str = match anyr.env(key) {
+        .Some(v) => v.clone()
+        .None => return .None
+    }
+    let t = std.text.ascii_lower_str(raw.trim())
+    if t == "1" || t == "true" || t == "on" || t == "yes" { .Some(true) }
+    else if t == "0" || t == "false" || t == "off" || t == "no" { .Some(false) }
+    else { .None }
+}
+
+/// On or off, and the switch that decided it.
+pub fn switch(config_flag: Option<bool>, dev_build: bool) -> (bool, str) needs { std.sys.Env } {
+    let ci: str = anyr.env("CI") ?? ""
+    if !(env_flag("ANYR_TELEMETRY") ?? true) { return (false, "ANYR_TELEMETRY=0") }
+    if env_flag("ANYR_NO_TELEMETRY") ?? false { return (false, "ANYR_NO_TELEMETRY=1") }
+    if env_flag("DO_NOT_TRACK") ?? false { return (false, "DO_NOT_TRACK=1") }
+    if env_flag("ANYR_NO_UPDATE") ?? false { return (false, "ANYR_NO_UPDATE=1") }
+    if !ci.trim().is_empty() && (env_flag("CI") ?? true) { return (false, "CI") }
+    if !(config_flag ?? true) { return (false, "telemetry: false in the config") }
+    if dev_build { return (false, "dev build") }
+    (true, "default")
+}
+
+struct VersionKey { core: Vec<u64>, pre: str }
+
+fn version_key(s: str) -> Option<VersionKey> {
+    let t = s.trim()
+    let body = if t.starts_with("v") { "${t[1..]}" } else { "${t}" }
+    if body.is_empty() { return .None }
+    let dash = try { body.find("-")? } catch { std.NotFound => body.len() }
+    let head = "${body[..dash]}"
+    let parts = head.split(".")
+    let core: Vec<u64> = []
+    for i in 0..3 {
+        let n: Option<u64> = if i < parts.len() { try std.num.parse_u64(parts[i]) } else { .Some(0) }
+        match n {
+            .Some(x) => core.push(x)
+            .None => return .None
+        }
+    }
+    let pre = if dash < body.len() { "${body[dash + 1..]}" } else { "" }
+    .Some(VersionKey { core, pre })
+}
+
+fn prerelease_less(a: str, b: str) -> bool {
+    let x = a.split(".")
+    let y = b.split(".")
+    for i in 0..std.num.max(x.len(), y.len()) {
+        if i >= x.len() { return true }
+        if i >= y.len() { return false }
+        let p: Option<u64> = try std.num.parse_u64(x[i])
+        let q: Option<u64> = try std.num.parse_u64(y[i])
+        if p.is_some() && q.is_some() {
+            if (p ?? 0) != (q ?? 0) { return (p ?? 0) < (q ?? 0) }
+            continue
+        }
+        if p.is_some() { return true }
+        if q.is_some() { return false }
+        if x[i] != y[i] { return x[i].cmp(y[i]) is .Less }
+    }
+    false
+}
+
+/// Is version `to` older than `from`? False when either is not a version.
+fn older(to: str, from: str) -> bool {
+    let t: VersionKey = match version_key(to) {
+        .Some(k) => k.clone()
+        .None => return false
+    }
+    let f: VersionKey = match version_key(from) {
+        .Some(k) => k.clone()
+        .None => return false
+    }
+    for i in 0..3 {
+        if t.core[i] != f.core[i] { return t.core[i] < f.core[i] }
+    }
+    if t.pre == f.pre || t.pre.is_empty() { return false }
+    if f.pre.is_empty() { return true }
+    prerelease_less(t.pre, f.pre)
+}
+
+/// The exact JSON sent to PostHog. `extra` adds fixed-shape properties.
+pub fn payload(install_id: str, kind: Kind, version: str, os: str, arch: str, extra: std.json.Value) -> std.json.Value {
+    let props = anyr.json.object()
+    props.push("$$lib", anyr.json.s("anyr-cli"))
+    props.push("$$process_person_profile", anyr.json.b(false))
+    props.push("$$geoip_disable", anyr.json.b(true))
+    props.push("version", anyr.json.s(version))
+    props.push("os", anyr.json.s(os))
+    props.push("arch", anyr.json.s(arch))
+    props.push("channel", anyr.json.s(channel_of(version)))
+    if kind is .Update { from } {
+        props.push("from_version", anyr.json.s(from))
+        // A version change seen at startup is an update that worked; going back
+        // to an older build is a rollback.
+        props.push("result", anyr.json.s(if older(version, from) { "rolled_back" } else { "ok" }))
+    }
+    if extra is .Object { keys, values } {
+        for i in 0..std.buf.len(keys) {
+            props.push(std.buf.view_of(keys)[i], std.buf.view_of(values)[i].clone())
+        }
+    }
+    let o = anyr.json.object()
+    o.push("api_key", anyr.json.s(POSTHOG_KEY))
+    o.push("event", anyr.json.s(kind.event()))
+    o.push("distinct_id", anyr.json.s(install_id))
+    o.push("properties", (move props).finish())
+    (move o).finish()
+}
+
+fn exe_path() -> Option<str> needs { std.os.Libc } {
+    try { .Some(std.os.self_path()?) } catch { std.os.Errno { .. } => .None }
+}
+
+/// How this binary was installed, from where it lives. Only the word leaves the
+/// machine, never the path.
+pub fn install_method(exe: str) -> str {
+    let p = exe.replace("\\", "/")
+    if p.contains("/Cellar/") || p.contains("/homebrew/") || p.contains("linuxbrew/") { "brew" }
+    else if p.contains("/node_modules/") || p.contains("/.anyrouter/binaries/") { "npm" }
+    else if p.contains("/.local/bin/") { "script" }
+    else { "manual" }
+}
+
+pub fn this_install_method() -> str needs { anyr.Cli } {
+    match exe_path() {
+        .Some(p) => install_method(p)
+        .None => "manual"
+    }
+}
+
+/// The extra properties of one event kind on this machine.
+pub fn extra(kind: Kind, usage: Option<anyr.counters.Day>) -> std.json.Value needs { anyr.Cli } {
+    match kind {
+        .Install => one("method", anyr.json.s(this_install_method()))
+        .Update { .. } => .Null
+        .Daily => match usage {
+            .Some(d) => d.to_json()
+            .None => anyr.counters.Day.empty().to_json()
+        }
+    }
+}
+
+/// 32 hex chars from the OS random source, mixed with the clock and pid.
+pub fn new_install_id() -> str needs { anyr.Cli } {
+    let data = std.bytes.Bytes.new()
+    try {
+        for b in std.sys.Random.bytes(32)? { data.push_byte(b) }
+    } catch { std.os.Errno { .. } => {} }
+    data.push_u64_le(now_nanos())
+    data.push_u32_le(std.sys.Process.pid())
+    let digest = std.crypto.sha256(data.view_of())
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for i in 0..16 {
+        out.push_byte(hex.byte((digest[i] >> 4).to_u64()))
+        out.push_byte(hex.byte((digest[i] & 0x0f).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+pub fn state_path() -> str needs { anyr.Cli } { std.path.join(state_dir(), STATE_FILE) }
+
+pub fn save(state: State) needs { anyr.Cli } {
+    let text = anyr.json.compact(state.to_json())
+    try { anyr.config.ensure_private_dir(state_dir())? } catch {
+        std.os.Errno { .. } => {}
+        std.sys.IoError { .. } => {}
+    }
+    try { anyr.config.write_private(state_path(), "$text\n")? } catch {
+        std.os.Errno { .. } => {}
+        std.sys.IoError { .. } => {}
+    }
+}
+
+/// A build run from a `target/` dir (cargo's, or `target/blood/` where the Blood
+/// build lands), or started by `cargo test` / `cargo run`.
+fn is_dev_run() -> bool needs { anyr.Cli } {
+    if anyr.env("CARGO_MANIFEST_DIR").is_some() { return true }
+    let exe: str = match exe_path() {
+        .Some(p) => p.clone()
+        .None => return false
+    }
+    let parts = exe.split("/")
+    for i in 0..parts.len() {
+        if parts[i] != "target" { continue }
+        for j in i + 1..std.num.min(i + 3, parts.len()) {
+            if parts[j] == "debug" || parts[j] == "release" || parts[j] == "blood" { return true }
+        }
+    }
+    false
+}
+
+/// `ANYR_TELEMETRY_URL` points this run at another endpoint (a test server).
+fn custom_endpoint() -> Option<str> needs { std.sys.Env } {
+    let v: str = anyr.env("ANYR_TELEMETRY_URL") ?? ""
+    let t = v.trim()
+    if t.is_empty() { .None } else { .Some("${t}") }
+}
+
+/// What decides telemetry on this run and where it goes.
+pub struct Status {
+    on: bool
+    /// The switch that decided it (`default`, `DO_NOT_TRACK=1`, ...).
+    why: str
+    url: str
+    /// `url` is the OTLP endpoint from `telemetry_endpoint:`.
+    otlp: bool
+}
+
+pub fn status() -> Status needs { anyr.Cli } {
+    let cfg = anyr.key.load_config_if_present(anyr.config.resolve_config_path(.None))
+    let flag: Option<bool> = .None
+    let otlp_url: Option<str> = .None
+    if cfg is .Some(c) {
+        flag = c.telemetry
+        otlp_url = c.telemetry_endpoint.clone()
+    }
+    let custom = custom_endpoint()
+    // A cargo build only stays quiet toward the real PostHog endpoint.
+    let decided = switch(flag, custom.is_none() && otlp_url.is_none() && is_dev_run())
+    let on = decided.0
+    let why: str = decided.1.clone()
+    if on && (flag ?? false) { why = "telemetry: true in the config" }
+    let otlp = otlp_url.is_some()
+    let url: str = match otlp_url {
+        .Some(u) => u.clone()
+        .None => custom ?? POSTHOG_CAPTURE_URL.clone()
+    }
+    Status { on, why, url, otlp }
+}
+
+/// The state dir while telemetry is on for this run. The updater's own detached
+/// child never records anything.
+fn gate(st: Status) -> Option<str> needs { anyr.Cli } {
+    if st.on && anyr.env(ENV_AUTO_CHILD).is_none() { .Some(state_dir()) } else { .None }
+}
+
+/// The one-time line on a terminal.
+pub fn notice_line() -> str needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    "anyr sends anonymous usage counts and crash reports (no keys, paths or prompts). Turn them off with `$bin telemetry off`."
+}
+
+pub fn load_state() -> State needs { anyr.Cli } {
+    let raw: str = try { std.sys.Fs.read_text(state_path())? } catch {
+        std.sys.IoError { .. } => return State {}
+        std.Malformed { .. } => return State {}
+    }
+    state_from_json(raw)
+}
+
+fn send(url: str, body: std.json.Value) needs { anyr.Cli } {
+    let call = anyr.http.Call {
+        method: .Post
+        url: url.clone()
+        headers: [("Content-Type", "application/json")]
+        body: .Some(std.bytes.of_str(anyr.json.compact(body)))
+        limits: anyr.http.Limits.within(SEND_TIMEOUT_MS)
+    }
+    try { let _ = anyr.http.send_once(call)? } catch { anyr.http.NoAnswer { .. } => {} }
+}
+
+struct Due {
+    kind: Option<Kind>
+    usage: Option<anyr.counters.Day>
+    id: str
+    crashes: Vec<std.json.Value>
+}
+
+/// Runs before every command. Never fails. State is saved before the send, so a
+/// failed send is lost rather than retried on every run. `quiet` is a run asking
+/// for machine output; it never gets the notice.
+pub fn on_startup(quiet: bool) needs { anyr.Cli } {
+    let st = status()
+    let folder: str = match gate(st) {
+        .Some(d) => d.clone()
+        .None => return
+    }
+    // Inside a session anyr launched, the parent already pinged.
+    if anyr.env(ENV_LAUNCHER_CHILD).is_some() { return }
+    let today = now_secs() / SECS_PER_DAY
+    // State, counters and crash files change together under one lock, so two
+    // runs at once never send the same crash or day twice.
+    let lock = try { anyr.counters.lock(folder)? } catch { std.sys.IoError { .. } => return }
+    let due = prepare(st, folder, quiet, today)
+    lock.release()
+    let work: Due = match move due {
+        .Some(d) => move d
+        .None => return
+    }
+    let bodies: Vec<std.json.Value> = []
+    if work.kind is .Some(kind) {
+        let os = os_name()
+        let arch = arch_name()
+        let body = if st.otlp {
+            otlp_payload(work.id, kind, anyr.VERSION, os, arch)
+        } else {
+            payload(work.id, kind, anyr.VERSION, os, arch, extra(kind, work.usage.clone()))
+        }
+        if kind is .Daily { bodies.push(move body) } else { send(st.url, body) }
+    }
+    for c in work.crashes { bodies.push(c.clone()) }
+    if !bodies.is_empty() { spawn_daily_sender(anyr.json.array(move bodies), st.url) }
+}
+
+/// The locked part of `on_startup`: decide, print the notice, take the counters
+/// and unsent crashes, save the state. None when nothing is due.
+fn prepare(st: Status, folder: str, quiet: bool, today: u64) -> Option<Due> needs { anyr.Cli } {
+    let state = load_state()
+    let notice = !quiet && !state.notice_shown && std.sys.Stdio.is_tty(2)
+    let kind = decide(state, anyr.VERSION, today)
+    // Unsent crash files go out with the next run, at most MAX_PER_DAY a day.
+    // OTLP has no crash form.
+    let crash_dir = anyr.crash.dir(folder)
+    let same_day = match state.crash_day {
+        .Some(d) => d == today
+        .None => false
+    }
+    let sent_today = if same_day { state.crash_sent } else { 0 }
+    let room = if sent_today < anyr.crash.MAX_PER_DAY { anyr.crash.MAX_PER_DAY - sent_today } else { 0 }
+    let waiting = !st.otlp && room > 0 && !anyr.crash.files(crash_dir).is_empty()
+    if kind.is_none() && !notice && !waiting { return .None }
+    if notice {
+        std.sys.Stdio.eprintln(anyr.term.dim(notice_line()))
+        state.notice_shown = true
+    }
+    let id: str = match state.install_id {
+        .Some(i) => i.clone()
+        .None => new_install_id()
+    }
+    state.install_id = .Some(id.clone())
+    if kind.is_some() {
+        state.last_version = .Some(anyr.VERSION.clone())
+        // Any ping sent proves the machine was active today.
+        state.last_daily = .Some(today)
+    }
+    let crashes: Vec<std.json.Value> = []
+    if waiting { crashes = anyr.crash.take_unsent(crash_dir, id, room) }
+    if !crashes.is_empty() {
+        state.crash_day = .Some(today)
+        state.crash_sent = sent_today + crashes.len()
+    }
+    // Yesterday's counters ride the daily ping and leave the file with it.
+    let usage: Option<anyr.counters.Day> = .None
+    if kind is .Some(k) {
+        if k is .Daily { usage = anyr.counters.take_before(folder, today) }
+    }
+    save(state)
+    .Some(Due { kind, usage, id, crashes })
+}
+
+/// Runs once at process exit: adds this run to today's counters. Nothing before
+/// argument parsing is counted, and nothing is sent.
+pub fn on_exit(code: u8) needs { anyr.Cli } {
+    let run: anyr.counters.Run = match anyr.counters.this_run(code) {
+        .Some(r) => r.clone()
+        .None => return
+    }
+    let folder: str = match gate(status()) {
+        .Some(d) => d.clone()
+        .None => return
+    }
+    let config = anyr.config.resolve_config_path(.None)
+    let lock = try { anyr.counters.lock(folder)? } catch { std.sys.IoError { .. } => return }
+    // `anyr telemetry off` may have run since this run started; it deletes the
+    // file under this same lock.
+    let allowed = match anyr.key.load_config_if_present(config) {
+        .Some(c) => c.telemetry ?? true
+        .None => true
+    }
+    if allowed {
+        anyr.counters.record(folder, now_secs() / SECS_PER_DAY, run)
+        // A failed run (not an agent's own exit, not `report` itself) leaves a
+        // redacted note for `anyr report --last`.
+        let t = anyr.counters.Book.tally()
+        if run.error.is_some() && run.command != "report" && !t.answered {
+            anyr.report.save_last_error(folder, run, code.to_i64(), t.error_message)
+        }
+    }
+    lock.release()
+}
+
+/// Detached sender for the daily ping: payload on stdin (never argv), and only
+/// the endpoint is forwarded. The child inherits no config, no key and no home.
+fn spawn_daily_sender(body: std.json.Value, url: str) needs { anyr.Cli } {
+    let exe: str = match exe_path() {
+        .Some(p) => p.clone()
+        .None => return
+    }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["__telemetry-daily"]
+    cmd.env = .Some(["ANYR_TELEMETRY_URL=$url"])
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        try { child.write_all(std.bytes.of_str(anyr.json.compact(body)))? } catch { std.sys.IoError { .. } => {} }
+        child.close_stdin()
+        // Detached: the child finishes its POSTs after we exit.
+        match std.sys.IoChild.detach(move child) {
+            .Ok { .. } => {}
+            .Err { error } => {
+                let std.sys.IoDetachError { child: left, error: _ } = move error
+                std.sys.IoChild.abort(move left)
+            }
+        }
+    } catch { std.sys.IoError { .. } => {} }
+}
+
+/// Body of the detached child: one POST of each JSON read from stdin, one
+/// attempt, response ignored.
+pub fn send_from_stdin() needs { anyr.Cli } {
+    let url: str = match custom_endpoint() {
+        .Some(u) => u.clone()
+        .None => return
+    }
+    let raw: std.bytes.Bytes = try { std.sys.Stdio.read_all_bytes(1_048_576)? } catch { std.sys.IoError { .. } => return }
+    let text: str = try { raw.to_str()? } catch { std.Malformed { .. } => return }
+    let value: std.json.Value = try { anyr.json.parse(text.trim())? } catch { std.json.Bad { .. } => return }
+    if value.is_array() {
+        // The daily ping and any crash reports: one POST each, at most six.
+        for i in 0..std.num.min(value.len(), 1 + anyr.crash.MAX_PER_DAY) {
+            if value.at_view(i) is .Some(body) { send(url, body) }
+        }
+    } else {
+        send(url, value)
+    }
+}

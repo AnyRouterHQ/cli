@@ -1,0 +1,187 @@
+/// Crash files and the `cli_crash` event (src/crash.rs).
+///
+/// Capture is NOT in the Blood build: Blood has no panic hook, so this build
+/// writes no crash file and leaves no breadcrumbs. It reads the files the Rust
+/// build leaves in the shared state dir, shows them in `report --last` and uploads
+/// the unsent ones, checking every field again.
+namespace anyr.crash
+
+/// Every breadcrumb there is. A crash file can only name these.
+pub const CRUMBS: [str; 28] = [
+    "config.read", "spawn:agent", "update.apply", "http:other", "http:github",
+    "http:/v1/models", "http:/v1/chat", "http:/v1/messages", "http:/v1/responses", "http:/v1/embeddings",
+    "http:/v1/keys", "http:/v1/key", "http:/v1/credits", "http:/v1/auth", "http:/v1/presets",
+    "http:/v1/byok", "http:/v1/logs", "http:/v1/generation", "http:/v1/transactions", "http:/v1/relay",
+    "http:/v1/artifacts", "http:/v1/apps", "http:/v1/mcp", "http:/v1/pool", "http:/v1/me",
+    "http:/v1/decisions", "http:/v1/connections", "http:/v1/providers",
+]
+
+/// Most `cli_crash` events one install sends per UTC day.
+pub const MAX_PER_DAY: u64 = 5
+
+pub fn dir(state_dir: str) -> str { std.path.join(state_dir, "crash") }
+
+/// A crash record: what is uploaded.
+pub fn record(command: str, location: str, message: str, crumbs: Vec<str>, version: str) -> std.json.Value needs { anyr.Cli } {
+    let text = anyr.report.redact(message)
+    let at = anyr.report.location_checked(location)
+    let kept: Vec<std.json.Value> = []
+    for c in crumbs {
+        for known in CRUMBS {
+            if known == c { kept.push(anyr.json.s(c)) }
+        }
+    }
+    let o = anyr.json.object()
+    o.push("fingerprint", anyr.json.s(anyr.report.fingerprint(at, text)))
+    o.push("count", anyr.json.n(1))
+    o.push("sent", anyr.json.b(false))
+    o.push("version", anyr.json.s(version))
+    o.push("os", anyr.json.s(anyr.telemetry.os_name()))
+    o.push("arch", anyr.json.s(anyr.telemetry.arch_name()))
+    o.push("channel", anyr.json.s(anyr.telemetry.channel_of(version)))
+    o.push("command", anyr.json.s(anyr.counters.command_slot(command)))
+    o.push("location", anyr.json.s(at))
+    o.push("message", anyr.json.s(text))
+    o.push("breadcrumbs", anyr.json.array(move kept))
+    (move o).finish()
+}
+
+/// A crash file read back from disk, with every field checked again.
+pub fn sanitize(v: std.json.Value) -> Option<std.json.Value> needs { anyr.Cli } {
+    let crumbs: Vec<str> = []
+    if v.get_view("breadcrumbs") is .Some(list) {
+        if list.is_array() {
+            for i in 0..list.len() {
+                if list.at_view(i) is .Some(x) {
+                    if x.as_str() is .Some(s) { crumbs.push(s.clone()) }
+                }
+            }
+        }
+    }
+    let version: str = anyr.json.str_at(v, "/version") ?? ""
+    if !anyr.report.clean_version(version) { return .None }
+    let command: str = anyr.json.str_at(v, "/command") ?? ""
+    let location: str = anyr.json.str_at(v, "/location") ?? ""
+    let message: str = anyr.json.str_at(v, "/message") ?? ""
+    let out = record(command, location, message, crumbs, version)
+    let count: u64 = match anyr.json.at_view(v, "/count") {
+        .Some(x) => x.as_u64() ?? 1
+        .None => 1
+    }
+    let sent = match anyr.json.at_view(v, "/sent") {
+        .Some(x) => x.as_bool() ?? false
+        .None => false
+    }
+    out = anyr.json.with(out, "count", anyr.json.n(std.num.max(count, 1)))
+    out = anyr.json.with(out, "sent", anyr.json.b(sent))
+    .Some(move out)
+}
+
+/// The `cli_crash` event for one sanitized record.
+pub fn payload(install_id: str, rec: std.json.Value) -> std.json.Value {
+    let props = anyr.json.object()
+    props.push("$$lib", anyr.json.s("anyr-cli"))
+    props.push("$$process_person_profile", anyr.json.b(false))
+    props.push("$$geoip_disable", anyr.json.b(true))
+    for k in ["version", "os", "arch", "channel", "fingerprint", "command", "location", "message", "breadcrumbs", "count"] {
+        let v: std.json.Value = match rec.get_view(k) {
+            .Some(x) => x.to_owned()
+            .None => .Null
+        }
+        props.push(k, v)
+    }
+    let o = anyr.json.object()
+    o.push("api_key", anyr.json.s(anyr.telemetry.POSTHOG_KEY))
+    o.push("event", anyr.json.s("cli_crash"))
+    o.push("distinct_id", anyr.json.s(install_id))
+    o.push("properties", (move props).finish())
+    (move o).finish()
+}
+
+/// Crash files, in directory order.
+pub fn files(folder: str) -> Vec<str> needs { anyr.Cli } {
+    let out: Vec<str> = []
+    let items: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return out }
+    for item in items {
+        if item.name.len() > 5 && item.name.ends_with(".json") { out.push(std.path.join(folder, item.name)) }
+    }
+    out
+}
+
+fn raw_of(file: str) -> Option<std.json.Value> needs { anyr.Cli } {
+    let raw: str = try { std.sys.Fs.read_text(file)? } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    try { .Some(anyr.json.parse(raw)?) } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn read(file: str) -> Option<std.json.Value> needs { anyr.Cli } {
+    match raw_of(file) {
+        .Some(v) => sanitize(v)
+        .None => .None
+    }
+}
+
+/// The most recent crash (by file time), sanitized.
+pub fn newest(folder: str) -> Option<std.json.Value> needs { anyr.Cli } {
+    let best: std.json.Value = .Null
+    let found = false
+    let when: i64 = 0
+    for file in files(folder) {
+        if read(file) is .Some(v) {
+            let at: i64 = try { std.sys.Fs.stat(file)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+            if !found || at >= when {
+                found = true
+                when = at
+                best = v.clone()
+            }
+        }
+    }
+    if found { .Some(move best) } else { .None }
+}
+
+/// Owner-only, replaced in one rename so a reader never sees half a file.
+fn write(file: str, rec: std.json.Value) -> bool needs { anyr.Cli } {
+    let pid = std.sys.Process.pid()
+    let tmp = "${file[..file.len() - 5]}.tmp$pid"
+    let text = anyr.json.compact(rec)
+    try {
+        anyr.config.write_private(tmp, "$text\n")?
+        std.sys.Fs.rename(tmp, file)?
+        true
+    } catch {
+        std.os.Errno { .. } => {
+            anyr.counters.remove_quiet(tmp)
+            false
+        }
+        std.sys.IoError { .. } => {
+            anyr.counters.remove_quiet(tmp)
+            false
+        }
+    }
+}
+
+/// Up to `room` unsent crashes as `cli_crash` events, each marked sent before it
+/// is handed over (a failed send is lost, never retried in a loop).
+pub fn take_unsent(folder: str, install_id: str, room: u64) -> Vec<std.json.Value> needs { anyr.Cli } {
+    let out: Vec<std.json.Value> = []
+    for file in files(folder) {
+        if out.len() >= room { break }
+        let rec: std.json.Value = match read(file) {
+            .Some(r) => r.clone()
+            .None => continue
+        }
+        let sent = match anyr.json.at_view(rec, "/sent") {
+            .Some(x) => x.as_bool() ?? false
+            .None => false
+        }
+        if sent { continue }
+        let raw: std.json.Value = match raw_of(file) {
+            .Some(r) => r.clone()
+            .None => continue
+        }
+        if write(file, anyr.json.with(raw, "sent", anyr.json.b(true))) { out.push(payload(install_id, rec)) }
+    }
+    out
+}

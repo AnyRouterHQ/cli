@@ -70,7 +70,7 @@ namespace anyr
 /// Is `x` one of `list`? A literal list has no `.contains` of its own.
 pub fn one_of(x: str, list: Vec<str>) -> bool { list.contains(x) }
 
-pub bundle Cli = { std.sys.Host, std.os.Libc, anyr.state.Session.Live, http.tls.Live, http.DnsLookup }
+pub bundle Cli = { std.sys.Host, std.os.Libc, anyr.state.Session.Live, http.tls.Live, http.DnsLookup, anyr.counters.Book.Live }
 
 /// An environment variable, if it is set and UTF-8.
 pub fn env(name: str) -> Option<str> needs { std.sys.Env } {
