@@ -100,7 +100,7 @@ footer{margin-top:112px;color:var(--ink3);border-top:1px solid var(--rule);paddi
 <li><b>early numbers flatter.</b> with 7% of the tests passing, Blood was a third of the size of Rust. at 96% it is the bigger file, and it uses more memory.</li>
 <li><b>a compiler that names the fix is good for agents.</b> AI agents wrote the port. a full check takes seconds and the error often says what to write instead. the launcher's screens matched the Rust ones byte for byte on the first run.</li>
 <li><b>the compiler caught real leaks.</b> Blood can mark a value as "must be closed" (a linear type). a child process and a signal watcher left open on an error path would not compile.</li>
-<li><b>one slow helper hid in plain sight.</b> a JSON lookup copied the whole document each time. borrowing it instead took <code>anyr schema</code> from twice as slow as Rust to faster.</li>
+<li><b>the same mistake hid in both.</b> <code>anyr schema</code> copied whole JSON documents. borrowing them made Blood twice as fast, faster than Rust. then we found the same copies in the Rust code, and Rust took the lead back.</li>
 <li><b>why <code>whoami</code> loses.</b> it makes two calls at once. the first time Blood starts a task, its runtime reads about 40 system files to size its thread pool.</li>
 <li><b>what Blood lacks today.</b> no hook to record a crash (a small C file does it here), no Intel Mac build, no proxy support in its HTTP package (we wrote it), and TLS that nobody has audited.</li>
 </ul></section>
