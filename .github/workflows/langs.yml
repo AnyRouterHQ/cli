@@ -150,6 +150,44 @@ jobs:
           name: results-test-${{ matrix.lang }}
           path: results/
 
+  # The same tests on the other systems the Blood build runs on. The score that
+  # counts is the one above; this one is read in the log.
+  conformance-elsewhere:
+    name: conformance blood ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: ./.github/actions/setup-blood
+
+      - name: install shells
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q zsh fish
+
+      - run: python compare/run.py prepare --out target/conformance-exes
+
+      - run: python compare/run.py test --control --exes target/conformance-exes --timeout 20
+
+      - run: python compare/run.py build blood
+
+      - run: python compare/run.py test blood --exes target/conformance-exes --timeout 60 --check-parity
+
   # Both binaries on one runner, interleaved: the only fair comparison.
   bench:
     runs-on: ubuntu-latest
