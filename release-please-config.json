@@ -8,6 +8,7 @@
     ".": {
       "release-type": "node",
       "package-name": "@anyr/cli",
+      "exclude-paths": ["blood", "compare", "rattle"],
       "changelog-path": "CHANGELOG.md",
       "changelog-sections": [
         {
