@@ -1,0 +1,526 @@
+/// The child environment and argv of a launch (src/spawn.rs): the pure half.
+namespace anyr.spawn
+
+pub const PI_DEFAULT_MODEL: str = "anyrouter/free"
+const MIN_1M_CONTEXT: i64 = 1_000_000
+pub const GROK_KEY_ENV: str = "ANYROUTER_API_KEY"
+
+fn claude_levels() -> Vec<str> { ["low", "medium", "high", "xhigh", "max"] }
+
+fn claude_effort_tokens(level: str) -> Option<u64> {
+    match level {
+        "low" => .Some(2048)
+        "medium" => .Some(8192)
+        "high" => .Some(24000)
+        "xhigh" => .Some(32000)
+        "max" => .Some(32000)
+        _ => .None
+    }
+}
+
+/// `YamlValue` truthiness of `tools.<id>.<key>`.
+pub fn ToolConfig.extra_flag(t: ToolConfig, key: str) -> bool {
+    match t.extra.get_cloned(key.clone()) {
+        .Some(v) => match v {
+            .Bool(b) => b
+            .Int(n) => n != 0
+            .Str(s) => {
+                let x = s.trim()
+                x == "1" || std.text.eq_ignore_ascii_case(x, "true") || std.text.eq_ignore_ascii_case(x, "yes")
+            }
+            _ => false
+        }
+        .None => false
+    }
+}
+
+pub fn trim_end_slashes(s: str) -> str {
+    let n = s.len()
+    while n > 0 && s.byte(n - 1) == '/' { n -= 1 }
+    "${s[..n]}"
+}
+
+pub fn tool_base_url(profile: anyr.config.Profile, tool: ToolConfig) -> str {
+    let base = trim_end_slashes(profile.base_url_or_default())
+    base.push(tool.base_suffix)
+    base
+}
+
+pub fn default_profile_for_env(base_url: Option<str>, api_key: Option<str>) -> anyr.config.Profile {
+    let p = anyr.config.Profile.empty()
+    p.api_key = api_key.clone()
+    p.base_url = .Some(base_url.clone() ?? anyr.config.DEFAULT_BASE_URL.clone())
+    p.pinned_preset = .Some(anyr.config.DEFAULT_PRESET.clone())
+    p.default_model = .Some(anyr.config.DEFAULT_MODEL.clone())
+    p.timeout_ms = .Some(anyr.config.DEFAULT_TIMEOUT_MS)
+    p
+}
+
+pub fn clamp_level(levels: Vec<str>, level: str) -> str {
+    if levels.contains(level.clone()) { return level.clone() }
+    let all = reasoning_levels()
+    let best = if levels.is_empty() { level.clone() } else { levels[0].clone() }
+    if anyr.lu.position(all, level) is .Some(wanted) {
+        for candidate in levels {
+            if anyr.lu.position(all, candidate) is .Some(rank) {
+                if rank <= wanted { best = candidate.clone() }
+            }
+        }
+    }
+    best
+}
+
+pub fn normalize_effort(input: Option<str>) -> Option<str> fails { anyr.exit.Fail } {
+    let raw = match input {
+        .Some(r) => r.clone()
+        .None => return .None
+    }
+    let value = std.text.ascii_lower_str(raw.trim())
+    if !reasoning_levels().contains(value.clone()) {
+        let all = std.text.join(reasoning_levels(), ", ")
+        fail anyr.exit.err("Invalid --effort \"$raw\". Expected one of: $all.")
+    }
+    .Some(value)
+}
+
+/// `https://host:port/a/b` -> (`https://host:port`, `/a/b`).
+fn split_origin(url: str) -> (str, str) {
+    let after: u64 = match (try std.text.find(url, "://")).ok() {
+        .Some(i) => i + 3
+        .None => 0
+    }
+    let i = after
+    while i < url.len() && url.byte(i) != '/' { i += 1 }
+    ("${url[..i]}", "${url[i..]}")
+}
+
+/// The variable an OpenCode-style agent reads its inline JSON config from.
+pub fn inline_config_env(tool_name: str) -> Option<str> {
+    match tool_name {
+        "opencode" => .Some("OPENCODE_CONFIG_CONTENT")
+        "kilo" => .Some("KILO_CONFIG_CONTENT")
+        _ => .None
+    }
+}
+
+fn merged_floor(model: str, min_context: Option<i64>) -> Option<i64> {
+    let peeled = peel_context_window_suffixes(model)
+    match (peeled.1, min_context) {
+        (.Some(a), .Some(b)) => .Some(if a > b { a } else { b })
+        (.Some(a), .None) => .Some(a)
+        (.None, b) => b
+    }
+}
+
+/// Compact at 1M only when the routing floor asks for it.
+pub fn claude_wants_auto_compact(model: str, min_context: Option<i64>) -> bool {
+    match merged_floor(model, min_context) {
+        .Some(n) => n >= MIN_1M_CONTEXT
+        .None => false
+    }
+}
+
+pub fn claude_gateway_discovery_enabled(tool: ToolConfig, model: str) -> bool {
+    tool.enable_gateway_model_discovery && !is_virtual_preset(model) && !is_user_preset(model)
+}
+
+/// Catalog `context_length` for a concrete id; none for a virtual one.
+pub fn catalog_context_window(requested: str, models: Vec<anyr.http.CatalogModel>) -> Option<i64> {
+    let id = catalog_model_id(requested)
+    if is_virtual_preset(id) { return .None }
+    for m in models {
+        if catalog_model_id(m.id) == id { return m.context_length }
+    }
+    .None
+}
+
+/// Spell a token floor as `[1m]` / `[500k]`.
+pub fn context_floor_suffix(n: i64) -> Option<str> {
+    if n <= 0 { return .None }
+    if n % 1_000_000 == 0 {
+        let m = n / 1_000_000
+        return .Some("[${m}m]")
+    }
+    if n % 1_000 == 0 {
+        let k = n / 1_000
+        return .Some("[${k}k]")
+    }
+    .None
+}
+
+/// The id an agent is given: the floor stays only on Claude's virtual presets.
+pub fn model_id_for_tool(tool_name: str, model: str, min_context: Option<i64>) -> str {
+    let peeled = peel_context_window_suffixes(model)
+    let id = catalog_model_id(peeled.0)
+    let catalog = if is_auto_model(id) { display_model_id(id) } else { id.clone() }
+    if tool_name == "claude" && is_virtual_preset(catalog) {
+        let floor: Option<i64> = match (peeled.1, min_context) {
+            (.Some(a), .Some(b)) => .Some(if a > b { a } else { b })
+            (.Some(a), .None) => .Some(a)
+            (.None, b) => b
+        }
+        if floor is .Some(n) {
+            if context_floor_suffix(n) is .Some(sfx) {
+                let out = catalog.clone()
+                out.push(sfx)
+                return out
+            }
+        }
+    }
+    catalog
+}
+
+/// Parse trailing `[<n>k|m]` as a token floor. Does not strip CSI.
+pub fn peel_context_window_suffixes(model: str) -> (str, Option<i64>) {
+    let s = "${model.trim()}"
+    let min_context: Option<i64> = .None
+    loop {
+        let open: u64 = match (try std.text.rfind(s, "[")).ok() {
+            .Some(i) => i
+            .None => break
+        }
+        if !s.ends_with("]") || open + 2 >= s.len() { break }
+        let inner = "${s[open + 1..s.len() - 1]}"
+        let unit = inner.byte(inner.len() - 1)
+        let digits = "${inner[..inner.len() - 1]}"
+        let all_digits = !digits.is_empty()
+        for i in 0..digits.len() {
+            if digits.byte(i) < '0' || digits.byte(i) > '9' { all_digits = false }
+        }
+        if !all_digits { break }
+        let n: i64 = (try std.num.parse_i64(digits)).ok() ?? 0
+        if n <= 0 { break }
+        let scale: i64 = if unit == 'm' || unit == 'M' { 1_000_000 } else if unit == 'k' || unit == 'K' { 1_000 } else { 0 }
+        if scale == 0 { break }
+        let floor: i64 = if n > std.i64.MAX / scale { std.i64.MAX } else { n * scale }
+        min_context = match min_context {
+            .Some(old) => .Some(if old > floor { old } else { floor })
+            .None => .Some(floor)
+        }
+        s = "${s[..open]}"
+    }
+    (s, min_context)
+}
+
+/// Peel `[1m]` / `[500k]` and `:exacto` into routing prefs; return the id.
+pub fn apply_model_id_routing(model: str, mut routing: anyr.config.RoutingConstraints) -> str {
+    let first = peel_context_window_suffixes(model)
+    let peeled = first.0.clone()
+    if first.1 is .Some(n) { routing.merge_min_context(n) }
+    if (try std.text.rfind(peeled, ":")).ok() is .Some(at) {
+        let base = "${peeled[..at]}"
+        let suffix = "${peeled[at + 1..]}"
+        if std.text.eq_ignore_ascii_case(suffix, anyr.config.ROUTING_SORT_EXACTO) {
+            routing.set_exacto(true)
+            let second = peel_context_window_suffixes(base)
+            if second.1 is .Some(n2) { routing.merge_min_context(n2) }
+            peeled = second.0.clone()
+        }
+    }
+    catalog_model_id(peeled)
+}
+
+pub fn pi_resolved_model(model: str) -> str {
+    let s = catalog_model_id(model)
+    if is_auto_model(s) { PI_DEFAULT_MODEL.clone() } else { s }
+}
+
+fn is_env_var_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+        if i == 0 && !alpha { return false }
+        if !alpha && !(c >= '0' && c <= '9') { return false }
+    }
+    true
+}
+
+/// Pi's `apiKey`: a command that reads the key when Pi sends a request.
+pub fn pi_api_key_ref(auth_env: str) -> str fails { anyr.exit.Fail } {
+    if !is_env_var_name(auth_env) {
+        fail anyr.exit.err("Pi's auth_env \"$auth_env\" is not a valid environment variable name. Fix tools.pi.auth_env in your AnyRouter config.")
+    }
+    let out = "!printf %s \""
+    out.push("$")
+    out.push(auth_env)
+    out.push("\"")
+    out
+}
+
+pub struct ToolEnvInput {
+    tool_name: str
+    tool: ToolConfig
+    profile: anyr.config.Profile
+    api_key: str
+    model: str
+    effort: Option<str> = .None
+    context_window: Option<i64> = .None
+    /// Peeled `[1m]`/`[500k]` or `routing.min_context`.
+    min_context: Option<i64> = .None
+}
+
+fn alias_slot(tool_model: str, pinned: bool, slot: Option<str>, fallback: str, min_context: Option<i64>) -> str {
+    let explicit: str = match slot {
+        .Some(s) => "${s.trim()}"
+        .None => ""
+    }
+    if !explicit.is_empty() {
+        model_id_for_tool("claude", explicit, .None)
+    } else if pinned {
+        model_id_for_tool("claude", tool_model, min_context)
+    } else {
+        fallback.clone()
+    }
+}
+
+pub fn build_tool_env(input: ToolEnvInput) -> std.BTreeMap<str, str> {
+    let model_mode: str = if is_auto_model(input.model) { "auto" } else { "concrete" }
+    let env = anyr.lu.env_new()
+    anyr.lu.set(mut env, input.tool.base_url_env, tool_base_url(input.profile, input.tool))
+    anyr.lu.set(mut env, input.tool.auth_env, input.api_key)
+    // Parent-shell Anthropic/OpenAI keys must not beat the AnyRouter token.
+    if input.tool.shadow_env is .Some(shadow) { anyr.lu.set(mut env, shadow, input.api_key) }
+    anyr.lu.set(mut env, "ANYROUTER_PINNED_PRESET", input.profile.pinned_preset_or_default())
+    anyr.lu.set(mut env, "ANYROUTER_MODEL_MODE", model_mode)
+    let timeout = input.profile.timeout_ms_or_default()
+    anyr.lu.set(mut env, "API_TIMEOUT_MS", "$timeout")
+    if input.tool.model_env is .Some(model_env) {
+        anyr.lu.set(mut env, model_env, model_id_for_tool(input.tool_name, input.model, input.min_context))
+    }
+    if input.effort is .Some(effort) { anyr.lu.set(mut env, "ANYROUTER_EFFORT", effort) }
+    if input.tool_name == "pi" {
+        // Placeholder until `prepare_pi_wrapper` overwrites with the full catalog.
+        let base = tool_base_url(input.profile, input.tool)
+        let model_id = pi_resolved_model(input.model)
+        let none: Vec<anyr.http.CatalogModel> = []
+        let entries = pi_catalog_models(model_id, none)
+        let key: std.Result<str, anyr.exit.Fail> = try pi_api_key_ref(input.tool.auth_env)
+        if key is .Ok(api_key) {
+            anyr.lu.set(mut env, "PI_MODELS_JSON", anyr.json.compact(pi_models_config(base, api_key, entries)))
+        }
+    }
+    if inline_config_env(input.tool_name) is .Some(content_env) {
+        anyr.lu.remove(mut env, input.tool.base_url_env)
+        if input.tool.model_env is .Some(m) { anyr.lu.remove(mut env, m) }
+        let key_ref = "{env:"
+        key_ref.push(input.tool.auth_env)
+        key_ref.push("}")
+        // Auto still names a gateway model: without a top-level model OpenCode
+        // stays on its own default and the empty allowlist hides AnyRouter.
+        let catalog = display_model_id(input.model)
+        let models = anyr.json.object()
+        models.push(catalog, anyr.lu.jobj([("name", anyr.json.s(catalog))]))
+        let provider = anyr.lu.jobj([
+            ("npm", anyr.json.s("@ai-sdk/openai-compatible")),
+            ("name", anyr.json.s("AnyRouter")),
+            ("options", anyr.lu.jobj([("baseURL", anyr.json.s(tool_base_url(input.profile, input.tool))), ("apiKey", anyr.json.s(key_ref))])),
+            ("models", (move models).finish()),
+        ])
+        let config = anyr.lu.jobj([("provider", anyr.lu.jobj([("anyrouter", provider)]))])
+        if input.tool_name == "opencode" {
+            config = anyr.lu.jset(config, "$$schema", anyr.json.s("https://opencode.ai/config.json"))
+        }
+        config = anyr.lu.jset(config, "model", anyr.json.s("anyrouter/$catalog"))
+        anyr.lu.set(mut env, content_env, anyr.json.compact(config))
+    }
+    if input.tool_name == "goose" {
+        // Goose wants the origin in OPENAI_HOST and the rest of the path,
+        // without a leading slash, in OPENAI_BASE_PATH.
+        let base = tool_base_url(input.profile, input.tool)
+        base.push("/v1/chat/completions")
+        let parts = split_origin(base)
+        anyr.lu.set(mut env, "OPENAI_HOST", parts.0)
+        let path = parts.1.clone()
+        let i: u64 = 0
+        while i < path.len() && path.byte(i) == '/' { i += 1 }
+        anyr.lu.set(mut env, "OPENAI_BASE_PATH", "${path[i..]}")
+        anyr.lu.set(mut env, "GOOSE_PROVIDER", "openai")
+    }
+    if input.tool_name == "fx" { anyr.lu.set(mut env, "FX_PROVIDER", FX_CONNECTION) }
+    if input.tool_name == "aider" {
+        // Aider routes through LiteLLM, which needs the `openai/` prefix.
+        let id = model_id_for_tool("aider", input.model, input.min_context)
+        anyr.lu.set(mut env, "AIDER_MODEL", "openai/$id")
+        anyr.lu.set(mut env, "AIDER_SHOW_MODEL_WARNINGS", "false")
+    }
+    if input.tool_name == "claude" {
+        anyr.lu.set(mut env, "ANTHROPIC_MODEL", model_id_for_tool("claude", input.model, input.min_context))
+        anyr.lu.set(mut env, "ANTHROPIC_CUSTOM_HEADERS", "X-AnyRouter-Source: claude-code\nX-AnyRouter-Title: Claude Code via anyr CLI")
+        // Discovery remaps unknown ids onto a catalog SKU. Keep it off for presets.
+        let discovery: str = if claude_gateway_discovery_enabled(input.tool, input.model) { "1" } else { "0" }
+        anyr.lu.set(mut env, "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", discovery)
+        // A concrete pinned model takes over every alias slot; explicit slots win.
+        let pinned = !is_virtual_preset(input.model)
+        let p = input.profile
+        let haiku = alias_slot(input.model, pinned, p.claude_haiku, p.claude_haiku_or_default(), input.min_context)
+        anyr.lu.set(mut env, "ANTHROPIC_DEFAULT_HAIKU_MODEL", haiku)
+        anyr.lu.set(mut env, "ANTHROPIC_DEFAULT_SONNET_MODEL", alias_slot(input.model, pinned, p.claude_sonnet, p.claude_sonnet_or_default(), input.min_context))
+        anyr.lu.set(mut env, "ANTHROPIC_DEFAULT_OPUS_MODEL", alias_slot(input.model, pinned, p.claude_opus, p.claude_opus_or_default(), input.min_context))
+        anyr.lu.set(mut env, "ANTHROPIC_DEFAULT_FABLE_MODEL", alias_slot(input.model, pinned, p.claude_fable, p.claude_fable_or_default(), input.min_context))
+        anyr.lu.set(mut env, "CLAUDE_CODE_SUBAGENT_MODEL", haiku)
+        let window: i64 = input.context_window ?? 0
+        let declared = !is_virtual_preset(input.model) && window > 0
+        if !declared && claude_wants_auto_compact(input.model, input.min_context) {
+            anyr.lu.set(mut env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000000")
+        }
+        if declared { anyr.lu.set(mut env, "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "$window") }
+        // Label each picker entry with its role.
+        anyr.lu.set(mut env, "ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION", "Background & subagents")
+        anyr.lu.set(mut env, "ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION", "Sonnet alias")
+        anyr.lu.set(mut env, "ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION", "Opus alias")
+        anyr.lu.set(mut env, "ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION", "Fable alias + fallback")
+        if input.effort is .Some(raw) {
+            let effort = clamp_level(claude_levels(), raw)
+            if claude_effort_tokens(effort) is .Some(tokens) { anyr.lu.set(mut env, "MAX_THINKING_TOKENS", "$tokens") }
+        }
+    }
+    env
+}
+
+/// Send the preset routing fields. Claude Code reads `CLAUDE_CODE_EXTRA_BODY`.
+pub fn apply_routing_env(mut env: std.BTreeMap<str, str>, routing: anyr.config.RoutingConstraints, tool_name: str) {
+    let body = match routing.extra_body_json() {
+        .Some(b) => b.clone()
+        .None => return
+    }
+    anyr.lu.set(mut env, "ANYROUTER_EXTRA_BODY", body)
+    if tool_name == "claude" { anyr.lu.set(mut env, "CLAUDE_CODE_EXTRA_BODY", body) }
+}
+
+pub fn model_args_for(tool_name: str, model: str, model_mode: str, context_window: Option<i64>) -> Vec<str> {
+    if tool_name == "pi" { return ["--model", pi_resolved_model(model)] }
+    let catalog = catalog_model_id(model)
+    if tool_name == "kilo" && (catalog.is_empty() || is_auto_model(catalog)) {
+        let id = display_model_id(model)
+        return ["-m", "anyrouter/$id"]
+    }
+    if catalog.is_empty() || is_auto_model(catalog) || model_mode == "auto" { return [] }
+    if tool_name == "grok" || tool_name == "qwen" { return ["-m", catalog] }
+    if tool_name == "kilo" { return ["-m", "anyrouter/$catalog"] }
+    if tool_name == "opencode" {
+        if is_virtual_preset(catalog) { return [] }
+        return ["--model", "anyrouter/$catalog"]
+    }
+    if tool_name != "codex" { return [] }
+    let args: Vec<str> = ["-c", "model=\"$catalog\""]
+    if context_window is .Some(n) {
+        if n > 0 {
+            args.push("-c")
+            args.push("model_context_window=$n")
+        }
+    }
+    args
+}
+
+pub fn parse_opencode_major(output: str) -> Option<u64> {
+    let t = output.trim()
+    let i: u64 = 0
+    while i < t.len() && (t.byte(i) < '0' || t.byte(i) > '9') { i += 1 }
+    let start = i
+    while i < t.len() && t.byte(i) >= '0' && t.byte(i) <= '9' { i += 1 }
+    let digits = "${t[start..i]}"
+    let n: u64 = (try std.num.parse_u64(digits)).ok() ?? std.u64.MAX
+    if n > 4_294_967_295 { .None } else { .Some(n) }
+}
+
+/// OpenCode 2.x needs `--standalone` to see the config in our environment.
+pub fn opencode_standalone_args(args: Vec<str>, major: Option<u64>) -> Vec<str> {
+    let out = anyr.lu.strs(args.view_of())
+    let two = match major {
+        .Some(m) => m >= 2
+        .None => false
+    }
+    if !two { return out }
+    // `--model <id>` is a `run` flag: move it next to `--standalone`.
+    let model: Option<str> = .None
+    if anyr.lu.position(out, "--model") is .Some(mp) {
+        if mp + 1 < out.len() && !out[mp + 1].starts_with("-") {
+            model = .Some(out[mp + 1].clone())
+            out = anyr.lu.drop_range(out, mp, 2)
+        }
+    }
+    match anyr.lu.position(out, "run") {
+        .Some(pos) => {
+            out = anyr.lu.insert(out, pos + 1, "--standalone")
+            if model is .Some(catalog) {
+                out = anyr.lu.insert(out, pos + 2, "--model")
+                out = anyr.lu.insert(out, pos + 3, catalog)
+            }
+        }
+        .None => {
+            if out.is_empty() || out[0].starts_with("-") {
+                out = anyr.lu.insert(out, 0, "--standalone")
+            }
+        }
+    }
+    out
+}
+
+pub fn provider_args_for(tool_name: str, profile: anyr.config.Profile) -> Vec<str> {
+    if tool_name == "pi" { return ["--provider", "anyrouter"] }
+    if tool_name != "codex" { return [] }
+    let tool = builtin("codex") ?? ToolConfig.empty()
+    let base = tool_base_url(profile, tool)
+    [
+        "-c",
+        "model_provider=\"anyrouter\"",
+        "-c",
+        "model_providers.anyrouter.name=\"AnyRouter\"",
+        "-c",
+        "model_providers.anyrouter.base_url=\"$base\"",
+        "-c",
+        "model_providers.anyrouter.env_key=\"OPENAI_API_KEY\"",
+        "-c",
+        "model_providers.anyrouter.wire_api=\"responses\"",
+        "-c",
+        "model_providers.anyrouter.requires_openai_auth=false",
+        "-c",
+        "model_providers.anyrouter.http_headers={ \"X-AnyRouter-Source\" = \"codex\", \"X-AnyRouter-Title\" = \"Codex via anyr CLI\" }",
+    ]
+}
+
+pub fn redact_value(key: str, value: str) -> str {
+    let upper = key.upper()
+    let looks_secret = upper.contains("KEY") || upper.contains("TOKEN") || upper.contains("AUTH")
+    let all_digits = true
+    for i in 0..value.len() {
+        if value.byte(i) < '0' || value.byte(i) > '9' { all_digits = false }
+    }
+    if looks_secret && !all_digits {
+        if value.len() <= 8 { return "<redacted>" }
+        let chars: Vec<std.text.Char> = []
+        for c in std.text.chars(value) { chars.push(c) }
+        let out = ""
+        for i in 0..std.num.min(chars.len(), 6) { out.push_char(chars[i]) }
+        out.push("...")
+        let from = if chars.len() > 4 { chars.len() - 4 } else { 0 }
+        for i in from..chars.len() { out.push_char(chars[i]) }
+        return out
+    }
+    value.clone()
+}
+
+pub fn render_dry_run(command: str, args: Vec<str>, env: std.BTreeMap<str, str>) -> str {
+    let argv = anyr.json.compact(anyr.lu.jstrs(args))
+    let lines: Vec<str> = ["command: $command", "args: $argv", "env:"]
+    for e in env.entries_cloned() {
+        let shown = redact_value(e.0, e.1).replace("\n", "\\n")
+        lines.push("${e.0}=$shown")
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn env_command_path(tool: str, env: std.BTreeMap<str, str>) -> Option<str> {
+    let key = match anyr.agents.agent(tool) {
+        .Some(a) => a.path_env.clone()
+        .None => return .None
+    }
+    match env.get_cloned(key) {
+        .Some(v) => {
+            let t = "${v.trim()}"
+            if t.is_empty() { .None } else { .Some(t) }
+        }
+        .None => .None
+    }
+}

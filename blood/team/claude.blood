@@ -1,0 +1,264 @@
+/// The team in Claude Code (src/team/claude.rs): one session-only subagent per
+/// role, a note in the system prompt, and the `/model` rows, all as flags.
+namespace anyr.team.claude
+
+const APPEND: str = "--append-system-prompt"
+const APPEND_FILE: str = "--append-system-prompt-file"
+
+/// The Claude Code model slot, and `anyr claude` flag, a role fills.
+pub fn slot(role: anyr.team.Role) -> str {
+    match role {
+        .Think => "opus"
+        .Code => "sonnet"
+        .Fast => "haiku"
+    }
+}
+
+/// Put each role in its slot, over the saved tier models.
+pub fn fill_slots(mut profile: anyr.config.Profile, team: anyr.team.Team) {
+    for m in team.members() {
+        match m.0 {
+            .Think => { profile.claude_opus = .Some(m.1.clone()) }
+            .Code => { profile.claude_sonnet = .Some(m.1.clone()) }
+            .Fast => { profile.claude_haiku = .Some(m.1.clone()) }
+        }
+    }
+}
+
+/// What a launch passes: the whole argv, the files it names, and what the
+/// user should know.
+pub struct Rendered {
+    args: Vec<str> = []
+    /// Private files to write before the launch and remove after it.
+    files: Vec<(str, str)> = []
+    notices: Vec<str> = []
+}
+
+pub struct Input {
+    team: anyr.team.Team
+    main: str
+    args: Vec<str>
+    own_picker: Option<std.json.Value> = .None
+    run_dir: str
+}
+
+pub fn agent_name(role: anyr.team.Role) -> str { "anyr-${role.name()}" }
+
+pub fn subagent(role: anyr.team.Role, id: str) -> std.json.Value {
+    let job = role.job()
+    let name = role.name()
+    anyr.lu.jobj([
+        ("description", anyr.json.s("Use for $job. Runs on $id through AnyRouter.")),
+        ("prompt", anyr.json.s("You are the $name member of a team of models. Your work is $job. Do the task you were given and report the result briefly, with the file paths that matter.")),
+        // The full id: an alias can resolve to the main model instead.
+        ("model", anyr.json.s(id)),
+    ])
+}
+
+/// One line: Windows refuses a line break in an argument to a `.cmd` file.
+fn note(team: anyr.team.Team, main: str) -> str {
+    let out = "AnyRouter runs this session with a team of models. You are the main model ($main). Subagents you can start: "
+    for m in team.members() {
+        let name = agent_name(m.0)
+        out.push("$name (${m.1}) for ${m.0.job()}. ")
+    }
+    out.push("Delegate a task that fits a role and stands on its own; do small steps yourself. Do not pass a model when you start one of these. Paid models spend the user's AnyRouter credits, so start only what the task needs.")
+    out
+}
+
+fn row(name: str, id: str, job: str) -> std.json.Value {
+    anyr.lu.jobj([("model", anyr.json.s(id)), ("label", anyr.json.s("$name · $id")), ("description", anyr.json.s(job))])
+}
+
+fn model_of(row: std.json.Value) -> str {
+    match anyr.lu.jget(row, "model") {
+        .Some(v) => anyr.json.compact(v)
+        .None => "null"
+    }
+}
+
+/// Main, then each role, then the rows the user already had.
+fn picker(team: anyr.team.Team, main: str, base: Option<std.json.Value>) -> std.json.Value {
+    let map: std.json.Value = match base {
+        .Some(v) => if anyr.lu.is_object(v) { v.clone() } else { anyr.lu.jobj([]) }
+        .None => anyr.lu.jobj([])
+    }
+    let theirs: Vec<std.json.Value> = []
+    match anyr.lu.jget(map, "options") {
+        .Some(v) => { theirs = anyr.lu.items(v) }
+        .None => {}
+    }
+    map = anyr.lu.jdel(map, "options")
+    let rows: Vec<std.json.Value> = [row("main", main, "the conversation")]
+    for m in team.members() { rows.push(row(m.0.name(), m.1, m.0.job())) }
+    for r in theirs { rows.push(r.clone()) }
+    let options: Vec<std.json.Value> = []
+    for r in rows {
+        let key = model_of(r)
+        let at: Option<u64> = .None
+        for i in 0..options.len() {
+            if at.is_none() && model_of(options[i]) == key { at = .Some(i) }
+        }
+        match at {
+            .Some(i) => {
+                if anyr.lu.is_object(options[i]) && anyr.lu.is_object(r) {
+                    let merged = options[i].clone()
+                    for k in anyr.lu.keys_of(r) {
+                        if anyr.lu.jget(r, k) is .Some(v) { merged = anyr.lu.jset(merged, k, v) }
+                    }
+                    options[i] = move merged
+                } else {
+                    options.push(r.clone())
+                }
+            }
+            .None => options.push(r.clone())
+        }
+    }
+    map = anyr.lu.jset(map, "options", anyr.json.array(move options))
+    // Next to the built-in rows Claude Code drops a row whose model a slot
+    // already has, which is every role.
+    if anyr.lu.jget(map, "replaceBuiltInOptions").is_none() {
+        map = anyr.lu.jset(map, "replaceBuiltInOptions", anyr.json.b(true))
+    }
+    map
+}
+
+struct Use { at: u64, tokens: u64, value: str }
+
+/// Where `flag` is in `args`.
+fn uses(args: Vec<str>, flag: str) -> Vec<Use> {
+    let found: Vec<Use> = []
+    let i: u64 = 0
+    while i < args.len() && args[i] != "--" {
+        let step: u64 = 1
+        if args[i].starts_with(flag) {
+            let rest = "${args[i][flag.len()..]}"
+            if rest.is_empty() {
+                if i + 1 < args.len() {
+                    found.push(Use { at: i, tokens: 2, value: args[i + 1].clone() })
+                    step = 2
+                }
+            } else if rest.starts_with("=") {
+                found.push(Use { at: i, tokens: 1, value: "${rest[1..]}" })
+            }
+        }
+        i += step
+    }
+    found
+}
+
+/// The value Claude Code would use: the last one.
+fn last_value(args: Vec<str>, flag: str) -> Option<str> {
+    let u = uses(args, flag)
+    if u.is_empty() { .None } else { .Some(u[u.len() - 1].value.clone()) }
+}
+
+fn remove(mut args: Vec<str>, flag: str) {
+    let u = uses(args, flag)
+    let out: Vec<str> = []
+    for i in 0..args.len() {
+        let gone = false
+        for s in u {
+            if i >= s.at && i < s.at + s.tokens { gone = true }
+        }
+        if !gone { out.push(args[i].clone()) }
+    }
+    args = move out
+}
+
+fn file_flag(mut out: Rendered, flag: str, dir: str, body: str) -> str {
+    let name = flag.clone()
+    while name.starts_with("-") { name = "${name[1..]}" }
+    let path = anyr.lu.join(dir, name)
+    let arg = "$flag=$path"
+    out.files.push((path, body.clone()))
+    arg
+}
+
+fn read_or_error(path: str) -> (bool, str) needs { anyr.Cli } {
+    let text = ""
+    try {
+        text = std.sys.Fs.read_text(path)?
+        return (true, text)
+    } catch {
+        std.sys.IoError { kind, .. } => return (false, anyr.config.io_text(kind))
+        std.Malformed { .. } => return (false, "stream did not contain valid UTF-8")
+    }
+}
+
+/// The user's JSON value for `flag` with our rows added, as one argument.
+fn merge_json(mut out: Rendered, flag: str, dir: str, team: anyr.team.Team, main: str, own: Option<std.json.Value>) -> Option<str> needs { anyr.Cli } {
+    let user = last_value(out.args, flag)
+    let is_file = match user {
+        .Some(v) => !v.trim_start().starts_with("{")
+        .None => false
+    }
+    let text: (bool, str) = match user {
+        .None => (true, "{}")
+        .Some(v) => if is_file { read_or_error(v) } else { (true, v.clone()) }
+    }
+    let failure: Option<str> = .None
+    let parsed: Option<std.json.Value> = .None
+    if !text.0 {
+        failure = .Some(text.1.clone())
+    } else {
+        let body = text.1.clone()
+        if body.starts_with("\u{feff}") { body = "${body[3..]}" }
+        parsed = anyr.lu.parse(body)
+        if parsed.is_none() { failure = .Some(anyr.spawn.json_error(body)) }
+    }
+    if failure is .Some(e) {
+        out.notices.push("could not read your $flag ($e), so the team is not added to it.")
+        return .None
+    }
+    let merged = parsed ?? std.json.Value.Null
+    if !anyr.lu.is_object(merged) {
+        out.notices.push("your $flag is not a JSON object, so the team is not added to it.")
+        return .None
+    }
+    if flag == "--agents" {
+        for m in team.members() {
+            let name = agent_name(m.0)
+            if anyr.lu.jget(merged, name).is_none() { merged = anyr.lu.jset(merged, name, subagent(m.0, m.1)) }
+        }
+    } else {
+        let theirs = anyr.lu.jget(merged, "modelPicker")
+        merged = anyr.lu.jdel(merged, "modelPicker")
+        let base: Option<std.json.Value> = if theirs.is_some() { theirs } else { own.clone() }
+        merged = anyr.lu.jset(merged, "modelPicker", picker(team, main, base))
+    }
+    remove(mut out.args, flag)
+    let shown = anyr.json.compact(merged)
+    .Some(if is_file { file_flag(mut out, flag, dir, shown) } else { "$flag=$shown" })
+}
+
+/// The system prompt note, before the user's own text so theirs has the last word.
+fn merge_note(mut out: Rendered, dir: str, text: str) -> Option<str> needs { anyr.Cli } {
+    if last_value(out.args, APPEND) is .Some(own) {
+        remove(mut out.args, APPEND)
+        return .Some("$APPEND=$text $own")
+    }
+    let path = match last_value(out.args, APPEND_FILE) {
+        .Some(p) => p
+        .None => return .Some("$APPEND=$text")
+    }
+    let own = read_or_error(path)
+    if !own.0 {
+        out.notices.push("could not read your $APPEND_FILE (${own.1}), so the team is not added to it.")
+        return .None
+    }
+    remove(mut out.args, APPEND_FILE)
+    .Some(file_flag(mut out, APPEND_FILE, dir, "$text\n\n${own.1}"))
+}
+
+pub fn render(input: Input) -> Rendered needs { anyr.Cli } {
+    let out = Rendered { args: input.args.clone() }
+    if input.team.is_empty() { return out }
+    let front: Vec<str> = []
+    if merge_json(mut out, "--agents", input.run_dir, input.team, input.main, input.own_picker) is .Some(a) { front.push(a) }
+    if merge_note(mut out, input.run_dir, note(input.team, input.main)) is .Some(a) { front.push(a) }
+    if merge_json(mut out, "--settings", input.run_dir, input.team, input.main, input.own_picker) is .Some(a) { front.push(a) }
+    // In front: a flag after a `claude` subcommand would be the subcommand's.
+    out.args = anyr.lu.cat(front, out.args)
+    out
+}

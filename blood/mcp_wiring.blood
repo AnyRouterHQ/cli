@@ -1,0 +1,697 @@
+/// Wire the AnyRouter MCP gateway into a launched coding agent
+/// (src/mcp_wiring.rs). The agent gets one server, the way it takes config, and
+/// reads the key from `ANYROUTER_API_KEY`, never from argv or a shared file.
+/// Any failure to read the workspace setting launches without MCP.
+namespace anyr.mcp_wiring
+
+pub const KEY_ENV: str = "ANYROUTER_API_KEY"
+pub const SERVER_NAME: str = "anyrouter"
+/// How long an answer is reused. An unreachable or slow gateway is remembered
+/// too (briefly), so it does not add the request timeout to every launch.
+const TTL_ANSWER_SECS: u64 = 300
+const TTL_ABSENT_SECS: u64 = 600
+const TTL_ERROR_SECS: u64 = 120
+const CACHE_FILE: str = "mcp-config-cache.json"
+/// Why a launch could not read the workspace's MCP setting.
+const UNREADABLE: str = "could not read the MCP setting"
+/// First words of the comment that marks an entry as anyr's.
+const GROK_MARKER: str = "# Managed by anyr"
+const QWEN_DEFAULTS_ENV: str = "QWEN_CODE_SYSTEM_DEFAULTS_PATH"
+
+pub fn mcp_url(base: str) -> str { anyr.http.join_api(base, "/v1/mcp") }
+
+/// Whether this launch gets the MCP server, and why not when it doesn't.
+/// `Unchecked` is a `--dry-run` with nothing cached.
+pub enum Decision {
+    On { url: str },
+    Off { why: str },
+    Unchecked,
+}
+
+/// What the gateway said about auto-connect. `Absent` is a 403 or 404.
+enum Setting { Search, On, Artifacts, Off, Absent }
+
+struct Lookup {
+    setting: Option<Setting> = .None
+    error: str = ""
+}
+
+pub struct DecideInput {
+    tool: str
+    no_mcp_flag: bool = false
+    mcp_auto: Option<bool> = .None
+    base: str
+    key: str
+    /// Where the short-lived cache of the workspace setting lives.
+    cache_dir: Option<str> = .None
+    /// `--dry-run` never asks the gateway and never writes the cache.
+    dry_run: bool = false
+}
+
+fn strategy(tool: str) -> anyr.agents.Strategy {
+    match anyr.agents.agent(tool) {
+        .Some(a) => a.mcp.clone()
+        .None => anyr.agents.Strategy.Unsupported("anyr does not know how this agent takes MCP")
+    }
+}
+
+/// Decide without touching the network unless every local opt-out is clear.
+pub fn decide(input: DecideInput) -> Decision needs { anyr.Cli } {
+    if input.no_mcp_flag { return Decision.Off { why: "--no-mcp" } }
+    if input.mcp_auto is .Some(on) {
+        if !on { return Decision.Off { why: "mcp.auto is off on this machine (`anyr mcp auto on`)" } }
+    }
+    if strategy(input.tool) is .Unsupported(why) { return Decision.Off { why: why.clone() } }
+    let cache: Option<str> = match input.cache_dir {
+        .Some(d) => .Some(anyr.lu.join(d, CACHE_FILE))
+        .None => .None
+    }
+    let key = cache_key(input.base, input.key)
+    let cached: Option<Lookup> = .None
+    if cache is .Some(p) { cached = read_cache(p, key, anyr.launch_cache.now_secs()) }
+    let looked: Lookup = match cached {
+        .Some(l) => Lookup { setting: l.setting, error: l.error.clone() }
+        .None => {
+            if input.dry_run { return .Unchecked }
+            let fetched = fetch_enabled(input.base, input.key)
+            if cache is .Some(p) { write_cache(p, key, fetched, anyr.launch_cache.now_secs()) }
+            fetched
+        }
+    }
+    match looked.setting {
+        .Some(s) => match s {
+            .Search => Decision.On { url: search_url(input.base) }
+            .On => Decision.On { url: mcp_url(input.base) }
+            .Artifacts => Decision.On { url: artifacts_url(input.base) }
+            .Off => Decision.Off { why: "auto-connect is off for this workspace or key (dashboard → MCP)" }
+            .Absent => Decision.Off { why: "this gateway or key has no MCP auto-connect setting" }
+        }
+        .None => {
+            let e = looked.error.clone()
+            Decision.Off { why: "$UNREADABLE ($e)" }
+        }
+    }
+}
+
+/// One line for a launch that went ahead without the MCP lookup.
+pub fn skipped_notice(decision: Decision) -> Option<str> {
+    if decision is .Off { why } {
+        if why.starts_with(UNREADABLE) { return .Some("warning: $why; launching without MCP.") }
+    }
+    .None
+}
+
+/// The gateway reduced to the artifact tools.
+pub fn artifacts_url(base: str) -> str {
+    let url = mcp_url(base)
+    "$url?tools=artifacts"
+}
+
+/// The whole gateway with a short `tools/list` and `search_tools` for the rest.
+pub fn search_url(base: str) -> str {
+    let url = mcp_url(base)
+    "$url?tools=search"
+}
+
+fn lookup_error(text: str) -> Lookup { Lookup { error: text.clone() } }
+
+fn fetch_enabled(base: str, key: str) -> Lookup needs { anyr.Cli } {
+    let url = anyr.http.join_api(base, "/v1/mcp/config")
+    try {
+        let reply = anyr.http.http_get_timeout(url, .Some(key.clone()), anyr.launch_cache.LOOKUP_CAP_MS)?
+        let status = reply.status
+        if status >= 200 && status <= 299 {
+            let found: Option<Setting> = match anyr.lu.parse(reply.body) {
+                .Some(v) => parse_setting(v)
+                .None => .None
+            }
+            return match found {
+                .Some(s) => Lookup { setting: .Some(s) }
+                .None => lookup_error("unexpected response")
+            }
+        }
+        if status == 401 { return lookup_error("the key was rejected (HTTP 401)") }
+        if status == 403 || status == 404 { return Lookup { setting: .Some(.Absent) } }
+        lookup_error("HTTP $status")
+    } catch {
+        anyr.exit.Fail { message, .. } => lookup_error(message)
+    }
+}
+
+fn enabled_of(v: std.json.Value) -> Option<bool> { anyr.lu.as_bool(anyr.lu.jget(v, "enabled")?) }
+
+/// `search.enabled` connects the gateway in search mode; a gateway without
+/// that field predates it.
+fn parse_setting(v: std.json.Value) -> Option<Setting> {
+    let enabled = enabled_of(v)?
+    if anyr.lu.jget(v, "search") is .Some(search) {
+        if anyr.lu.jget(search, "enabled") is .Some(on) {
+            if anyr.lu.as_bool(on)? { return .Some(.Search) }
+        }
+    }
+    if enabled { return .Some(.On) }
+    let artifacts = match anyr.lu.jget(v, "artifacts") {
+        .Some(a) => enabled_of(a) ?? false
+        .None => false
+    }
+    .Some(if artifacts { Setting.Artifacts } else { Setting.Off })
+}
+
+/// One line for an interactive launch of an agent anyr cannot give MCP.
+pub fn unsupported_hint(tool: str, decision: Decision) -> Option<str> {
+    let why = match strategy(tool) {
+        .Unsupported(w) => w.clone()
+        _ => return .None
+    }
+    if decision is .Off { why: reason } {
+        if reason == why { return .Some("anyr: $tool gets no AnyRouter artifact tools: $why.") }
+    }
+    .None
+}
+
+/// Cache rows are keyed by a hash of the base URL and key, never the key.
+pub fn cache_key(base: str, key: str) -> str {
+    let data = std.bytes.of_str("$base\n$key")
+    let digest = std.crypto.sha256(data.view_of())
+    let hex = "0123456789abcdef"
+    let out = ""
+    for i in 0..12 {
+        let b = digest[i].to_u64()
+        let hi = b / 16
+        let lo = b % 16
+        out.push("${hex[hi..hi + 1]}")
+        out.push("${hex[lo..lo + 1]}")
+    }
+    out
+}
+
+fn read_cache(path: str, key: str, now: u64) -> Option<Lookup> needs { anyr.Cli } {
+    let rows = anyr.lu.parse(anyr.lu.read_text(path)?)?
+    let row = anyr.lu.jget(rows, key)?
+    let at = anyr.lu.as_u64(anyr.lu.jget(row, "at")?)?
+    let ttl = anyr.lu.as_u64(anyr.lu.jget(row, "ttl")?)?
+    if at > now || now - at >= ttl { return .None }
+    let state = anyr.lu.str_of(row, "state")?
+    match state {
+        "search" => .Some(Lookup { setting: .Some(.Search) })
+        "on" => .Some(Lookup { setting: .Some(.On) })
+        "artifacts" => .Some(Lookup { setting: .Some(.Artifacts) })
+        "off" => .Some(Lookup { setting: .Some(.Off) })
+        "absent" => .Some(Lookup { setting: .Some(.Absent) })
+        "error" => .Some(lookup_error(anyr.lu.str_of(row, "error")?))
+        _ => .None
+    }
+}
+
+fn write_cache(path: str, key: str, looked: Lookup, now: u64) needs { anyr.Cli } {
+    let rows: std.json.Value = anyr.lu.jobj([])
+    if anyr.lu.read_text(path) is .Some(text) {
+        if anyr.lu.parse(text) is .Some(v) {
+            if anyr.lu.is_object(v) { rows = v }
+        }
+    }
+    // Keep the file small: drop expired rows from other keys.
+    let kept = anyr.lu.jobj([])
+    for k in anyr.lu.keys_of(rows) {
+        if anyr.lu.jget(rows, k) is .Some(row) {
+            let at: Option<u64> = match anyr.lu.jget(row, "at") {
+                .Some(a) => anyr.lu.as_u64(a)
+                .None => .None
+            }
+            let ttl: Option<u64> = match anyr.lu.jget(row, "ttl") {
+                .Some(t) => anyr.lu.as_u64(t)
+                .None => .None
+            }
+            if at is .Some(a) {
+                if ttl is .Some(t) {
+                    if now < a || now - a < t { kept = anyr.lu.jset(kept, k, row) }
+                }
+            }
+        }
+    }
+    let row = match looked.setting {
+        .Some(s) => {
+            let state: str = match s {
+                .Search => "search"
+                .On => "on"
+                .Artifacts => "artifacts"
+                .Off => "off"
+                .Absent => "absent"
+            }
+            let ttl: u64 = match s {
+                .Absent => TTL_ABSENT_SECS
+                _ => TTL_ANSWER_SECS
+            }
+            anyr.lu.jobj([("state", anyr.json.s(state)), ("at", anyr.json.n(now)), ("ttl", anyr.json.n(ttl))])
+        }
+        .None => anyr.lu.jobj([("state", anyr.json.s("error")), ("error", anyr.json.s(looked.error)), ("at", anyr.json.n(now)), ("ttl", anyr.json.n(TTL_ERROR_SECS))])
+    }
+    kept = anyr.lu.jset(kept, key, row)
+    try {
+        anyr.config.ensure_private_dir(anyr.lu.parent(path))?
+        anyr.config.write_private(path, anyr.json.compact(kept))?
+    } catch {
+        std.os.Errno { .. } => {}
+        std.sys.IoError { .. } => {}
+    }
+}
+
+// --- toml --------------------------------------------------------------------
+
+fn toml_header() -> str { "[mcp_servers.$SERVER_NAME]" }
+
+/// The first line that opens `header`'s table, and the line after its end.
+fn table_span(lines: Vec<str>, header: str) -> Option<(u64, u64)> {
+    for i in 0..lines.len() {
+        if "${lines[i].trim()}" != header { continue }
+        let end = lines.len()
+        let j = i + 1
+        while j < lines.len() {
+            if "${lines[j].trim_start()}".starts_with("[") {
+                end = j
+                break
+            }
+            j += 1
+        }
+        return .Some((i, end))
+    }
+    .None
+}
+
+/// Put `block` in the place of the gateway's table, or at the end.
+pub fn merge_toml(existing: Option<str>, block: str) -> str {
+    let text: str = existing ?? ""
+    let lines = anyr.spawn.rust_lines(text)
+    let span = match table_span(lines, toml_header()) {
+        .Some(s) => s
+        .None => {
+            let out = "${text.trim_end()}"
+            if !out.is_empty() { out.push("\n\n") }
+            out.push(block)
+            return out
+        }
+    }
+    let out: Vec<str> = []
+    for i in 0..span.0 { out.push(lines[i].clone()) }
+    for l in anyr.spawn.rust_lines(block) { out.push(l.clone()) }
+    if span.1 < lines.len() { out.push("") }
+    for i in span.1..lines.len() { out.push(lines[i].clone()) }
+    let s = std.text.join(out, "\n")
+    s.push("\n")
+    s
+}
+
+/// Drop the `header` table and the blank lines around it.
+pub fn remove_toml_table(existing: str, header: str) -> str {
+    let lines = anyr.spawn.rust_lines(existing)
+    let span = match table_span(lines, header) {
+        .Some(s) => s
+        .None => return existing.clone()
+    }
+    let first: Vec<str> = []
+    for i in 0..span.0 { first.push(lines[i].clone()) }
+    let rest: Vec<str> = []
+    for i in span.1..lines.len() { rest.push(lines[i].clone()) }
+    let before = std.text.join(first, "\n")
+    let after = std.text.join(rest, "\n")
+    let no_before = before.trim().is_empty()
+    let no_after = after.trim().is_empty()
+    if no_before && no_after { return "" }
+    if no_before {
+        let t = "${after.trim_start()}"
+        t.push("\n")
+        return t
+    }
+    let head = "${before.trim_end()}"
+    head.push("\n")
+    if no_after { return head }
+    head.push("\n")
+    head.push("${after.trim_start()}")
+    head.push("\n")
+    head
+}
+
+// --- grok --------------------------------------------------------------------
+
+/// Paths the Grok strategy reads and writes.
+pub struct GrokPaths {
+    config: str
+    token: str
+}
+
+fn filled(env: std.BTreeMap<str, str>, key: str) -> Option<str> {
+    match env.get_cloned(key.clone()) {
+        .Some(v) => if v.trim().is_empty() { .None } else { .Some(v) }
+        .None => .None
+    }
+}
+
+pub fn grok_paths(env: std.BTreeMap<str, str>, config_path: str) -> Option<GrokPaths> {
+    let home: str = match filled(env, "GROK_HOME") {
+        .Some(h) => h
+        .None => {
+            let user = filled(env, "HOME")
+            if user.is_none() { user = filled(env, "USERPROFILE") }
+            match user {
+                .Some(h) => anyr.lu.join(h, ".grok")
+                .None => return .None
+            }
+        }
+    }
+    let dir = anyr.lu.parent(config_path)
+    .Some(GrokPaths { config: anyr.lu.join(home, "config.toml"), token: anyr.lu.join(anyr.lu.join(dir, "mcp"), "grok-token") })
+}
+
+fn toml_string(s: str) -> str {
+    let e = s.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"$e\""
+}
+
+/// How Grok gets the key: from the environment, or (`anyr mcp add grok`) from
+/// anyr's owner-only token file.
+pub fn grok_block(url: str, file_auth: bool, token_path: str) -> str {
+    let note: str = if file_auth {
+        "`anyr mcp remove grok` deletes it and the key file."
+    } else {
+        "`anyr grok` keeps this entry in its own Grok home; the key comes from $$ANYROUTER_API_KEY."
+    }
+    let auth: str = if file_auth { "bearer_token_file = ${toml_string(token_path)}" } else { "bearer_token_env_var = ${toml_string(KEY_ENV)}" }
+    let u = toml_string(url)
+    "[mcp_servers.$SERVER_NAME]\n$GROK_MARKER: $note\nurl = $u\n$auth\n"
+}
+
+pub fn has_grok_table(text: str) -> bool { table_span(anyr.spawn.rust_lines(text), toml_header()).is_some() }
+
+/// anyr owns the table when it carries anyr's marker comment.
+pub fn grok_table_is_ours(text: str) -> bool {
+    let lines = anyr.spawn.rust_lines(text)
+    match table_span(lines, toml_header()) {
+        .Some(s) => {
+            for i in s.0..s.1 {
+                if "${lines[i].trim_start()}".starts_with(GROK_MARKER) { return true }
+            }
+            false
+        }
+        .None => false
+    }
+}
+
+/// `UserOwned`: the user has their own `anyrouter` server.
+pub enum GrokSync { Written, Unchanged, Removed, Absent, UserOwned }
+
+/// Make Grok's config hold anyr's entry (`url`) or not hold it. The token file
+/// is only written here, never deleted: `anyr mcp remove grok` owns that.
+pub fn sync_grok(paths: GrokPaths, url: Option<str>, token_key: Option<str>) -> std.Result<GrokSync, str> needs { anyr.Cli } {
+    let text = ""
+    let found = false
+    try {
+        text = std.sys.Fs.read_text(paths.config)?
+        found = true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound { return .Err("cannot read ${paths.config}: ${anyr.config.io_text(kind)}") }
+        }
+        std.Malformed { .. } => return .Err("cannot read ${paths.config}: stream did not contain valid UTF-8")
+    }
+    let ours = grok_table_is_ours(text)
+    if has_grok_table(text) && !ours { return .Ok(.UserOwned) }
+    let target = match url {
+        .Some(u) => u.clone()
+        .None => {
+            if !ours { return .Ok(.Absent) }
+            let next = remove_toml_table(text, toml_header())
+            if write_file(paths.config, next) is .Some(e) { return .Err(e.clone()) }
+            return .Ok(.Removed)
+        }
+    }
+    if token_key is .Some(k) {
+        if write_token(paths.token, k) is .Some(e) { return .Err(e.clone()) }
+    }
+    let existing: Option<str> = if found { .Some(text.clone()) } else { .None }
+    let next = merge_toml(existing, grok_block(target, token_key.is_some(), paths.token))
+    if found && text == next { return .Ok(.Unchanged) }
+    if write_file(paths.config, next) is .Some(e) { return .Err(e.clone()) }
+    .Ok(.Written)
+}
+
+/// Write `content`, replacing a symlink with a regular file so a launch-private
+/// home never writes through into the user's file. Returns why it failed.
+pub fn write_file(path: str, content: str) -> Option<str> needs { anyr.Cli } {
+    let dir = anyr.lu.parent(path)
+    try { std.sys.Fs.make_dir_all(dir)? } catch {
+        std.sys.IoError { kind, .. } => return .Some("cannot create $dir: ${anyr.config.io_text(kind)}")
+    }
+    let is_link = match (try std.sys.Fs.lstat(path)).ok() {
+        .Some(st) => st.kind == .Symlink
+        .None => false
+    }
+    if is_link {
+        try { std.sys.Fs.remove(path)? } catch {
+            std.sys.IoError { kind, .. } => return .Some("cannot replace link $path: ${anyr.config.io_text(kind)}")
+        }
+    }
+    try { std.sys.write_text(path, content)? } catch {
+        std.sys.IoError { kind, .. } => return .Some("cannot write $path: ${anyr.config.io_text(kind)}")
+    }
+    .None
+}
+
+/// Owner-only token file, replaced atomically.
+fn write_token(path: str, key: str) -> Option<str> needs { anyr.Cli } {
+    if anyr.lu.read_text(path) is .Some(s) {
+        if "${s.trim()}" == key { return .None }
+    }
+    let dir = anyr.lu.parent(path)
+    try { anyr.config.ensure_private_dir(dir)? } catch {
+        std.os.Errno { code } => return .Some("cannot create $dir: ${std.os.Errno.message(std.os.Errno { code })} (os error $code)")
+        std.sys.IoError { kind, .. } => return .Some("cannot create $dir: ${anyr.config.io_text(kind)}")
+    }
+    let tmp = "$path.tmp"
+    try { anyr.config.write_private(tmp, key)? } catch {
+        std.os.Errno { code } => return .Some("cannot write $tmp: ${std.os.Errno.message(std.os.Errno { code })} (os error $code)")
+        std.sys.IoError { kind, .. } => return .Some("cannot write $tmp: ${anyr.config.io_text(kind)}")
+    }
+    try { std.sys.Fs.rename(tmp, path)? } catch {
+        std.sys.IoError { kind, .. } => return .Some("cannot write $path: ${anyr.config.io_text(kind)}")
+    }
+    .None
+}
+
+// --- apply -------------------------------------------------------------------
+
+pub struct ApplyInput {
+    tool: str
+    key: str
+    env: std.BTreeMap<str, str>
+    config_path: str
+    dry_run: bool = false
+}
+
+/// Add the MCP server to `args` and `child_env` for this launch. Returns the
+/// line `--dry-run` prints. Grok's managed entry is also removed here when the
+/// decision is off.
+pub fn apply(input: ApplyInput, decision: Decision, mut args: Vec<str>, mut child_env: std.BTreeMap<str, str>) -> str needs { anyr.Cli } {
+    let tool = anyr.spawn.canonical_tool(input.tool)
+    let how_takes = strategy(tool)
+    let url: Option<str> = match decision {
+        .On { url } => .Some(url.clone())
+        _ => .None
+    }
+    let grok = how_takes is .GrokManaged
+    if grok { return apply_grok(input, decision, url, mut child_env) }
+    let pi = how_takes is .PiPrivate
+    if pi && !input.dry_run {
+        let dir: str = child_env.get_cloned("PI_CODING_AGENT_DIR") ?? ""
+        if sync_pi(anyr.lu.join(dir, "mcp.json"), url) is .Some(e) { return not_written(tool, e) }
+    }
+    let target = match url {
+        .Some(u) => u.clone()
+        .None => return not_connected(decision)
+    }
+    anyr.lu.set(mut child_env, KEY_ENV, input.key)
+    let how: str = match how_takes {
+        .ClaudeInline => {
+            args.push("--mcp-config=${claude_config(target)}")
+            "--mcp-config"
+        }
+        .CodexOverrides => {
+            for a in codex_args(target) { args.push(a.clone()) }
+            "-c mcp_servers.anyrouter"
+        }
+        .OpencodeInline => {
+            let var: str = anyr.spawn.inline_config_env(tool) ?? "OPENCODE_CONFIG_CONTENT"
+            let current: str = child_env.get_cloned(var.clone()) ?? "{}"
+            anyr.lu.set(mut child_env, var, opencode_config(current, target))
+            if var == "KILO_CONFIG_CONTENT" { "KILO_CONFIG_CONTENT mcp" } else { "OPENCODE_CONFIG_CONTENT mcp" }
+        }
+        .CrushPrivate => "anyr's private crush.json mcp"
+        .PiPrivate => "anyr's private Pi mcp.json"
+        .QwenDefaults => {
+            let dir = anyr.lu.parent(input.config_path)
+            let ours = anyr.lu.join(anyr.lu.join(dir, "qwen"), "system-defaults.json")
+            let theirs: str = input.env.get_cloned(QWEN_DEFAULTS_ENV) ?? qwen_defaults_path()
+            if !input.dry_run {
+                if write_qwen_defaults(ours, theirs, target) is .Some(e) { return not_written(tool, e) }
+            }
+            anyr.lu.set(mut child_env, QWEN_DEFAULTS_ENV, ours)
+            QWEN_DEFAULTS_ENV
+        }
+        _ => ""
+    }
+    "mcp: $SERVER_NAME $target via $how (key from $$$KEY_ENV)"
+}
+
+fn qwen_defaults_path() -> str {
+    if std.os.linux() { "/etc/qwen-code/system-defaults.json" } else { "/Library/Application Support/QwenCode/system-defaults.json" }
+}
+
+/// A launch goes ahead without MCP when its config cannot be written.
+fn not_written(tool: str, why: str) -> str needs { anyr.Cli } {
+    std.sys.Stdio.eprintln("anyr: launching $tool without MCP: $why")
+    "mcp: off ($why)"
+}
+
+/// The line for a launch that connects nothing.
+fn not_connected(decision: Decision) -> str {
+    match decision {
+        .Off { why } => "mcp: off ($why)"
+        _ => "mcp: not checked (--dry-run does not ask the gateway; a launch connects the gateway or its artifact tools unless the workspace turned auto-connect off)"
+    }
+}
+
+fn apply_grok(input: ApplyInput, decision: Decision, url: Option<str>, mut child_env: std.BTreeMap<str, str>) -> str needs { anyr.Cli } {
+    // A launch that gives Grok its own home wins over the user's GROK_HOME.
+    let env = anyr.lu.copy_env(input.env)
+    if filled(child_env, "GROK_HOME") is .Some(home) { anyr.lu.set(mut env, "GROK_HOME", home) }
+    let paths = match grok_paths(env, input.config_path) {
+        .Some(p) => GrokPaths { config: p.config.clone(), token: p.token.clone() }
+        .None => return "mcp: off (cannot find Grok's home; set GROK_HOME)"
+    }
+    let file = paths.config.clone()
+    if input.dry_run {
+        return match url {
+            .Some(u) => "mcp: $SERVER_NAME $u via [mcp_servers.$SERVER_NAME] in $file (managed by anyr, key from $$$KEY_ENV, no key file)"
+            .None => match decision {
+                .Off { why } => "mcp: off ($why); anyr's entry in $file is removed if present"
+                _ => not_connected(decision)
+            }
+        }
+    }
+    if url.is_some() { anyr.lu.set(mut child_env, KEY_ENV, input.key) }
+    let synced = sync_grok(paths, url, .None)
+    match synced {
+        .Ok(s) => {
+            if s is .UserOwned {
+                return "mcp: left alone (your own [mcp_servers.$SERVER_NAME] in $file)"
+            }
+            match url {
+                .Some(u) => "mcp: $SERVER_NAME $u via $file (key from $$$KEY_ENV)"
+                .None => not_connected(decision)
+            }
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("anyr: could not update Grok's MCP config: $e")
+            "mcp: off ($e)"
+        }
+    }
+}
+
+fn bearer(value: str) -> std.json.Value {
+    let text = "Bearer "
+    text.push(value)
+    anyr.lu.jobj([("Authorization", anyr.json.s(text))])
+}
+
+fn key_ref(open: str, close: str) -> str {
+    let out = "$"
+    out.push(open)
+    out.push(KEY_ENV)
+    out.push(close)
+    out
+}
+
+pub fn claude_config(url: str) -> str {
+    let server = anyr.lu.jobj([("type", anyr.json.s("http")), ("url", anyr.json.s(url)), ("headers", bearer(key_ref("{", "}")))])
+    anyr.json.compact(anyr.lu.jobj([("mcpServers", anyr.lu.jobj([(SERVER_NAME, server)]))]))
+}
+
+pub fn codex_args(url: str) -> Vec<str> {
+    let u = toml_string(url)
+    ["-c", "mcp_servers.$SERVER_NAME.url=$u", "-c", "mcp_servers.$SERVER_NAME.bearer_token_env_var=\"$KEY_ENV\""]
+}
+
+/// The JSON object in `path`, or an empty one when there is no such file.
+fn read_object(path: str) -> std.Result<std.json.Value, str> needs { anyr.Cli } {
+    let text = ""
+    try {
+        text = std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { return .Ok(anyr.lu.jobj([])) }
+            return .Err("cannot read $path: ${anyr.config.io_text(kind)}")
+        }
+        std.Malformed { .. } => return .Err("cannot read $path: stream did not contain valid UTF-8")
+    }
+    match anyr.lu.parse(text) {
+        .Some(v) => if anyr.lu.is_object(v) { .Ok(v) } else { .Err("$path is not a JSON object") }
+        .None => .Err("$path is not a JSON object")
+    }
+}
+
+/// Set the gateway in `config.mcpServers`. What else the entry holds stays.
+fn set_server(config: std.json.Value, url_key: str, url: str) -> std.json.Value {
+    let servers: std.json.Value = anyr.lu.jget(config, "mcpServers") ?? anyr.lu.jobj([])
+    if !anyr.lu.is_object(servers) { servers = anyr.lu.jobj([]) }
+    let server: std.json.Value = anyr.lu.jget(servers, SERVER_NAME) ?? anyr.lu.jobj([])
+    if !anyr.lu.is_object(server) { server = anyr.lu.jobj([]) }
+    server = anyr.lu.jset(server, url_key, anyr.json.s(url))
+    server = anyr.lu.jset(server, "headers", bearer(key_ref("{", "}")))
+    anyr.lu.jset(config, "mcpServers", anyr.lu.jset(servers, SERVER_NAME, server))
+}
+
+/// Pi's private directory outlives the launch, so a launch without MCP takes
+/// the entry out again.
+fn sync_pi(path: str, url: Option<str>) -> Option<str> needs { anyr.Cli } {
+    match read_object(path) {
+        .Err(e) => .Some(e.clone())
+        .Ok(found) => {
+            let config = found.clone()
+            match url {
+                .Some(u) => { config = set_server(config, "url", u) }
+                .None => {
+                    let servers = match anyr.lu.jget(config, "mcpServers") {
+                        .Some(s) => s
+                        .None => return .None
+                    }
+                    if anyr.lu.jget(servers, SERVER_NAME).is_none() { return .None }
+                    config = anyr.lu.jset(config, "mcpServers", anyr.lu.jdel(servers, SERVER_NAME))
+                }
+            }
+            write_file(path, anyr.json.compact(config))
+        }
+    }
+}
+
+/// Write `ours`: the machine's own defaults in `theirs`, and the gateway.
+fn write_qwen_defaults(ours: str, theirs: str, url: str) -> Option<str> needs { anyr.Cli } {
+    match read_object(theirs) {
+        .Err(e) => .Some(e.clone())
+        // `url` would be the legacy SSE transport.
+        .Ok(config) => write_file(ours, anyr.json.compact(set_server(config, "httpUrl", url)))
+    }
+}
+
+/// Add `mcp.anyrouter` to opencode's inline config, keeping what is there.
+pub fn opencode_config(current: str, url: str) -> str {
+    let config: std.json.Value = anyr.lu.jobj([])
+    if anyr.lu.parse(current) is .Some(v) {
+        if anyr.lu.is_object(v) { config = v }
+    }
+    let mcp: std.json.Value = anyr.lu.jget(config, "mcp") ?? anyr.lu.jobj([])
+    if !anyr.lu.is_object(mcp) { mcp = anyr.lu.jobj([]) }
+    let header = "{env:"
+    header.push(KEY_ENV)
+    header.push("}")
+    let server = anyr.lu.jobj([("type", anyr.json.s("remote")), ("url", anyr.json.s(url)), ("enabled", anyr.json.b(true)), ("headers", bearer(header))])
+    anyr.json.compact(anyr.lu.jset(config, "mcp", anyr.lu.jset(mcp, SERVER_NAME, server)))
+}

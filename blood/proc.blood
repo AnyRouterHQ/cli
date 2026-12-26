@@ -1,0 +1,51 @@
+/// Running another program with our own stdin, stdout and stderr.
+namespace anyr.proc
+
+/// The environment a child gets: ours, then `set`, without `unset`.
+fn child_env(set: std.BTreeMap<str, str>, unset: Vec<str>) -> std.sys.EnvMap needs { anyr.Cli } fails { std.Malformed } {
+    let env = std.sys.Env.snapshot()
+    for name in unset { env = (move env).unset(name) }
+    for e in set.entries_cloned() { env = (move env).set(e.0, e.1)? }
+    env
+}
+
+/// What to run.
+pub struct Spec {
+    program: str
+    args: Vec<str> = []
+    set: std.BTreeMap<str, str>
+    unset: Vec<str> = []
+    cwd: str = ""
+}
+
+/// The exit code, 1 for a signal. An `.Err` is why it did not start.
+pub fn run(spec: Spec) -> std.Result<u8, str> needs { anyr.Cli } {
+    run_inherit(spec.program, spec.args, spec.set, spec.unset, spec.cwd)
+}
+
+pub fn run_inherit(program: str, args: Vec<str>, set: std.BTreeMap<str, str>, unset: Vec<str>, cwd: str) -> std.Result<u8, str> needs { anyr.Cli } {
+    let argv: Vec<std.bytes.Bytes> = []
+    let first = std.bytes.Bytes.new()
+    first.push_str(program)
+    argv.push(move first)
+    for a in args {
+        let b = std.bytes.Bytes.new()
+        b.push_str(a)
+        argv.push(move b)
+    }
+    let env: std.sys.EnvMap = std.sys.EnvMap.empty()
+    try { env = child_env(set, unset)? } catch {
+        std.Malformed { .. } => return .Err("a variable holds a NUL byte")
+    }
+    let cmd = std.sys.RawCommand { argv: move argv, cwd: cwd.clone(), env: .Some(move env) }
+    let opts = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    try {
+        let status = std.sys.run_raw_inherit(cmd, opts)?
+        .Ok(match status {
+            .Code { code } => code
+            _ => 1
+        })
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(anyr.config.io_text(kind))
+    }
+}

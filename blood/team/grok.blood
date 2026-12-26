@@ -1,0 +1,38 @@
+/// The team in Grok (src/team/grok.rs): one agent file per role and a table
+/// for its model, both in the private `GROK_HOME` of a launch.
+namespace anyr.team.grok
+
+fn field(v: std.json.Value, key: str) -> str { anyr.lu.str_of(v, key) ?? "" }
+
+/// `home` already holds the config of a launch without a team.
+pub fn configure(home: str, team: anyr.team.Team, base_url: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let what = "Could not write the team in $home"
+    let agents = anyr.lu.join(home, "agents")
+    let config = anyr.lu.join(home, "config.toml")
+    for role in anyr.team.all_roles() {
+        let name = anyr.team.claude.agent_name(role)
+        let file = anyr.lu.join(agents, "$name.md")
+        let id = match team.get(role) {
+            .Some(i) => i
+            .None => {
+                try { std.sys.Fs.remove(file)? } catch {
+                    std.sys.IoError { kind, .. } => {
+                        if kind != .NotFound { fail anyr.exit.err("$what: ${anyr.config.io_text(kind)}") }
+                    }
+                }
+                continue
+            }
+        }
+        let agent = anyr.team.claude.subagent(role, id)
+        anyr.lu.create_dir_all(agents, what)?
+        // No quotes: Grok would take them as part of the model id.
+        let description = field(agent, "description")
+        let prompt = field(agent, "prompt")
+        anyr.lu.write_text(file, "---\nname: $name\ndescription: $description\nmodel: $id\n---\n$prompt\n", what)?
+        let text = match anyr.lu.read_text(config) {
+            .Some(t) => t
+            .None => fail anyr.exit.err("$what: No such file or directory (os error 2)")
+        }
+        anyr.lu.write_text(config, anyr.spawn.grok_config_with_model_table(text, id, base_url), what)?
+    }
+}

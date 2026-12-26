@@ -1,0 +1,262 @@
+/// Small helpers the launcher ports share: what Rust gets from Vec and
+/// serde_json::Value.
+namespace anyr.lu
+
+pub fn env_new() -> std.BTreeMap<str, str> { std.BTreeMap.new() }
+
+pub fn set(mut env: std.BTreeMap<str, str>, key: str, value: str) {
+    env.insert(key.clone(), value.clone())
+}
+
+pub fn get(env: std.BTreeMap<str, str>, key: str) -> Option<str> { env.get_cloned(key.clone()) }
+
+pub fn remove(mut env: std.BTreeMap<str, str>, key: str) {
+    let _gone = env.remove(key.clone())
+}
+
+pub fn copy_env(env: std.BTreeMap<str, str>) -> std.BTreeMap<str, str> {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for e in env.entries_cloned() { out.insert(e.0.clone(), e.1.clone()) }
+    out
+}
+
+pub fn strs(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in items { out.push(s.clone()) }
+    out
+}
+
+/// Vec::extend.
+pub fn extend(mut out: Vec<str>, more: Vec<str>) {
+    for s in more { out.push(s.clone()) }
+}
+
+pub fn cat(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    extend(mut out, a)
+    extend(mut out, b)
+    out
+}
+
+/// Vec::insert, clamped to the end.
+pub fn insert(v: Vec<str>, at: u64, x: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() {
+        if i == at { out.push(x.clone()) }
+        out.push(v[i].clone())
+    }
+    if at >= v.len() { out.push(x.clone()) }
+    out
+}
+
+pub fn drop_range(v: Vec<str>, from: u64, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() {
+        if i < from || i >= from + n { out.push(v[i].clone()) }
+    }
+    out
+}
+
+pub fn position(v: Vec<str>, x: str) -> Option<u64> {
+    for i in 0..v.len() {
+        if v[i] == x { return .Some(i) }
+    }
+    .None
+}
+
+// --- serde_json::Value -------------------------------------------------------
+
+pub fn jget(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v.get_view(key) {
+        .Some(x) => .Some(x.to_owned())
+        .None => .None
+    }
+}
+
+pub fn jpath(v: std.json.Value, path: [str]) -> Option<std.json.Value> {
+    let cur = v.clone()
+    for key in path {
+        match jget(cur, key) {
+            .Some(next) => { cur = next.clone() }
+            .None => return .None
+        }
+    }
+    .Some(cur)
+}
+
+pub fn as_str(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str(s) => .Some(s.clone())
+        _ => .None
+    }
+}
+
+pub fn as_bool(v: std.json.Value) -> Option<bool> {
+    match v {
+        .Bool(b) => .Some(b)
+        _ => .None
+    }
+}
+
+pub fn as_u64(v: std.json.Value) -> Option<u64> {
+    match v {
+        .Number(n) => (try std.num.parse_u64(n.text)).ok()
+        _ => .None
+    }
+}
+
+pub fn as_i64(v: std.json.Value) -> Option<i64> {
+    match v {
+        .Number(n) => (try std.num.parse_i64(n.text)).ok()
+        _ => .None
+    }
+}
+
+pub fn str_of(v: std.json.Value, key: str) -> Option<str> {
+    match jget(v, key) {
+        .Some(x) => as_str(x)
+        .None => .None
+    }
+}
+
+pub fn is_object(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys: _, values: _ } => true
+        _ => false
+    }
+}
+
+/// The member names, sorted and once each.
+pub fn keys_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    match anyr.json.canonical(v.clone()) {
+        .Object { keys, values: _ } => {
+            for k in std.buf.view_of(keys) { out.push(k.clone()) }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// `value[key] = x`; a value that is not an object becomes one.
+pub fn jset(v: std.json.Value, key: str, x: std.json.Value) -> std.json.Value {
+    let o = anyr.json.object()
+    match v {
+        .Object { keys, values } => {
+            let n = std.num.min(std.buf.len(keys), std.buf.len(values))
+            for i in 0..n {
+                if std.buf.view_of(keys)[i] != key {
+                    o.push(std.buf.view_of(keys)[i], std.buf.view_of(values)[i].clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    o.push(key, x)
+    (move o).finish()
+}
+
+/// `object.remove(key)`.
+pub fn jdel(v: std.json.Value, key: str) -> std.json.Value {
+    let o = anyr.json.object()
+    match v {
+        .Object { keys, values } => {
+            let n = std.num.min(std.buf.len(keys), std.buf.len(values))
+            for i in 0..n {
+                if std.buf.view_of(keys)[i] != key {
+                    o.push(std.buf.view_of(keys)[i], std.buf.view_of(values)[i].clone())
+                }
+            }
+        }
+        _ => return v.clone()
+    }
+    (move o).finish()
+}
+
+pub fn jobj(pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = anyr.json.object()
+    for p in pairs { o.push(p.0, p.1.clone()) }
+    (move o).finish()
+}
+
+pub fn jstrs(items: Vec<str>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for s in items { out.push(anyr.json.s(s)) }
+    anyr.json.array(move out)
+}
+
+pub fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    match v {
+        .List(xs) => {
+            for i in 0..std.buf.len(xs) { out.push(std.buf.view_of(xs)[i].clone()) }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// `serde_json::from_str`, or None.
+pub fn parse(text: str) -> Option<std.json.Value> {
+    (try anyr.json.parse(text)).ok()
+}
+
+// --- files -------------------------------------------------------------------
+
+/// `std::fs::read_to_string`, or None.
+pub fn read_text(path: str) -> Option<str> needs { anyr.Cli } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+}
+
+pub fn exists(path: str) -> bool needs { anyr.Cli } {
+    (try std.sys.Fs.exists(path)) .ok() ?? false
+}
+
+pub fn is_dir(path: str) -> bool needs { anyr.Cli } {
+    match (try std.sys.Fs.stat(path)).ok() {
+        .Some(st) => st.kind == .Dir
+        .None => false
+    }
+}
+
+pub fn is_file(path: str) -> bool needs { anyr.Cli } {
+    match (try std.sys.Fs.stat(path)).ok() {
+        .Some(st) => st.kind == .File
+        .None => false
+    }
+}
+
+pub fn remove_file(path: str) needs { anyr.Cli } {
+    let _gone = (try std.sys.Fs.remove(path)).is_ok()
+}
+
+pub fn remove_tree(path: str) needs { anyr.Cli } {
+    let _gone = (try std.sys.Fs.remove_tree(path)).is_ok()
+}
+
+/// `Path::parent`, "." for a bare name.
+pub fn parent(path: str) -> str {
+    let p = std.path.parent(path) ?? "."
+    if p.is_empty() { "." } else { p }
+}
+
+pub fn join(dir: str, name: str) -> str { std.path.join(dir, name) }
+
+/// `std::fs::create_dir_all`, naming the failure as Rust prints it.
+pub fn create_dir_all(dir: str, what: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try { std.sys.Fs.make_dir_all(dir)? } catch {
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("$what: ${anyr.config.io_text(kind)}")
+    }
+}
+
+/// `std::fs::write`.
+pub fn write_text(path: str, text: str, what: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try { std.sys.write_text(path, text)? } catch {
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("$what: ${anyr.config.io_text(kind)}")
+    }
+}

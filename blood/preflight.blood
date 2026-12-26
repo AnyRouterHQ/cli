@@ -1,0 +1,69 @@
+/// Launch preflight (src/preflight.rs): one tiny chat request before an agent
+/// starts, so a rejected launch says what to do. Anything inconclusive launches.
+namespace anyr.preflight
+
+/// Longer than this and the upstream is only slow, not refusing.
+const BLOCK_MS: u64 = 3_500
+
+fn origin(base: str) -> str {
+    let b = anyr.spawn.trim_end_slashes(base)
+    if b.ends_with("/api") { "${b[..b.len() - 4]}" } else { b }
+}
+
+/// The error card for a refusal, or None to launch.
+pub fn card(status: u16, body: str, retry_after: Option<u64>, tool: str, model: str, base: str) -> Option<anyr.exit.Fail> {
+    let code = anyr.exit.for_response(status, body)
+    let site = origin(base)
+    let text = ""
+    if code == anyr.exit.PAYMENT_REQUIRED {
+        text = "Out of credits (HTTP $status). $tool was not started.\nhint: Top up, or pick a free model: anyr model list\nurl: $site/dashboard/credits"
+    } else if code == anyr.exit.BYOK_REQUIRED {
+        let parts = model.split("/")
+        let provider = parts[0].clone()
+        text = "$model needs your own $provider key (HTTP $status). $tool was not started.\nhint: anyr byok add $provider\nurl: $site/dashboard/byok"
+    } else if code == anyr.exit.RATE_LIMITED {
+        let after: str = match retry_after {
+            .Some(s) => "${s}s"
+            .None => "shortly"
+        }
+        text = "Rate limited (HTTP $status). $tool was not started.\nhint: retry after $after or pass another -m"
+        if retry_after is .Some(s) { text.push("\nretry_after_s: $s") }
+    } else {
+        return .None
+    }
+    .Some(anyr.exit.tag(code, text))
+}
+
+/// Probe `model` on `base`; fails only when it refused the launch.
+pub fn probe(base: str, key: str, tool: str, model: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let url = anyr.http.join_api(base, "/v1/chat/completions")
+    // WHY: a BYOK upstream rejects a high output ceiling before generating.
+    let body = anyr.json.compact(anyr.lu.jobj([
+        ("model", anyr.json.s(model)),
+        ("max_tokens", anyr.json.n(32000)),
+        ("messages", anyr.json.array([anyr.lu.jobj([("role", anyr.json.s("user")), ("content", anyr.json.s("ping"))])])),
+    ]))
+    let reply: Option<anyr.http.Reply> = .None
+    try {
+        reply = .Some(anyr.http.call(anyr.http.Call {
+            method: .Post
+            url
+            key: .Some(key.clone())
+            headers: [("Content-Type", "application/json")]
+            body: .Some(std.bytes.of_str(body))
+            limits: anyr.http.Limits.within(BLOCK_MS)
+        })?)
+    } catch {
+        anyr.exit.Fail { .. } => return
+    }
+    let r = match reply {
+        .Some(r) => move r
+        .None => return
+    }
+    if r.status >= 200 && r.status < 300 { return }
+    let retry_after: Option<u64> = match r.header("retry-after") {
+        .Some(v) => (try std.num.parse_u64(v.trim())).ok()
+        .None => .None
+    }
+    if card(r.status, r.body, retry_after, tool, model, base) is .Some(f) { fail anyr.exit.tag(f.code, f.message.clone()) }
+}

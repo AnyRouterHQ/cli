@@ -1,5 +1,8 @@
-/// The small caches beside config.yaml (src/launch_cache.rs). Only the writer is
-/// here; the launcher adds what it caches.
+/// The small caches beside config.yaml (src/launch_cache.rs): the model
+/// catalog, the model windows and the opencode version.
+///
+/// A stale catalog copy is refreshed after the agent exits, not beside it: a
+/// thread here cannot use the run's state.
 namespace anyr.launch_cache
 
 /// Write `value` as compact JSON, 0600 and atomically. A failed write is dropped:
@@ -31,4 +34,234 @@ pub fn write_json(path: str, value: std.json.Value) needs { anyr.Cli } {
             .Err(_) => {}
         }
     }
+}
+
+const CATALOG_FILE: str = "models-cache.json"
+const WINDOWS_FILE: str = "model-windows.json"
+const VERSIONS_FILE: str = "tool-versions.json"
+/// A row from another version of this file is ignored.
+const CATALOG_VERSION: u64 = 2
+const FRESH_SECS: u64 = 300
+const STALE_SECS: u64 = 86_400
+const COLD_FETCH_MS: u64 = 1500
+const LIST_FETCH_MS: u64 = 8000
+/// How long a launch waits for one lookup it can go ahead without.
+pub const LOOKUP_CAP_MS: u64 = 1500
+
+pub fn now_secs() -> u64 needs { anyr.Cli } {
+    let t = anyr.civil.now_secs()
+    if t < 0 { 0 } else { t.to_u64() }
+}
+
+fn read_json(path: str) -> Option<std.json.Value> needs { anyr.Cli } {
+    anyr.lu.parse(anyr.lu.read_text(path)?)
+}
+
+fn row_u64(row: std.json.Value, key: str) -> Option<u64> {
+    anyr.lu.as_u64(anyr.lu.jget(row, key)?)
+}
+
+/// One row of a cache file.
+struct Cache {
+    path: str
+    row: str
+}
+
+fn cache_of(dir: str, file: str, base: str, key: Option<str>) -> Cache {
+    Cache { path: anyr.lu.join(dir, file), row: anyr.mcp_wiring.cache_key(base, key ?? "") }
+}
+
+/// The row's data and whether it is still fresh.
+fn load_value(c: Cache, now: u64) -> Option<(std.json.Value, bool)> needs { anyr.Cli } {
+    let rows = read_json(c.path)?
+    let row = anyr.lu.jget(rows, c.row)?
+    let at = row_u64(row, "at")?
+    if (row_u64(row, "v") ?? 0) != CATALOG_VERSION || at > now || now - at >= STALE_SECS { return .None }
+    .Some((anyr.lu.jget(row, "data")?, now - at < FRESH_SECS))
+}
+
+fn save_value(c: Cache, data: std.json.Value, now: u64) needs { anyr.Cli } {
+    let rows: std.json.Value = read_json(c.path) ?? anyr.lu.jobj([])
+    if !anyr.lu.is_object(rows) { rows = anyr.lu.jobj([]) }
+    let kept = anyr.lu.jobj([])
+    for k in anyr.lu.keys_of(rows) {
+        if anyr.lu.jget(rows, k) is .Some(v) {
+            if row_u64(v, "at") is .Some(at) {
+                if now < at || now - at < STALE_SECS { kept = anyr.lu.jset(kept, k, v) }
+            }
+        }
+    }
+    let row = anyr.lu.jobj([("at", anyr.json.n(now)), ("v", anyr.json.n(CATALOG_VERSION)), ("data", data.clone())])
+    write_json(c.path, anyr.lu.jset(kept, c.row, row))
+}
+
+/// The catalog fields a launch and the picker read, in the API's own shape.
+fn model_row(m: anyr.http.CatalogModel) -> std.json.Value {
+    let row = anyr.json.object()
+    row.push("id", anyr.json.s(m.id))
+    row.push("capabilities", anyr.lu.jstrs(m.capabilities))
+    if m.name is .Some(name) { row.push("name", anyr.json.s(name)) }
+    if m.owned_by is .Some(owner) { row.push("owned_by", anyr.json.s(owner)) }
+    if m.context_length is .Some(ctx) { row.push("context_length", anyr.json.i(ctx)) }
+    if m.max_completion_tokens is .Some(max) { row.push("top_provider", anyr.lu.jobj([("max_completion_tokens", anyr.json.i(max))])) }
+    if m.created is .Some(created) { row.push("created", anyr.json.i(created)) }
+    if m.routable is .Some(routable) { row.push(anyr.http.ROUTABLE_FIELD, anyr.json.b(routable)) }
+    if m.pricing is .Some(p) {
+        let pricing = anyr.json.object()
+        pricing.push("input_per_1m", anyr.json.f(p.input))
+        pricing.push("output_per_1m", anyr.json.f(p.output))
+        if p.billing is .Some(billing) { pricing.push("billing", anyr.json.s(billing)) }
+        if p.list_input.is_some() || p.list_output.is_some() {
+            let li: std.json.Value = match p.list_input {
+                .Some(x) => anyr.json.f(x)
+                .None => anyr.json.null()
+            }
+            let lo: std.json.Value = match p.list_output {
+                .Some(x) => anyr.json.f(x)
+                .None => anyr.json.null()
+            }
+            pricing.push("list_pricing", anyr.lu.jobj([("input_per_1m", li), ("output_per_1m", lo)]))
+        }
+        row.push("pricing", (move pricing).finish())
+        if p.cached_input is .Some(cached) {
+            let inner = anyr.lu.jobj([("input_per_1m", anyr.json.f(p.input)), ("output_per_1m", anyr.json.f(p.output)), ("input_cache_read_per_1m", anyr.json.f(cached))])
+            row.push("per_upstream", anyr.json.array([anyr.lu.jobj([("pricing", inner)])]))
+        }
+    }
+    (move row).finish()
+}
+
+fn encode_models(models: Vec<anyr.http.CatalogModel>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for m in models { out.push(model_row(m)) }
+    anyr.json.array(move out)
+}
+
+fn decode_models(data: std.json.Value) -> Option<Vec<anyr.http.CatalogModel>> {
+    let body = anyr.json.compact(anyr.lu.jobj([("data", data.clone())]))
+    match try anyr.http.parse_models_body(body) {
+        .Ok(m) => .Some(m)
+        .Err(_) => .None
+    }
+}
+
+/// Whether a usable catalog copy (fresh or stale) is on disk.
+pub fn catalog_is_cached(dir: str, base: str, key: Option<str>) -> bool needs { anyr.Cli } {
+    load_value(cache_of(dir, CATALOG_FILE, base, key), now_secs()).is_some()
+}
+
+/// One model's context window saved by an earlier launch.
+pub fn cached_window(dir: str, base: str, key: Option<str>, id: str, now: u64) -> Option<i64> needs { anyr.Cli } {
+    let c = cache_of(dir, WINDOWS_FILE, base, key)
+    let row = load_value(c, now)?
+    let entry = anyr.lu.jget(row.0, id)?
+    let at = row_u64(entry, "at")?
+    if at > now || now - at >= STALE_SECS { return .None }
+    let n = anyr.lu.as_i64(anyr.lu.jget(entry, "window")?)?
+    if n > 0 { .Some(n) } else { .None }
+}
+
+/// Add one model's window to the saved ones. The other models stay.
+pub fn save_window(dir: str, base: str, key: Option<str>, id: str, window: i64, now: u64) needs { anyr.Cli } {
+    let c = cache_of(dir, WINDOWS_FILE, base, key)
+    let rows: std.json.Value = anyr.lu.jobj([])
+    match load_value(c, now) {
+        .Some(found) => {
+            if anyr.lu.is_object(found.0) {
+                for k in anyr.lu.keys_of(found.0) {
+                    if anyr.lu.jget(found.0, k) is .Some(v) {
+                        if row_u64(v, "at") is .Some(at) {
+                            if now < at || now - at < STALE_SECS { rows = anyr.lu.jset(rows, k, v) }
+                        }
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+    rows = anyr.lu.jset(rows, id, anyr.lu.jobj([("at", anyr.json.n(now)), ("window", anyr.json.i(window))]))
+    save_value(c, rows, now)
+}
+
+/// The catalog for a launch, plus whether a stale copy wants a refresh.
+pub struct LaunchCatalog {
+    models: Option<Vec<anyr.http.CatalogModel>> = .None
+    refresh: bool = false
+}
+
+fn fetch(base: str, key: Option<str>, ms: u64) -> Option<Vec<anyr.http.CatalogModel>> needs { anyr.Cli } {
+    match try anyr.http.fetch_models_timeout(base, key, ms) {
+        .Ok(m) => .Some(m)
+        .Err(_) => .None
+    }
+}
+
+fn catalog_with(dir: str, base: str, key: Option<str>, dry_run: bool, ms: u64) -> LaunchCatalog needs { anyr.Cli } {
+    let c = cache_of(dir, CATALOG_FILE, base, key)
+    let now = now_secs()
+    if load_value(c, now) is .Some(found) {
+        if decode_models(found.0) is .Some(models) {
+            return LaunchCatalog { models: .Some(models), refresh: !found.1 && !dry_run }
+        }
+    }
+    if dry_run { return LaunchCatalog {} }
+    let fetched = fetch(base, key, ms)
+    if fetched is .Some(models) { save_value(c, encode_models(models), now) }
+    LaunchCatalog { models: fetched }
+}
+
+pub fn catalog_for_launch(dir: str, base: str, key: Option<str>, dry_run: bool) -> LaunchCatalog needs { anyr.Cli } {
+    catalog_with(dir, base, key, dry_run, COLD_FETCH_MS)
+}
+
+/// The catalog for a launch that writes the model list into the agent's own
+/// config. Says so when it has to wait.
+pub fn catalog_for_list(dir: str, base: str, key: Option<str>, dry_run: bool, quiet: bool) -> LaunchCatalog needs { anyr.Cli } {
+    let warm = catalog_is_cached(dir, base, key)
+    if !warm && !dry_run && !quiet {
+        std.sys.Stdio.eprintln("${anyr.term.dim("anyr:")} loading the model list")
+    }
+    catalog_with(dir, base, key, dry_run, LIST_FETCH_MS)
+}
+
+/// Fetch the catalog again into the cache.
+pub fn refresh_catalog(dir: str, base: str, key: Option<str>) needs { anyr.Cli } {
+    if fetch(base, key, COLD_FETCH_MS) is .Some(models) {
+        save_value(cache_of(dir, CATALOG_FILE, base, key), encode_models(models), now_secs())
+    }
+}
+
+fn opencode_major_version(command: str) -> Option<u64> needs { anyr.Cli } {
+    let cmd = std.sys.command(command)
+    std.sys.arg(mut cmd, "--version")
+    match (try std.sys.Process.run_status(cmd)).ok() {
+        .Some(out) => anyr.spawn.parse_opencode_major(out.stdout)
+        .None => .None
+    }
+}
+
+/// `opencode --version` major, cached by binary path, size and mtime.
+pub fn opencode_major(dir: str, command: str) -> Option<u64> needs { anyr.Cli } {
+    let st = (try std.sys.Fs.stat(command)).ok()?
+    let len = st.len
+    let mtime = st.modified.ns
+    let stamp = "$len:$mtime"
+    let path = anyr.lu.join(dir, VERSIONS_FILE)
+    let rows: std.json.Value = read_json(path) ?? anyr.lu.jobj([])
+    if !anyr.lu.is_object(rows) { rows = anyr.lu.jobj([]) }
+    if anyr.lu.jget(rows, command) is .Some(row) {
+        if (anyr.lu.str_of(row, "stamp") ?? "") == stamp {
+            return match anyr.lu.jget(row, "major") {
+                .Some(m) => anyr.lu.as_u64(m)
+                .None => .None
+            }
+        }
+    }
+    let major = opencode_major_version(command)
+    let shown: std.json.Value = match major {
+        .Some(m) => anyr.json.n(m)
+        .None => anyr.json.null()
+    }
+    write_json(path, anyr.lu.jset(rows, command, anyr.lu.jobj([("stamp", anyr.json.s(stamp)), ("major", shown)])))
+    major
 }

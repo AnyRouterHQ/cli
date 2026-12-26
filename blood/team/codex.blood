@@ -1,0 +1,33 @@
+/// The team in Codex (src/team/codex.rs): one agent role per team role, set
+/// with `-c`; the role's model is in a file that lives as long as the launch.
+namespace anyr.team.codex
+
+fn text_of(v: std.json.Value, key: str) -> str {
+    match anyr.lu.jget(v, key) {
+        .Some(x) => anyr.json.compact(x)
+        .None => "null"
+    }
+}
+
+/// `args` is everything Codex would get without a team.
+pub fn render(team: anyr.team.Team, run_dir: str, args: Vec<str>) -> anyr.team.claude.Rendered {
+    let out = anyr.team.claude.Rendered {}
+    for m in team.members() {
+        let name = anyr.team.claude.agent_name(m.0)
+        let agent = anyr.team.claude.subagent(m.0, m.1)
+        let file = anyr.lu.join(run_dir, "$name.toml")
+        // A JSON string is a TOML string too.
+        let model = text_of(agent, "model")
+        let prompt = text_of(agent, "prompt")
+        let body = "model = $model\ndeveloper_instructions = $prompt\n"
+        let path = anyr.json.compact(anyr.json.s(file))
+        let description = text_of(agent, "description")
+        out.args.push("-c")
+        out.args.push("agents.$name.description=$description")
+        out.args.push("-c")
+        out.args.push("agents.$name.config_file=$path")
+        out.files.push((file.clone(), body))
+    }
+    anyr.lu.extend(mut out.args, args)
+    out
+}

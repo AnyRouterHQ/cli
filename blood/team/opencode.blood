@@ -1,0 +1,70 @@
+/// OpenCode and Kilo (src/team/opencode.rs): the models for `/models` and one
+/// subagent per role, in the JSON config a launch passes in the environment.
+namespace anyr.team.opencode
+
+/// The longest environment string an agent can be started with, less the rest.
+const MODELS_LIMIT: u64 = if std.os.linux() { 100_000 } else { 100_000 }
+
+fn model_row(id: str, catalog: std.BTreeMap<str, (i64, i64)>) -> std.json.Value {
+    // 0 is what the agent assumes for a limit it does not know.
+    match catalog.get_cloned(id) {
+        .Some(limits) => anyr.lu.jobj([("name", anyr.json.s(id)), ("limit", anyr.lu.jobj([("context", anyr.json.i(limits.0)), ("output", anyr.json.i(limits.1))]))])
+        .None => anyr.lu.jobj([("name", anyr.json.s(id))])
+    }
+}
+
+/// `text` is the config of a launch without a team, listing the main model.
+pub fn configure(text: str, team: anyr.team.Team, catalog: Vec<anyr.http.CatalogModel>) -> str {
+    let config: std.json.Value = anyr.lu.parse(text) ?? std.json.Value.Null
+    // The first row of an id wins, as `find` does.
+    let known: std.BTreeMap<str, (i64, i64)> = std.BTreeMap.new()
+    let first: Set<str> = Set.new()
+    for m in catalog {
+        let id = anyr.spawn.catalog_model_id(m.id)
+        if first.insert(id.clone()) {
+            if m.context_length is .Some(c) { known.insert(id.clone(), (c, m.max_completion_tokens ?? 0)) }
+        }
+    }
+    match anyr.lu.jpath(config, ["provider", "anyrouter", "models"]) {
+        .Some(models) => {
+            if anyr.lu.is_object(models) {
+                let rows: std.BTreeMap<str, std.json.Value> = std.BTreeMap.new()
+                let ids = anyr.lu.keys_of(models)
+                for id in ids {
+                    if anyr.lu.jget(models, id) is .Some(v) { rows.insert(id.clone(), v) }
+                }
+                for m in team.members() { ids.push(m.1.clone()) }
+                for m in catalog {
+                    if m.is_routable() && m.kind() == "chat" { ids.push(anyr.spawn.catalog_model_id(m.id)) }
+                }
+                let size: u64 = 0
+                for id in ids {
+                    let row = model_row(id, known)
+                    size += id.len() + anyr.json.compact(row).len() + 4
+                    if size > MODELS_LIMIT { break }
+                    rows.insert(id.clone(), row)
+                }
+                let out = anyr.json.object()
+                for e in rows.entries_cloned() { out.push(e.0, e.1.clone()) }
+                let provider = anyr.lu.jget(config, "provider") ?? std.json.Value.Null
+                let ours = anyr.lu.jget(provider, "anyrouter") ?? std.json.Value.Null
+                config = anyr.lu.jset(config, "provider", anyr.lu.jset(provider, "anyrouter", anyr.lu.jset(ours, "models", (move out).finish())))
+            }
+        }
+        .None => {}
+    }
+    if !team.members().is_empty() {
+        let agents = anyr.json.object()
+        for m in team.members() {
+            let agent = anyr.team.claude.subagent(m.0, m.1)
+            agent = anyr.lu.jset(agent, "mode", anyr.json.s("subagent"))
+            agent = anyr.lu.jset(agent, "model", anyr.json.s("anyrouter/${m.1}"))
+            agents.push(anyr.team.claude.agent_name(m.0), agent)
+        }
+        config = anyr.lu.jset(config, "agent", (move agents).finish())
+    }
+    if team.get(.Fast) is .Some(id) {
+        config = anyr.lu.jset(config, "small_model", anyr.json.s("anyrouter/$id"))
+    }
+    anyr.json.compact(config)
+}

@@ -1,0 +1,341 @@
+/// Keep a gateway model out of Claude Code's own default
+/// (src/claude_settings.rs). `/model` saves its pick to the user
+/// `settings.json`; the launcher puts the saved model back after the run.
+namespace anyr.claude_settings
+
+const BOM: str = "\u{feff}"
+
+/// The user settings file Claude Code reads.
+pub fn settings_path(env: std.BTreeMap<str, str>) -> Option<str> {
+    let dir = filled(env, "CLAUDE_CONFIG_DIR")
+    if dir.is_none() {
+        let home = filled(env, "HOME")
+        if home.is_none() { home = filled(env, "USERPROFILE") }
+        match home {
+            .Some(h) => { dir = .Some(anyr.lu.join(h, ".claude")) }
+            .None => return .None
+        }
+    }
+    .Some(anyr.lu.join(dir?, "settings.json"))
+}
+
+fn filled(env: std.BTreeMap<str, str>, key: str) -> Option<str> {
+    match env.get_cloned(key.clone()) {
+        .Some(v) => if v.is_empty() { .None } else { .Some(v) }
+        .None => .None
+    }
+}
+
+fn strip_bom(text: str) -> str {
+    let t = text.clone()
+    while t.starts_with(BOM) { t = "${t[BOM.len()..]}" }
+    t
+}
+
+/// The `/model` rows the user keeps in their own settings file.
+pub fn own_picker(env: std.BTreeMap<str, str>) -> Option<std.json.Value> needs { anyr.Cli } { user_setting(env, "modelPicker") }
+
+/// Whether the user turned on the `anyrouter` plugin of some marketplace.
+pub fn has_anyrouter_plugin(env: std.BTreeMap<str, str>) -> bool needs { anyr.Cli } {
+    let plugins = match user_setting(env, "enabledPlugins") {
+        .Some(p) => p
+        .None => return false
+    }
+    for id in anyr.lu.keys_of(plugins) {
+        if !id.starts_with("anyrouter@") { continue }
+        if anyr.lu.jget(plugins, id) is .Some(on) {
+            if (anyr.lu.as_bool(on) ?? false) { return true }
+        }
+    }
+    false
+}
+
+fn user_setting(env: std.BTreeMap<str, str>, key: str) -> Option<std.json.Value> needs { anyr.Cli } {
+    let text = anyr.lu.read_text(settings_path(env)?)?
+    let settings = anyr.lu.parse(strip_bom(text))?
+    anyr.lu.jget(settings, key)
+}
+
+/// Gateway ids are `vendor/model` or `@preset/slug`.
+fn is_gateway(model: std.json.Value) -> bool {
+    match anyr.lu.as_str(model) {
+        .Some(m) => m.contains("/") && !m.starts_with("arn:")
+        .None => false
+    }
+}
+
+/// The top-level `model` of a settings text; `ok` is false when the text
+/// cannot be parsed.
+struct Saved {
+    ok: bool = false
+    model: Option<std.json.Value> = .None
+}
+
+fn model_in(text: str) -> Saved {
+    let body = strip_bom(text)
+    let t = "${body.trim()}"
+    if t.is_empty() { return Saved { ok: true } }
+    match anyr.lu.parse(t) {
+        .Some(v) => Saved { ok: true, model: anyr.lu.jget(v, "model") }
+        .None => Saved {}
+    }
+}
+
+fn shown(v: Option<std.json.Value>) -> str {
+    match v {
+        .Some(x) => anyr.json.compact(x)
+        .None => ""
+    }
+}
+
+fn ws(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() {
+        let c = text.byte(i)
+        if c != ' ' && c != '\t' && c != '\n' && c != '\r' { break }
+        i += 1
+    }
+    i
+}
+
+/// The end of the JSON value at `at`.
+fn value_end(text: str, at: u64) -> Option<u64> {
+    let data = std.bytes.of_str(text)
+    let i = at
+    try {
+        std.json.skip_value(data.view_of(), mut i)?
+        .Some(i)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// `text` with its top-level `model` put back to `before` (None removes it).
+/// Only the `model` text changes, so key order and the rest stay.
+fn restored(text: str, before: Option<std.json.Value>) -> Option<str> {
+    if text.starts_with(BOM) {
+        let next = restored("${text[BOM.len()..]}", before)?
+        return .Some("$BOM$next")
+    }
+    let want: std.json.Value = anyr.lu.parse(text)?
+    let now = anyr.lu.jget(want, "model")?
+    if before.is_some() && shown(before) == anyr.json.compact(now) { return .None }
+    if !is_gateway(now) { return .None }
+    match before {
+        .Some(v) => { want = anyr.lu.jset(want, "model", v.clone()) }
+        .None => { want = anyr.lu.jdel(want, "model") }
+    }
+    let wanted = anyr.json.compact(want)
+    // `"model"` can also be a nested key or a string value, so try each one.
+    let key = "\"model\""
+    let from: u64 = 0
+    loop {
+        let start: u64 = match (try std.text.find_from(text, key, from)).ok() {
+            .Some(s) => s
+            .None => return .None
+        }
+        from = start + key.len()
+        let colon = ws(text, from)
+        if colon >= text.len() || text.byte(colon) != ':' { continue }
+        let value_at = ws(text, colon + 1)
+        let end: u64 = match value_end(text, value_at) {
+            .Some(e) => e
+            .None => continue
+        }
+        let next = ""
+        match before {
+            .Some(v) => {
+                let lit = anyr.json.compact(v)
+                next = "${text[..value_at]}$lit${text[end..]}"
+            }
+            .None => {
+                let head = "${text[..start]}"
+                let tail = "${text[end..]}"
+                let after = "${tail.trim_start()}"
+                if after.starts_with(",") {
+                    let rest = "${after[1..]}"
+                    next = "$head${rest.trim_start()}"
+                } else {
+                    let h = "${head.trim_end()}"
+                    if h.ends_with(",") { h = "${h[..h.len() - 1]}" }
+                    next = "$h$tail"
+                }
+            }
+        }
+        if anyr.lu.parse(next) is .Some(v) {
+            if anyr.json.compact(v) == wanted { return .Some(next) }
+        }
+    }
+    .None
+}
+
+fn pid() -> u64 needs { anyr.Cli } { std.sys.Process.pid().to_u64() }
+
+/// Replace `path` in one step, keeping its mode and a dotfiles symlink.
+/// Returns why it failed.
+pub fn replace(path: str, body: str) -> Option<str> needs { anyr.Cli } {
+    let target = ""
+    let mode: u32 = 0o600
+    try {
+        target = std.sys.Fs.resolve(path)?
+        mode = std.sys.Fs.stat(target)?.mode.to_u32()
+    } catch {
+        std.sys.IoError { kind, .. } => return .Some(anyr.config.io_text(kind))
+    }
+    let stem = target.clone()
+    if stem.ends_with(".json") { stem = "${stem[..stem.len() - 5]}" }
+    let tmp = "$stem.json.anyr-${pid()}"
+    let failed: Option<str> = .None
+    try {
+        anyr.config.write_private(tmp, body)?
+        let fd = std.sys.Fs.open(tmp, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.os.fchmod(fd.borrow().raw_fd(), mode & 0o7777)?
+        std.sys.Fs.rename(tmp, target)?
+    } catch {
+        std.os.Errno { code } => { failed = .Some("${std.os.Errno.message(std.os.Errno { code })} (os error $code)") }
+        std.sys.IoError { kind, .. } => { failed = .Some(anyr.config.io_text(kind)) }
+    }
+    if failed.is_some() { anyr.lu.remove_file(tmp) }
+    failed
+}
+
+/// The record of the user's model from before the running sessions, on disk
+/// so overlapping sessions agree on it and a later run can repair after a kill.
+struct Record {
+    lock: str
+    file: str
+}
+
+fn record_of(settings: str) -> Option<Record> needs { anyr.Cli } {
+    let dir = anyr.lu.join(anyr.lu.parent(anyr.config.resolve_config_path(.None)), "claude-model")
+    try { anyr.config.ensure_private_dir(dir)? } catch {
+        std.os.Errno { .. } => return .None
+        std.sys.IoError { .. } => return .None
+    }
+    let data = std.bytes.of_str(settings)
+    let digest = std.crypto.sha256(data.view_of())
+    let hex = "0123456789abcdef"
+    let key = ""
+    for i in 0..32 {
+        let b = digest[i].to_u64()
+        let hi = b / 16
+        let lo = b % 16
+        key.push("${hex[hi..hi + 1]}")
+        key.push("${hex[lo..lo + 1]}")
+    }
+    .Some(Record { lock: anyr.lu.join(dir, "$key.lock"), file: anyr.lu.join(dir, "$key.json") })
+}
+
+fn read_record(r: Record) -> Saved needs { anyr.Cli } {
+    match anyr.lu.read_text(r.file) {
+        .Some(t) => model_in(t)
+        .None => Saved {}
+    }
+}
+
+fn write_record(r: Record, model: Option<std.json.Value>) needs { anyr.Cli } {
+    let body: std.json.Value = match model {
+        .Some(m) => anyr.lu.jobj([("model", m.clone())])
+        .None => anyr.lu.jobj([])
+    }
+    let stem = r.file.clone()
+    if stem.ends_with(".json") { stem = "${stem[..stem.len() - 5]}" }
+    let tmp = "$stem.tmp-${pid()}"
+    try {
+        anyr.config.write_private(tmp, anyr.json.compact(body))?
+        std.sys.Fs.rename(tmp, r.file)?
+    } catch {
+        std.os.Errno { .. } => anyr.lu.remove_file(tmp)
+        std.sys.IoError { .. } => anyr.lu.remove_file(tmp)
+    }
+}
+
+/// Run Claude Code through `anyr.proc`, then undo a gateway model it saved as
+/// the default. A problem here never changes the agent's exit code.
+pub fn run(env: std.BTreeMap<str, str>, spec: anyr.proc.Spec) -> std.Result<u8, str> needs { anyr.Cli } {
+    let path = match settings_path(env) {
+        .Some(p) => p
+        .None => return anyr.proc.run(spec)
+    }
+    // Locked before the settings are read, so no exit can slip in between.
+    let record = record_of(path)
+    if record is .Some(r) {
+        let done: Option<Done> = .None
+        try {
+            let lock = std.sys.Fs.lock_path(r.lock, .Shared)?
+            defer lock.release()
+            done = .Some(guarded(path, .Some(Record { lock: r.lock.clone(), file: r.file.clone() }), spec))
+        } catch {
+            std.sys.IoError { .. } => {}
+        }
+        match done {
+            .Some(d) => {
+                // Released above, so this session no longer counts.
+                if d.settled { close_record(r.lock, r.file) }
+                return d.code.clone()
+            }
+            .None => {}
+        }
+    }
+    guarded(path, .None, spec).code.clone()
+}
+
+struct Done {
+    code: std.Result<u8, str>
+    settled: bool = false
+}
+
+fn guarded(path: str, record: Option<Record>, spec: anyr.proc.Spec) -> Done needs { anyr.Cli } {
+    let text = ""
+    let readable = true
+    try {
+        text = std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => { if kind != .NotFound { readable = false } }
+        std.Malformed { .. } => { readable = false }
+    }
+    if !readable { return Done { code: anyr.proc.run(spec) } }
+    let now = model_in(text)
+    // Unknown state before the run: there is nothing safe to put back.
+    if !now.ok { return Done { code: anyr.proc.run(spec) } }
+    if record is .Some(r) {
+        // A gateway id here may be another session's pick, so a record wins.
+        let gateway = match now.model {
+            .Some(m) => is_gateway(m)
+            .None => false
+        }
+        if !gateway || !read_record(r).ok { write_record(r, now.model) }
+    }
+    let code = anyr.proc.run(spec)
+    let before: Option<std.json.Value> = now.model.clone()
+    if record is .Some(r) {
+        // The record can be newer: a later session saw a plain pick.
+        let kept = read_record(r)
+        if kept.ok { before = kept.model.clone() }
+    }
+    if anyr.lu.read_text(path) is .Some(after) {
+        if restored(after, before) is .Some(next) {
+            if replace(path, next) is .Some(e) {
+                std.sys.Stdio.eprintln("anyr: could not restore your default Claude model in $path: $e")
+                return Done { code }
+            }
+        }
+    }
+    Done { code, settled: true }
+}
+
+/// Remove the record unless another session still needs it.
+fn close_record(lock: str, file: str) needs { anyr.Cli } {
+    try {
+        match std.sys.Fs.try_lock_path(lock, .Exclusive)? {
+            .Some(held) => {
+                anyr.lu.remove_file(file)
+                held.release()
+            }
+            .None => {}
+        }
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+}

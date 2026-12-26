@@ -1,5 +1,5 @@
-/// Model teams (src/team.rs): which roles an agent has a place for, and the
-/// ids saved for them. The rest of team.rs belongs to whoever ports the launcher.
+/// Model teams (src/team.rs): which roles an agent has a place for, the ids
+/// saved for them, and the team of one launch.
 namespace anyr.team
 
 @derive(Copy, Eq)
@@ -83,4 +83,83 @@ pub fn Team.to_json(t: Team) -> std.json.Value {
     o.push("code", anyr.json.opt_s(t.code))
     o.push("fast", anyr.json.opt_s(t.fast))
     (move o).finish()
+}
+
+/// What the role is for, as the agent and the user read it.
+pub fn Role.job(r: Role) -> str {
+    match r {
+        .Think => "planning, code review and hard bugs"
+        .Code => "implementation"
+        .Fast => "search, summaries and background work"
+    }
+}
+
+/// The saved team of `agent`: its own roles, then the shared ones.
+pub fn saved(cfg: anyr.config.Config, agent: str) -> Team {
+    let own = cfg.agent_binding(agent)
+    let team = Team {}
+    for role in roles(agent) {
+        let id: Option<str> = .None
+        match own {
+            .Some(b) => { id = b.team.get(role) }
+            .None => {}
+        }
+        if id.is_none() { id = cfg.team.get(role) }
+        team.set(role, id)
+    }
+    team
+}
+
+/// The team of one launch, as the ids the agent sends: `--think`, `--code` and
+/// `--fast`, then what is saved.
+pub fn resolve(flags: Map<str, anyr.parse.FlagValue>, cfg: Option<anyr.config.Config>, agent: str) -> Team {
+    let team = Team {}
+    let kept = match cfg {
+        .Some(c) => saved(c, agent)
+        .None => Team {}
+    }
+    for role in roles(agent) {
+        let id = anyr.parse.string_flag(flags, role.name())
+        if id.is_none() {
+            if kept.get(role) is .Some(s) {
+                let slot: Option<str> = if agent == "claude" { anyr.parse.string_flag(flags, anyr.team.claude.slot(role)) } else { .None }
+                id = .Some(slot ?? s.clone())
+            }
+        }
+        match id {
+            .Some(x) => team.set(role, .Some(anyr.spawn.model_id_for_tool(agent, x, .None)))
+            .None => team.set(role, .None)
+        }
+    }
+    team
+}
+
+/// The command that switches the main model to another AnyRouter model.
+fn switch_command(agent: str) -> Option<str> {
+    match agent {
+        "claude" | "pi" => .Some("/model")
+        "opencode" | "kilo" => .Some("/models")
+        _ => .None
+    }
+}
+
+/// The launch lines: who does what, and what the session has.
+pub fn banner(agent: str, team: Team, main: str, mcp: bool, skills: u64) -> Vec<str> {
+    let who = "anyr: main $main"
+    for m in team.members() {
+        who.push(" · ${m.0.name()} ${m.1}")
+    }
+    let has: Vec<str> = []
+    if switch_command(agent) is .Some(command) { has.push("$command switches") }
+    if mcp { has.push("MCP on") }
+    if skills > 0 {
+        let s: str = if skills == 1 { "" } else { "s" }
+        has.push("$skills skill$s")
+    }
+    let lines: Vec<str> = [who]
+    if !has.is_empty() {
+        let joined = std.text.join(has, " · ")
+        lines.push("anyr: $joined")
+    }
+    lines
 }

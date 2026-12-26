@@ -1,0 +1,614 @@
+/// The private homes anyr prepares for Grok, Crush, fx and Pi (src/spawn.rs).
+namespace anyr.spawn
+
+pub const FX_CONNECTION: str = "anyrouter"
+pub const FX_MIN_VERSION_TEXT: str = "0.0.11"
+const FX_MAX_MODEL_METADATA: u64 = 256
+
+pub fn grok_unset_env() -> Vec<str> { ["XAI_API_KEY", "GROK_CODE_XAI_API_KEY"] }
+
+fn grok_shared_entries() -> Vec<str> {
+    ["managed_config.toml", "requirements.toml", "trusted_folders.toml", "mcp_credentials.json", "skills", "hooks", "rules", "installed-plugins", "marketplace-cache", "plugin-data", "memory", "memory-v2", "sessions"]
+}
+
+pub fn grok_home_dir(config_path: str) -> str { anyr.lu.join(anyr.lu.parent(config_path), "grok") }
+
+/// The command that prints the AnyRouter key as Grok's token.
+fn grok_auth_provider_command() -> str {
+    let out = "sh -c 'printf \"{\\\"access_token\\\":\\\"%s\\\",\\\"expires_in\\\":3600}\" \""
+    out.push("$")
+    out.push(GROK_KEY_ENV)
+    out.push("\"'")
+    out
+}
+
+/// The Grok home the user would get without anyr: `$GROK_HOME`, else `~/.grok`.
+pub fn grok_user_home(env: std.BTreeMap<str, str>) -> Option<str> {
+    match env.get_cloned("GROK_HOME") {
+        .Some(h) => {
+            if !h.is_empty() { return .Some(h) }
+        }
+        .None => {}
+    }
+    match env.get_cloned("HOME") {
+        .Some(h) => {
+            if !h.is_empty() { return .Some("$h/.grok") }
+        }
+        .None => {}
+    }
+    .None
+}
+
+/// The model Grok's session titles use (#225).
+pub fn grok_session_summary_model(model: str) -> str {
+    let catalog = catalog_model_id(model)
+    if catalog.is_empty() || is_auto_model(catalog) { "anyrouter/free" } else { catalog }
+}
+
+fn toml_basic(value: str) -> str { value.replace("\\", "\\\\").replace("\"", "\\\"") }
+
+/// Lines the way Rust's `str::lines` splits them.
+pub fn rust_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if text.is_empty() { return out }
+    let parts = text.split("\n")
+    let n = parts.len()
+    for i in 0..n {
+        if i + 1 == n && parts[i].is_empty() { break }
+        let l = parts[i].clone()
+        if l.ends_with("\r") { l = "${l[..l.len() - 1]}" }
+        out.push(l)
+    }
+    out
+}
+
+fn is_header(t: str) -> bool { t.starts_with("[") && t.ends_with("]") }
+
+pub fn grok_config_with_session_summary(text: str, model_id: str) -> str {
+    let quoted = toml_basic(model_id)
+    let line = "session_summary = \"$quoted\""
+    let out: Vec<str> = []
+    let in_models = false
+    let replaced = false
+    let inserted = false
+    for raw in rust_lines(text) {
+        let t = "${raw.trim()}"
+        if is_header(t) {
+            if in_models && !inserted {
+                out.push(line.clone())
+                inserted = true
+            }
+            in_models = t == "[models]"
+            out.push(raw.clone())
+            continue
+        }
+        if in_models && !replaced && t.starts_with("session_summary") {
+            out.push(line.clone())
+            replaced = true
+            inserted = true
+            continue
+        }
+        out.push(raw.clone())
+    }
+    if in_models && !inserted {
+        out.push(line.clone())
+        inserted = true
+    }
+    if !inserted {
+        if !out.is_empty() { out.push("") }
+        out.push("[models]")
+        out.push(line.clone())
+    }
+    let s = std.text.join(out, "\n")
+    if !s.ends_with("\n") { s.push("\n") }
+    s
+}
+
+/// Point `model_id` at `base_url` so Grok does not read `{base}/models`.
+pub fn grok_config_with_model_table(text: str, model_id: str, base_url: str) -> str {
+    let quoted = toml_basic(model_id)
+    let header = "[model.\"$quoted\"]"
+    let out: Vec<str> = []
+    let skipping = false
+    for raw in rust_lines(text) {
+        let t = "${raw.trim()}"
+        if is_header(t) { skipping = t == header }
+        if !skipping { out.push(raw.clone()) }
+    }
+    while !out.is_empty() && out[out.len() - 1].is_empty() { out.truncate(out.len() - 1) }
+    if !out.is_empty() { out.push("") }
+    let url = toml_basic(base_url)
+    out.push(header)
+    out.push("model = \"$quoted\"")
+    out.push("base_url = \"$url\"")
+    out.push("env_key = \"ANYROUTER_API_KEY\"")
+    out.push("api_backend = \"chat_completions\"")
+    let s = std.text.join(out, "\n")
+    s.push("\n")
+    s
+}
+
+fn link_grok_entries(src: str, dir: str) needs { anyr.Cli } {
+    for name in grok_shared_entries() {
+        let from = anyr.lu.join(src, name)
+        let to = anyr.lu.join(dir, name)
+        let is_link = match (try std.sys.Fs.lstat(to)).ok() {
+            .Some(st) => st.kind == .Symlink
+            .None => false
+        }
+        if is_link {
+            let same = match (try std.sys.Fs.read_link(to)).ok() {
+                .Some(t) => t == from
+                .None => false
+            }
+            if same && anyr.lu.exists(from) { continue }
+            anyr.lu.remove_file(to)
+        }
+        // A real file or directory Grok made here is the user's; leave it.
+        if anyr.lu.exists(from) && (try std.sys.Fs.lstat(to)).is_err() {
+            let _made = (try std.sys.Fs.symlink(from, to)).is_ok()
+        }
+    }
+}
+
+/// `config.toml` is copied, not linked, on every launch.
+fn copy_grok_config(src: str, dir: str) needs { anyr.Cli } {
+    let to = anyr.lu.join(dir, "config.toml")
+    anyr.lu.remove_file(to)
+    let _copied = (try std.sys.Fs.copy_file(anyr.lu.join(src, "config.toml"), to)).is_ok()
+}
+
+pub fn prepare_grok_home(mut env: std.BTreeMap<str, str>, config_path: str, api_key: str, user_home: Option<str>, model: str, skills: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let dir = grok_home_dir(config_path)
+    anyr.lu.create_dir_all(dir, "Could not create Grok home directory $dir")?
+    if user_home is .Some(src) {
+        if anyr.lu.is_dir(src) && src != dir {
+            link_grok_entries(src, dir)
+            copy_grok_config(src, dir)
+        }
+    }
+    let cfg_path = anyr.lu.join(dir, "config.toml")
+    let text = anyr.lu.read_text(cfg_path) ?? ""
+    let summary = grok_session_summary_model(model)
+    let next = grok_config_with_session_summary(text, summary)
+    next = anyr.team.skills.grok_config(next, skills)
+    let catalog = catalog_model_id(model)
+    let base: str = env.get_cloned("GROK_MODELS_BASE_URL") ?? ""
+    if !catalog.is_empty() && !is_auto_model(catalog) && !base.is_empty() {
+        next = grok_config_with_model_table(next, catalog, base)
+        anyr.lu.remove(mut env, "GROK_MODELS_BASE_URL")
+    }
+    anyr.lu.write_text(cfg_path, next, "Could not write $cfg_path")?
+    anyr.lu.set(mut env, "GROK_HOME", dir)
+    anyr.lu.set(mut env, "GROK_AUTH_PROVIDER_COMMAND", grok_auth_provider_command())
+    anyr.lu.set(mut env, GROK_KEY_ENV, api_key)
+    // A saved `tools.grok.auth_env` from an older anyr put the key there.
+    for name in grok_unset_env() { anyr.lu.remove(mut env, name) }
+}
+
+// --- crush -------------------------------------------------------------------
+
+fn set_of(env: std.BTreeMap<str, str>, key: str) -> Option<str> {
+    match env.get_cloned(key.clone()) {
+        .Some(v) => if v.is_empty() { .None } else { .Some(v) }
+        .None => .None
+    }
+}
+
+/// The Crush config directory the user would get without anyr.
+pub fn crush_user_dir(env: std.BTreeMap<str, str>) -> Option<str> {
+    if set_of(env, "CRUSH_GLOBAL_CONFIG") is .Some(d) { return .Some(d) }
+    if set_of(env, "XDG_CONFIG_HOME") is .Some(x) { return .Some(anyr.lu.join(x, "crush")) }
+    if set_of(env, "HOME") is .Some(h) { return .Some(anyr.lu.join(anyr.lu.join(h, ".config"), "crush")) }
+    .None
+}
+
+fn slot_value(id: str) -> std.json.Value {
+    anyr.lu.jobj([("provider", anyr.json.s("anyrouter")), ("model", anyr.json.s(id))])
+}
+
+/// `config[table][name] = v`.
+fn set_in(config: std.json.Value, table: str, name: str, v: std.json.Value) -> std.json.Value {
+    let t = anyr.lu.jget(config, table) ?? std.json.Value.Null
+    anyr.lu.jset(config, table, anyr.lu.jset(t, name, v))
+}
+
+/// The user's `crush.json` with an `anyrouter` provider listing the catalog.
+pub fn crush_config(user: Option<std.json.Value>, base_url: str, key_env: str, model: str, small: Option<str>, catalog: Vec<anyr.http.CatalogModel>, mcp_url: Option<str>) -> std.json.Value {
+    let config: std.json.Value = match user {
+        .Some(u) => if anyr.lu.is_object(u) { u.clone() } else { anyr.lu.jobj([]) }
+        .None => anyr.lu.jobj([])
+    }
+    let selected = catalog_model_id(model)
+    let small_id: str = match small {
+        .Some(s) => catalog_model_id(s)
+        .None => selected.clone()
+    }
+    let listed = pi_catalog_models(selected, catalog)
+    let has_small = false
+    for m in listed {
+        if m.id == small_id { has_small = true }
+    }
+    if !has_small {
+        let none: Vec<anyr.http.CatalogModel> = []
+        let extra = pi_catalog_models(small_id, none)
+        for m in extra { listed.push(anyr.http.CatalogModel { id: m.id.clone(), context_length: m.context_length, max_completion_tokens: m.max_completion_tokens }) }
+    }
+    let models: Vec<std.json.Value> = []
+    for m in listed {
+        let entry = anyr.json.object()
+        entry.push("id", anyr.json.s(m.id))
+        entry.push("name", anyr.json.s(m.id))
+        if m.context_length is .Some(n) {
+            if n > 0 { entry.push("context_window", anyr.json.i(n)) }
+        }
+        if m.max_completion_tokens is .Some(n) {
+            if n > 0 { entry.push("default_max_tokens", anyr.json.i(n)) }
+        }
+        models.push((move entry).finish())
+    }
+    let key_ref = "$"
+    key_ref.push(key_env)
+    config = set_in(config, "providers", "anyrouter", anyr.lu.jobj([
+        ("name", anyr.json.s("AnyRouter")),
+        ("type", anyr.json.s("openai-compat")),
+        ("base_url", anyr.json.s(base_url)),
+        ("api_key", anyr.json.s(key_ref)),
+        ("extra_headers", anyr.lu.jobj([("X-AnyRouter-Source", anyr.json.s("crush")), ("X-AnyRouter-Title", anyr.json.s("Crush via anyr CLI"))])),
+        ("models", anyr.json.array(move models)),
+    ]))
+    config = set_in(config, "models", "large", slot_value(selected))
+    config = set_in(config, "models", "small", slot_value(small_id))
+    if mcp_url is .Some(url) {
+        let auth = "Bearer $"
+        auth.push(anyr.mcp_wiring.KEY_ENV)
+        config = set_in(config, "mcp", "anyrouter", anyr.lu.jobj([
+            ("type", anyr.json.s("http")),
+            ("url", anyr.json.s(url)),
+            ("headers", anyr.lu.jobj([("Authorization", anyr.json.s(auth))])),
+        ]))
+    }
+    config
+}
+
+pub fn crush_config_dir(config_path: str) -> str { anyr.lu.join(anyr.lu.parent(config_path), "crush") }
+
+/// Private stand-in for Crush's data directory.
+pub fn crush_data_dir(config_path: str) -> str { anyr.lu.join(anyr.lu.parent(config_path), "crush-data") }
+
+fn private_dir(dir: str, what: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try { anyr.config.ensure_private_dir(dir)? } catch {
+        std.os.Errno { code } => fail anyr.exit.err("$what: ${std.os.Errno.message(std.os.Errno { code })} (os error $code)")
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("$what: ${anyr.config.io_text(kind)}")
+    }
+}
+
+fn private_file(path: str, body: str, what: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try { anyr.config.write_private(path, body)? } catch {
+        std.os.Errno { code } => fail anyr.exit.err("$what: ${std.os.Errno.message(std.os.Errno { code })} (os error $code)")
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("$what: ${anyr.config.io_text(kind)}")
+    }
+}
+
+fn write_crush_files(dir: str, config: std.json.Value, user_dir: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    private_dir(dir, "Could not create Crush config directory $dir")?
+    private_file(anyr.lu.join(dir, "crush.json"), anyr.json.pretty(config), "Could not write Crush crush.json")?
+    let rc = anyr.lu.join(dir, "crushrc")
+    anyr.lu.remove_file(rc)
+    if user_dir is .Some(d) {
+        let src = anyr.lu.join(d, "crushrc")
+        if anyr.lu.is_file(src) {
+            try { let _n = std.sys.Fs.copy_file(src, rc)? } catch {
+                std.sys.IoError { kind, .. } => fail anyr.exit.err("Could not copy $src: ${anyr.config.io_text(kind)}")
+            }
+        }
+    }
+}
+
+pub struct CrushInput {
+    config_path: str
+    profile: anyr.config.Profile
+    tool: ToolConfig
+    model: str
+    small: Option<str> = .None
+    user_dir: Option<str> = .None
+    mcp_url: Option<str> = .None
+    skills: Option<str> = .None
+}
+
+/// Point Crush at an AnyRouter-owned global config directory.
+pub fn prepare_crush_config(mut env: std.BTreeMap<str, str>, input: CrushInput, catalog: Vec<anyr.http.CatalogModel>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let dir = crush_config_dir(input.config_path)
+    let user_dir: Option<str> = match input.user_dir {
+        .Some(d) => if d == dir { .None } else { .Some(d.clone()) }
+        .None => .None
+    }
+    let user_json: Option<std.json.Value> = .None
+    if user_dir is .Some(d) {
+        if anyr.lu.read_text(anyr.lu.join(d, "crush.json")) is .Some(text) { user_json = anyr.lu.parse(text) }
+    }
+    let config = crush_config(user_json, tool_base_url(input.profile, input.tool), input.tool.auth_env, input.model, input.small, catalog, input.mcp_url)
+    if input.skills is .Some(skills) {
+        let options = anyr.lu.jget(config, "options") ?? std.json.Value.Null
+        let paths: Vec<std.json.Value> = []
+        match anyr.lu.jget(options, "skills_paths") {
+            .Some(p) => { paths = anyr.lu.items(p) }
+            .None => {}
+        }
+        paths.push(anyr.json.s(skills))
+        config = anyr.lu.jset(config, "options", anyr.lu.jset(options, "skills_paths", anyr.json.array(move paths)))
+    }
+    write_crush_files(dir, config, user_dir)?
+    let data = crush_data_dir(input.config_path)
+    private_dir(data, "Could not create Crush data directory $data")?
+    anyr.lu.set(mut env, "CRUSH_GLOBAL_DATA", data)
+    anyr.lu.set(mut env, "CRUSH_GLOBAL_CONFIG", dir)
+}
+
+// --- fx ----------------------------------------------------------------------
+
+/// `fx --version` prints `0.0.14`.
+pub fn parse_fx_version(output: str) -> Option<(u64, u64, u64)> {
+    let t = output.trim()
+    let i: u64 = 0
+    while i < t.len() && t.byte(i) == 'v' { i += 1 }
+    let parts = std.text.splitn("${t[i..]}", ".", 3)
+    if parts.len() < 3 { return .None }
+    let nums: Vec<u64> = []
+    for p in parts {
+        match (try std.num.parse_u64(p.trim())).ok() {
+            .Some(n) => {
+                if n > 4_294_967_295 { return .None }
+                nums.push(n)
+            }
+            .None => return .None
+        }
+    }
+    .Some((nums[0], nums[1], nums[2]))
+}
+
+pub fn fx_version(command: str) -> Option<str> needs { anyr.Cli } {
+    let cmd = std.sys.command(command)
+    std.sys.arg(mut cmd, "--version")
+    match (try std.sys.Process.run_status(cmd)).ok() {
+        .Some(out) => .Some(out.stdout.clone())
+        .None => .None
+    }
+}
+
+/// Refuse an fx too old for custom connections. An unreadable version passes.
+pub fn check_fx_version(output: Option<str>) fails { anyr.exit.Fail } {
+    let text = match output {
+        .Some(t) => t.clone()
+        .None => return
+    }
+    match parse_fx_version(text) {
+        .Some(found) => {
+            let x = found.0
+            let y = found.1
+            let z = found.2
+            if x == 0 && y == 0 && z < 11 {
+                fail anyr.exit.err("anyr fx needs fx 0.0.11 or newer for custom model connections; found $x.$y.$z. Run `fx upgrade`.")
+            }
+        }
+        .None => {}
+    }
+}
+
+/// `~/.fx/settings.json`.
+pub fn fx_settings_path(env: std.BTreeMap<str, str>) -> Option<str> {
+    if set_of(env, "HOME") is .Some(h) { return .Some(anyr.lu.join(anyr.lu.join(h, ".fx"), "settings.json")) }
+    .None
+}
+
+/// The `providers.anyrouter` connection.
+pub fn fx_connection(base_url: str, key_env: str, model: str, catalog: Vec<anyr.http.CatalogModel>) -> std.json.Value {
+    let selected = catalog_model_id(model)
+    let metadata: std.BTreeMap<str, std.json.Value> = std.BTreeMap.new()
+    metadata.insert(selected.clone(), anyr.lu.jobj([("supports_tool_use", anyr.json.b(true))]))
+    for row in catalog {
+        let id = catalog_model_id(row.id)
+        let usable = row.capabilities.contains("chat") && row.capabilities.contains("function-calling") && row.is_routable()
+        if id != selected && !usable { continue }
+        if id != selected && metadata.len() >= FX_MAX_MODEL_METADATA && !metadata.contains(id) { continue }
+        let meta: std.json.Value = metadata.get_cloned(id) ?? anyr.lu.jobj([("supports_tool_use", anyr.json.b(true))])
+        if row.context_length is .Some(n) {
+            if n > 0 { meta = anyr.lu.jset(meta, "context_window", anyr.json.i(n)) }
+        }
+        if row.capabilities.contains("vision") { meta = anyr.lu.jset(meta, "supports_vision", anyr.json.b(true)) }
+        metadata.insert(id.clone(), meta)
+    }
+    let table = anyr.json.object()
+    for e in metadata.entries_cloned() { table.push(e.0, e.1.clone()) }
+    anyr.lu.jobj([
+        ("protocol", anyr.json.s("openai-chat-completions")),
+        ("base_url", anyr.json.s(base_url)),
+        ("auth", anyr.lu.jobj([("type", anyr.json.s("bearer")), ("env", anyr.json.s(key_env))])),
+        ("model_metadata", (move table).finish()),
+    ])
+}
+
+/// The `model_metadata` ids anyr wrote on an earlier launch.
+pub fn fx_listed_models(path: str) -> Option<std.json.Value> needs { anyr.Cli } {
+    let text = anyr.lu.read_text(path)?
+    let v = anyr.lu.parse(text)?
+    let m = anyr.lu.jpath(v, ["providers", FX_CONNECTION, "model_metadata"])?
+    if anyr.lu.is_object(m) { .Some(m) } else { .None }
+}
+
+/// Put back the models an earlier launch listed.
+pub fn fx_keep_listed_models(connection: std.json.Value, previous: Option<std.json.Value>) -> std.json.Value {
+    let before = match previous {
+        .Some(p) => p.clone()
+        .None => return connection.clone()
+    }
+    let metadata = match anyr.lu.jget(connection, "model_metadata") {
+        .Some(m) => m
+        .None => return connection.clone()
+    }
+    for id in anyr.lu.keys_of(before) {
+        if anyr.lu.jget(metadata, id).is_none() {
+            if anyr.lu.jget(before, id) is .Some(meta) { metadata = anyr.lu.jset(metadata, id, meta) }
+        }
+    }
+    anyr.lu.jset(connection, "model_metadata", metadata)
+}
+
+/// `settings` with our connection, or None when it already is.
+pub fn fx_settings_with(settings: Option<std.json.Value>, connection: std.json.Value) -> Option<std.json.Value> fails { anyr.exit.Fail } {
+    let root: std.json.Value = match settings {
+        .Some(s) => s.clone()
+        .None => anyr.lu.jobj([])
+    }
+    if !anyr.lu.is_object(root) { fail anyr.exit.err("it is not a JSON object") }
+    let providers: std.json.Value = anyr.lu.jget(root, "providers") ?? anyr.lu.jobj([])
+    if !anyr.lu.is_object(providers) { fail anyr.exit.err("its `providers` is not a JSON object") }
+    if anyr.lu.jget(providers, FX_CONNECTION) is .Some(current) {
+        if anyr.json.compact(current) == anyr.json.compact(connection) { return .None }
+    }
+    .Some(anyr.lu.jset(root, "providers", anyr.lu.jset(providers, FX_CONNECTION, connection.clone())))
+}
+
+/// Make sure `~/.fx/settings.json` holds the AnyRouter connection. Returns the
+/// line `--dry-run` prints.
+pub fn prepare_fx_settings(path: str, connection: std.json.Value, dry_run: bool) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let current: Option<std.json.Value> = .None
+    let text: str = ""
+    let found = false
+    try {
+        text = std.sys.Fs.read_text(path)?
+        found = true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound {
+                fail anyr.exit.err("Could not read $path (${anyr.config.io_text(kind)}); fix it, then run again. anyr left it unchanged.")
+            }
+        }
+        std.Malformed { .. } => fail anyr.exit.err("Could not read $path (stream did not contain valid UTF-8); fix it, then run again. anyr left it unchanged.")
+    }
+    if found {
+        try { current = .Some(anyr.json.parse(text)?) } catch {
+            std.json.Bad { .. } => fail anyr.exit.err("$path is not valid JSON (${anyr.spawn.json_error(text)}); fix it, then run again. anyr left it unchanged.")
+        }
+    }
+    let next: Option<std.json.Value> = .None
+    try { next = fx_settings_with(current, connection)? } catch {
+        anyr.exit.Fail { message, .. } => fail anyr.exit.err("$path cannot take the AnyRouter connection: $message. Fix it, then run again. anyr left it unchanged.")
+    }
+    let value = match next {
+        .Some(v) => v.clone()
+        .None => return "fx: providers.anyrouter in $path is current"
+    }
+    if dry_run {
+        let env_name = match anyr.lu.jpath(connection, ["auth", "env"]) {
+            .Some(v) => anyr.lu.as_str(v) ?? ""
+            .None => ""
+        }
+        let ref = "$"
+        ref.push(env_name)
+        return "fx: would set providers.anyrouter in $path (no key; reads $ref)"
+    }
+    write_fx_settings(path, value)?
+    "fx: set providers.anyrouter in $path"
+}
+
+/// serde_json's message for text that does not parse.
+pub fn json_error(text: str) -> str {
+    match try std.json.format_pretty(text) {
+        .Ok(_) => "invalid JSON"
+        .Err(e) => "$e"
+    }
+}
+
+fn write_fx_settings(path: str, settings: std.json.Value) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let dir = anyr.lu.parent(path)
+    private_dir(dir, "Could not create $dir")?
+    // A dotfiles symlink stays a symlink: write the file it points at.
+    let target: str = (try std.sys.Fs.resolve(path)).ok() ?? path.clone()
+    let stem = target.clone()
+    if stem.ends_with(".json") { stem = "${stem[..stem.len() - 5]}" }
+    let tmp = "$stem.json.anyr-tmp"
+    // A stale tmp from a crashed run could carry a looser mode; start clean.
+    anyr.lu.remove_file(tmp)
+    private_file(tmp, anyr.json.pretty(settings), "Could not write $target")?
+    try { std.sys.Fs.rename(tmp, target)? } catch {
+        std.sys.IoError { kind, .. } => {
+            anyr.lu.remove_file(tmp)
+            fail anyr.exit.err("Could not write $target: ${anyr.config.io_text(kind)}")
+        }
+    }
+}
+
+// --- pi ----------------------------------------------------------------------
+
+/// Pi's `models.json` for the AnyRouter provider.
+pub fn pi_models_config(base_url: str, api_key: str, models: Vec<anyr.http.CatalogModel>) -> std.json.Value {
+    let rows: Vec<std.json.Value> = []
+    for m in models {
+        if m.id.is_empty() { continue }
+        let entry = anyr.json.object()
+        entry.push("id", anyr.json.s(m.id))
+        if m.context_length is .Some(n) {
+            if n > 0 { entry.push("contextWindow", anyr.json.i(n)) }
+        }
+        if m.max_completion_tokens is .Some(n) {
+            if n > 0 { entry.push("maxTokens", anyr.json.i(n)) }
+        }
+        rows.push((move entry).finish())
+    }
+    anyr.lu.jobj([("providers", anyr.lu.jobj([("anyrouter", anyr.lu.jobj([
+        ("baseUrl", anyr.json.s(base_url)),
+        ("api", anyr.json.s("openai-completions")),
+        ("apiKey", anyr.json.s(api_key)),
+        ("authHeader", anyr.json.b(true)),
+        ("headers", anyr.lu.jobj([("X-AnyRouter-Source", anyr.json.s("pi")), ("X-AnyRouter-Title", anyr.json.s("pi via anyr CLI"))])),
+        ("models", anyr.json.array(move rows)),
+    ]))]))])
+}
+
+fn entry_of(id: str, catalog: Vec<anyr.http.CatalogModel>) -> anyr.http.CatalogModel {
+    let out = anyr.http.CatalogModel { id: id.clone() }
+    for m in catalog {
+        if catalog_model_id(m.id) == id {
+            out.context_length = m.context_length
+            out.max_completion_tokens = m.max_completion_tokens
+            break
+        }
+    }
+    out
+}
+
+/// Deduped catalog entries for Pi, with `selected` first.
+pub fn pi_catalog_models(selected: str, catalog: Vec<anyr.http.CatalogModel>) -> Vec<anyr.http.CatalogModel> {
+    let first = pi_resolved_model(selected)
+    let out: Vec<anyr.http.CatalogModel> = []
+    let seen: Set<str> = Set.new()
+    if !first.is_empty() {
+        out.push(entry_of(first, catalog))
+        let _new = seen.insert(first.clone())
+    }
+    for m in catalog {
+        let id = catalog_model_id(m.id)
+        if id.is_empty() || !m.is_routable() || seen.contains(id) { continue }
+        let _new = seen.insert(id.clone())
+        out.push(anyr.http.CatalogModel { id: id.clone(), context_length: m.context_length, max_completion_tokens: m.max_completion_tokens })
+    }
+    out
+}
+
+pub fn pi_agent_dir(config_path: str) -> str { anyr.lu.join(anyr.lu.parent(config_path), "pi") }
+
+/// Write a Pi directory with AnyRouter registered and the catalog listed.
+pub fn prepare_pi_wrapper(mut env: std.BTreeMap<str, str>, config_path: str, profile: anyr.config.Profile, tool: ToolConfig, model: str, catalog: Vec<anyr.http.CatalogModel>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let dir = pi_agent_dir(config_path)
+    let model_id = pi_resolved_model(model)
+    let base = tool_base_url(profile, tool)
+    let entries = pi_catalog_models(model, catalog)
+    let models = pi_models_config(base, pi_api_key_ref(tool.auth_env)?, entries)
+    anyr.lu.create_dir_all(dir, "Could not create Pi wrapper directory $dir")?
+    anyr.lu.write_text(anyr.lu.join(dir, "models.json"), anyr.json.pretty(models), "Could not write Pi models.json")?
+    let settings = anyr.lu.jobj([("defaultProvider", anyr.json.s("anyrouter")), ("defaultModel", anyr.json.s(model_id))])
+    anyr.lu.write_text(anyr.lu.join(dir, "settings.json"), anyr.json.pretty(settings), "Could not write Pi settings.json")?
+    anyr.lu.set(mut env, "PI_CODING_AGENT_DIR", dir)
+    anyr.lu.set(mut env, "PI_MODELS_JSON", anyr.json.compact(models))
+}

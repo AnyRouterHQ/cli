@@ -1,0 +1,134 @@
+/// Resolve a coding-agent binary, and optionally install it (src/install.rs).
+namespace anyr.install
+
+/// `ANYR_AGENTS` overrides PATH detection. Unset = probe PATH. Empty, `-` or
+/// `none` = nothing installed. A comma list = those ids.
+pub fn agents_override(env: std.BTreeMap<str, str>) -> Option<Vec<str>> {
+    let raw = env.get_cloned("ANYR_AGENTS")?
+    let t = "${raw.trim()}"
+    let none: Vec<str> = []
+    if t.is_empty() || t == "-" || std.text.ascii_lower_str(t) == "none" { return .Some(none) }
+    for part in t.split(",") {
+        let id = anyr.spawn.canonical_tool("${part.trim()}")
+        if !id.is_empty() { none.push(id.clone()) }
+    }
+    .Some(none)
+}
+
+/// Whether this agent can be launched: override list, `ANYROUTER_*_PATH`, or PATH.
+pub fn agent_available(id: str, command: str, env: std.BTreeMap<str, str>) -> bool needs { anyr.Cli } {
+    if agents_override(env) is .Some(list) {
+        let canonical = anyr.spawn.canonical_tool(id)
+        for s in list {
+            if s == canonical { return true }
+        }
+        return false
+    }
+    if anyr.agents.agent(id) is .Some(agent) {
+        if env.get_cloned(agent.path_env) is .Some(p) {
+            if !p.trim().is_empty() { return true }
+        }
+    }
+    resolve_executable(command).is_some()
+}
+
+pub fn missing_tool_hint(command: str, agent: anyr.agents.Agent) -> str {
+    let name = agent.name.clone()
+    let install = agent.install.clone()
+    let docs = agent.docs.clone()
+    let env = agent.path_env.clone()
+    "Could not find the \"$command\" binary for $name on your PATH.\n\nInstall it:\n  $install\n  Docs: $docs\n\nAlready installed somewhere else? Point AnyRouter at it:\n  • flag: --command-path /path/to/$command\n  • env:  $env=/path/to/$command\n"
+}
+
+/// Persist `tools[id].command` only for a real path override.
+pub fn should_persist_command(resolved: str, builtin: str) -> bool {
+    let t = "${resolved.trim()}"
+    if t.is_empty() || t == builtin { return false }
+    t.contains("/") || t.contains("\\") || t.starts_with(".")
+}
+
+fn is_runnable(path: str) -> bool needs { anyr.Cli } {
+    match (try std.sys.Fs.stat(path)).ok() {
+        .Some(st) => st.kind == .File && (st.mode.to_u32() & 0o111) != 0
+        .None => false
+    }
+}
+
+/// Walk `PATH` in-process.
+pub fn find_on_path(command: str) -> Option<str> needs { anyr.Cli } {
+    let path = anyr.env("PATH")?
+    for dir in path.split(":") {
+        let direct = if dir.is_empty() { command.clone() } else { std.path.join(dir, command) }
+        if is_runnable(direct) { return .Some(direct.clone()) }
+    }
+    .None
+}
+
+pub fn resolve_executable(command: str) -> Option<str> needs { anyr.Cli } {
+    if command.contains("/") || command.contains("\\") || command.starts_with(".") { return .Some(command.clone()) }
+    find_on_path(command)
+}
+
+/// A new, empty, private directory under the temp dir. A planted directory or
+/// link is never reused.
+fn scratch_dir() -> Option<str> needs { anyr.Cli } {
+    let base: str = anyr.env("TMPDIR") ?? "/tmp"
+    let stamp = std.sys.Clock.wall().ns
+    let pid = std.sys.Process.pid()
+    for attempt in 0..8 {
+        let dir = std.path.join(base, "anyr-install-$pid-$stamp-$attempt")
+        try {
+            std.os.mkdir(dir, 0o700)?
+            return .Some(dir.clone())
+        } catch {
+            std.os.Errno { code } => { if code != 17 { return .None } }
+        }
+    }
+    .None
+}
+
+/// Run the installer in a scratch directory, never in the user's project.
+pub fn run_installer(install_command: str) -> bool needs { anyr.Cli } {
+    let scratch = match scratch_dir() {
+        .Some(d) => d
+        .None => return false
+    }
+    let env: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let none: Vec<str> = []
+    let ok = match anyr.proc.run_inherit("sh", ["-c", install_command.clone()], env, none, scratch) {
+        .Ok(code) => code == 0
+        .Err(_) => false
+    }
+    anyr.lu.remove_tree(scratch)
+    ok
+}
+
+/// What a launch may do when the agent binary is missing: `--install`, ask a
+/// person at a TTY, or never (scripts).
+pub enum Install { Yes, Ask, Never }
+
+/// Locate `command` on PATH; the installer never runs without an explicit yes.
+pub fn ensure_tool_installed(tool_name: str, command: str, install: Install) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if resolve_executable(command) is .Some(path) { return path.clone() }
+    let agent = match anyr.agents.agent(tool_name) {
+        .Some(a) => a
+        .None => fail anyr.exit.err("Missing child executable \"$command\". Install it, or pass --command-path <path>.")
+    }
+    let name = agent.name.clone()
+    let line = agent.install.clone()
+    let want = match install {
+        .Yes => true
+        .Ask => anyr.term.is_interactive() && anyr.term.confirm("$name (\"$command\") isn't on your PATH. Install it now?")
+        .Never => {
+            let bin = anyr.help.invoked_bin()
+            let id = anyr.spawn.canonical_tool(tool_name)
+            fail anyr.exit.tag(anyr.exit.AGENT_NOT_INSTALLED, "$name (\"$command\") is not on PATH; install it with `$line` or pass --install: $bin $id --install (or $bin agents install $id --yes)")
+        }
+    }
+    if !want { fail anyr.exit.tag(anyr.exit.AGENT_NOT_INSTALLED, missing_tool_hint(command, agent)) }
+    std.sys.Stdio.eprintln(anyr.term.dim("Installing $name…\n  $line"))
+    if !run_installer(line) { fail anyr.exit.err("Installation failed. Try installing it manually:\n  $line") }
+    if resolve_executable(command) is .Some(path) { return path.clone() }
+    let env = agent.path_env.clone()
+    fail anyr.exit.err("$name was installed, but \"$command\" still isn't on this shell's PATH.\n\nOpen a new terminal (so PATH reloads), then re-run — or point AnyRouter at it directly:\n  • flag: --command-path /path/to/$command\n  • env:  $env=/path/to/$command\n")
+}

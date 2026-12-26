@@ -36,7 +36,7 @@ fn from_agent(a: anyr.agents.Agent) -> ToolConfig {
 
 /// The agent table's settings for `id`.
 pub fn builtin(id: str) -> Option<ToolConfig> {
-    for a in anyr.agents.all() {
+    for a in anyr.agents.AGENTS {
         if a.id == id { return .Some(from_agent(a)) }
     }
     .None
@@ -44,7 +44,7 @@ pub fn builtin(id: str) -> Option<ToolConfig> {
 
 pub fn create_default_tools() -> std.BTreeMap<str, ToolConfig> {
     let out: std.BTreeMap<str, ToolConfig> = std.BTreeMap.new()
-    for a in anyr.agents.all() { out.insert(a.id.clone(), from_agent(a)) }
+    for a in anyr.agents.AGENTS { out.insert(a.id.clone(), from_agent(a)) }
     out
 }
 

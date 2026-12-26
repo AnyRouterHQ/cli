@@ -1,0 +1,232 @@
+/// The skills a launch hands to the agent, for that launch only
+/// (src/team/skills.rs): AnyRouter's own, or a plugin directory the user names.
+namespace anyr.team.skills
+
+const MANIFEST: str = ".claude-plugin/plugin.json"
+
+/// The names say AnyRouter because most agents keep one skill per name.
+fn bundled() -> Vec<str> { ["anyr-cli", "anyrouter", "anyrouter-artifacts", "anyrouter-byok", "anyrouter-decisions", "anyrouter-migrate"] }
+
+/// A plugin directory, and how many skills it holds.
+pub struct Plugin {
+    dir: str
+    skills: u64
+    bundled: bool
+}
+
+/// Whether anyr can hand skills to `agent`.
+pub fn supports(agent: str) -> bool { anyr.one_of(agent, ["claude", "opencode", "kilo", "pi", "grok", "crush"]) }
+
+/// `launcher.skills` as it is saved: a directory that exists, spelled in full.
+pub fn absolute_dir(dir: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let full: str = ""
+    try { full = std.sys.Fs.resolve(dir)? } catch {
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("launcher.skills is off or a plugin directory; $dir: ${anyr.config.io_text(kind)}")
+    }
+    if named(full).is_none() {
+        fail anyr.exit.err("$dir is not a plugin directory: it has no skills/<name>/SKILL.md.")
+    }
+    full
+}
+
+/// The plugin `setting` names, or AnyRouter's own, kept in anyr's `home`.
+pub fn find(setting: Option<str>, home: str) -> Option<Plugin> needs { anyr.Cli } {
+    match setting {
+        .Some(s) => if s == "off" { .None } else { named(s) }
+        .None => .Some(Plugin { dir: anyr.lu.join(anyr.lu.join(home, "bundled"), "anyr"), skills: bundled().len(), bundled: true })
+    }
+}
+
+fn named(dir: str) -> Option<Plugin> needs { anyr.Cli } {
+    let root = anyr.lu.join(dir, "skills")
+    let entries = match (try std.sys.Fs.list(root)).ok() {
+        .Some(e) => e
+        .None => return .None
+    }
+    let count: u64 = 0
+    for e in entries {
+        if anyr.lu.is_file(anyr.lu.join(anyr.lu.join(root, e.name), "SKILL.md")) { count += 1 }
+    }
+    if count > 0 { .Some(Plugin { dir: dir.clone(), skills: count, bundled: false }) } else { .None }
+}
+
+pub fn Plugin.skills_dir(p: Plugin) -> str { anyr.lu.join(p.dir, "skills") }
+
+/// Unpack the bundled skills, unless this version already did.
+pub fn Plugin.unpack(p: Plugin) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !p.bundled { return }
+    let root = p.skills_dir()
+    let files: Vec<(str, str)> = []
+    for name in bundled() {
+        files.push((anyr.lu.join(anyr.lu.join(root, name), "SKILL.md"), anyr.help.doc("skill/$name")))
+    }
+    let current = true
+    for f in files {
+        let same = match anyr.lu.read_text(f.0) {
+            .Some(old) => old == f.1
+            .None => false
+        }
+        if !same { current = false }
+    }
+    if current { return }
+    // Another version's: a skill it had and this one dropped must go.
+    anyr.lu.remove_tree(root)
+    for f in files {
+        try {
+            std.sys.Fs.make_dir_all(anyr.lu.parent(f.0))?
+            std.sys.write_text(f.0, f.1)?
+        } catch {
+            std.sys.IoError { kind, .. } => fail anyr.exit.err(anyr.config.io_text(kind))
+        }
+    }
+}
+
+/// Claude Code and OpenCode read more than skills from the directory, and
+/// OpenCode writes to it, so they get a copy of a directory of the user's.
+fn copied(p: Plugin, agent: str) -> bool { !p.bundled && anyr.one_of(agent, ["claude", "opencode", "kilo"]) }
+
+/// The plugin directory `agent` reads.
+fn root_of(p: Plugin, agent: str, run_dir: str) -> str {
+    if !copied(p, agent) { return p.dir.clone() }
+    let name: str = (try std.path.file_name(p.dir)).ok() ?? "skills"
+    anyr.lu.join(anyr.lu.join(run_dir, "plugin"), name)
+}
+
+/// The plugin when `agent` reads a copy of it that a launch must make.
+pub fn Plugin.to_copy(p: Plugin, agent: str) -> bool { copied(p, agent) }
+
+/// Point `agent` at the skills through its flags or environment. Returns why
+/// this launch goes without.
+pub fn Plugin.attach(p: Plugin, agent: str, run_dir: str, opencode_major: Option<u64>, user_env: std.BTreeMap<str, str>, mut args: Vec<str>, mut env: std.BTreeMap<str, str>) -> Option<str> {
+    let root = root_of(p, agent, run_dir)
+    let skills = anyr.lu.join(root, "skills")
+    if agent == "claude" {
+        args = anyr.lu.insert(args, 0, "--plugin-dir=$root")
+    } else if agent == "pi" {
+        args = anyr.lu.cat(["--skill", skills], args)
+    } else if agent == "opencode" && (opencode_major ?? 0) >= 2 {
+        // OpenCode 2 adds these paths to the user's.
+        if env.get_cloned("OPENCODE_CONFIG_CONTENT") is .Some(text) {
+            let config: std.json.Value = anyr.lu.parse(text) ?? std.json.Value.Null
+            config = anyr.lu.jset(config, "skills", anyr.lu.jobj([("paths", anyr.lu.jstrs([skills]))]))
+            anyr.lu.set(mut env, "OPENCODE_CONFIG_CONTENT", anyr.json.compact(config))
+        }
+    } else if agent == "opencode" || agent == "kilo" {
+        let var: str = if agent == "kilo" { "KILO_CONFIG_DIR" } else { "OPENCODE_CONFIG_DIR" }
+        let theirs = match user_env.get_cloned(var) {
+            .Some(d) => !d.is_empty() && d != root
+            .None => false
+        }
+        if theirs { return .Some("$var is yours, so no skills are added.") }
+        anyr.lu.set(mut env, var, root)
+    }
+    .None
+}
+
+fn copy_dir(from: str, to: str, skip: str) needs { anyr.Cli } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    let entries = std.sys.Fs.list(from)?
+    for entry in entries {
+        let path = anyr.lu.join(from, entry.name)
+        if entry.name == ".git" || path == skip { continue }
+        if entry.kind == .Dir {
+            copy_dir(path, anyr.lu.join(to, entry.name), skip)?
+        } else if entry.kind == .File {
+            let _n = std.sys.Fs.copy_file(path, anyr.lu.join(to, entry.name))?
+        }
+    }
+}
+
+/// Copy the plugin for an agent that needs it, without its MCP servers.
+pub fn Plugin.copy_to(p: Plugin, agent: str, run_dir: str) needs { anyr.Cli } fails { std.sys.IoError } {
+    let to = root_of(p, agent, run_dir)
+    if agent != "claude" {
+        copy_dir(p.skills_dir(), anyr.lu.join(to, "skills"), run_dir)?
+        return
+    }
+    copy_dir(p.dir, to, run_dir)?
+    anyr.lu.remove_file(anyr.lu.join(to, ".mcp.json"))
+    let manifest = anyr.lu.join(to, MANIFEST)
+    if anyr.lu.read_text(manifest) is .Some(text) {
+        if anyr.lu.parse(text) is .Some(plugin) {
+            std.sys.write_text(manifest, anyr.json.compact(anyr.lu.jdel(plugin, "mcpServers")))?
+        }
+    }
+}
+
+/// Ends the line anyr adds to Grok's `[skills] paths`, to find it again.
+const GROK_MARK: str = "# added by anyr"
+
+fn joined(lines: Vec<str>) -> str {
+    let s = std.text.join(lines, "\n")
+    s.push("\n")
+    s
+}
+
+/// `config.toml` text with `dir` ahead of the user's own `[skills] paths`.
+pub fn grok_config(text: str, dir: Option<str>) -> str {
+    let lines: Vec<str> = []
+    for l in anyr.spawn.rust_lines(text) {
+        if !l.ends_with(GROK_MARK) { lines.push(l.clone()) }
+    }
+    let target = match dir {
+        .Some(d) => d.clone()
+        .None => return joined(lines)
+    }
+    let quoted = anyr.json.compact(anyr.json.s(target))
+    let entry = "  $quoted, $GROK_MARK"
+    let table = ""
+    let header: Option<u64> = .None
+    for i in 0..lines.len() {
+        let line = "${lines[i].trim()}"
+        if line.starts_with("[") {
+            let cut = line.split("#")
+            table = "${cut[0].trim()}"
+            if table == "[skills]" { header = .Some(i) }
+            continue
+        }
+        let eq: u64 = match (try std.text.find(line, "=")).ok() {
+            .Some(e) => e
+            .None => continue
+        }
+        let key = "${line[..eq]}".replace(" ", "")
+        let value = "${line[eq + 1..]}"
+        if table == "[skills]" && key == "paths" {
+        } else if table == "" && key == "skills.paths" {
+        } else if table == "" && (key == "skills" || key.starts_with("skills.")) {
+            return joined(lines)
+        } else {
+            continue
+        }
+        let trimmed = "${value.trim_start()}"
+        if trimmed.starts_with("[") {
+            let rest = "${trimmed[1..]}"
+            let out: Vec<str> = []
+            for j in 0..lines.len() {
+                if j != i {
+                    out.push(lines[j].clone())
+                    continue
+                }
+                out.push("$key = [")
+                out.push(entry.clone())
+                if !rest.is_empty() { out.push(rest.clone()) }
+            }
+            lines = out
+        }
+        return joined(lines)
+    }
+    match header {
+        .Some(at) => {
+            lines = anyr.lu.insert(lines, at + 1, "paths = [")
+            lines = anyr.lu.insert(lines, at + 2, entry)
+            lines = anyr.lu.insert(lines, at + 3, "]")
+        }
+        .None => {
+            lines.push("[skills]")
+            lines.push("paths = [")
+            lines.push(entry)
+            lines.push("]")
+        }
+    }
+    joined(lines)
+}
