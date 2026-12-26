@@ -119,3 +119,18 @@ pub fn pretty(v: std.json.Value) -> str {
     let c = compact(v)
     std.json.format_pretty(c) ?? c.clone()
 }
+
+/// `v` with one more member. Anything but an object is returned unchanged.
+pub fn with(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let o = object()
+            for i in 0..std.buf.len(keys) {
+                o.push(std.buf.view_of(keys)[i], std.buf.view_of(values)[i].clone())
+            }
+            o.push(key, value)
+            (move o).finish()
+        }
+        _ => v.clone()
+    }
+}

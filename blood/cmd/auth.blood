@@ -1,6 +1,36 @@
-/// `anyr auth` (src/cmd/auth.rs). Not in the Blood build yet.
+/// `anyr auth` (src/cmd/auth.rs). Not in the Blood build yet. `profiles_json`
+/// is real: `whoami` uses it, keep it.
 namespace anyr.cmd.auth
 
 pub fn run_auth(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     fail anyr.cmd.dispatch.not_built("auth")
+}
+
+fn has_text(v: Option<str>) -> bool {
+    match v {
+        .Some(s) => !s.trim().is_empty()
+        .None => false
+    }
+}
+
+/// Every saved account, from config.yaml only: never the key itself.
+/// `key_source` is `env` for the active account when `ANYROUTER_API_KEY`
+/// overrides it, `config` when the file holds a key, else `none`.
+pub fn profiles_json(cfg: anyr.config.Config) -> std.json.Value needs { anyr.Cli } {
+    let env_key = !(anyr.env("ANYROUTER_API_KEY") ?? "").trim().is_empty()
+    let rows: Vec<std.json.Value> = []
+    for name in cfg.profiles.keys_cloned() {
+        let p = cfg.profiles.get_cloned(name) ?? anyr.config.Profile.empty()
+        let active = name == cfg.active_profile
+        let source = if active && env_key { "env" } else if has_text(p.api_key) { "config" } else { "none" }
+        let row = anyr.json.object()
+        row.push("active", anyr.json.b(active))
+        row.push("default_model", anyr.json.s(p.default_model_or_default()))
+        row.push("has_management_key", anyr.json.b(has_text(p.management_key)))
+        row.push("key_masked", anyr.json.s(anyr.key.mask_api_key(p.api_key)))
+        row.push("key_source", anyr.json.s(source))
+        row.push("name", anyr.json.s(name))
+        rows.push((move row).finish())
+    }
+    anyr.json.array(move rows)
 }

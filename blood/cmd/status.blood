@@ -1,6 +1,418 @@
-/// `anyr whoami` (src/cmd/status.rs).
+/// `anyr whoami` (src/cmd/status.rs). The action picker shown on a terminal is
+/// part of the TUI, which this build does not have yet.
 namespace anyr.cmd.status
 
+/// How long the identity lookups may take.
+const IDENTITY_TIMEOUT_MS: u64 = 4_000
+
+/// One agent's launch credential as `anyr <agent>` would resolve it now.
+pub struct AgentKeyRow {
+    agent: str
+    /// `.None` when nothing resolves (a bound account with no key).
+    source: Option<anyr.key.KeySource> = .None
+    key_masked: str
+}
+
+fn is_set(v: Option<str>) -> bool {
+    match v {
+        .Some(s) => !s.trim().is_empty()
+        .None => false
+    }
+}
+
+/// Agents that carry their own key or account binding, resolved as launch does.
+pub fn agent_key_rows(cfg: anyr.config.Config, flags: Map<str, anyr.parse.FlagValue>) -> Vec<AgentKeyRow> needs { anyr.Cli } {
+    let out: Vec<AgentKeyRow> = []
+    for agent in cfg.agents.keys_cloned() {
+        let b = cfg.agents.get_cloned(agent) ?? anyr.config.AgentBinding.empty()
+        if !is_set(b.api_key) && !is_set(b.profile) { continue }
+        match anyr.key.resolve_launch_key(flags, .Some(cfg.clone()), agent) {
+            .Some(found) => {
+                let masked = anyr.key.mask_api_key(.Some(found.0.clone()))
+                out.push(AgentKeyRow { agent: agent.clone(), source: .Some(found.1.clone()), key_masked: masked })
+            }
+            .None => out.push(AgentKeyRow { agent: agent.clone(), key_masked: anyr.key.mask_api_key(.None) })
+        }
+    }
+    out
+}
+
+/// What the status view shows.
+pub struct StatusView {
+    account: str
+    name: Option<str> = .None
+    email: Option<str> = .None
+    username: Option<str> = .None
+    balance: Option<f64> = .None
+    /// Plan name from `/me`, when the server sends one.
+    plan_name: Option<str> = .None
+    /// Why name and email are missing, when they are.
+    identity_note: Option<str> = .None
+    /// Set only when the account lookup itself failed.
+    identity_error: Option<str> = .None
+    key: Option<anyr.http.KeyInfo> = .None
+    /// Set only when the key lookup failed.
+    key_error: Option<str> = .None
+    /// The key's name from an earlier lookup, for when this one failed.
+    saved_key_name: Option<str> = .None
+    key_masked: str
+    default_model: str
+    default_agent: Option<str> = .None
+    agents: Vec<AgentKeyRow>
+    config_path: str
+    base_url: str
+}
+
+pub fn StatusView.identity_line(v: StatusView) -> str {
+    match (v.name, v.email) {
+        (.Some(n), .Some(e)) => if std.text.eq_ignore_ascii_case(n, e) { n.clone() } else { "$n · $e" }
+        (.Some(n), .None) => n.clone()
+        (.None, .Some(e)) => e.clone()
+        (.None, .None) => v.identity_note.clone() ?? "name and email unavailable"
+    }
+}
+
+/// The plan name from `/me`, else `free` or `paid` from the key's
+/// `is_free_tier`.
+pub fn StatusView.plan(v: StatusView) -> Option<str> {
+    if v.plan_name is .Some(p) { return .Some(p.clone()) }
+    let free: Option<bool> = match v.key {
+        .Some(k) => k.is_free_tier
+        .None => Option.None
+    }
+    match free {
+        .Some(f) => .Some(if f { "free" } else { "paid" })
+        .None => .None
+    }
+}
+
+fn list_json(v: Option<Vec<str>>) -> std.json.Value {
+    match v {
+        .Some(items) => {
+            let out: Vec<std.json.Value> = []
+            for item in items { out.push(anyr.json.s(item)) }
+            anyr.json.array(move out)
+        }
+        .None => anyr.json.null()
+    }
+}
+
+pub fn StatusView.json(v: StatusView) -> std.json.Value {
+    let user = anyr.json.object()
+    user.push("email", anyr.json.opt_s(v.email))
+    user.push("name", anyr.json.opt_s(v.name))
+    user.push("username", anyr.json.opt_s(v.username))
+    let key = match v.key {
+        .Some(k) => {
+            let o = anyr.json.object()
+            o.push("allowed_endpoints", list_json(k.allowed_endpoints))
+            o.push("allowed_models", list_json(k.allowed_models))
+            o.push("last_used_at", anyr.json.opt_s(k.last_used_at))
+            o.push("name", anyr.json.opt_s(k.name))
+            (move o).finish()
+        }
+        .None => anyr.json.null()
+    }
+    let agents: Vec<std.json.Value> = []
+    for a in v.agents {
+        let code: Option<str> = match a.source {
+            .Some(s) => .Some(s.code())
+            .None => Option.None
+        }
+        let account: Option<str> = match a.source {
+            .Some(s) => s.account()
+            .None => Option.None
+        }
+        let row = anyr.json.object()
+        row.push("account", anyr.json.opt_s(account))
+        row.push("agent", anyr.json.s(a.agent))
+        row.push("key_masked", anyr.json.s(a.key_masked))
+        row.push("source", anyr.json.opt_s(code))
+        agents.push((move row).finish())
+    }
+    let o = anyr.json.object()
+    o.push("account", anyr.json.s(v.account))
+    o.push("agents", anyr.json.array(move agents))
+    o.push("base_url", anyr.json.s(v.base_url))
+    o.push("config_path", anyr.json.s(v.config_path))
+    let credits = match v.balance {
+        .Some(b) => anyr.json.f(b)
+        .None => anyr.json.null()
+    }
+    o.push("credits", credits)
+    o.push("default_agent", anyr.json.opt_s(v.default_agent))
+    o.push("default_model", anyr.json.s(v.default_model))
+    if v.identity_error is .Some(e) { o.push("identity_error", anyr.json.s(e)) }
+    o.push("key", key)
+    if v.key_error is .Some(e) { o.push("key_error", anyr.json.s(e)) }
+    o.push("key_masked", anyr.json.s(v.key_masked))
+    o.push("plan", anyr.json.opt_s(v.plan()))
+    o.push("signed_in", anyr.json.b(true))
+    o.push("user", (move user).finish())
+    (move o).finish()
+}
+
+fn row(label: str, value: str) -> anyr.term.Label {
+    anyr.term.Label { label: label.clone(), value: value.clone() }
+}
+
+/// Plain label and value lines, cut to the terminal width.
+pub fn StatusView.render(v: StatusView) -> str needs { anyr.Cli } {
+    let identity = if v.name.is_some() || v.email.is_some() {
+        v.identity_line()
+    } else {
+        let line = v.identity_line()
+        "${v.account} ($line)"
+    }
+    let credits: str = match v.balance {
+        .Some(b) => anyr.http.format_usd(b)
+        .None => "—"
+    }
+    let account: Vec<anyr.term.Label> = [row("account", identity), row("credits", credits)]
+    // An unknown plan is left out: a bare dash read as "no plan".
+    if v.plan() is .Some(plan) { account.push(row("plan", plan)) }
+    let key_name: Option<str> = match v.key {
+        .Some(k) => k.name.clone()
+        .None => Option.None
+    }
+    let shown_name = if key_name.is_some() { key_name } else { v.saved_key_name.clone() }
+    let key_value = match shown_name {
+        .Some(name) => "$name · ${v.key_masked}"
+        .None => v.key_masked.clone()
+    }
+    let keys: Vec<anyr.term.Label> = [row("key", key_value)]
+    match v.key {
+        .Some(k) => {
+            let scopes: str = match k.allowed_endpoints {
+                .Some(e) => std.text.join(e, ", ")
+                .None => "all endpoints"
+            }
+            keys.push(row("scopes", scopes))
+            if k.allowed_models is .Some(models) { keys.push(row("models", std.text.join(models, ", "))) }
+            let last: str = match k.last_used_at {
+                .Some(t) => short_time(t)
+                .None => "never"
+            }
+            keys.push(row("last use", last))
+        }
+        .None => {
+            if v.key_error is .Some(err) {
+                let why = short_reason(err)
+                keys.push(row("scopes", "unavailable ($why)"))
+            }
+        }
+    }
+    keys.push(row("profile", v.account))
+    keys.push(row("model", anyr.spawn.display_model_id(v.default_model)))
+    if v.default_agent is .Some(agent) { keys.push(row("agent", agent)) }
+    keys.push(row("base url", v.base_url))
+    keys.push(row("config", v.config_path))
+    let groups: Vec<Vec<anyr.term.Label>> = [account, keys]
+    if !v.agents.is_empty() {
+        let agent_rows: Vec<anyr.term.Label> = []
+        for a in v.agents {
+            let text = match a.source {
+                .Some(source) => {
+                    let label = source.label()
+                    "${a.key_masked} · $label"
+                }
+                .None => "no key"
+            }
+            agent_rows.push(row(a.agent, text))
+        }
+        groups.push(agent_rows)
+    }
+    anyr.term.label_rows(groups)
+}
+
+/// A failed lookup in a few words for a status row: `timed out`, `offline`,
+/// `HTTP 500`. The full error stays in `--json` and `--verbose`.
+pub fn short_reason(err: str) -> str {
+    let lower = std.text.ascii_lower_str(err)
+    if lower.contains("timed out") || lower.contains("timeout") { return "timed out" }
+    if err.contains(anyr.http.KEY_REJECTED) { return "key rejected" }
+    let at: std.Result<u64, std.NotFound> = try std.text.find(err, "HTTP ")
+    if at is .Ok(i) {
+        let code = ""
+        let j = i + 5
+        while j < err.len() && err.byte(j) >= '0' && err.byte(j) <= '9' {
+            code.push(err[j..j + 1])
+            j += 1
+        }
+        if !code.is_empty() { return "HTTP $code" }
+    }
+    if lower.contains("restricted key") { return "key lacks this scope" }
+    if lower.starts_with("could not reach") { return "offline" }
+    // Anything else: its first clause, which is the subject of the error.
+    let end: u64 = 0
+    while end < err.len() && err.byte(end) != ':' && err.byte(end) != '.' { end += 1 }
+    let first = "${err[..end]}"
+    let trimmed = "${first.trim()}"
+    if trimmed.is_empty() { "error" } else { trimmed }
+}
+
+/// `2026-10-27T15:31:41Z` → `2026-10-27 15:31 UTC`; anything else unchanged.
+fn short_time(ts: str) -> str {
+    if ts.len() >= 16 && ts.ends_with("Z") && ts.byte(10) == 'T' && ts.is_char_boundary(10) && ts.is_char_boundary(16) {
+        "${ts[..10]} ${ts[11..16]} UTC"
+    } else {
+        ts.clone()
+    }
+}
+
+/// What a signed-out `status` prints: one line, then the login hint.
+pub fn render_signed_out() -> str needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    let hint = anyr.term.dim("Run `$bin login` to sign in.")
+    "Not signed in.\n$hint\n"
+}
+
+struct Who {
+    name: Option<str> = .None
+    email: Option<str> = .None
+    note: Option<str> = .None
+}
+
+fn non_empty(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+        .None => .None
+    }
+}
+
+/// The account this command targets: `--profile`, then `ANYROUTER_PROFILE`, then
+/// the active one.
+fn account_name(cfg: anyr.config.Config, flags: Map<str, anyr.parse.FlagValue>) -> str needs { anyr.Cli } {
+    match anyr.parse.string_flag(flags, "profile") {
+        .Some(p) => p.clone()
+        .None => anyr.env("ANYROUTER_PROFILE") ?? cfg.active_profile.clone()
+    }
+}
+
+fn build_view(parsed: anyr.parse.ParsedArgs, path: str) -> StatusView needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cfg = anyr.key.config_for_credential(path, parsed.flags)?
+    let account = account_name(cfg, parsed.flags)
+    let profile = anyr.key.profile_or_default(cfg, account, parsed.flags)?
+    let key = match anyr.key.resolve_api_key(parsed.flags, .Some(profile.clone())) {
+        .Some(k) => k
+        .None => fail anyr.exit.tag(anyr.exit.AUTH, anyr.help.with_bin("Not signed in. Run: {bin} login"))
+    }
+    let base_url = anyr.key.resolve_base_url(parsed.flags, .Some(profile.clone()))
+
+    let me: Option<anyr.http.MeInfo> = .None
+    let identity_error: Option<str> = .None
+    try {
+        me = .Some(anyr.http.fetch_me_within(base_url, key, IDENTITY_TIMEOUT_MS)?)
+    } catch {
+        anyr.exit.Fail { message, .. } => identity_error = .Some(message)
+    }
+    let info: Option<anyr.http.KeyInfo> = .None
+    let key_error: Option<str> = .None
+    // One lookup at a time: a gateway that never answered the first would only
+    // make the run wait twice.
+    let silent = match identity_error {
+        .Some(e) => e.starts_with(anyr.http.UNREACHABLE) && e.contains("timed out")
+        .None => false
+    }
+    if silent {
+        key_error = .Some(std.text.replace(identity_error ?? "", "/v1/me", "/v1/key"))
+    } else {
+        try {
+            info = .Some(anyr.http.fetch_key_within(base_url, key, IDENTITY_TIMEOUT_MS)?)
+        } catch {
+            anyr.exit.Fail { message, .. } => key_error = .Some(message)
+        }
+    }
+
+    let saved = anyr.identity.get(anyr.identity.read(path), account, .Some(key.clone()))
+    let username: Option<str> = .None
+    let balance: Option<f64> = .None
+    let plan_name: Option<str> = .None
+    let who = Who {}
+    match me {
+        .Some(m) => {
+            username = m.username.clone()
+            balance = m.balance
+            plan_name = m.plan.clone()
+            let key_name: Option<str> = match info {
+                .Some(k) => k.name.clone()
+                .None => Option.None
+            }
+            anyr.identity.remember(path, account, key, anyr.identity.Identity {
+                email: non_empty(m.email)
+                username: non_empty(m.username)
+                key_name
+            })
+            let display = non_empty(m.name)
+            who.name = if display.is_some() { display } else { non_empty(m.username) }
+            who.email = non_empty(m.email)
+            if who.name.is_none() && who.email.is_none() { who.note = .Some("this key has no name or email on file") }
+        }
+        .None => {
+            let why = short_reason(identity_error ?? "")
+            who.note = .Some("name and email unavailable ($why)")
+            // With the gateway down, the last good lookup still says whose
+            // account this is; the failure stays in `identity_error`.
+            if saved is .Some(s) {
+                username = s.username.clone()
+                who.name = s.username.clone()
+                who.email = s.email.clone()
+                who.note = .Some("from the last successful lookup")
+            }
+        }
+    }
+    let saved_key_name: Option<str> = match saved {
+        .Some(s) => s.key_name.clone()
+        .None => Option.None
+    }
+    StatusView {
+        account: account.clone()
+        name: who.name.clone()
+        email: who.email.clone()
+        username
+        balance
+        plan_name
+        identity_note: who.note.clone()
+        identity_error
+        key: info
+        key_error
+        saved_key_name
+        key_masked: anyr.key.mask_api_key(.Some(key.clone()))
+        default_model: anyr.spawn.display_model_id(profile.default_model_or_default())
+        default_agent: cfg.preferred_agent(anyr.parse.string_flag(parsed.flags, "tool"))
+        agents: agent_key_rows(cfg, parsed.flags)
+        config_path: path.clone()
+        base_url
+    }
+}
+
 pub fn run_whoami(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("whoami")
+    let path = anyr.config.path_for(parsed)
+    let json = parsed.flag_true("json")
+    let view: StatusView = try { build_view(parsed, path)? } catch {
+        anyr.exit.Fail { code, message, request_id } => {
+            // A missing key is an answer, not a failure: say so on stdout and
+            // keep the auth exit code. JSON keeps the error shape.
+            if !json && code == anyr.exit.AUTH {
+                anyr.out.text(render_signed_out())
+                return anyr.exit.AUTH
+            }
+            fail anyr.exit.Fail { code, message, request_id }
+        }
+    }
+    if json {
+        let v = view.json()
+        if anyr.key.load_config_if_present(path) is .Some(cfg) {
+            let rows = anyr.cmd.auth.profiles_json(cfg)
+            v = anyr.json.with(v, "profiles", rows)
+        }
+        anyr.cmd.view.print_json(move v)
+        return 0
+    }
+    anyr.out.text(view.render())
+    if parsed.flag_true("verbose") {
+        if view.identity_error is .Some(err) { std.sys.Stdio.eprintln(anyr.term.dim("account lookup: $err")) }
+        if view.key_error is .Some(err) { std.sys.Stdio.eprintln(anyr.term.dim("key lookup: $err")) }
+    }
+    0
 }

@@ -1,0 +1,133 @@
+/// Who each saved account is (src/identity.rs), kept from the last good `/v1/me`
+/// and `/v1/key` so a screen can name an account when the gateway is down. It
+/// lives beside config.yaml, never inside it: the TypeScript CLI reads that file.
+/// An entry is keyed by profile name and a short hash of its key.
+namespace anyr.identity
+
+const FILE: str = "identity-cache.json"
+
+pub struct Identity {
+    email: Option<str> = .None
+    username: Option<str> = .None
+    key_name: Option<str> = .None
+}
+
+fn non_empty(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+        .None => .None
+    }
+}
+
+/// The one name that says who this is: the email, else the username.
+pub fn Identity.who(id: Identity) -> Option<str> {
+    match id.email {
+        .Some(e) => non_empty(.Some(e.clone()))
+        .None => non_empty(id.username)
+    }
+}
+
+fn pick(first: Option<str>, second: Option<str>) -> Option<str> {
+    if first.is_some() { first.clone() } else { second.clone() }
+}
+
+/// Fields `newer` knows replace ours; a field it lacks is kept.
+fn merged(old: Identity, newer: Identity) -> Identity {
+    Identity {
+        email: pick(newer.email, old.email)
+        username: pick(newer.username, old.username)
+        key_name: pick(newer.key_name, old.key_name)
+    }
+}
+
+fn cache_path(config_path: str) -> str {
+    let dir = std.path.parent(config_path) ?? "."
+    std.path.join(dir, FILE)
+}
+
+/// The profile name and the first four bytes of the key's SHA-256, so no key is
+/// written to the file.
+pub fn entry(profile: str, key: str) -> str {
+    let hash = std.crypto.sha256(std.bytes.of_str(key))
+    let hex = "0123456789abcdef"
+    let short = std.bytes.Bytes.new()
+    for i in 0..4 {
+        short.push_byte(hex.byte((hash[i] >> 4).to_u64()))
+        short.push_byte(hex.byte((hash[i] & 0x0f).to_u64()))
+    }
+    let text = short.to_str() ?? ""
+    "$profile#$text"
+}
+
+fn text_field(v: std.json.Value, k: str) -> Option<str> {
+    match v.get_view(k) {
+        .Some(x) => match x.as_str() {
+            .Some(s) => non_empty(.Some("${s}"))
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+/// What is saved for every account. A missing or broken file is empty.
+pub fn read(config_path: str) -> std.BTreeMap<str, Identity> needs { anyr.Cli } {
+    let out: std.BTreeMap<str, Identity> = std.BTreeMap.new()
+    let path = cache_path(config_path)
+    let raw: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return out
+        std.Malformed { .. } => return out
+    }
+    let doc: std.json.Value = anyr.json.parse(raw) ?? .Null
+    match doc {
+        .Object { keys, values } => {
+            for i in 0..std.buf.len(keys) {
+                let name = std.buf.view_of(keys)[i].clone()
+                let v = std.buf.view_of(values)[i].clone()
+                let id = Identity { email: text_field(v, "email"), username: text_field(v, "username"), key_name: text_field(v, "key_name") }
+                let _ = out.insert(name, id)
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn get(store: std.BTreeMap<str, Identity>, profile: str, key: Option<str>) -> Option<Identity> {
+    match key {
+        .Some(k) => store.get_cloned(entry(profile, k))
+        .None => .None
+    }
+}
+
+/// Save what the gateway said about `profile`'s key.
+pub fn remember(config_path: str, profile: str, key: str, id: Identity) needs { anyr.Cli } {
+    let store = read(config_path)
+    let name = entry(profile, key)
+    let next = match store.get_cloned(name) {
+        .Some(old) => merged(old, id)
+        .None => id.clone()
+    }
+    let _ = store.insert(name, next)
+    let doc = anyr.json.object()
+    for k in store.keys_cloned() {
+        let v = store.get_cloned(k) ?? Identity {}
+        let row = anyr.json.object()
+        row.push("email", anyr.json.opt_s(v.email))
+        row.push("key_name", anyr.json.opt_s(v.key_name))
+        row.push("username", anyr.json.opt_s(v.username))
+        doc.push(k, (move row).finish())
+    }
+    anyr.launch_cache.write_json(cache_path(config_path), (move doc).finish())
+}
+
+/// How an account reads where accounts are listed: profile name, who it is, the
+/// key's name and the masked key.
+pub fn label(profile: str, id: Option<Identity>, key_masked: str) -> str {
+    let parts: Vec<str> = ["${profile}"]
+    if id is .Some(i) {
+        if i.who() is .Some(w) { parts.push(w.clone()) }
+        if non_empty(i.key_name) is .Some(k) { parts.push(k.clone()) }
+    }
+    parts.push("${key_masked}")
+    std.text.join(parts, " · ")
+}

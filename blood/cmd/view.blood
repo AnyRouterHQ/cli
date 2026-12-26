@@ -1,0 +1,107 @@
+/// Shared output helpers for the read commands (src/cmd/view.rs).
+namespace anyr.cmd.view
+
+/// The one way a command prints its `--json` answer: `{"ok":true,"data":…}`.
+pub fn print_json(move value: std.json.Value) needs { anyr.Cli } {
+    anyr.exit.print_data(value)
+}
+
+fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in std.text.chars(s) { n += 1 }
+    n
+}
+
+fn fit(s: str, width: u64) -> str {
+    let n = char_count(s)
+    if n <= width {
+        let out = "$s"
+        for _ in n..width { out.push(" ") }
+        return out
+    }
+    let out = ""
+    let taken: u64 = 0
+    for c in std.text.chars(s) {
+        if taken + 1 >= width { break }
+        out.push_char(c)
+        taken += 1
+    }
+    out.push("…")
+    out
+}
+
+/// Aligned columns on a terminal, tab-separated when piped.
+pub fn render_table(headers: [str], rows: Vec<Vec<str>>, tty: bool) -> str needs { anyr.Cli } {
+    let out = ""
+    if !tty {
+        for r in rows {
+            out.push(std.text.join(r, "\t"))
+            out.push("\n")
+        }
+        return out
+    }
+    let widths: Vec<u64> = []
+    for i in 0..headers.len() {
+        let w = headers[i].len()
+        for r in rows { w = std.num.max(w, char_count(r[i])) }
+        widths.push(std.num.min(w, 48))
+    }
+    let head: Vec<str> = []
+    for i in 0..headers.len() { head.push(fit(headers[i].upper(), widths[i])) }
+    let title = std.text.join(head, "  ")
+    out.push(anyr.term.dim("${title.trim_end()}"))
+    out.push("\n")
+    for r in rows {
+        let line: Vec<str> = []
+        for i in 0..widths.len() { line.push(fit(r[i], widths[i])) }
+        let text = std.text.join(line, "  ")
+        out.push(text.trim_end())
+        out.push("\n")
+    }
+    out
+}
+
+pub fn print_table(headers: [str], rows: Vec<Vec<str>>) needs { anyr.Cli } {
+    anyr.out.text(render_table(headers, rows, std.sys.Stdio.is_tty(1)))
+}
+
+/// `--limit` must be a whole number in `1..=max`.
+pub fn parse_limit(raw: Option<str>, max: u64) -> Option<u64> fails { anyr.exit.Fail } {
+    let text = match raw {
+        .Some(t) => t
+        .None => return .None
+    }
+    let n = std.num.parse_u64(text) ?? 0
+    if n >= 1 && n <= max { return .Some(n) }
+    fail anyr.exit.usage("--limit must be a number from 1 to $max.")
+}
+
+/// A JSON field as a table cell: `-` when missing, null or empty.
+pub fn text(v: Option<std.json.Value>) -> str {
+    match v {
+        .None => "-"
+        .Some(x) => match x {
+            .Null => "-"
+            .Str { value } => if value.is_empty() { "-" } else { value.clone() }
+            _ => anyr.json.compact(x)
+        }
+    }
+}
+
+/// `YYYY-MM-DD HH:MM` in the local zone (UTC where the OS has no zone info).
+pub fn local_time(iso: str) -> str needs { anyr.Cli } {
+    let secs = match anyr.civil.parse_utc(iso) {
+        .Some(s) => s
+        .None => return iso.clone()
+    }
+    let offset: i64 = std.sys.Clock.zone_offset(std.time.Timestamp { ns: secs * 1_000_000_000 }) ?? 0
+    let local = secs + offset
+    let day = anyr.civil.ymd(local)
+    let rest = local % 86_400
+    if rest < 0 { rest += 86_400 }
+    let h = two(rest / 3600)
+    let m = two(rest % 3600 / 60)
+    "$day $h:$m"
+}
+
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }

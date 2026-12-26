@@ -1,10 +1,194 @@
 /// `anyr account` and `anyr logout` (src/cmd/account.rs).
 namespace anyr.cmd.account
 
-pub fn run_account(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("account")
+/// Remove account `name` and unbind the agents that launched with it. Returns
+/// those agents. The caller has already moved off the active account.
+pub fn remove_account(mut cfg: anyr.config.Config, name: str) -> Vec<str> fails { anyr.exit.Fail } {
+    if cfg.profiles.remove(name).is_none() {
+        fail anyr.exit.tag(anyr.exit.NOT_FOUND, "Account \"$name\" was not found.")
+    }
+    cfg.rebind_agents(name, .None)
 }
 
 pub fn run_logout(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    fail anyr.cmd.dispatch.not_built("logout")
+    let path = anyr.config.path_for(parsed)
+    let name = match clear_keys(path, anyr.parse.string_flag(parsed.flags, "profile"))? {
+        .Some(n) => n
+        .None => return already_signed_out(parsed)
+    }
+    if parsed.flag_true("json") {
+        print_logged_out(anyr.json.s(name))
+        return 0
+    }
+    let mark = anyr.term.ok("Logged out")
+    let shown = anyr.term.accent(name)
+    anyr.out.line("$mark  cleared keys for $shown")
+    0
+}
+
+fn print_logged_out(move name: std.json.Value) needs { anyr.Cli } {
+    let data = anyr.json.object()
+    data.push("logged_out", name)
+    anyr.cmd.view.print_json((move data).finish())
+}
+
+/// Remove the keys of `account` (the active one when none). The name when a key
+/// was removed, `.None` when there was nothing to remove.
+pub fn clear_keys(path: str, account: Option<str>) -> Option<str> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cfg = match anyr.config.load_config(path)? {
+        .Some(c) => c
+        .None => return .None
+    }
+    let name = account.clone() ?? cfg.active_profile.clone()
+    let profile = match cfg.profiles.get_cloned(name) {
+        .Some(p) => p
+        .None => fail anyr.exit.err("Account \"$name\" was not found.")
+    }
+    if profile.api_key.is_none() && profile.management_key.is_none() { return .None }
+    profile.api_key = .None
+    profile.management_key = .None
+    let _ = cfg.profiles.insert(name.clone(), profile)
+    anyr.config.write_config(cfg, path)?
+    .Some(name)
+}
+
+fn already_signed_out(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } {
+    if parsed.flag_true("json") { print_logged_out(anyr.json.null()) }
+    else { anyr.out.line("Already signed out.") }
+    0
+}
+
+/// `account use <name> [--agent <id>]`; `auth switch` calls it too.
+pub fn run_account_use(parsed: anyr.parse.ParsedArgs, name: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.path_for(parsed)
+    if anyr.cmd.models.flag_agent(parsed) is .Some(agent) {
+        return anyr.cmd.models.save_agent_account(path, agent, name)?
+    }
+    let cfg = existing_config(path)?
+    anyr.config.set_active_profile(mut cfg, name)?
+    anyr.config.write_config(cfg, path)?
+    let mark = anyr.term.ok("Switched")
+    let shown = anyr.term.accent(name)
+    anyr.out.line("$mark  active account  $shown")
+    0
+}
+
+fn existing_config(path: str) -> anyr.config.Config needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match anyr.config.load_config(path)? {
+        .Some(c) => c
+        .None => fail anyr.key.no_key_error()
+    }
+}
+
+fn argument(parsed: anyr.parse.ParsedArgs, i: u64, usage: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if i < parsed.passthrough.len() { return parsed.passthrough[i].clone() }
+    fail anyr.cmd.dispatch.hint(usage)
+}
+
+fn check_name(name: str) fails { anyr.exit.Fail } {
+    if !anyr.config.valid_account_name(name) {
+        fail anyr.exit.err("Invalid account name \"$name\". Use letters, digits, \".\", \"_\", \"-\".")
+    }
+}
+
+pub fn run_account(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let path = anyr.config.path_for(parsed)
+    let sub = if parsed.passthrough.is_empty() { "list" } else { parsed.passthrough[0].clone() }
+    // `ls` and `rm` are hidden aliases, matching the other list/remove verbs.
+    match sub {
+        "list" | "ls" => list(parsed, path)?
+        "use" => {
+            if parsed.flag_true("clear") {
+                let agent = match anyr.cmd.models.flag_agent(parsed) {
+                    .Some(a) => a
+                    .None => fail anyr.cmd.dispatch.hint("--clear needs an agent: {bin} account use --agent <agent> --clear")
+                }
+                return anyr.cmd.models.clear_agent_account(path, agent)?
+            }
+            let name = argument(parsed, 1, "Usage: {bin} account use <name>")?
+            run_account_use(parsed, name)?
+        }
+        "add" => {
+            let name = if parsed.passthrough.len() > 1 { parsed.passthrough[1].clone() } else { anyr.config.DEFAULT_PROFILE.clone() }
+            check_name(name)?
+            let next = parsed.copy_of()
+            next.set_value("profile", name)
+            next.command = "login"
+            next.passthrough = []
+            next.raw_from = .None
+            anyr.cmd.login.run_login(next)?
+        }
+        "rename" => rename(parsed, path)?
+        "remove" | "rm" => remove(parsed, path)?
+        other => fail anyr.cmd.dispatch.hint("Unknown account subcommand \"$other\". Try: list | use | add | rename | remove")
+    }
+}
+
+fn list(parsed: anyr.parse.ParsedArgs, path: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let cfg = existing_config(path)?
+    if parsed.flag_true("json") {
+        let rows: Vec<std.json.Value> = []
+        for name in cfg.profiles.keys_cloned() {
+            let p = cfg.profiles.get_cloned(name) ?? anyr.config.Profile.empty()
+            let row = anyr.json.object()
+            row.push("active", anyr.json.b(name == cfg.active_profile))
+            row.push("default_model", anyr.json.s(p.default_model_or_default()))
+            row.push("has_key", anyr.json.b(!(p.api_key.clone() ?? "").is_empty()))
+            row.push("name", anyr.json.s(name))
+            rows.push((move row).finish())
+        }
+        anyr.cmd.view.print_json(anyr.json.array(move rows))
+        return 0
+    }
+    for name in cfg.profiles.keys_cloned() {
+        let p = cfg.profiles.get_cloned(name) ?? anyr.config.Profile.empty()
+        let marker = if name == cfg.active_profile { "*" } else { " " }
+        let shown = anyr.term.accent(name)
+        let model = anyr.term.model_id(anyr.spawn.display_model_id(p.default_model_or_default()))
+        let key = anyr.key.mask_api_key(p.api_key)
+        anyr.out.line("$marker $shown  $model  $key")
+    }
+    if cfg.profiles.is_empty() {
+        let hint = anyr.help.with_bin("No accounts. Run: {bin} login")
+        anyr.out.line(anyr.term.dim(hint))
+    }
+    0
+}
+
+fn rename(parsed: anyr.parse.ParsedArgs, path: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let old = argument(parsed, 1, "Usage: {bin} account rename <old> <new>")?
+    let new = argument(parsed, 2, "Usage: {bin} account rename <old> <new>")?
+    check_name(new)?
+    let cfg = existing_config(path)?
+    let profile = match cfg.profiles.remove(old) {
+        .Some(p) => p
+        .None => fail anyr.exit.tag(anyr.exit.NOT_FOUND, "Account \"$old\" was not found.")
+    }
+    if cfg.profiles.contains(new) { fail anyr.exit.err("Account \"$new\" already exists.") }
+    let _ = cfg.profiles.insert(new.clone(), profile)
+    if cfg.active_profile == old { cfg.active_profile = new.clone() }
+    let _ = cfg.rebind_agents(old, .Some(new.clone()))
+    anyr.config.write_config(cfg, path)?
+    let mark = anyr.term.ok("Renamed")
+    let shown = anyr.term.accent(new)
+    anyr.out.line("$mark  $old → $shown")
+    0
+}
+
+fn remove(parsed: anyr.parse.ParsedArgs, path: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let name = argument(parsed, 1, "Usage: {bin} account remove <name>")?
+    let cfg = existing_config(path)?
+    if cfg.active_profile == name {
+        fail anyr.cmd.dispatch.hint("\"$name\" is the active account. Switch first: {bin} account use <other>")
+    }
+    let unbound = remove_account(mut cfg, name)?
+    anyr.config.write_config(cfg, path)?
+    let mark = anyr.term.ok("Removed")
+    let shown = anyr.term.accent(name)
+    anyr.out.line("$mark  removed $shown")
+    if !unbound.is_empty() {
+        let who = std.text.join(unbound, ", ")
+        anyr.out.line(anyr.term.dim("Unbound $who. An unbound agent uses the active account ${cfg.active_profile}."))
+    }
+    0
 }

@@ -1,6 +1,73 @@
-/// `anyr models` (src/cmd/models.rs). Not in the Blood build yet.
+/// `anyr models` (src/cmd/models.rs). Not in the Blood build yet. The agent
+/// binding helpers below are real: `account` and `keys` use them, keep them.
 namespace anyr.cmd.models
 
 pub fn run_models_cli(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     fail anyr.cmd.dispatch.not_built("models")
+}
+
+/// `--agent`, canonical.
+pub fn flag_agent(parsed: anyr.parse.ParsedArgs) -> Option<str> {
+    match anyr.parse.string_flag(parsed.flags, "agent") {
+        .Some(s) => .Some(anyr.spawn.canonical_tool(s))
+        .None => .None
+    }
+}
+
+/// The id of a coding agent in the table, or the error that lists them.
+pub fn known_agent(name: str) -> str fails { anyr.exit.Fail } {
+    match anyr.agents.agent(name) {
+        .Some(a) => a.id.clone()
+        .None => {
+            let known = std.text.join(anyr.agents.ids(), ", ")
+            fail anyr.exit.err("Unknown coding agent \"$name\". Known: $known.")
+        }
+    }
+}
+
+fn existing_config(path: str) -> anyr.config.Config needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match anyr.key.load_config_if_present(path) {
+        .Some(c) => c
+        .None => fail anyr.key.no_key_error()
+    }
+}
+
+/// `account use <name> --agent <id>`.
+pub fn save_agent_account(path: str, name: str, profile: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let agent = known_agent(name)?
+    let cfg = existing_config(path)?
+    if !cfg.profiles.contains(profile) { fail anyr.exit.err("Account \"$profile\" was not found.") }
+    let binding = cfg.agents.get_cloned(agent) ?? anyr.config.AgentBinding.empty()
+    binding.profile = .Some(profile.clone())
+    let _ = cfg.agents.insert(agent.clone(), binding)
+    anyr.config.write_config(cfg, path)?
+    let mark = anyr.term.ok("Switched")
+    let shown = anyr.term.accent(profile)
+    anyr.out.line("$mark  $agent account  $shown")
+    0
+}
+
+/// `account use --agent <id> --clear`.
+pub fn clear_agent_account(path: str, name: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let agent = known_agent(name)?
+    let cfg = existing_config(path)?
+    if cfg.agents.get_cloned(agent) is .Some(found) {
+        let binding = found
+        binding.profile = .None
+        let _ = cfg.agents.insert(agent.clone(), binding)
+    }
+    cfg.prune_empty_agents()
+    anyr.config.write_config(cfg, path)?
+    let mark = anyr.term.ok("Cleared")
+    let active = anyr.term.accent(cfg.active_profile)
+    anyr.out.line("$mark  $agent uses the active account  $active")
+    let own: str = match cfg.agent_binding(agent) {
+        .Some(b) => b.api_key.clone() ?? ""
+        .None => ""
+    }
+    if !own.trim().is_empty() {
+        let hint = anyr.help.with_bin("$agent still has its own key, which wins. Remove it: {bin} keys unset --agent $agent")
+        anyr.out.line(anyr.term.dim(hint))
+    }
+    0
 }
