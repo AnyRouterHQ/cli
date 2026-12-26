@@ -412,6 +412,12 @@ def cmd_build(args: argparse.Namespace) -> None:
     if os.name != "nt":
         subprocess.run(["strip", str(dest)], check=False)
         codesign(dest)
+    if args.dist:
+        if not target:
+            die("--dist needs --target: the asset name comes from the target")
+        dist = Path(args.dist)
+        dist.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(dest, dist / target["asset"])
     record = {"kind": "build", "lang": lang["id"], "target": args.target or "local",
               "clean": clean, "warm": warm, "bytes": dest.stat().st_size,
               "compiler": command_line(lang["version_cmd"].split(), ROOT), "command": command,
@@ -421,6 +427,17 @@ def cmd_build(args: argparse.Namespace) -> None:
                record)
     print(json.dumps(record, indent=2))
     print(f"binary: {dest}")
+
+
+def cmd_matrix(args: argparse.Namespace) -> None:
+    """GitHub Actions outputs: every build target, and every language with a binary."""
+    langs = [lang for lang in load_langs().values()
+             if lang["build"] and not (args.released and lang["status"] == "partial")]
+    build = [{"lang": lang["id"], "experimental": lang["status"] != "shipping",
+              **{k: t[k] for k in ("target", "triple", "runner", "asset", "blocking", "run")}}
+             for lang in langs for t in lang["targets"]]
+    print(f"build={json.dumps(build)}")
+    print(f"langs={json.dumps([lang['id'] for lang in langs])}")
 
 
 # ---------------------------------------------------------------- bench
@@ -600,7 +617,9 @@ def markdown(record: dict) -> str:
     summary, builds = [], []
     for lang_id, lang in langs.items():
         test = lang.get("test")
-        size = lang["builds"].get("linux-x86_64", {}).get("bytes")
+        # A local run has one "local" build instead of named targets.
+        builds_of = lang["builds"]
+        size = (builds_of.get("linux-x86_64") or builds_of.get("local") or {}).get("bytes")
         passed = f"{test['passed']}/{test['applicable']}" if test else "-"
         summary.append([lang["name"], lang["status"], mib(size), passed, lang["loc"],
                         lang["notes"]])
@@ -678,7 +697,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("lang")
     p.add_argument("--target", help="a target from langs.json (default: this host)")
     p.add_argument("--out")
+    p.add_argument("--dist", help="also copy the binary there under its release asset name")
     p.set_defaults(func=cmd_build)
+
+    p = sub.add_parser("matrix", help="CI matrix from langs.json")
+    p.add_argument("--released", action="store_true", help="leave out partial languages")
+    p.set_defaults(func=cmd_matrix)
 
     p = sub.add_parser("bench", help="interleaved startup and latency of two binaries")
     p.add_argument("a")

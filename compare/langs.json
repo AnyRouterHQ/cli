@@ -79,7 +79,7 @@
         "runner": "windows-latest",
         "blocking": true,
         "run": true,
-        "cross": false,
+        "cross": true,
         "asset": "anyr-rust-windows-x86_64.exe"
       }
     ],
@@ -160,7 +160,7 @@
         "runner": "windows-latest",
         "blocking": false,
         "run": true,
-        "cross": false,
+        "cross": true,
         "asset": "anyr-blood-windows-x86_64.exe"
       }
     ],
@@ -173,7 +173,7 @@
     ],
     "notes": "Experimental. Release build (blood default), BLOOD_CPU=generic. TLS and crypto are unaudited.",
     "touch": "blood/main.blood",
-    "fetch": null,
+    "fetch": "blood pkg fetch",
     "scratch_env": {
       "BLOOD_CACHE_DIR": "{scratch}/cache"
     }
