@@ -202,7 +202,17 @@ pub fn get_within(url: str, ms: u64) -> Option<anyr.http.Reply> needs { anyr.Cli
 }
 
 /// True when something answers; any status counts.
-pub fn http_probe_listening(url: str) -> bool needs { anyr.Cli } { get_within(url, 800).is_some() }
+pub fn http_probe_listening(url: str) -> bool needs { anyr.Cli } {
+    // The body is not read: one that cannot be taken still came from a server.
+    try {
+        let sent = anyr.http.open(anyr.http.Call { method: .Get, url: url.clone(), limits: anyr.http.Limits.within(800) })?
+        let (_, wire) = anyr.http.split_streamed(move sent)
+        wire.close()
+        true
+    } catch {
+        anyr.http.NoAnswer { .. } => false
+    }
+}
 
 fn trim_slash(s: str) -> str {
     let end = s.len()

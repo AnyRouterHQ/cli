@@ -29,8 +29,6 @@ pub struct Reply {
     /// Names lowercased.
     headers: Vec<(str, str)> = []
     body: str = ""
-    /// Why the body could not be read to its end; empty when it was.
-    cut: str = ""
     /// The failed reply's `x-request-id` or `cf-ray`; empty on success.
     request_id: str = ""
 }
@@ -518,8 +516,8 @@ pub fn save_get(c: Call, dest: str) -> Saved needs { anyr.Cli } fails { NoAnswer
 
 // --- whole replies -----------------------------------------------------------
 
-/// The body, whole and capped at 10 MiB, and why it stopped early if it did.
-/// An unreadable or oversized one is "".
+/// The body, whole and capped at 10 MiB, and why it could not be taken if it
+/// could not: the body is then "".
 fn read_body(move body: anyr.wire.Stream) -> (str, str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls } {
     let raw: Vec<u8> = []
     let stream = move body
@@ -536,7 +534,8 @@ fn read_body(move body: anyr.wire.Stream) -> (str, str) needs { std.sys.Net, std
         }
     }
     (move stream).close()
-    if !cut.is_empty() || large { return ("", cut) }
+    if !cut.is_empty() { return ("", cut) }
+    if large { return ("", "it is larger than 10 MB") }
     // The models list is gzip again inside the transfer's own.
     for _ in 0..2 {
         match gunzip(raw.view_of()) {
@@ -544,7 +543,7 @@ fn read_body(move body: anyr.wire.Stream) -> (str, str) needs { std.sys.Net, std
             .None => break
         }
     }
-    (std.text.from_utf8(raw) ?? "", cut)
+    try { (std.text.from_utf8(raw)?, "") } catch { std.Malformed { .. } => ("", "it is not UTF-8 text") }
 }
 
 /// Every member of a gzip stream; None for anything else.
@@ -672,8 +671,17 @@ pub fn send_once(c: Call) -> Reply needs { anyr.Cli } fails { NoAnswer } { send_
 /// `send_once` with the proxy variables in hand, on any thread.
 pub fn send_over(c: Call, env: std.BTreeMap<str, str>) -> Reply needs { Online } fails { NoAnswer } {
     let Streamed { status, headers, request_id, body } = open_following(c, env)?
-    let (text, cut) = read_body(move body)
-    Reply { status, headers, request_id, body: move text, cut: move cut }
+    let (text, lost) = read_body(move body)
+    // Half a 2xx reply, or none, must not pass for the answer. A failed status
+    // says enough without its body.
+    if !lost.is_empty() && status >= 200 && status < 300 {
+        let shown: str = match anyr.url.parse(c.url) {
+            .Some(u) => u.href()
+            .None => anyr.url.redact(c.url)
+        }
+        fail NoAnswer { message: "Could not read the reply from ${c.service}: $shown: $lost", reset: false }
+    }
+    Reply { status, headers, request_id, body: move text }
 }
 
 /// Send `c`; a request with no HTTP answer is a command failure.
