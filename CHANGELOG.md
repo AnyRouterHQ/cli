@@ -10,6 +10,41 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.62](https://github.com/AnyRouterHQ/cli/compare/v0.1.61...v0.1.62) (2026-12-27)
+
+
+### Bug Fixes
+
+* **blood:** copy, follow and list odd files like Rust ([456fa19](https://github.com/AnyRouterHQ/cli/commit/456fa19505558df1e9f193790a23e6be23b7ff9e))
+* **blood:** follow links and write files in place ([07cdb60](https://github.com/AnyRouterHQ/cli/commit/07cdb6008e31a15af110db2ffddee7b4485b8904))
+* **blood:** keep the URL password off the screen, fail on a cut reply, name errno and certificate faults ([81c651e](https://github.com/AnyRouterHQ/cli/commit/81c651ef3f5cbd405b1403b733712ed376b853be))
+* **blood:** make every shared test pass on Windows ([8a83613](https://github.com/AnyRouterHQ/cli/commit/8a836134e16b305e0006dfa6e3e70372743dd1f9))
+* **blood:** open closed standard streams on /dev/null before main ([d26a59b](https://github.com/AnyRouterHQ/cli/commit/d26a59bfca2356cbce60e3d10fc8251516add681))
+* **blood:** read base URLs, proxies and replies as Rust does ([9d333cb](https://github.com/AnyRouterHQ/cli/commit/9d333cbb90582048b31a0c1ab9a54f76ada1b6b4))
+* **blood:** read piped stdin of any size like Rust ([9a86d54](https://github.com/AnyRouterHQ/cli/commit/9a86d54d9f4ee8336017e6166235206ea5cf1f22))
+* **blood:** refuse a key that cannot go in a header ([af9e221](https://github.com/AnyRouterHQ/cli/commit/af9e2212a48cd167626af421ba84d88d33beb7cb))
+* **blood:** relay takes requests as large as Rust does ([4ae0cfd](https://github.com/AnyRouterHQ/cli/commit/4ae0cfdfe012e34c9d1f01840f767284ed6c7623))
+* **blood:** report a failed stdout write and wait on a non-blocking pipe ([0f450ec](https://github.com/AnyRouterHQ/cli/commit/0f450ec4096473cafe96e637b5f5284a3ae64664))
+* **blood:** say errors in plain words ([ef57808](https://github.com/AnyRouterHQ/cli/commit/ef578088907535285dddf0a3b4d11f0680f18b41))
+* **blood:** say why a relayed connect failed, close a failed TLS socket once ([1675ba8](https://github.com/AnyRouterHQ/cli/commit/1675ba8836e0777f83cf1ccb8272131f682d68ab))
+* build the browser version again, allow for how macOS runs a broken agent ([6f4de17](https://github.com/AnyRouterHQ/cli/commit/6f4de17e2c81d5aaa8e0fbdecc3ea245f0dbdadb))
+* **chat:** do not read an empty finish_reason as the end of a reply ([a86e050](https://github.com/AnyRouterHQ/cli/commit/a86e050896434828804c5f7dc58a2db4e26222d2))
+* **cli:** handle stdout errors instead of aborting ([9447794](https://github.com/AnyRouterHQ/cli/commit/94477942b2d71eccbc1ff8e0826f3c746ca0996b))
+* **cli:** print no control bytes with empty lists and failed turns ([1da607e](https://github.com/AnyRouterHQ/cli/commit/1da607ebbe53a55707a4fab767f6be246c80d742))
+* **cli:** read the environment and arguments without panicking ([dfc69f3](https://github.com/AnyRouterHQ/cli/commit/dfc69f3ac4ddf062d511a89114c167ef249c2475))
+* **config:** keep settings in the user's home when Windows sets no HOME ([09164a2](https://github.com/AnyRouterHQ/cli/commit/09164a244bfd1368ca1545eb8e887aacff28cb7e))
+* **config:** refuse a base URL without a host ([d9add9d](https://github.com/AnyRouterHQ/cli/commit/d9add9dea9f8673831c8f0710584ac1ea1185b1e))
+* **http:** fail on a reply that is cut off ([834a083](https://github.com/AnyRouterHQ/cli/commit/834a083ce52a987efd3a918eb561820df7c50946))
+* **http:** fail on a reply that is too big or not text ([469505a](https://github.com/AnyRouterHQ/cli/commit/469505a0864a242a27344e0e5408772b7891d01e))
+* **http:** reach a proxy named by an IPv6 address ([566ccef](https://github.com/AnyRouterHQ/cli/commit/566ccef3ade1098aad3d2a402e7004bfca76638e))
+* **http:** sign in to a plain-http proxy ([faccb8a](https://github.com/AnyRouterHQ/cli/commit/faccb8a407ec3b9648541538cef81093b2df5565))
+* keep a base URL password off the screen, fail on a cut chunked reply ([126306f](https://github.com/AnyRouterHQ/cli/commit/126306ffcc336892d63a68069f254a242ee5e4bb))
+* **launcher:** rank names with accents by characters, not bytes ([0212af0](https://github.com/AnyRouterHQ/cli/commit/0212af049878fdb09f66bb0265762882e83e695b))
+* **logs:** refuse flags a single log or session list cannot use ([884054a](https://github.com/AnyRouterHQ/cli/commit/884054abf23947b279d516c432a932b3a6f6c89a))
+* **models:** keep a huge context length from printing as -1 ([78c6c37](https://github.com/AnyRouterHQ/cli/commit/78c6c372bc5ced8cc56db110746974964f3aeedb))
+* **update:** free the update lock at once ([c8b3154](https://github.com/AnyRouterHQ/cli/commit/c8b3154951280c187b5e10c0792815a9d3244130))
+* **update:** keep an update staged by another install ([9ce6c56](https://github.com/AnyRouterHQ/cli/commit/9ce6c56b9404a8a983b19179cf2e2385fad4c015))
+
 ## [0.1.61](https://github.com/AnyRouterHQ/cli/compare/v0.1.60...v0.1.61) (2026-12-27)
 
 
