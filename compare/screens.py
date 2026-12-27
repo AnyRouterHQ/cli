@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import errno
+import hashlib
 import json
 import os
 import pty
@@ -59,10 +60,16 @@ CLOCK_RE = diff.re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
 DEVICE_RE = diff.re.compile(r"\b[a-z]+-[a-z]+-\d+\b")
 PID_RE = diff.re.compile(r"\bpid \d+\b")
 UP_RE = diff.re.compile(r"\bup \d+s\b")
-WAIT_RE = diff.re.compile(r"\bin \d+(?:\.\d+)?s\b")
-ATTEMPT_RE = diff.re.compile(r"\(attempt \d+\)")
-MS_RE = diff.re.compile(r"\b\d+ms\b")
-VOLATILE = (CLOCK_RE, DEVICE_RE, PID_RE, UP_RE, WAIT_RE, ATTEMPT_RE, MS_RE)
+# The digits only. A fixed width, so "9ms" and "250ms" do not shift the line.
+NUMBER_WIDTH = 6
+NUMBER_RES = (
+    diff.re.compile(r"first token (\d+(?:\.\d+)?)"),
+    diff.re.compile(r"(?i)(?:pre)?connecting in (\d+(?:\.\d+)?)"),
+    diff.re.compile(r"\bin (\d+(?:\.\d+)?)s\b"),
+    diff.re.compile(r"\b(\d+)ms\b"),
+    diff.re.compile(r"\(attempt (\d+)\)"),
+)
+VOLATILE = (CLOCK_RE, DEVICE_RE, PID_RE, UP_RE)
 
 SIZES = ((80, 24), (120, 40), (40, 12), (20, 6))
 TERMS = (
@@ -96,7 +103,8 @@ MASKS = (
     "The blink attribute: it turns on and off with the clock.",
     "ISO timestamps, unix times, uuids, versions, (built ...), ports and the throwaway home: same stand-ins as compare/diff.py.",
     "A clock written HH:MM or HH:MM:SS: the time of day is not behaviour.",
-    "A relay device name (word-word-number), its pid, 'up Ns', 'in Ns', '(attempt N)' and 'Nms': the name is random and the rest is how long something took.",
+    "A relay device name (word-word-number) and its pid and 'up Ns': the name is random and the rest is how long something took.",
+    "The digits in 'first token Nms', 'connecting in N.Ns' and '(attempt N)': the number's width, not the words around it.",
     "A relay log line that is only a time plus 'reconnecting' or 'connect failed': how many retries fit before the snapshot depends on the clock.",
     "The cell a hidden cursor sits on: a hidden cursor is not on the screen. Whether it is shown is still compared.",
 )
@@ -1120,20 +1128,23 @@ class Session:
             timeout = min(0.04, max(0.0, end - time.monotonic()))
             readable, _, _ = select.select([self.master], [], [], timeout)
             if readable:
-                before = self.term.plain()
+                before = _still(self.term.plain())
                 self.read_ready()
-                if self.term.plain() != before:
+                picture = _still(self.term.plain())
+                if picture != before:
                     got = True
                     last_byte = time.monotonic()
-                picture = self.term.plain()
+                # A spinner or a "connecting" line that is not changing is the
+                # screen. Waiting out a dial that never finishes burns the cap.
                 if picture == seen:
                     if stable_at is None:
                         stable_at = time.monotonic()
                     elif (
                         time.monotonic() - stable_at >= STABLE_S
                         and got
-                        and not _in_flight(picture)
                         and time.monotonic() - start >= hold
+                        and not _in_flight(picture)
+                        and "loading" not in picture
                     ):
                         return
                 else:
@@ -1141,9 +1152,11 @@ class Session:
                     stable_at = time.monotonic()
                 continue
             now = time.monotonic()
-            if _in_flight(self.term.plain()):
-                continue
             held = now - start >= hold
+            plain = self.term.plain()
+            pending = _in_flight(plain) or "loading" in plain
+            if pending:
+                continue
             if got and now - last_byte >= QUIET_S and held and _waiting(self.proc.pid if self.proc else 0):
                 return
             if got and now - last_byte >= QUIET_S * 3 and held:
@@ -1151,6 +1164,47 @@ class Session:
             if not need_output and not got and held and now - start >= QUIET_S and _waiting(self.proc.pid if self.proc else 0):
                 return
         self.read_ready()
+
+
+def _cursor(term: Term) -> tuple:
+    """Cursor column after timer digits are stood in at a fixed width.
+
+    A wider number pushes the cursor one column over. The words around it did
+    not move, so the compared column must not either.
+    """
+    shown, y, x = term.cursor_compare()
+    if not shown or y is None or x is None or y >= term.rows:
+        return (shown, y, x)
+    raw = []
+    col_of = []
+    for cx in range(term.cols):
+        cell = term.grid[y][cx]
+        if cell["skip"]:
+            continue
+        text = " " if cell["hidden"] else (cell["text"] or " ")
+        for ch in text:
+            raw.append(ch)
+            col_of.append(cx)
+    spans = _number_spans("".join(raw))
+    # Map the cursor's column to an index in that string.
+    index = 0
+    for i, col in enumerate(col_of):
+        if col >= x:
+            index = i
+            break
+    else:
+        index = len(col_of)
+    delta = 0
+    for start, end in spans:
+        if end <= index:
+            delta += NUMBER_WIDTH - (end - start)
+        elif start < index:
+            return (True, y, col_of[start] if start < len(col_of) else x)
+    return (True, y, x + delta)
+
+
+def _still(text: str) -> str:
+    return "".join("*" if ch in SPINNERS else ch for ch in text)
 
 
 def _in_flight(text: str) -> bool:
@@ -1234,6 +1288,41 @@ def _spans(text: str, homes: list[str], bins: list[str], ports: list[int], versi
     return found
 
 
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    if not spans:
+        return []
+    spans = sorted(spans)
+    merged = [spans[0]]
+    for start, end in spans[1:]:
+        prev_s, prev_e = merged[-1]
+        if start <= prev_e:
+            merged[-1] = (prev_s, max(prev_e, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _number_spans(raw: str) -> list[tuple[int, int]]:
+    found = []
+    for pattern in NUMBER_RES:
+        for match in pattern.finditer(raw):
+            found.append(match.span(1))
+    return _merge_spans(found)
+
+
+def _mask_numbers(raw: str, spans: list[tuple[int, int]]) -> str:
+    if not spans:
+        return raw
+    parts = []
+    at = 0
+    for start, end in spans:
+        parts.append(raw[at:start])
+        parts.append("X" * NUMBER_WIDTH)
+        at = end
+    parts.append(raw[at:])
+    return "".join(parts)
+
+
 def picture(term: Term, homes, bins, ports, versions) -> tuple:
     """Text (masked), the style of every cell that is not masked, and the cursor."""
     texts = []
@@ -1258,14 +1347,24 @@ def picture(term: Term, homes, bins, ports, versions) -> tuple:
                 owners.append(index)
         raw = "".join(chars)
         # Spans use the real text, so a clock's digits are not compared as colour.
+        numbers = _number_spans(raw)
         masked = set()
         for a, b in _spans(raw, homes, bins, ports, versions):
             masked.update(owners[a:b])
+        for a, b in numbers:
+            masked.update(owners[a:b])
+        # The run id differs per build. The text is rewritten; its cells are not a colour.
+        for match in diff.RUN_RE.finditer(raw):
+            masked.update(owners[match.start():match.end()])
         for pattern in VOLATILE:
             raw = pattern.sub(lambda m: "X" * len(m.group(0)), raw)
+        raw = _mask_numbers(raw, numbers)
         # A longer device name shifts the rest of a padded line. One stand-in.
         device_line = "Device" in raw and "foreground" in raw
         raw = diff.re.sub(r"Device\s+X+\s+X+,\s+X+,", "Device DEVICE,", raw)
+        # A narrow window cuts the name off, so the two stand-ins are different widths.
+        if "Device" in raw and "…" in raw:
+            raw = diff.re.sub(r"Device\s+X.*", "Device DEVICE", raw)
         raw = raw.rstrip()
         stripped = raw.strip()
         # One more retry means one more log line. That is how long the dial took.
@@ -1283,6 +1382,11 @@ def picture(term: Term, homes, bins, ports, versions) -> tuple:
                     cell["under"], cell["reverse"], cell["strike"],
                     " " if cell["hidden"] else (cell["text"] or " "),
                 ))
+        # A space's colour is padding. The words are what a person sees.
+        style_row = [
+            item for item in style_row
+            if item is None or (item[-1] != " " and item[-1] != "")
+        ]
         texts.append(diff.normalise(raw, homes, bins, ports, versions))
         if device_line:
             styles.append(tuple(None for _ in cells))
@@ -1291,7 +1395,7 @@ def picture(term: Term, homes, bins, ports, versions) -> tuple:
     while len(texts) < term.rows:
         texts.append("")
         styles.append(tuple())
-    return (tuple(texts), tuple(styles), term.cursor_compare())
+    return (tuple(texts), tuple(styles), _cursor(term))
 
 
 def render_side(left: Term, right: Term, homes, bins, ports, versions) -> str:
@@ -1443,7 +1547,8 @@ def play(runner: diff.Runner, binary: Path, case: dict, run: str) -> dict:
     error = None
     try:
         try:
-            open_cap = 16.0 if case["name"] == "relay" else OPEN_CAP_S
+            # The relay's first connect can take a few seconds. Wait it out, then keep steps short.
+            open_cap = 8.0 if case["name"] == "relay" else OPEN_CAP_S
             session.settle(open_cap, need_output=True)
             frames.append(session.term.clone())
             for kind in case["keys"]:
@@ -1453,8 +1558,8 @@ def play(runner: diff.Runner, binary: Path, case: dict, run: str) -> dict:
                 session.send(kind)
                 cap = RESIZE_CAP_S if kind[0] == "resize" else STEP_CAP_S
                 hold = 1.2 if kind[0] == "resize" else 0.0
-                if case["name"] == "relay":
-                    cap = max(cap, 16.0)
+                if case["name"] == "relay" and "connecting" in session.term.plain():
+                    cap = max(cap, 8.0)
                 session.settle(cap, need_output=False, hold=hold)
                 frames.append(session.term.clone())
         except UnknownSequence as exc:
@@ -1470,11 +1575,13 @@ def play(runner: diff.Runner, binary: Path, case: dict, run: str) -> dict:
                 error = str(exc)
         restored = session.term.restored()
         terms = frames
+        # A cache write can land just after the last paint.
+        time.sleep(0.15)
         files = diff.snapshot(home)
         reqs = diff.take_records(runner.gateway, run)
         return {
             "error": error, "code": code, "restored": restored, "files": files,
-            "reqs": reqs, "home": str(home), "terms": terms,
+            "reqs": reqs, "home": str(home), "base": base, "terms": terms,
         }
     finally:
         session.stop()
@@ -1517,6 +1624,8 @@ def compare_pair(rust: dict, blood: dict, homes, bins, ports, versions) -> dict 
             "brief": f"{rust['restored']} vs {blood['restored']}",
             "rust": rust, "blood": blood,
         }
+    rust["files"] = _fold_cache_keys(rust["files"], rust.get("base", ""))
+    blood["files"] = _fold_cache_keys(blood["files"], blood.get("base", ""))
     rq = diff.norm_requests(rust["reqs"], homes, bins, ports, versions)
     bq = diff.norm_requests(blood["reqs"], homes, bins, ports, versions)
     if rq != bq:
@@ -1535,6 +1644,20 @@ def compare_pair(rust: dict, blood: dict, homes, bins, ports, versions) -> dict 
             "rust": rust, "blood": blood,
         }
     return None
+
+
+def _fold_cache_keys(files: dict, base: str) -> dict:
+    """The cache row name is a hash of the base URL, which differs per run."""
+    if not base:
+        return files
+    out = {}
+    for name, text in files.items():
+        for key in (diff.KEY, ""):
+            digest = hashlib.sha256(f"{base}\n{key}".encode()).hexdigest()[:24]
+            token = "CACHEKEY" if key else "CACHEKEY0"
+            text = text.replace(digest, token)
+        out[name] = text
+    return out
 
 
 def cause_of(found: dict) -> str:
@@ -1561,14 +1684,20 @@ def side_text(found: dict, homes, bins, ports, versions) -> str:
 
 
 def run_case(runner: diff.Runner, case: dict) -> dict | None:
-    run = f"{case['i']:08x}{runner.port:04x}"
+    # Different run ids so the two builds can talk to the gateway at once.
+    # norm_requests folds the id back to /api/r/RUN.
+    # Hex only: the gateway and the normaliser keep /api/r/<hex>.
+    run_r = f"a{case['i']:07x}{runner.port:04x}"
+    run_b = f"c{case['i']:07x}{runner.port:04x}"
     homes_holder = []
-    rust = play(runner, runner.rust, case, run)
-    blood = play(runner, runner.blood, case, run)
+    with diff.ThreadPoolExecutor(2) as pool:
+        rust_job = pool.submit(play, runner, runner.rust, case, run_r)
+        blood_job = pool.submit(play, runner, runner.blood, case, run_b)
+        rust = rust_job.result()
+        blood = blood_job.result()
+    # Both homes, so each throwaway path is masked. They differ because the
+    # two builds run at the same time.
     homes = [rust["home"], blood["home"]]
-    # The homes are deleted inside play. normalise still wants the path strings,
-    # which were the same path for both runs.
-    homes = [rust["home"]]
     bins = runner.bins
     ports = [runner.port, runner.proxy]
     versions = runner.versions

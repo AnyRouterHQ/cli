@@ -1696,8 +1696,17 @@ def norm_requests(records: list[dict], homes, bins, ports, versions) -> list[dic
     return out
 
 
+# The claude session file is named by the sha256 of its path. Two homes
+# hash differently and are still the same file.
+_CLAUDE_MODEL = re.compile(r"^(.*claude-model/)[0-9a-f]{64}(\.(?:json|lock))$")
+
+
 def norm_files(files: dict, homes, bins, ports, versions) -> dict:
-    return {name: normalise(text, homes, bins, ports, versions) for name, text in files.items()}
+    out = {}
+    for name, text in files.items():
+        name = _CLAUDE_MODEL.sub(r"\1HASH\2", name.replace("\\", "/"))
+        out[name] = normalise(text, homes, bins, ports, versions)
+    return out
 
 
 class Runner:
