@@ -335,7 +335,9 @@ fn ws_why(e: http.WsConnError) -> str {
 }
 
 fn dial(url: str, token: str) -> Dialed from {} needs { anyr.Cli } {
-    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: CONNECT_TIMEOUT_MS }
+    // The limits of Rust's library; the default of 1 MiB cuts off a prompt with a picture.
+    let client = http.WsClientConfig { max_frame_bytes: 16 << 20, max_message_bytes: 64 << 20 }
+    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: CONNECT_TIMEOUT_MS, client }
     try {
         .Up(http.WsConn.connect(url, [("Authorization", "Bearer $token")], .None, config)?)
     } catch {

@@ -516,6 +516,54 @@ fn h_a_local_server_on_the_ipv6_loopback_is_served() {
     assert_eq!(frames[1]["data"], format!("data: {}\n\n", "a".repeat(16)));
 }
 
+/// WHY: a prompt with a picture or a long file is megabytes in one message.
+#[test]
+fn h_a_request_of_3_mb_reaches_the_local_server_whole() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (tx, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut len) = (String::new(), 0);
+            while reader.read_line(&mut head).unwrap_or(0) > 0 && !head.ends_with("\r\n\r\n") {}
+            for line in head.to_ascii_lowercase().lines() {
+                if let Some(v) = line.strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; len];
+            let _ = reader.read_exact(&mut body);
+            if !head.starts_with("GET") {
+                let _ = tx.send(body);
+            }
+            let models = r#"{"data":[{"id":"stub-model"}]}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{models}",
+                models.len()
+            );
+        }
+    });
+    let sent = format!(
+        r#"{{"model":"stub-model","messages":[{{"role":"user","content":"{}"}}]}}"#,
+        "p".repeat(3 << 20)
+    );
+    let body = sent.clone();
+    let cloud = Cloud::start(move |_, mut ws| {
+        greet(&mut ws);
+        let request = serde_json::json!({"type":"request","id":"big","path":"/chat/completions","body":body,"stream":false});
+        ws.send(Message::text(request.to_string())).unwrap();
+        idle(ws);
+    });
+    let relay = Relay::start(&bin(), &cloud.url(), &url, SCALE);
+    let arrived = got
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|e| panic!("no request: {e}\n{}", relay.log()));
+    assert!(arrived == sent.as_bytes(), "{} bytes", arrived.len());
+}
+
 /// WHY: half an answer must not reach the caller as a whole one.
 #[test]
 fn h_a_reply_cut_by_the_local_server_ends_in_an_error() {
