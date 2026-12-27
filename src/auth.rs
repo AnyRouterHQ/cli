@@ -326,8 +326,9 @@ pub fn start_device_flow(base_url: &str, tool: Option<&str>) -> Result<DeviceSta
 /// What to print when device login cannot start, before the paste prompt.
 /// The start URL is a POST the CLI makes. Opening it is not sign-in.
 pub fn login_fallback_notice(err: &str) -> String {
+    let err = crate::exit::visible(err);
     let mut out = String::new();
-    out.push_str(err);
+    out.push_str(&err);
     out.push_str("\n\n");
     if err.contains("/auth/cli/device/start") || err.contains("could not connect") {
         out.push_str("That URL is the CLI's POST call, not a page to open.\n");

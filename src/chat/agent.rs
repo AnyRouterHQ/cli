@@ -142,7 +142,12 @@ impl Agent {
                 text
             }
             Err(e) => {
-                let _ = writeln!(out, "   {} {}", term::err("error:"), term::dim(&e));
+                let _ = writeln!(
+                    out,
+                    "   {} {}",
+                    term::err("error:"),
+                    term::dim(&crate::exit::visible(&e))
+                );
                 format!("Error: {e}")
             }
         }

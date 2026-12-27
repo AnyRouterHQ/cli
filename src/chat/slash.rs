@@ -238,7 +238,7 @@ fn browse_models(session: &mut Session, ctx: &Env<'_>, out: &mut dyn Write) -> R
     match pick_model_with(&catalog, Some(&session.model), "Model", local) {
         Ok(id) => switch_model(session, Some(&id), out),
         // Esc leaves the model as it was.
-        Err(e) => writeln!(out, "{}", term::dim(&e)).map_err(io_err),
+        Err(e) => writeln!(out, "{}", term::dim(&crate::exit::visible(&e))).map_err(io_err),
     }
 }
 

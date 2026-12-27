@@ -231,7 +231,10 @@ fn offer_revoke_after_relogin(
         Err(err) => {
             eprintln!(
                 "{}",
-                term::warn(&format!("Could not check for the previous key: {err}"))
+                term::warn(&format!(
+                    "Could not check for the previous key: {}",
+                    crate::exit::visible(&err)
+                ))
             );
             return;
         }
@@ -255,7 +258,7 @@ fn offer_revoke_after_relogin(
         &mut std::io::stderr(),
     );
     if let Err(err) = result {
-        eprintln!("{}", term::warn(&err));
+        eprintln!("{}", term::warn(&crate::exit::visible(&err)));
     }
 }
 

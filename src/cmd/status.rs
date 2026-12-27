@@ -227,6 +227,7 @@ impl StatusView {
 /// A failed lookup in a few words for a status row: `timed out`, `offline`,
 /// `HTTP 500`. The full error stays in `--json` and `--verbose`.
 pub(crate) fn short_reason(err: &str) -> String {
+    let err = crate::exit::visible(err);
     let lower = err.to_ascii_lowercase();
     if lower.contains("timed out") || lower.contains("timeout") {
         return "timed out".into();
@@ -250,7 +251,7 @@ pub(crate) fn short_reason(err: &str) -> String {
         return "offline".into();
     }
     // Anything else: its first clause, which is the subject of the error.
-    let first = err.split([':', '.']).next().unwrap_or(err).trim();
+    let first = err.split([':', '.']).next().unwrap_or(&err).trim();
     if first.is_empty() {
         "error".into()
     } else {
@@ -470,7 +471,7 @@ fn status_picker(
         match run_status_action(action, parsed, env, path) {
             Ok(()) => {}
             Err(err) if err == "Cancelled." => {}
-            Err(err) => eprintln!("{}", term::err(&err)),
+            Err(err) => eprintln!("{}", term::err(&crate::exit::visible(&err))),
         }
         if action == StatusAction::Logout {
             return Ok(0);
