@@ -319,6 +319,21 @@ enum ConnectError { Refused(str), DeviceLimit(str), Transient(str) }
 
 enum Dialed { Up(http.WsConn), Failed(ConnectError) }
 
+/// A socket fault in plain words.
+fn ws_why(e: http.WsConnError) -> str {
+    match e {
+        .Protocol(_) => "WebSocket protocol error"
+        .Transport(err) => match err {
+            .Timeout {} => "timed out"
+            .Short {} => "the connection closed"
+            .NoAddress { host } => "could not resolve relay host $host"
+            .Network { err } => std.sys.IoKind.message(err.kind)
+            .Tls { .. } => "the TLS handshake failed"
+            _ => "could not connect to the relay"
+        }
+    }
+}
+
 fn dial(url: str, token: str) -> Dialed from {} needs { anyr.Cli } {
     let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: CONNECT_TIMEOUT_MS }
     try {
@@ -332,9 +347,9 @@ fn dial(url: str, token: str) -> Dialed from {} needs { anyr.Cli } {
             } else {
                 .Failed(.Transient("HTTP error: $status"))
             }
-            _ => .Failed(.Transient(std.text.show(err)))
+            _ => .Failed(.Transient(ws_why(.Protocol(err.clone()))))
         }
-        http.WsConnError.Transport(err) => .Failed(.Transient(std.text.show(err)))
+        http.WsConnError.Transport(err) => .Failed(.Transient(ws_why(.Transport(err.clone()))))
     }
 }
 
@@ -368,7 +383,7 @@ fn send_frame(mut ws: http.WsConn, frame: anyr.relay.route.ClientFrame, dead_aft
     } catch {
         e => {
             let kind = frame.type_name()
-            let why = std.text.show(e)
+            let why = ws_why(e)
             .Some("send $kind failed: $why")
         }
     }
@@ -585,7 +600,7 @@ fn serve(
             let failed: Option<str> = try {
                 ws.send_ping(std.bytes.of_str(""), std.sys.Clock.now() + t.dead_after)?
                 .None
-            } catch { e => .Some(std.text.show(e)) }
+            } catch { e => .Some(ws_why(e)) }
             if failed is .Some(e) { return .Dropped("ping failed: $e") }
         }
         let wait = if busy { BUSY_POLL_NS } else if r.stats.in_flight > 0 { ACTIVE_POLL_NS } else { SOCKET_POLL_NS }
@@ -599,9 +614,9 @@ fn serve(
             } catch {
                 http.WsConnError.Transport(err) => match err {
                     .Timeout {} => .None
-                    _ => return .Dropped(lost(mut r, std.text.show(err)))
+                    _ => return .Dropped(lost(mut r, ws_why(.Transport(err.clone()))))
                 }
-                http.WsConnError.Protocol(err) => return .Dropped(lost(mut r, std.text.show(err)))
+                http.WsConnError.Protocol(err) => return .Dropped(lost(mut r, ws_why(.Protocol(err.clone()))))
             }
             let got = match move event {
                 .Some(ev) => ev
@@ -732,10 +747,11 @@ pub fn run(parsed: anyr.parse.ParsedArgs, f: Foreground) -> u8 needs { anyr.Cli,
     let up: std.sync.Channel<anyr.relay.worker.Up> = std.sync.Channel.new(OUTBOUND_QUEUE)
     let refused: Option<str> = .None
     let live = anyr.relay.worker.Live.new()
+    let env = anyr.http.proxy_env()
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for _ in 0..anyr.relay.worker.COUNT {
-            let task: std.tasks.Task<(), std.tasks.NoError> = fork { anyr.relay.worker.run(jobs, up, live) }
+            let task: std.tasks.Task<(), std.tasks.NoError> = fork { anyr.relay.worker.run(jobs, up, live, env.clone()) }
             tasks.push_linear(move task)
         }
         refused = session(mut r, f, ws_base, jobs, up, signals, mut supervisor, live)

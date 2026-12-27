@@ -70,51 +70,31 @@ fn absent_check(name: str, model: u64, why: anyr.relay.servers.Absent, bin: str,
 
 struct Got { status: Option<u16>, why: str = "" }
 
-/// One GET that may run on its own thread: no session state, and no
-/// `std.sys.Host` (a worker may only reach shareable bindings).
-fn get_status(url: str, key: Option<str>) -> Got needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+/// One GET on its own thread. With a key the body is read too, as Rust's auth
+/// check does, and a failure keeps its whole sentence.
+fn get_status(url: str, key: Option<str>, env: std.BTreeMap<str, str>) -> Got needs { anyr.http.Online } {
+    let c = anyr.http.Call { method: .Get, url: url.clone(), key: key.clone(), limits: anyr.http.Limits.within(CLOUD_TIMEOUT_MS) }
     try {
-        let c = http.ClientRequest.new(.Get, url)
-        if key is .Some(k) { c = (move c).with_header("Authorization", "Bearer $k")? }
-        c = (move c).with_timeout(http.ClientTimeout { connect_ms: CLOUD_TIMEOUT_MS, headers_ms: CLOUD_TIMEOUT_MS, total_ms: CLOUD_TIMEOUT_MS, idle_ms: CLOUD_TIMEOUT_MS })
-        let stream = http.HttpStream.open(c, http.StreamConfig { allow_http: true, allow_private_ips: true })?
-        let status = stream.status()
-        (move stream).close()
-        Got { status: .Some(status) }
+        if key.is_some() { return Got { status: .Some(anyr.http.send_over(c, env)?.status) } }
+        let (reply, body) = anyr.http.split_streamed(anyr.http.open_following(c, env)?)
+        (move body).close()
+        Got { status: .Some(reply.status) }
     } catch {
-        http.ClientError.Request { kind, .. } => {
-            let why = std.text.show(kind)
-            Got { status: .None, why: "$url: $why" }
+        anyr.http.NoAnswer { message, .. } => {
+            let why = message.clone()
+            if key.is_none() {
+                for lead in ["Could not reach AnyRouter: ", "Could not call AnyRouter: "] {
+                    if message.starts_with(lead) { why = "${message[lead.len()..]}" }
+                }
+            }
+            Got { status: .None, why }
         }
-        http.ClientError.Response { status, .. } => Got { status: .Some(status) }
-        _ => Got { status: .None, why: "$url: invalid request" }
-    }
-}
-
-/// The same GET through a proxy, on this thread.
-fn get_status_via(url: str, key: Option<str>, proxy: str) -> Got needs { anyr.Cli } {
-    let headers: Vec<(str, str)> = []
-    if key is .Some(k) { headers.push(("Authorization", "Bearer $k")) }
-    try {
-        let stream = anyr.net.open(anyr.net.Request { method: .Get, url: url.clone(), headers, timeout_ms: CLOUD_TIMEOUT_MS, proxy: .Some(proxy.clone()) })?
-        let status = stream.status()
-        (move stream).close()
-        Got { status: .Some(status) }
-    } catch {
-        anyr.net.Unreachable { why } => Got { status: .None, why: "$url: $why" }
     }
 }
 
 /// Each cloud probe gives up after this. They run side by side, so the command
 /// ends in about this even when the cloud accepts and never answers.
 const CLOUD_TIMEOUT_MS: u64 = 5_000
-
-fn proxy_for(url: str) -> Option<str> needs { anyr.Cli } {
-    match anyr.http.pick_proxy(url, anyr.http.proxy_env()).used {
-        .Some(p) => .Some(p.1.clone())
-        .None => .None
-    }
-}
 
 fn other_servers() -> Vec<str> needs { anyr.Cli, anyr.relay.live.Log } {
     let out: Vec<str> = []
@@ -154,22 +134,21 @@ pub fn run_checks(parsed: anyr.parse.ParsedArgs, bin: str) -> Vec<Check> needs {
     let key = anyr.relay.config.sk_ar_key(parsed)
     let health_url = "$base/health"
     let auth_url = "$base/relay/devices"
-    let health_proxy = proxy_for(health_url)
-    let auth_proxy = proxy_for(auth_url)
     let auth_key: Option<str> = match key {
         .Some(k) => .Some(k.clone())
         .None => .None
     }
-    let direct = refused.is_none() && health_proxy.is_none() && auth_proxy.is_none()
+    let env = anyr.http.proxy_env()
+    let direct = refused.is_none()
     let decider = false
     let others: Vec<str> = []
     let network = Got { status: .None }
     let auth = Got { status: .None }
     scope {
-        let net_task = fork { if direct { get_status(health_url, .None) } else { Got { status: .None } } }
+        let net_task = fork { if direct { get_status(health_url, .None, env.clone()) } else { Got { status: .None } } }
         let auth_task = fork {
             match auth_key {
-            .Some(k) => if direct { get_status(auth_url, .Some(k.clone())) } else { Got { status: .None } }
+            .Some(k) => if direct { get_status(auth_url, .Some(k.clone()), env.clone()) } else { Got { status: .None } }
             .None => Got { status: .None }
         }
         }
@@ -180,10 +159,6 @@ pub fn run_checks(parsed: anyr.parse.ParsedArgs, bin: str) -> Vec<Check> needs {
         auth = auth_task.join_ok()
     }
 
-    if health_proxy is .Some(p) { network = get_status_via(health_url, .None, p) }
-    if auth_proxy is .Some(p) {
-        if key is .Some(k) { auth = get_status_via(auth_url, .Some(k.clone()), p) }
-    }
     if refused is .Some(why) {
         network = Got { status: .None, why: why.clone() }
         auth = Got { status: .None, why: why.clone() }

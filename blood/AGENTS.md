@@ -8,7 +8,7 @@ stdout and stderr, same exit codes, same files on disk. When the two differ, Blo
 
 - `~/.blood/default/share/skill/SKILL.md` (all of it), then grep, never read whole:
   `references/{language,errors,traps}.md`, `std.sig` (std signatures), `pkg.sig` (package signatures).
-- `net.blood` shows the house style: `needs { std.sys.Host }` on anything that touches the machine,
+- `wire.blood` shows the house style: `needs { std.sys.Host }` on anything that touches the machine,
   one error type per module, `try/catch` that names each failure, linear values closed with `defer`.
 
 ## Layout
@@ -122,10 +122,10 @@ integration tests faster, build them once and reuse them:
 - `std.os.Fd` is linear: do the fallible work before opening it, or `defer { std.sys.Fs.close_quiet(fd) }` right after.
 - `std.tasks.run_workers` refuses `http.Tls` (not Shareable): `fork` inside `scope` takes it, and a worker cannot use `anyr.Cli`.
 - `blood check` can pass while `blood build` fails (`bad_callback` on a recursive function that forks): build before trusting it.
-- Requests go over `anyr.wire` (our HTTP/1.1 over std sockets and `http.Tls`), not `http.send`: std's client refuses a status line without a reason and bare LF lines, and hides a reply that was cut. `anyr.url` reads base URLs. The relay still uses std's client.
+- Requests go over `anyr.wire` (our HTTP/1.1 over std sockets and `http.Tls`), not `http.send`: std's client refuses a status line without a reason and bare LF lines, and hides a reply that was cut. `anyr.url` reads base URLs. Only the relay's websocket is std's. A `cancel` token in `anyr.http.Call` stops a request at its next wait.
 - Never print a base URL as it came: `anyr.url.redact` drops its password.
 - A linear value cannot be a `BTreeMap` value or an enum payload you drop: to cancel a worker, share a set of live ids and let the worker cancel its own `std.tasks.scope_token()`.
-- A forked worker cannot `need { std.sys.Host }` (not shareable): list `std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup, std.tasks.Tasks`.
+- A forked worker cannot `need { std.sys.Host }` (not shareable): list `anyr.http.Online`.
 - `anyr update` installs only `anyr-blood-<os>-<arch>` files, never the Rust names; the shared tests ask `tests/common` for the right name. Blood stages beside the binary as `.anyr.blood-*`, so a Rust `anyr` never installs a Blood build.
 - `std.sys.Fs.lock_path` / `try_lock_path` lock a sibling `.<name>.lock`, not the file: to share a lock with the Rust build, open the file and `std.sys.Fs.lock` the fd.
 - `run_capture_batch` cuts output at 128 MB: check `truncated`, or have the child write a file.

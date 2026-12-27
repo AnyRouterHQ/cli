@@ -245,7 +245,7 @@ fn env_value(env: std.BTreeMap<str, str>, name: str) -> Option<str> {
 
 /// What a request needs from the machine: a worker thread has all of it, and no
 /// environment, so the proxy variables are read first and passed in.
-pub bundle Online = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, anyr.crash.Shim }
+pub bundle Online = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Tls, http.HostLookup, std.tasks.Tasks, anyr.crash.Shim }
 
 fn ignored_note(url: str) -> str needs { anyr.Cli } { note_of(url, proxy_env()) }
 
@@ -332,6 +332,8 @@ pub struct Call {
     limits: Limits
     /// Named in `Could not reach <service>`.
     service: str = "AnyRouter"
+    /// Cancelling it stops the request at its next wait. Only the relay sets it.
+    cancel: Option<std.tasks.CancelToken> = .None
 }
 
 pub fn user_agent() -> str {
@@ -436,6 +438,7 @@ fn open_with(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} needs { O
         headers_ms: l.headers_ms
         total_ms: l.total_ms
         idle_ms: l.idle_ms
+        cancel: c.cancel
     }
     let stream: anyr.wire.Stream = try { anyr.wire.open(request)? } catch {
         anyr.wire.Broken { why, reset, tunnel, unreached: _ } => {
@@ -518,7 +521,7 @@ pub fn save_get(c: Call, dest: str) -> Saved needs { anyr.Cli } fails { NoAnswer
 
 /// The body, whole and capped at 10 MiB, and why it could not be taken if it
 /// could not: the body is then "".
-fn read_body(move body: anyr.wire.Stream) -> (str, str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls } {
+fn read_body(move body: anyr.wire.Stream) -> (str, str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, std.tasks.Tasks } {
     let raw: Vec<u8> = []
     let stream = move body
     let cut = ""
@@ -635,9 +638,9 @@ fn without_dot_segments(path: str) -> str {
 /// `open`, following redirects as ureq does in the Rust build: a 307 or 308 is
 /// followed only for a request with no body, the key never goes along, and
 /// the fifth 3xx in a row is an error.
-fn open_following(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} needs { Online } fails { NoAnswer } {
-    // The telemetry ping is not part of what the command did.
-    if c.service != "telemetry" { anyr.crash.http_crumb(c.url) }
+pub fn open_following(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} needs { Online } fails { NoAnswer } {
+    // The telemetry ping and a relayed request are not part of what the command did.
+    if c.service != "telemetry" && c.cancel.is_none() { anyr.crash.http_crumb(c.url) }
     let call = c.clone()
     let hop: u64 = 0
     loop {
@@ -655,7 +658,7 @@ fn open_following(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} need
                         if !std.text.eq_ignore_ascii_case(h.0, "Authorization") { keep.push((h.0.clone(), h.1.clone())) }
                     }
                     let method = if status == 307 || status == 308 || call.method is .Head { call.method } else { http.Method.Get }
-                    call = Call { method, url: absolute(call.url, to), key: .None, headers: keep, body: .None, limits: call.limits, service: call.service.clone() }
+                    call = Call { method, url: absolute(call.url, to), key: .None, headers: keep, body: .None, limits: call.limits, service: call.service.clone(), cancel: call.cancel }
                     hop += 1
                     continue
                 }

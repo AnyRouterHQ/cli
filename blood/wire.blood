@@ -6,6 +6,9 @@ namespace anyr.wire
 
 const HEAD_LIMIT: u64 = 65_536
 
+/// The longest single wait while a request can be cancelled.
+const SLICE_NS: u64 = 100_000_000
+
 /// Where to connect instead of the host of the URL.
 pub struct Proxy {
     host: str
@@ -25,6 +28,8 @@ pub struct Request {
     /// For the whole exchange; 0 means no limit.
     total_ms: u64
     idle_ms: u64
+    /// Cancelling it stops the request at its next wait.
+    cancel: Option<std.tasks.CancelToken> = .None
 }
 
 /// Why there is no reply, or why its body stops early.
@@ -85,8 +90,8 @@ pub fn open(r: Request) -> Stream from {} needs { anyr.http.Online } fails { Bro
     let conn = connect(r)?
     let rx = std.bytes.Bytes.new()
     let head: http.ReplyHead = try {
-        send_all(conn, request_bytes(r).view_of(), deadline_after(r.headers_ms))?
-        read_head(conn, mut rx, r.method is .Head, r.headers_ms)?
+        send_all(conn, request_bytes(r).view_of(), deadline_after(r.headers_ms), r.cancel)?
+        read_head(conn, mut rx, r.method is .Head, r.headers_ms, r.cancel)?
     } catch {
         Broken { why, reset, tunnel, unreached } => {
             close_conn(move conn)
@@ -129,7 +134,12 @@ pub fn open(r: Request) -> Stream from {} needs { anyr.http.Online } fails { Bro
 }
 
 /// The next piece of the body; None at its end.
-pub fn Stream.next_chunk(mut s: Stream) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls } fails { Broken } {
+pub fn Stream.next_chunk(mut s: Stream) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, std.tasks.Tasks } fails { Broken } {
+    s.next_chunk_unless(.None)?
+}
+
+/// `next_chunk` that `cancel` can stop while it waits.
+pub fn Stream.next_chunk_unless(mut s: Stream, cancel: Option<std.tasks.CancelToken>) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, std.tasks.Tasks } fails { Broken } {
     loop {
         if s.done { return .None }
         let piece = std.bytes.Bytes.new()
@@ -155,7 +165,7 @@ pub fn Stream.next_chunk(mut s: Stream) -> Option<Vec<u8>> needs { std.sys.Net, 
         }
         let ended = s.done
         if !ended && piece.is_empty() {
-            if receive(s.conn, mut s.rx, s.wait_until())? == 0 {
+            if receive(s.conn, mut s.rx, s.wait_until(), cancel)? == 0 {
                 if !(s.framing is .Close) { fail Broken { why: "the reply was cut off", reset: true } }
                 s.done = true
                 ended = true
@@ -231,45 +241,94 @@ fn plain_tls(why: str) -> str {
     "invalid peer certificate: ${why[at + 10..end]}"
 }
 
-/// Bytes added to `into`; 0 is the end of the stream.
-fn receive(conn: Conn, mut into: std.bytes.Bytes, deadline: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls } fails { Broken } {
+/// How long to wait toward `deadline`: a short slice when there is a token to check.
+fn slice(deadline: u64, cancel: Option<std.tasks.CancelToken>) -> u64 needs { std.sys.Clock } {
     let left = left_until(deadline)
+    if cancel.is_some() { std.num.min(left, SLICE_NS) } else { left }
+}
+
+/// After a wait that got nothing: fail if cancelled or out of time.
+fn check_wait(deadline: u64, cancel: Option<std.tasks.CancelToken>) needs { std.sys.Clock, std.tasks.Tasks } fails { Broken } {
+    if cancel is .Some(token) {
+        if token.is_cancelled() { fail Broken { why: "cancelled" } }
+    }
+    if left_until(deadline) == 0 { fail Broken { why: "timed out" } }
+}
+
+/// Wait until `fd` can be read or written.
+fn wait_ready(fd: std.os.Fd, flag: std.sys.InterestFlag, deadline: u64, cancel: Option<std.tasks.CancelToken>) needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Broken } {
+    try {
+        let p = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut p) ?? ()
+        std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(flag))?
+        let events: Vec<std.sys.PollEvent> = []
+        while std.sys.Poll.wait(mut p, mut events, .Some(slice(deadline, cancel)))? == 0 {
+            check_wait(deadline, cancel)?
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail io_broken(kind)
+        Broken { why, reset, tunnel, unreached } => fail Broken { why, reset, tunnel, unreached }
+    }
+}
+
+/// Bytes added to `into`; 0 is the end of the stream.
+fn receive(conn: Conn, mut into: std.bytes.Bytes, deadline: u64, cancel: Option<std.tasks.CancelToken>) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, std.tasks.Tasks } fails { Broken } {
+    match conn {
+        .Plain(fd) => {
+            wait_ready(fd, .Readable, deadline, cancel)?
+            try { std.sys.Net.recv(fd, mut into)? } catch { std.sys.IoError { kind, .. } => fail io_broken(kind) }
+        }
+        .Tls(stream) => {
+            loop {
+                let got: Option<Vec<u8>> = try { http.Tls.read_within(stream, 65_536, .Some(slice(deadline, cancel)))? } catch { e => fail tls_broken(e) }
+                if got is .Some(bytes) {
+                    into.push_bytes(bytes.view_of())
+                    return bytes.len()
+                }
+                check_wait(deadline, cancel)?
+            }
+        }
+    }
+}
+
+fn send_all(conn: Conn, data: [u8], deadline: u64, cancel: Option<std.tasks.CancelToken>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, std.tasks.Tasks } fails { Broken } {
     match conn {
         .Plain(fd) => {
             try {
-                let p = std.sys.Poll.open()?
-                defer std.sys.Poll.close(mut p) ?? ()
-                std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(std.sys.InterestFlag.Readable))?
-                let events: Vec<std.sys.PollEvent> = []
-                if std.sys.Poll.wait(mut p, mut events, .Some(left))? == 0 { fail Broken { why: "timed out" } }
-                std.sys.Net.recv(fd, mut into)?
+                if cancel.is_none() {
+                    std.sys.Net.send(fd, data)?
+                } else {
+                    // A server that does not read must not hold a cancelled request.
+                    let tx = std.bytes.Bytes.new()
+                    tx.push_bytes(data)
+                    std.sys.Net.set_nonblocking(fd, true)?
+                    let from: u64 = 0
+                    while from < tx.len() {
+                        wait_ready(fd, .Writable, deadline, cancel)?
+                        match try std.sys.Net.send_from(fd, tx, from) {
+                            .Ok(n) => from += n
+                            .Err(e) => if !(e.kind is .WouldBlock) { fail io_broken(e.kind) }
+                        }
+                    }
+                    std.sys.Net.set_nonblocking(fd, false)?
+                }
             } catch {
                 std.sys.IoError { kind, .. } => fail io_broken(kind)
                 Broken { why, reset, tunnel, unreached } => fail Broken { why, reset, tunnel, unreached }
             }
         }
         .Tls(stream) => {
-            let got: Option<Vec<u8>> = try { http.Tls.read_within(stream, 65_536, .Some(left))? } catch { e => fail tls_broken(e) }
-            let bytes = got ?? fail Broken { why: "timed out" }
-            into.push_bytes(bytes.view_of())
-            bytes.len()
-        }
-    }
-}
-
-fn send_all(conn: Conn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Clock, http.Tls } fails { Broken } {
-    match conn {
-        .Plain(fd) => try { std.sys.Net.send(fd, data)? } catch { std.sys.IoError { kind, .. } => fail io_broken(kind) }
-        .Tls(stream) => {
             try {
                 let sent: u64 = 0
                 while sent < data.len() {
-                    let n = http.Tls.write_some_within(stream, data[sent..], .Some(left_until(deadline)))?
-                    sent += n ?? fail Broken { why: "timed out" }
+                    match http.Tls.write_some_within(stream, data[sent..], .Some(slice(deadline, cancel)))? {
+                        .Some(n) => sent += n
+                        .None => check_wait(deadline, cancel)?
+                    }
                 }
                 // An empty write flushes what TLS still holds.
-                while http.Tls.write_some_within(stream, data[sent..], .Some(left_until(deadline)))?.is_none() {
-                    if left_until(deadline) == 0 { fail Broken { why: "timed out" } }
+                while http.Tls.write_some_within(stream, data[sent..], .Some(slice(deadline, cancel)))?.is_none() {
+                    check_wait(deadline, cancel)?
                 }
             } catch {
                 Broken { why, reset, tunnel, unreached } => fail Broken { why, reset, tunnel, unreached }
@@ -280,7 +339,7 @@ fn send_all(conn: Conn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.
 }
 
 /// A socket connected to `host`.
-fn dial(host: str, port: u16, connect_ms: u64) -> std.os.Fd from {} needs { anyr.http.Online } fails { Broken } {
+fn dial(host: str, port: u16, connect_ms: u64, cancel: Option<std.tasks.CancelToken>) -> std.os.Fd from {} needs { anyr.http.Online } fails { Broken } {
     let addresses: Vec<str> = []
     if host.contains(":") {
         addresses.push(host.clone())
@@ -290,20 +349,50 @@ fn dial(host: str, port: u16, connect_ms: u64) -> std.os.Fd from {} needs { anyr
     let wait = std.os.Timespec { sec: (connect_ms / 1000).to_i64(), nsec: ((connect_ms % 1000) * 1_000_000).to_i64() }
     for ip in addresses {
         let target = try { std.sys.SocketAddr.parse_ip(ip, port)? } catch { std.Malformed { .. } => continue }
-        match try std.sys.Net.connect(target, .Some(wait)) {
-            .Ok(fd) => return fd
-            .Err(_) => {}
+        if cancel.is_none() {
+            match try std.sys.Net.connect(target, .Some(wait)) {
+                .Ok(fd) => return fd
+                .Err(_) => {}
+            }
+        } else {
+            match try connect_sliced(target, connect_ms, cancel) {
+                .Ok(fd) => return fd
+                .Err(_) => check_wait(std.u64.MAX, cancel)?
+            }
         }
     }
     fail Broken { why: "could not connect", unreached: true }
+}
+
+/// `std.sys.Net.connect` that a cancel can stop.
+fn connect_sliced(target: std.sys.SocketAddr, connect_ms: u64, cancel: Option<std.tasks.CancelToken>) -> std.os.Fd from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Broken } {
+    try {
+        match std.sys.Net.connect_start(target)? {
+            .Connected { fd } => {
+                errdefer std.sys.Net.close(move fd) ?? ()
+                std.sys.Net.set_nonblocking(fd, false)?
+                move fd
+            }
+            .InProgress { fd } => {
+                errdefer std.sys.Net.close(move fd) ?? ()
+                wait_ready(fd, .Writable, deadline_after(connect_ms), cancel)?
+                std.sys.Net.connect_finish(fd)?
+                std.sys.Net.set_nonblocking(fd, false)?
+                move fd
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail io_broken(kind)
+        Broken { why, reset, tunnel, unreached } => fail Broken { why, reset, tunnel, unreached }
+    }
 }
 
 /// The socket the request goes over: to the host or its proxy, through a
 /// CONNECT tunnel and TLS where the URL asks for them.
 fn connect(r: Request) -> Conn from {} needs { anyr.http.Online } fails { Broken } {
     let fd: std.os.Fd = match r.proxy {
-        .None => dial(r.url.host, r.url.port, r.connect_ms)?
-        .Some(p) => dial(p.host, p.port, r.connect_ms)?
+        .None => dial(r.url.host, r.url.port, r.connect_ms, r.cancel)?
+        .Some(p) => dial(p.host, p.port, r.connect_ms, r.cancel)?
     }
     if !r.url.https { return Conn.Plain(move fd) }
     if r.proxy is .Some(p) {
@@ -315,9 +404,9 @@ fn connect(r: Request) -> Conn from {} needs { anyr.http.Online } fails { Broken
         let status: u16 = 0
         let tunnel = Conn.Plain(move fd)
         try {
-            send_all(tunnel, std.bytes.of_str(hello), deadline_after(r.headers_ms))?
+            send_all(tunnel, std.bytes.of_str(hello), deadline_after(r.headers_ms), r.cancel)?
             let rx = std.bytes.Bytes.new()
-            status = read_head(tunnel, mut rx, false, r.headers_ms)?.status
+            status = read_head(tunnel, mut rx, false, r.headers_ms, r.cancel)?.status
         } catch {
             Broken { why, reset, tunnel: refused, unreached } => {
                 close_conn(move tunnel)
@@ -329,20 +418,32 @@ fn connect(r: Request) -> Conn from {} needs { anyr.http.Online } fails { Broken
             fail Broken { why: "the tunnel was refused", tunnel: status }
         }
         match move tunnel {
-            .Plain(open) => return secure(move open, r.url.host, r.connect_ms)?
+            .Plain(open) => return secure(move open, r.url.host, r.connect_ms, r.cancel)?
             .Tls(stream) => return Conn.Tls(move stream)
         }
     }
-    secure(move fd, r.url.host, r.connect_ms)?
+    secure(move fd, r.url.host, r.connect_ms, r.cancel)?
 }
 
-fn secure(move fd: std.os.Fd, host: str, timeout_ms: u64) -> Conn from {} needs { anyr.http.Online } fails { Broken } {
+fn secure(move fd: std.os.Fd, host: str, timeout_ms: u64, cancel: Option<std.tasks.CancelToken>) -> Conn from {} needs { anyr.http.Online } fails { Broken } {
     let raw = std.os.into_raw(move fd)
+    let config = http.TlsConnectConfig { server_name: host.clone(), alpn_h2: false, timeout_ms }
     try {
-        let opened = http.Tls.connect(raw.to_u64(), http.TlsConnectConfig { server_name: host.clone(), alpn_h2: false, timeout_ms })?
-        let http.TlsOpened { stream, .. } = move opened
-        Conn.Tls(move stream)
+        if cancel.is_none() {
+            let opened = http.Tls.connect(raw.to_u64(), config)?
+            let http.TlsOpened { stream, .. } = move opened
+            Conn.Tls(move stream)
+        } else {
+            let stream = http.Tls.connect_start(raw.to_u64(), config)?
+            errdefer http.Tls.close(move stream)
+            let deadline = deadline_after(timeout_ms)
+            while http.Tls.handshake_within(stream, .Some(slice(deadline, cancel)))?.is_none() {
+                check_wait(deadline, cancel)?
+            }
+            Conn.Tls(move stream)
+        }
     } catch {
+        Broken { why, reset, tunnel, unreached } => fail Broken { why, reset, tunnel, unreached }
         e => {
             std.sys.Net.close_quiet(std.os.from_raw(raw))
             fail tls_broken(e)
@@ -394,7 +495,7 @@ fn head_end(rx: [u8]) -> Option<u64> {
 }
 
 /// The head of the final reply, with what follows it left in `rx`.
-fn read_head(conn: Conn, mut rx: std.bytes.Bytes, head_only: bool, headers_ms: u64) -> http.ReplyHead from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls } fails { Broken } {
+fn read_head(conn: Conn, mut rx: std.bytes.Bytes, head_only: bool, headers_ms: u64, cancel: Option<std.tasks.CancelToken>) -> http.ReplyHead from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, std.tasks.Tasks } fails { Broken } {
     let deadline = deadline_after(headers_ms)
     loop {
         if rx.len() >= 5 && !(std.bytes.find(rx.view_of(), 0, 5, "HTTP/") == 0) {
@@ -409,7 +510,7 @@ fn read_head(conn: Conn, mut rx: std.bytes.Bytes, head_only: bool, headers_ms: u
             }
             .None => {
                 if rx.len() > HEAD_LIMIT { fail Broken { why: "the reply head is too large" } }
-                if receive(conn, mut rx, deadline)? == 0 { fail Broken { why: "Unexpected EOF", reset: true } }
+                if receive(conn, mut rx, deadline, cancel)? == 0 { fail Broken { why: "Unexpected EOF", reset: true } }
             }
         }
     }
