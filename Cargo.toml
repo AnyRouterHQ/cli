@@ -30,6 +30,7 @@ default = ["native"]
 native = ["dep:ureq", "dep:ratatui", "dep:crossterm", "dep:tungstenite", "dep:idna_adapter", "dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
+serde = { version = "1", default-features = false }
 serde_json = "1"
 libc = "0.2"
 sha2 = "0.10"

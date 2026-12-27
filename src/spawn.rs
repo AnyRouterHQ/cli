@@ -1826,7 +1826,7 @@ pub fn render_dry_run(command: &str, args: &[String], env: &BTreeMap<String, Str
         // One variable per line: a multi-line value prints its newlines as \n.
         lines.push(format!("{k}={}", redact_value(k, v).replace('\n', "\\n")));
     }
-    lines.join("\n")
+    crate::key::hide_url_password(&lines.join("\n"))
 }
 
 pub fn env_command_path(tool: &str, env: &BTreeMap<String, String>) -> Option<String> {

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 #[cfg(feature = "native")]
+use crate::key::hide_url_password;
 use crate::VERSION;
 
 /// A request target split into (is https, lowercase host, port).
@@ -411,7 +412,10 @@ fn unreachable_with(
         .map(|n| format!(" ({n})"))
         .unwrap_or_default();
     match t.url() {
-        Some(url) => format!("Could not reach {service}: {url}: {reason}{note}"),
+        Some(url) => {
+            let url = hide_url_password(url.as_str());
+            format!("Could not reach {service}: {url}: {reason}{note}")
+        }
         None => format!("Could not reach {service}: {reason}{note}"),
     }
 }
@@ -449,6 +453,7 @@ fn proxy_status(service: &str, status: u16, resp: &ureq::Response) -> Option<Str
         return None;
     }
     crate::exit::set_request_id(None);
+    let url = hide_url_password(url);
     Some(format!(
         "Could not reach {service}: {url}: {PROXY_REFUSED}{} ({name}) answered {status}, not the gateway",
         masked_proxy(&value)
@@ -477,6 +482,13 @@ const RESPONSE_BYTE_LIMIT: usize = 10 * 1024 * 1024;
 #[cfg(feature = "native")]
 fn response_text(resp: ureq::Response) -> std::io::Result<String> {
     use std::io::Read;
+    // ureq takes a connection lost inside a chunk for the end of the body, so
+    // only the JSON itself can tell.
+    let has = |name: &str, what: &str| {
+        resp.header(name)
+            .is_some_and(|v| v.to_ascii_lowercase().contains(what))
+    };
+    let chunked = has("transfer-encoding", "chunked");
     let mut raw = Vec::new();
     let mut reader = resp.into_reader().take(RESPONSE_BYTE_LIMIT as u64 + 1);
     reader.read_to_end(&mut raw)?;
@@ -484,7 +496,19 @@ fn response_text(resp: ureq::Response) -> std::io::Result<String> {
         return Err(std::io::Error::other("it is larger than 10 MB"));
     }
     let bytes = inflate_gzip_layers(&raw, RESPONSE_BYTE_LIMIT);
-    String::from_utf8(bytes).map_err(|_| std::io::Error::other("it is not UTF-8 text"))
+    let text =
+        String::from_utf8(bytes).map_err(|_| std::io::Error::other("it is not UTF-8 text"))?;
+    if chunked && ends_early(&text) {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(text)
+}
+
+/// Whether `text` is JSON that stops before its end.
+#[cfg(feature = "native")]
+fn ends_early(text: &str) -> bool {
+    text.trim_start().starts_with(['{', '['])
+        && serde_json::from_str::<serde::de::IgnoredAny>(text).is_err_and(|e| e.is_eof())
 }
 
 /// Status and body. A success whose body stops short is an error, or half a
@@ -493,13 +517,13 @@ fn response_text(resp: ureq::Response) -> std::io::Result<String> {
 fn read_reply(service: &str, resp: ureq::Response) -> Result<(u16, String), String> {
     use std::io::ErrorKind::{ConnectionAborted, ConnectionReset, InvalidInput, UnexpectedEof};
     let status = resp.status();
-    let url = resp.get_url().to_string();
+    let url = hide_url_password(resp.get_url());
     match response_text(resp) {
         Ok(body) => Ok((status, body)),
         Err(e) if (200..300).contains(&status) => {
             let why = match e.kind() {
                 ConnectionAborted | ConnectionReset | InvalidInput | UnexpectedEof => {
-                    "the connection closed before the whole reply arrived".to_string()
+                    "the reply was cut off".to_string()
                 }
                 _ => e.to_string(),
             };
@@ -629,7 +653,10 @@ pub fn lookup_expired(url: &str) -> String {
     #[cfg(feature = "native")]
     return expired_with(url, &|k| std::env::var(k).ok());
     #[cfg(not(feature = "native"))]
-    format!("Could not reach AnyRouter: {url}: timed out")
+    format!(
+        "Could not reach AnyRouter: {}: timed out",
+        hide_url_password(url)
+    )
 }
 
 #[cfg(feature = "native")]
@@ -637,6 +664,7 @@ fn expired_with(url: &str, var: &dyn Fn(&str) -> Option<String>) -> String {
     let note = ignored_proxy_note_with(url, var)
         .map(|n| format!(" ({n})"))
         .unwrap_or_default();
+    let url = hide_url_password(url);
     format!("Could not reach AnyRouter: {url}: timed out{note}")
 }
 

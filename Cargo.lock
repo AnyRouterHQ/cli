@@ -24,6 +24,7 @@ dependencies = [
  "miniz_oxide",
  "ratatui",
  "rustls",
+ "serde",
  "serde_json",
  "sha2",
  "tungstenite",

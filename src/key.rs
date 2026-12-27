@@ -422,17 +422,34 @@ fn after_escape(out: &str) -> bool {
     pct || esc
 }
 
+/// `text` with the `user:password@` of every URL in it dropped.
+pub fn hide_url_password(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        out.push_str(before);
+        let end = after
+            .find(|c: char| c.is_whitespace() || "/\\?#\"'".contains(c))
+            .unwrap_or(after.len());
+        rest = after[..end].rfind('@').map_or(after, |at| &after[at + 1..]);
+    }
+    out + rest
+}
+
 /// Mask every `sk-ar-v1-…` and `ak_…` token in free text (error messages and
 /// echoed server bodies). A token runs from its marker to the first character
 /// outside `[A-Za-z0-9_-]`. `sk-ar-v1-` is long enough to match anywhere; the
 /// short `ak_` must not be glued to a preceding word character (`break_even`),
 /// except after an escaped separator (`%20`, a literal `\n`, `\t` or `\r`).
-/// Tokens too short to hide behind a prefix keep only the prefix.
+/// Tokens too short to hide behind a prefix keep only the prefix. The
+/// `user:password@` of a URL is dropped.
 pub fn mask_secrets(text: &str) -> String {
     const MARKERS: [&str; 2] = ["sk-ar-v1-", "ak_"];
     let is_token_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let text = hide_url_password(text);
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = text.as_str();
     let mut prev_word = false;
     while let Some(c) = rest.chars().next() {
         let long_marker = rest.starts_with(MARKERS[0]);
@@ -533,6 +550,15 @@ mod tests {
     fn empty_stdin_for_dash_key_is_an_error_not_a_literal_dash() {
         let mut flags = HashMap::from([("key".to_string(), FlagValue::Value("-".into()))]);
         assert!(normalize_key_flag(&mut flags, &mut "".as_bytes(), &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn mask_secrets_drops_the_password_of_a_url() {
+        assert_eq!(
+            mask_secrets("no reply from http://me:p@ss@host:1/a@b, or \"https://u:p@h\""),
+            "no reply from http://host:1/a@b, or \"https://h\""
+        );
+        assert_eq!(mask_secrets("mail a@b.c about ://"), "mail a@b.c about ://");
     }
 
     #[test]

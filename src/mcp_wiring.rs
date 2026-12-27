@@ -567,6 +567,7 @@ pub(crate) fn apply(
         }
         Strategy::GrokManaged | Strategy::Unsupported(_) => unreachable!(),
     };
+    let url = crate::key::hide_url_password(url);
     Wiring {
         summary: format!("mcp: {SERVER_NAME} {url} via {how} (key from ${KEY_ENV})"),
     }
@@ -607,8 +608,9 @@ fn apply_grok(
         };
     };
     let file = paths.config.display();
+    let shown = url.map(crate::key::hide_url_password);
     if input.dry_run {
-        let summary = match url {
+        let summary = match &shown {
             Some(url) => format!(
                 "mcp: {SERVER_NAME} {url} via [mcp_servers.{SERVER_NAME}] in {file} (managed by anyr, key from ${KEY_ENV}, no key file)"
             ),
@@ -626,7 +628,7 @@ fn apply_grok(
     if target.is_some() {
         child_env.insert(KEY_ENV.into(), input.key.to_string());
     }
-    let summary = match (sync_grok(&paths, target), url) {
+    let summary = match (sync_grok(&paths, target), shown) {
         (Ok(GrokSync::UserOwned), _) => {
             format!("mcp: left alone (your own [mcp_servers.{SERVER_NAME}] in {file})")
         }

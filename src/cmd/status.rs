@@ -11,8 +11,8 @@ use crate::cmd::models::{models_for_picker, pick_model, save_profile_model_slot}
 use crate::config::{Config, Profile};
 use crate::http::{fetch_key_within, fetch_me_within, format_usd, KeyInfo, MeInfo};
 use crate::key::{
-    config_for_credential, load_config_if_present, mask_api_key, profile_or_default,
-    resolve_api_key, resolve_base_url, resolve_launch_key, KeySource,
+    config_for_credential, hide_url_password, load_config_if_present, mask_api_key,
+    profile_or_default, resolve_api_key, resolve_base_url, resolve_launch_key, KeySource,
 };
 use crate::parse::{get_string_flag, ParsedArgs};
 use crate::spawn::{catalog_model_id, display_model_id, session_model_label};
@@ -381,7 +381,7 @@ fn build_view(
         default_agent: cfg.preferred_agent(get_string_flag(&parsed.flags, "tool").as_deref()),
         agents: agent_key_rows(&cfg, &parsed.flags, env),
         config_path: path.display().to_string(),
-        base_url,
+        base_url: hide_url_password(&base_url),
     })
 }
 

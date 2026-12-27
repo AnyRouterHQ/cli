@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use crate::api::{context, get};
 use crate::cmd::view::{print_json, print_table, text};
 use crate::http::join_api;
+use crate::key::hide_url_password;
 use crate::parse::ParsedArgs;
 
 pub(crate) const SERVER_NAME: &str = "anyrouter";
@@ -33,7 +34,7 @@ pub(crate) fn run_mcp(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Re
     let args: Vec<&str> = parsed.passthrough.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["url"] => {
-            let url = mcp_url(&context(parsed, env)?.base);
+            let url = hide_url_password(&mcp_url(&context(parsed, env)?.base));
             if parsed.flag_true("json") {
                 print_json(&json!({ "url": url }));
             } else {
@@ -256,7 +257,7 @@ fn add(parsed: &ParsedArgs, env: &BTreeMap<String, String>, agent: &str) -> Resu
 
     if agent == "claude" {
         if print_only {
-            println!("{}", claude_snippet(&url, token));
+            println!("{}", hide_url_password(&claude_snippet(&url, token)));
             return Ok(0);
         }
         return run_claude(env, &url, ctx.key()?, json);
@@ -304,13 +305,13 @@ fn add(parsed: &ParsedArgs, env: &BTreeMap<String, String>, agent: &str) -> Resu
     };
 
     if print_only {
-        print!("{snippet}");
+        print!("{}", hide_url_password(&snippet));
         return Ok(0);
     }
     let changed = write_if_changed(&path, existing.as_deref(), &content)?;
     if json {
         print_json(
-            &json!({ "agent": agent, "url": url, "path": path.display().to_string(), "changed": changed }),
+            &json!({ "agent": agent, "url": hide_url_password(&url), "path": path.display().to_string(), "changed": changed }),
         );
     } else if changed {
         println!("Wrote the {SERVER_NAME} MCP server to {}", path.display());
@@ -430,7 +431,7 @@ fn run_claude(
         })?;
     let code = status.code().unwrap_or(1);
     if json {
-        print_json(&json!({ "agent": "claude", "url": url, "exit_code": code }));
+        print_json(&json!({ "agent": "claude", "url": hide_url_password(url), "exit_code": code }));
     }
     Ok(code)
 }

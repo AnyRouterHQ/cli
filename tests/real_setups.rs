@@ -413,12 +413,21 @@ fn a_password_in_the_base_url_is_neither_printed_nor_cached() {
     let agent = sandbox.dir.join("fake-crush");
     script(&agent, "exit 0");
     let agent = agent.to_str().unwrap().to_string();
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
     let dead = format!("http://user:{SECRET}@{closed}/api");
 
     let launch = ["crush", "--model", MODEL, "--yes", "--command-path", &agent];
     let dry = [
-        "crush", "--model", MODEL, "--dry-run", "--json", "--command-path", &agent,
+        "crush",
+        "--model",
+        MODEL,
+        "--dry-run",
+        "--json",
+        "--command-path",
+        &agent,
     ];
     for (url, args) in [
         (&base, &["models"][..]),
@@ -509,7 +518,10 @@ fn a_proxy_password_is_percent_decoded() {
     let sandbox = Sandbox::new("proxy-auth");
     let (port, rx) = raw_server("127.0.0.1", |_| ok(&models())).unwrap();
     let mut cmd = sandbox.anyr("http://gw.invalid/api", &["models"]);
-    cmd.env("HTTP_PROXY", format!("http://us%40er:p%3Aw@127.0.0.1:{port}"));
+    cmd.env(
+        "HTTP_PROXY",
+        format!("http://us%40er:p%3Aw@127.0.0.1:{port}"),
+    );
     let (code, _, err) = finish(cmd, b"");
     assert_eq!(code, 0, "{err}");
     let seen = rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -581,14 +593,27 @@ fn an_untrusted_certificate_is_said_in_words() {
     std::fs::create_dir_all(&dir).unwrap();
     let made = Command::new("openssl")
         .current_dir(&dir)
-        .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"])
-        .args(["-keyout", "key.pem", "-out", "cert.pem", "-subj", "/CN=localhost"])
+        .args([
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        ])
+        .args([
+            "-keyout",
+            "key.pem",
+            "-out",
+            "cert.pem",
+            "-subj",
+            "/CN=localhost",
+        ])
         .args(["-addext", "subjectAltName=IP:127.0.0.1"])
         .args(["-addext", "basicConstraints=CA:FALSE"])
         .output()
         .expect("openssl");
     assert!(made.status.success(), "{made:?}");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let mut server = Command::new("openssl")
         .current_dir(&dir)
         .args(["s_server", "-quiet", "-cert", "cert.pem", "-key", "key.pem"])
@@ -608,7 +633,10 @@ fn an_untrusted_certificate_is_said_in_words() {
     server.kill().unwrap();
     server.wait().unwrap();
     assert_eq!(code, 8, "{err}");
-    assert!(err.contains("invalid peer certificate: UnknownIssuer"), "{err}");
+    assert!(
+        err.contains("invalid peer certificate: UnknownIssuer"),
+        "{err}"
+    );
 }
 
 /// A key that no header can carry would break every later command, so it is
@@ -675,7 +703,12 @@ fn a_failed_write_says_so_and_a_slow_pipe_gets_everything() {
     let mut got = Vec::new();
     read.read_to_end(&mut got).unwrap();
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(got.len(), body.len() + 1);
 }
 
@@ -693,7 +726,8 @@ fn list_dir_shows_names_that_are_not_utf8() {
     std::fs::write(root.join(std::ffi::OsStr::from_bytes(b"note\xff")), "").unwrap();
 
     let args = serde_json::json!({ "path": root.to_str().unwrap(), "depth": 2 }).to_string();
-    let call = serde_json::json!({"index":0,"id":"c1","function":{"name":"list_dir","arguments":args}});
+    let call =
+        serde_json::json!({"index":0,"id":"c1","function":{"name":"list_dir","arguments":args}});
     let first = format!(
         "data: {}\n\ndata: [DONE]\n\n",
         serde_json::json!({"choices":[{"delta":{"tool_calls":[call]}}]})
