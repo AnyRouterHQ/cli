@@ -243,6 +243,7 @@ fn ipv6_proxy(proxy: &str) -> Option<String> {
 /// A builder for requests to `url`: our user agent, and the proxy the
 /// environment names for it.
 #[cfg(feature = "native")]
+#[allow(clippy::result_large_err)] // ureq's middleware fixes the closure type
 pub(crate) fn builder_for(url: &str) -> ureq::AgentBuilder {
     let mut builder = ureq::AgentBuilder::new()
         .tls_connector(crate::tls::connector())

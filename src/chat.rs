@@ -87,6 +87,8 @@ struct ToolCall {
 
 /// One decoded server-sent-event line.
 #[derive(Debug, PartialEq)]
+// One lives at a time, per line read, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Sse {
     Chunk {
         delta: Option<String>,
