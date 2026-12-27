@@ -10,6 +10,25 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.63](https://github.com/AnyRouterHQ/cli/compare/v0.1.62...v0.1.63) (2026-12-27)
+
+
+### Bug Fixes
+
+* a helper program that closes early no longer ends anyr ([d8e2322](https://github.com/AnyRouterHQ/cli/commit/d8e2322657496ec7be24add7dd1c191cdd43288d))
+* create the model lock file owner-only, as the Blood build does ([dd86b36](https://github.com/AnyRouterHQ/cli/commit/dd86b36643ec7da21642ee38b253512f9cf26338))
+* drop the unused exception table from the linux release link ([5392889](https://github.com/AnyRouterHQ/cli/commit/539288994f90fbf7fe067536abf40c5891d90c22))
+* end the relay bridge on Windows, keep piped lines for the next reader ([91e6168](https://github.com/AnyRouterHQ/cli/commit/91e6168fb840313173f73828d795a735aab0cc3d))
+* **launch:** fetch the model list with the other launch lookups ([19fc51a](https://github.com/AnyRouterHQ/cli/commit/19fc51a62d9bc4de0f3c068c77398a293d7a9de1))
+* **launch:** keep the launch checks on their own threads ([64a4f40](https://github.com/AnyRouterHQ/cli/commit/64a4f40a3cfb73001f629170a8ac42b4d560037f))
+* pack the JSON schema and the Modal helper with the help pages ([c1784f9](https://github.com/AnyRouterHQ/cli/commit/c1784f9889dd17f9757493f809f6ddb54ea560ef))
+* **relay:** close the local socket when a request is cancelled ([7b91ea8](https://github.com/AnyRouterHQ/cli/commit/7b91ea854ef9488ba37c109ce80b1add60bb9d5d))
+* **relay:** end the bridge with the request, stay silent after a cancel ([7e9bffb](https://github.com/AnyRouterHQ/cli/commit/7e9bffb84c1f15b110271baec0a0324cf245d64f))
+* **team:** build the OpenCode agent map by insertion ([5faec62](https://github.com/AnyRouterHQ/cli/commit/5faec6239aa46c7e55c23d7fa394339895074224))
+* **update:** discard a swap that is still locked after the wait ([9e3e7d1](https://github.com/AnyRouterHQ/cli/commit/9e3e7d1f364876a3203fa04d00cbf6f5a5cfc394))
+* **update:** retry a windows file lock while swapping the binary ([8db1250](https://github.com/AnyRouterHQ/cli/commit/8db12503859c93c8b95043dc85de58e31f70789d))
+* wait on non-blocking stdin and keep going when stderr is closed ([4c01932](https://github.com/AnyRouterHQ/cli/commit/4c01932b045192b67b2d8ee013155402fd9c4941))
+
 ## [0.1.62](https://github.com/AnyRouterHQ/cli/compare/v0.1.61...v0.1.62) (2026-12-27)
 
 
