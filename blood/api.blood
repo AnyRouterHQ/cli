@@ -486,13 +486,7 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
     let known: Vec<str> = []
     for v in table { known.push(v.0.clone()) }
     if !known.contains(verb) { fail unknown("verb for `api $resource`", verb, known) }
-    if resource == "logs" && verb != "list" {
-        // Flags these two routes do not take; `get` takes no limit either.
-        for flag in ["limit", "model", "status", "type", "name", "data", "method", "idempotency-key"] {
-            if flag == "limit" && verb == "sessions" { continue }
-            if parsed.flags.contains(flag) { fail anyr.exit.usage("Unknown flag --$flag for \"api logs $verb\".") }
-        }
-    }
+    refuse_unused(parsed, resource, verb)?
     let rest: Vec<str> = []
     for i in 2..args.len() { rest.push(args[i].clone()) }
     let ask = Ask { resource: resource.clone(), verb: verb.clone(), rest: rest.clone() }
@@ -524,7 +518,8 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
                 let id = ask.arg("model-id")?
                 return show(ctx, get(ctx, "/v1/models/$id", false)?)
             }
-            list(ctx, get(ctx, "/v1/models", false)?, ["id", "name", "context_length"])
+            let q = query(parsed, ["limit"])
+            list(ctx, get(ctx, "/v1/models$q", false)?, ["id", "name", "context_length"])
         }
         "providers" => {
             if verb == "get" {
@@ -537,7 +532,8 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
                 }
                 fail anyr.exit.err("provider \"$id\" not found")
             }
-            list(ctx, get(ctx, "/v1/providers", false)?, ["id", "name", "status", "model_count"])
+            let q = query(parsed, ["limit"])
+            list(ctx, get(ctx, "/v1/providers$q", false)?, ["id", "name", "status", "model_count"])
         }
         "dashboard" => show(ctx, get(ctx, "/v1/dashboard/overview", true)?)
         "hubs" => {
@@ -545,14 +541,16 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
                 let slug = ask.arg("slug")?
                 return show(ctx, get(ctx, "/v1/hubs/$slug", true)?)
             }
-            list(ctx, get(ctx, "/v1/hubs", true)?, ["slug", "name", "visibility", "updated_at"])
+            let q = query(parsed, ["limit"])
+            list(ctx, get(ctx, "/v1/hubs$q", true)?, ["slug", "name", "visibility", "updated_at"])
         }
         _ => {
             if verb == "get" {
                 let id = ask.arg("id")?
                 return show(ctx, get(ctx, "/v1/connections/$id", true)?)
             }
-            list(ctx, get(ctx, "/v1/connections", true)?, ["id", "name", "server_url", "status", "calls"])
+            let q = query(parsed, ["limit"])
+            list(ctx, get(ctx, "/v1/connections$q", true)?, ["id", "name", "server_url", "status", "calls"])
         }
     }
 }
@@ -576,6 +574,32 @@ fn Ask.slug(a: Ask) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
     if a.rest.len() > 0 { return a.rest[0].clone() }
     let bin = anyr.help.invoked_bin()
     fail anyr.exit.err("missing <slug>: $bin api presets ${a.verb} <slug>")
+}
+
+/// Flags named in `anyr api --help` that only some routes read.
+fn takes_flag(resource: str, verb: str, flag: str) -> bool {
+    if resource == "credits" && verb == "transactions" { return flag == "limit" || flag == "type" }
+    if resource == "keys" && verb == "list" { return flag == "limit" }
+    if resource == "keys" && verb == "create" { return flag == "name" }
+    if resource == "keys" && verb == "update" { return flag == "name" || flag == "data" }
+    if resource == "keys" && verb == "revoke" { return flag == "yes" }
+    if resource == "logs" && verb == "list" { return flag == "limit" || flag == "model" || flag == "status" }
+    if resource == "logs" && verb == "sessions" { return flag == "limit" }
+    if resource == "presets" && verb == "list" { return flag == "limit" }
+    if resource == "presets" && (verb == "create" || verb == "update") { return flag == "name" || flag == "data" }
+    if resource == "presets" && verb == "delete" { return flag == "yes" }
+    if (resource == "models" || resource == "providers" || resource == "hubs" || resource == "connections") && verb == "list" {
+        return flag == "limit"
+    }
+    false
+}
+
+fn refuse_unused(parsed: anyr.parse.ParsedArgs, resource: str, verb: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    for flag in ["yes", "limit", "model", "status", "type", "name", "data", "method", "idempotency-key"] {
+        if parsed.flags.contains(flag) && !takes_flag(resource, verb, flag) {
+            fail anyr.exit.usage("Unknown flag --$flag for \"api $resource $verb\".")
+        }
+    }
 }
 
 fn unknown(what: str, got: str, options: Vec<str>) -> anyr.exit.Fail needs { anyr.Cli } {
@@ -615,7 +639,16 @@ fn keys_resource(ctx: Ctx, parsed: anyr.parse.ParsedArgs, ask: Ask) -> u8 needs 
             let hash = ask.arg("hash")?
             let words: Vec<str> = []
             for i in 1..ask.rest.len() { words.push(ask.rest[i].clone()) }
-            let body = match body_from(parsed, words)? {
+            let body: Option<str> = body_from(parsed, words)?
+            if anyr.parse.string_flag(parsed.flags, "name") is .Some(name) {
+                let raw = body ?? "{}"
+                let value = try { anyr.json.parse(raw)? } catch {
+                    std.json.Bad { .. } => fail anyr.exit.err("--name needs a JSON object")
+                }
+                if !(value is .Object { .. }) { fail anyr.exit.err("--name needs a JSON object") }
+                body = .Some(anyr.json.compact(anyr.json.with(value, "name", anyr.json.s(name))))
+            }
+            let body = match body {
                 .Some(b) => b.clone()
                 .None => fail anyr.exit.err("nothing to update: pass field=value")
             }
@@ -631,7 +664,10 @@ fn keys_resource(ctx: Ctx, parsed: anyr.parse.ParsedArgs, ask: Ask) -> u8 needs 
             std.sys.Stdio.eprintln("$mark revoked $hash")
             0
         }
-        _ => list(ctx, get(ctx, "/v1/keys", true)?, ["hash", "name", "label", "disabled", "usage", "limit", "created_at"])
+        _ => {
+            let q = query(parsed, ["limit"])
+            list(ctx, get(ctx, "/v1/keys$q", true)?, ["hash", "name", "label", "disabled", "usage", "limit", "created_at"])
+        }
     }
 }
 
@@ -674,7 +710,10 @@ fn presets(ctx: Ctx, parsed: anyr.parse.ParsedArgs, ask: Ask) -> u8 needs { anyr
             std.sys.Stdio.eprintln("$mark deleted preset $slug")
             0
         }
-        _ => list(mctx, get(mctx, "/v1/presets", true)?, ["slug", "name", "description", "updated_at"])
+        _ => {
+            let q = query(parsed, ["limit"])
+            list(mctx, get(mctx, "/v1/presets$q", true)?, ["slug", "name", "description", "updated_at"])
+        }
     }
 }
 
