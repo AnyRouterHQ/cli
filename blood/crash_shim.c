@@ -7,7 +7,7 @@
  * _exit hands it to Blood once the terminal is the shell's again. Every other
  * call passes straight through, and a normal exit() never reaches this _exit.
  *
- * Windows does the same through snprintf and _exit.
+ * Windows does the same through WriteFile and _exit.
  *
  * The end of the file is a macOS fix that also has to run before Blood does.
  */
@@ -153,67 +153,73 @@ __attribute__((constructor)) static void clear_inherited_signal_flags(void) {
 
 #else /* _WIN32 */
 
-/* On Windows a trap formats its line with snprintf, writes it to the standard
- * error handle, and leaves through _exit as well. Declared by hand: the CRT
- * headers define snprintf inline. */
-#include <stdarg.h>
+/* On Windows a trap writes its line and the backtrace with WriteFile, and
+ * leaves through _exit as well. Declared by hand: windows.h would mark
+ * WriteFile as imported. The real one is looked up by name. */
+#include <string.h>
 
-extern int __stdio_common_vsprintf(uint64_t options, char *buf, size_t cap, const char *fmt,
-                                   void *locale, va_list ap);
+typedef int(__stdcall *write_file)(void *file, const void *data, uint32_t n, uint32_t *written,
+                                   void *overlapped);
 extern __declspec(dllimport) void *__stdcall GetStdHandle(uint32_t which);
-extern __declspec(dllimport) int __stdcall SetStdHandle(uint32_t which, void *handle);
-extern __declspec(dllimport) int __stdcall WriteFile(void *file, const void *data, uint32_t n,
-                                                     uint32_t *written, void *overlapped);
+extern __declspec(dllimport) void *__stdcall GetModuleHandleA(const char *name);
+extern __declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
 extern __declspec(dllimport) uint32_t __stdcall GetEnvironmentVariableA(const char *name, char *out,
                                                                         uint32_t cap);
 extern __declspec(dllimport) void *__stdcall GetCurrentProcess(void);
 extern __declspec(dllimport) int __stdcall TerminateProcess(void *process, uint32_t status);
 extern __declspec(dllimport) void __stdcall Sleep(uint32_t ms);
 #define STDERR_HANDLE ((uint32_t)-12)
-#define STANDARD_SNPRINTF 2 /* the C99 return value */
 
 static atomic_flag claimed = ATOMIC_FLAG_INIT;
 static _Thread_local int trapping; /* 1: taking the trap line, 2: in the handler */
-static void *saved_stderr;
-static int muted;
 
-int snprintf(char *buf, size_t cap, const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    int n = __stdio_common_vsprintf(STANDARD_SNPRINTF, buf, cap, fmt, 0, ap);
-    va_end(ap);
-    if (!handler || trapping == 2) return n;
+static write_file real_write(void) {
+    static _Atomic(write_file) found;
+    write_file f = atomic_load_explicit(&found, memory_order_relaxed);
+    if (!f) {
+        f = (write_file)GetProcAddress(GetModuleHandleA("kernel32.dll"), "WriteFile");
+        atomic_store_explicit(&found, f, memory_order_relaxed);
+    }
+    return f;
+}
+
+/* Only an explicit BLOOD_BACKTRACE keeps the backtrace, as on Unix. */
+static int wants_backtrace(void) {
+    char v[2];
+    uint32_t n = GetEnvironmentVariableA("BLOOD_BACKTRACE", v, sizeof v);
+    return n > 1 || (n == 1 && v[0] != '0');
+}
+
+int __stdcall WriteFile(void *file, const void *data, uint32_t n, uint32_t *written, void *overlapped) {
+    if (!handler || trapping == 2 || (trapping == 0 && (n < 12 || memcmp(data, "blood trap: ", 12) != 0)) ||
+        file != GetStdHandle(STDERR_HANDLE))
+        return real_write()(file, data, n, written, overlapped);
     if (trapping == 0) {
-        if (__builtin_strncmp(fmt, "blood trap: ", 12) != 0) return n;
         /* One report per process: a second trapping thread waits for the exit. */
         if (atomic_flag_test_and_set(&claimed))
             for (;;) Sleep(1000);
         trapping = 1;
         used[SLOT_TRAP] = 0;
-        /* The backtrace goes to the same handle: drop it, as on Unix. */
-        char want[2];
-        uint32_t len = GetEnvironmentVariableA("BLOOD_BACKTRACE", want, sizeof want);
-        if (len == 0 || (len == 1 && want[0] == '0')) {
-            saved_stderr = GetStdHandle(STDERR_HANDLE);
-            muted = SetStdHandle(STDERR_HANDLE, 0);
-        }
     }
-    if (n > 0 && cap > 0) append(SLOT_TRAP, buf, (size_t)n < cap ? (size_t)n : cap - 1);
-    return n;
+    /* The first line is the trap; the backtrace follows it on the same handle. */
+    if (!memchr(slots[SLOT_TRAP], '\n', used[SLOT_TRAP])) {
+        const char *end = memchr(data, '\n', n);
+        append(SLOT_TRAP, data, end ? (size_t)(end - (const char *)data) + 1 : n);
+    } else if (wants_backtrace()) {
+        return real_write()(file, data, n, written, overlapped);
+    }
+    if (written) *written = n;
+    return 1;
 }
 
 void _exit(int status) {
-    if (trapping) {
-        if (muted) SetStdHandle(STDERR_HANDLE, saved_stderr);
-        muted = 0;
-        if (trapping == 1) {
-            trapping = 2;
-            handler();
-        } else {
-            /* The handler itself trapped: leave the first trap line as it was. */
-            uint32_t written;
-            WriteFile(GetStdHandle(STDERR_HANDLE), slots[SLOT_TRAP], (uint32_t)used[SLOT_TRAP], &written, 0);
-        }
+    if (trapping == 1) {
+        trapping = 2;
+        handler();
+    } else if (trapping == 2) {
+        /* The handler itself trapped: leave the first trap line as it was. */
+        uint32_t written;
+        real_write()(GetStdHandle(STDERR_HANDLE), slots[SLOT_TRAP], (uint32_t)used[SLOT_TRAP], &written, 0);
     }
     TerminateProcess(GetCurrentProcess(), (uint32_t)status);
     for (;;) Sleep(1000);
