@@ -124,6 +124,17 @@ LOGS = json.dumps({"data": [], "has_more": False})
 PRESETS = json.dumps({"data": [{"slug": "coding-stack", "name": "Coding"}]})
 EMPTY = json.dumps({"data": [], "object": "list"})
 OK = json.dumps({"ok": True, "data": {"ok": True, "id": "diff"}})
+# `publish demo` checks this schema, then posts the document.
+APP_SCHEMA = json.dumps({
+    "app": "demo", "version": "1",
+    "json_schema": {"type": "object", "additionalProperties": True},
+})
+APP_CREATED = json.dumps({
+    "id": "k3f9a2", "url": "https://anyrouter.dev/apps/demo/s/k3f9a2",
+    "status": "accepted", "visibility": "unlisted",
+})
+DECISION_BODY = json.dumps({"answers": {"q": {"type": "noul", "value": True}}})
+DEVICES = json.dumps({"data": []})
 
 # A few commands that exercise a real path, mixed into the random stream.
 ANCHORS = (
@@ -383,6 +394,18 @@ LAUNCHERS = (
     "claude", "codex", "opencode", "pi", "fx", "grok", "pool", "qwen", "goose",
     "aider", "crush", "kilo", "acp", "t3",
 )
+# Read-only relay verbs. `start` and `up` stay banned: they keep running.
+# `doctor` is here only because every run points it at the fake gateway.
+RELAY_RO = (
+    ["relay", "status", "--json"],
+    ["relay", "devices", "--json"],
+    ["relay", "models", "--json"],
+    ["relay", "models", "--devices", "--json"],
+    ["relay", "logs", "--lines", "20"],
+    ["relay", "pool"],
+    ["relay", "doctor", "--json"],
+    ["relay"],
+)
 # Commands that reach the gateway when the config and the key are good.
 NETWORK = (
     ["whoami", "--json"],
@@ -488,40 +511,87 @@ def add_sensible(argv: list[str], flag: dict) -> None:
         argv.append(value)
 
 
-def valid_command(bucket: int, rng: Rng, surface: dict) -> tuple[list[str], str]:
-    """A command with the right words. Chat, task, a dry-run launch, and a piped answer each get a turn."""
+def agent_fate(rng: Rng) -> str:
+    """How the fake agent ends. Most runs exit 0. The rest are a code, a signal, missing, or not executable."""
+    n = rng.rand(20)
+    if n < 12:
+        return "ok"
+    if n < 15:
+        return "exit:3"
+    if n < 17:
+        return "signal:TERM"
+    if n < 19:
+        return "missing"
+    return "nox"
+
+
+def prepared(verb: str, rng: Rng) -> tuple[list[str], str, dict]:
+    """A command that gets past usage: the files and stdin these verbs actually need."""
+    if verb == "publish":
+        kind = rng.rand(3)
+        if kind == 0:
+            return ["publish", "demo", "-"], '{"title":"Lock","steps":[1,2]}\n', {}
+        if kind == 1:
+            return ["publish", "demo", "@DOC@", "--visibility", "unlisted", "--yes"], "", {}
+        return ["publish", "demo", "@DOC@", "--json"], "", {}
+    if verb == "decision":
+        if rng.chance(50):
+            return ["decision", "--json", "--model", "typesafe/jev", "--state", "s",
+                    "--questions", '{"q":{"type":"noul"}}'], "", {}
+        body = '{"model":"typesafe/jev","state":"s","questions":{"q":{"type":"noul"}}}\n'
+        return ["decision", "--stdin", "--json"], body, {}
+    if verb == "delegate":
+        tool = rng.choice(("claude", "codex", "opencode"))
+        return (["delegate", "--to", tool, "fix the bug", "--yes", "--model", "z-ai/glm-4.7"],
+                "", {"name": tool, "mode": agent_fate(rng)})
+    if verb == "eval":
+        kind = rng.rand(3)
+        if kind == 0:
+            return ["eval", "hello", "--model", "z-ai/glm-4.7", "--max-tokens", "20", "--concurrency", "1"], "", {}
+        if kind == 1:
+            return ["eval", "--file", "@PROMPT@", "--model", "z-ai/glm-4.7", "--json"], "", {}
+        return ["eval", "--prompts", "@JSONL@", "--model", "z-ai/glm-4.7", "--concurrency", "1"], "", {}
+    return list(rng.choice(RELAY_RO)), "", {}
+
+
+def valid_command(bucket: int, rng: Rng, surface: dict) -> tuple[list[str], str, dict]:
+    """A command with the right words. Chat, task, a real launch, and a piped answer each get a turn."""
     if bucket == 0:
         kind = rng.rand(4)
         if kind == 0:
-            return ["chat", "--no-tools", "--no-stream", "hello"], ""
+            return ["chat", "--no-tools", "--no-stream", "hello"], "", {}
         if kind == 1:
-            return ["chat", "--no-tools", "hello"], ""
+            return ["chat", "--no-tools", "hello"], "", {}
         if kind == 2:
-            return ["chat", "--no-tools", "--no-stream", "-"], "hello\n"
-        return ["chat", "--json", "--no-tools", "--no-stream", "hello"], ""
+            return ["chat", "--no-tools", "--no-stream", "-"], "hello\n", {}
+        return ["chat", "--json", "--no-tools", "--no-stream", "hello"], "", {}
     if bucket == 1:
         if rng.chance(50):
-            return ["task", "say hi", "--yes", "--plan-model", "z-ai/glm-4.7", "--do-model", "z-ai/glm-4.7"], ""
-        return ["task", "--yes", "--plan-model", "z-ai/glm-4.7", "--do-model", "z-ai/glm-4.7"], "say hi\n"
+            return ["task", "say hi", "--yes", "--plan-model", "z-ai/glm-4.7", "--do-model", "z-ai/glm-4.7"], "", {}
+        return ["task", "--yes", "--plan-model", "z-ai/glm-4.7", "--do-model", "z-ai/glm-4.7"], "say hi\n", {}
     if bucket == 2:
         tool = LAUNCHERS[rng.rand(len(LAUNCHERS))]
-        argv = [tool, "--dry-run", "--model", "z-ai/glm-4.7"]
-        if rng.chance(70):
+        argv = [tool, "--model", "z-ai/glm-4.7"]
+        if rng.chance(60):
             argv.append("hello")
-        return argv, ""
+        return argv, "", {"name": tool, "mode": agent_fate(rng)}
     if bucket == 3:
         kind = rng.rand(3)
         if kind == 0:
-            return ["login", "--key", "-"], KEY + "\n"
+            return ["login", "--key", "-"], KEY + "\n", {}
         if kind == 1:
-            return ["account", "add", "--key-stdin"], KEY + "\n"
-        return ["config", "set", "default_model", "anyrouter/auto"], "y\n"
+            return ["account", "add", "work", "--yes", "--key", "-"], KEY + "\n", {}
+        return ["config", "set", "launcher.agent", "claude"], "", {}
+    if bucket in (4, 5, 6, 7, 8):
+        return prepared(("publish", "decision", "delegate", "eval", "relay")[bucket - 4], rng)
     if rng.chance(45):
-        return list(rng.choice(NETWORK)), ""
+        return list(rng.choice(NETWORK)), "", {}
     commands = surface.get("commands") or ["models"]
     verb = rng.choice(commands)
     if verb in BANNED_VERBS:
         verb = "models"
+    if verb in ("publish", "decision", "delegate", "eval", "relay") and rng.chance(80):
+        return prepared(verb, rng)
     argv = [verb]
     subs = [s for s in surface["subs"].get(verb, []) if not (verb == "relay" and s in BANNED_RELAY)]
     if subs:
@@ -541,9 +611,10 @@ def valid_command(bucket: int, rng: Rng, surface: dict) -> tuple[list[str], str]
         argv.append("--json")
     if "yes" in names and "--yes" not in argv:
         argv.append("--yes")
+    agent: dict = {}
     if verb in LAUNCHERS and "--dry-run" not in argv:
-        argv.append("--dry-run")
-    if verb in ("chat", "embed", "task", "delegate", "extract", "eval", "decision") and not any(
+        agent = {"name": verb, "mode": agent_fate(rng)}
+    if verb in ("chat", "embed", "task", "extract") and not any(
             a and not a.startswith("-") and a != verb and a not in surface["subs"].get(verb, []) for a in argv):
         argv.append("hello")
     stdin = ""
@@ -551,7 +622,7 @@ def valid_command(bucket: int, rng: Rng, surface: dict) -> tuple[list[str], str]
         stdin = KEY + "\n"
     elif verb == "chat" and "-" in argv:
         stdin = "hello\n"
-    return argv, stdin
+    return argv, stdin, agent
 
 
 def banned(argv: list[str]) -> bool:
@@ -571,9 +642,9 @@ def make_case(index: int, rng: Rng, surface: dict) -> dict:
     reply = choose_reply(rng)
     # Most commands are valid. One in ten is missing, repeated, or misspelt.
     if index % 10 != 9:
-        argv, stdin = valid_command(index % 20, rng, surface)
+        argv, stdin, agent = valid_command(index % 20, rng, surface)
         if banned(argv):
-            argv, stdin = ["models", "--json"], ""
+            argv, stdin, agent = ["models", "--json"], "", {}
         extra = {"ANYROUTER_API_KEY": "@KEY@", "ANYROUTER_MANAGEMENT_KEY": AK, "NO_COLOR": "1"}
         names = set()
         if argv:
@@ -583,7 +654,7 @@ def make_case(index: int, rng: Rng, surface: dict) -> dict:
         if use_flag and "--base-url" not in argv:
             argv = argv + ["--base-url", "@BASE@"]
         return {"i": index, "argv": argv, "stdin": stdin, "config": "good", "extra": extra,
-                "base_via": "flag" if use_flag else "config", "reply": reply}
+                "base_via": "flag" if use_flag else "config", "reply": reply, "agent": agent}
     verbs = surface["verbs"] or ["help"]
     command = rng.choice(verbs)
     sub = None
@@ -666,8 +737,110 @@ def make_case(index: int, rng: Rng, surface: dict) -> dict:
     use_flag = "base-url" in names and rng.chance(70)
     if use_flag:
         argv = argv + ["--base-url", "@BASE@"]
+    agent = {}
+    if argv and argv[0] in LAUNCHERS and "--dry-run" not in argv:
+        agent = {"name": argv[0], "mode": "ok"}
     return {"i": index, "argv": argv, "stdin": stdin, "config": config, "extra": extra,
-            "base_via": "flag" if use_flag else "config", "reply": reply}
+            "base_via": "flag" if use_flag else "config", "reply": reply, "agent": agent}
+
+
+def step(argv: list[str], stdin: str = "", agent: dict | None = None) -> dict:
+    return {
+        "argv": list(argv), "stdin": stdin, "agent": agent or {}, "reply": "good",
+        "extra": {"ANYROUTER_API_KEY": "@KEY@", "ANYROUTER_MANAGEMENT_KEY": AK, "NO_COLOR": "1"},
+        "config": "good", "base_via": "flag",
+    }
+
+
+def with_base(argv: list[str], surface: dict) -> list[str]:
+    if not argv:
+        return argv
+    names = set(surface["flag_names"].get(argv[0], []))
+    if "base-url" in names and "--base-url" not in argv:
+        return argv + ["--base-url", "@BASE@"]
+    return argv
+
+
+def make_sequence(index: int, rng: Rng, surface: dict) -> dict:
+    """3 to 6 commands in one home. The last one is also run on the other build's home."""
+    kind = ("config", "account", "keys", "alias", "model", "launch", "preset", "repair")[index % 8]
+    tool = LAUNCHERS[rng.rand(len(LAUNCHERS))]
+    if kind == "config":
+        steps = [
+            step(["config", "set", "launcher.agent", "claude"]),
+            step(["config", "get", "launcher.agent"]),
+            step(["config", "set", "launcher.claude.model", "z-ai/glm-4.7"]),
+            step(["config", "get", "launcher.claude.model"]),
+            step(["config", "unset", "launcher.agent"]),
+            step(["config", "get", "launcher.agent"]),
+        ]
+        config = "good"
+    elif kind == "account":
+        steps = [
+            step(["account", "add", "work", "--yes", "--key", "-"], KEY + "\n"),
+            step(["account", "list", "--json"]),
+            step(["account", "use", "work"]),
+            step(["auth", "status", "--json"]),
+            step(["account", "remove", "work", "--yes"]),
+            step(["account", "list", "--json"]),
+        ]
+        config = "good"
+    elif kind == "keys":
+        steps = [
+            step(["keys", "set", "--agent", "claude", "-"], KEY + "\n"),
+            step(["auth", "status", "--json"]),
+            step(["keys", "unset", "--agent", "claude"]),
+            step(["auth", "status", "--json"]),
+        ]
+        config = "good"
+    elif kind == "alias":
+        steps = [
+            step(["config", "set", "launcher.claude.haiku", "z-ai/glm-4.7"]),
+            step(["config", "get", "launcher.claude.haiku"]),
+            step(["config", "set", "launcher.claude.sonnet", "z-ai/glm-4.7"]),
+            step(["config", "unset", "launcher.claude.haiku"]),
+            step(["config", "get", "launcher.claude.sonnet"]),
+        ]
+        config = "good"
+    elif kind == "model":
+        steps = [
+            step(["models", "use", "z-ai/glm-4.7"]),
+            step(["config", "get", "--json"]),
+            step(["models", "show", "z-ai/glm-4.7"]),
+            step([tool, "--dry-run", "--model", "z-ai/glm-4.7"]),
+        ]
+        config = "good"
+    elif kind == "launch":
+        steps = [
+            step([tool, "--model", "z-ai/glm-4.7", "hello"], agent={"name": tool, "mode": "ok"}),
+            step(["config", "get", "--json"]),
+            step([tool, "--dry-run", "--model", "z-ai/glm-4.7"], agent={"name": tool, "mode": "ok"}),
+            step(["auth", "status", "--json"]),
+        ]
+        config = "good"
+    elif kind == "preset":
+        steps = [
+            step(["presets", "create", "demo", "--model", "z-ai/glm-4.7,z-ai/glm-4.7", "--yes"]),
+            step(["presets", "list", "--json"]),
+            step(["presets", "show", "demo", "--json"]),
+            step(["presets", "rm", "demo", "--yes"]),
+        ]
+        config = "good"
+    else:
+        # An old or missing file, rewritten by one command and read by the next.
+        steps = [
+            step(["config", "set", "launcher.agent", "qwen"]),
+            step(["config", "get", "launcher.agent"]),
+            step(["config", "get", "--json"]),
+            step(["whoami", "--json"]),
+        ]
+        config = "old" if index % 2 == 0 else "missing"
+    n = 3 + (index % 4)
+    steps = steps[:n]
+    for one in steps:
+        one["argv"] = with_base(one["argv"], surface)
+        one["config"] = config
+    return {"i": index, "steps": steps, "config": config}
 
 
 def write_config(home: Path, kind: str, base: str) -> None:
@@ -676,6 +849,10 @@ def write_config(home: Path, kind: str, base: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     (home / "note.txt").write_text("hello\n", encoding="utf-8")
     (home / "broken.yaml").write_text("{ this is not yaml\n:::\n", encoding="utf-8")
+    (home / "doc.json").write_text('{"title":"Lock","steps":[1,2]}\n', encoding="utf-8")
+    (home / "prompt.md").write_text("hello\n", encoding="utf-8")
+    (home / "cases.jsonl").write_text('{"prompt":"p1"}\n{"prompt":"p2"}\n', encoding="utf-8")
+    (home / "page.html").write_text("<p>hi</p>\n", encoding="utf-8")
     if kind == "missing":
         return
     if kind == "broken":
@@ -722,7 +899,11 @@ def subst(text: str, base: str, home: Path) -> str:
             .replace("@CONFIG@", str(home / ".anyrouter" / "config.yaml"))
             .replace("@MISSING@", str(home / "missing.yaml"))
             .replace("@BROKEN@", str(home / "broken.yaml"))
-            .replace("@FILE@", str(home / "note.txt")))
+            .replace("@FILE@", str(home / "note.txt"))
+            .replace("@DOC@", str(home / "doc.json"))
+            .replace("@PROMPT@", str(home / "prompt.md"))
+            .replace("@JSONL@", str(home / "cases.jsonl"))
+            .replace("@PAGE@", str(home / "page.html")))
 
 
 class Recorder(BaseHTTPRequestHandler):
@@ -810,6 +991,16 @@ class Recorder(BaseHTTPRequestHandler):
             payload = PRESETS
         elif path.rstrip("/").endswith(("/v1/providers", "/v1/transactions")):
             payload = EMPTY
+        elif "/apps/" in path and path.rstrip("/").endswith("/schema"):
+            payload = APP_SCHEMA
+        elif "/apps/" in path and path.rstrip("/").endswith("/submissions"):
+            status, payload = 201, APP_CREATED
+        elif path.rstrip("/").endswith("/decisions"):
+            payload = DECISION_BODY
+        elif "/relay/devices" in path:
+            payload = DEVICES
+        elif path.rstrip("/").endswith("/health"):
+            payload = OK
         data = payload.encode()
         self.send_response(status)
         if kind == "sse":
@@ -926,6 +1117,16 @@ class Recorder(BaseHTTPRequestHandler):
             payload = PRESETS
         elif path.rstrip("/").endswith(("/v1/providers", "/v1/transactions")):
             payload = EMPTY
+        elif "/apps/" in path and path.rstrip("/").endswith("/schema"):
+            payload = APP_SCHEMA
+        elif "/apps/" in path and path.rstrip("/").endswith("/submissions"):
+            payload = APP_CREATED
+        elif path.rstrip("/").endswith("/decisions"):
+            payload = DECISION_BODY
+        elif "/relay/devices" in path:
+            payload = DEVICES
+        elif path.rstrip("/").endswith("/health"):
+            payload = OK
         return payload.encode()
 
     def reply_stream(self, mode: str) -> None:
@@ -1032,15 +1233,47 @@ def take_records(server: Gateway, run: str) -> list[dict]:
 def fake_path() -> Path:
     path = Path(tempfile.mkdtemp(prefix="anyr-diff-path-", dir=TMP))
     script = path / "fake-agent"
+    # Tools by absolute path: the child's PATH is only this directory.
     script.write_text(
         "#!/bin/sh\n"
-        "printf 'fake %s\\n' \"$0\"\n"
-        "printf 'argc %s\\n' \"$#\"\n"
-        "i=1\n"
-        "for a in \"$@\"; do\n"
-        "  printf 'arg %s=%s\\n' \"$i\" \"$a\"\n"
-        "  i=$((i + 1))\n"
-        "done\n"
+        "trace=\"$HOME/agent-trace.txt\"\n"
+        "tmp=\"$HOME/agent-trace.tmp\"\n"
+        "dump() {\n"
+        "  if [ -f \"$1\" ]; then\n"
+        "    printf 'file %s\\n' \"$1\"\n"
+        "    /bin/cat \"$1\"\n"
+        "    echo\n"
+        "  fi\n"
+        "}\n"
+        "{\n"
+        "  printf 'argv0 %s\\n' \"$0\"\n"
+        "  printf 'argc %s\\n' \"$#\"\n"
+        "  i=1\n"
+        "  for a in \"$@\"; do\n"
+        "    printf 'arg %s=%s\\n' \"$i\" \"$a\"\n"
+        "    i=$((i + 1))\n"
+        "    case \"$a\" in\n"
+        "      --*=/*) dump \"${a#*=}\" ;;\n"
+        "      /*) dump \"$a\" ;;\n"
+        "    esac\n"
+        "  done\n"
+        "  echo stdin:\n"
+        "  /bin/cat\n"
+        "  echo env:\n"
+        "  /usr/bin/env | /usr/bin/awk -F= 'BEGIN{OFS=\"=\"} $1!=\"_\" && $1!=\"SHLVL\" && $1!=\"PWD\" && $1!=\"OLDPWD\" {print}' | /usr/bin/sort\n"
+        "  echo files:\n"
+        "  /usr/bin/env | /usr/bin/awk -F= 'NF>1{print substr($0, index($0,\"=\")+1)}' | while IFS= read -r v; do\n"
+        "    case \"$v\" in\n"
+        "      /*) dump \"$v\" ;;\n"
+        "    esac\n"
+        "  done\n"
+        "} > \"$tmp\"\n"
+        "/bin/mv \"$tmp\" \"$trace\"\n"
+        "mode=${ANYR_FAKE_MODE:-ok}\n"
+        "case \"$mode\" in\n"
+        "  exit:*) exit \"${mode#exit:}\" ;;\n"
+        "  signal:*) kill -s \"${mode#signal:}\" $$ ;;\n"
+        "esac\n"
         "exit 0\n",
         encoding="utf-8")
     script.chmod(0o755)
@@ -1115,6 +1348,7 @@ def normalise(text: str, homes: list[str], bins: list[str], ports: list[int], ve
     text = re.sub(r"/run/\d+/", "/run/PID/", text)
     # The client times the reply. The mock's body is fixed; this field is not.
     text = re.sub(r'("total_ms"\s*:\s*)\d+', r"\1TIME", text)
+    text = re.sub(r'("latency_ms"\s*:\s*)\d+', r"\1TIME", text)
     # An eval row times the call in a column of its own. 0ms and 1ms are the
     # same wait.
     text = re.sub(r"(?<=\t)\d+ms(?=\t)", "TIME", text)
@@ -1153,12 +1387,37 @@ class Runner:
         self.port = port
         self.proxy = proxy
         self.fakes = fakes
+        self.path_cache: dict = {}
         self.versions = [v for v in versions if v]
         self.timeout = timeout
         self.bins = [str(rust), str(blood)]
 
     def base_for(self, run: str) -> str:
         return f"http://127.0.0.1:{self.port}/api/r/{run}"
+
+    def path_for(self, agent: dict) -> Path:
+        """PATH for this case. `missing` drops the agent. `nox` leaves it, without the execute bit."""
+        mode = agent.get("mode") or ""
+        name = agent.get("name") or ""
+        if mode not in ("missing", "nox") or not name:
+            return self.fakes
+        key = (mode, name)
+        cached = self.path_cache.get(key)
+        if cached:
+            return cached
+        dest = Path(tempfile.mkdtemp(prefix="anyr-diff-path-", dir=TMP))
+        script = self.fakes / "fake-agent"
+        for fake in FAKE_NAMES:
+            if mode == "missing" and fake == name:
+                continue
+            target = dest / fake
+            if mode == "nox" and fake == name:
+                shutil.copy(script, target)
+                target.chmod(0o644)
+            else:
+                os.symlink(script, target)
+        self.path_cache[key] = dest
+        return dest
 
     def execute(self, binary: Path, case: dict, run: str) -> dict:
         base = self.base_for(run)
@@ -1169,47 +1428,56 @@ class Runner:
         home = parent / "home"
         home.mkdir(parents=True)
         try:
-            write_config(home, case["config"], base)
-            store = self.gateway.records  # type: ignore[attr-defined]
-            with store["lock"]:
-                store["mode"][run] = case.get("reply", "good")
-            before = snapshot(home)
-            # A missing config still has to name the fake gateway. The flag does
-            # that when the command accepts it; otherwise the env does, which is
-            # the same channel as ANYROUTER_BASE_URL in the config resolver.
-            argv = [subst(a, base, home) for a in case["argv"]]
-            if case["config"] == "missing" and case["base_via"] != "flag":
-                pass
-            env = {
-                "PATH": str(self.fakes),
-                "HOME": str(home),
-                "USERPROFILE": str(home),
-                "ANYROUTER_HOME": str(home / ".anyrouter"),
-                "ANYR_NO_UPDATE": "1",
-                "ANYR_TELEMETRY": "0",
-                "ANYROUTER_BASE_URL": base,
-                "LANG": "C.UTF-8",
-                "LC_ALL": "C.UTF-8",
-                "TERM": "dumb",
-                "NO_PROXY": "127.0.0.1,localhost",
-                "no_proxy": "127.0.0.1,localhost",
-                "HTTP_PROXY": f"http://127.0.0.1:{self.proxy}",
-                "HTTPS_PROXY": f"http://127.0.0.1:{self.proxy}",
-                "http_proxy": f"http://127.0.0.1:{self.proxy}",
-                "https_proxy": f"http://127.0.0.1:{self.proxy}",
-                "ALL_PROXY": f"http://127.0.0.1:{self.proxy}",
-                "all_proxy": f"http://127.0.0.1:{self.proxy}",
-            }
-            for key, value in case["extra"].items():
-                env[key] = subst(value, base, home)
-            code, out, err = run_argv(binary, argv, case["stdin"].encode(), env, home, self.timeout)
-            files = snapshot(home)
-            reqs = take_records(self.gateway, run)
-            return {"code": code, "out": out.decode("utf-8", "replace"),
-                    "err": err.decode("utf-8", "replace"), "files": files, "reqs": reqs,
-                    "home": str(home), "wrote": files != before}
+            return self.once(binary, case, run, home, init=True)
         finally:
             shutil.rmtree(parent, ignore_errors=True)
+
+    def once(self, binary: Path, case: dict, run: str, home: Path, init: bool) -> dict:
+        """One command in `home`. `init` writes the starting config; a sequence leaves it."""
+        base = self.base_for(run)
+        if init:
+            write_config(home, case["config"], base)
+        store = self.gateway.records  # type: ignore[attr-defined]
+        with store["lock"]:
+            store["mode"][run] = case.get("reply", "good")
+        before = snapshot(home)
+        # A missing config still has to name the fake gateway. The flag does
+        # that when the command accepts it; otherwise the env does, which is
+        # the same channel as ANYROUTER_BASE_URL in the config resolver.
+        argv = [subst(a, base, home) for a in case["argv"]]
+        if case["config"] == "missing" and case["base_via"] != "flag":
+            pass
+        env = {
+            "PATH": str(self.path_for(case.get("agent") or {})),
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "ANYROUTER_HOME": str(home / ".anyrouter"),
+            "ANYR_NO_UPDATE": "1",
+            "ANYR_TELEMETRY": "0",
+            "ANYROUTER_BASE_URL": base,
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "TERM": "dumb",
+            "NO_PROXY": "127.0.0.1,localhost",
+            "no_proxy": "127.0.0.1,localhost",
+            "HTTP_PROXY": f"http://127.0.0.1:{self.proxy}",
+            "HTTPS_PROXY": f"http://127.0.0.1:{self.proxy}",
+            "http_proxy": f"http://127.0.0.1:{self.proxy}",
+            "https_proxy": f"http://127.0.0.1:{self.proxy}",
+            "ALL_PROXY": f"http://127.0.0.1:{self.proxy}",
+            "all_proxy": f"http://127.0.0.1:{self.proxy}",
+        }
+        for key, value in case["extra"].items():
+            env[key] = subst(value, base, home)
+        mode = (case.get("agent") or {}).get("mode") or ""
+        if mode.startswith(("exit:", "signal:")):
+            env["ANYR_FAKE_MODE"] = mode
+        code, out, err = run_argv(binary, argv, case["stdin"].encode(), env, home, self.timeout)
+        files = snapshot(home)
+        reqs = take_records(self.gateway, run)
+        return {"code": code, "out": out.decode("utf-8", "replace"),
+                "err": err.decode("utf-8", "replace"), "files": files, "reqs": reqs,
+                "home": str(home), "wrote": files != before}
 
     def diff_case(self, case: dict) -> dict | None:
         # One id for both builds. They run one after the other, and the gateway
@@ -1219,6 +1487,71 @@ class Runner:
         rust = self.execute(self.rust, case, run)
         blood = self.execute(self.blood, case, run)
         return self.compare(case, rust, blood), rust_stats(case, rust)
+
+    def play(self, binary: Path, seq: dict, run: str) -> tuple[list[dict], Path | None]:
+        """Run every step in one home. Returns each result, and the home before the last step."""
+        parent = Path(TMP) / f"anyr-diff-{run}"
+        shutil.rmtree(parent, ignore_errors=True)
+        home = parent / "home"
+        home.mkdir(parents=True)
+        tag = "rust" if Path(binary).resolve() == Path(self.rust).resolve() else "blood"
+        saved = Path(TMP) / f"anyr-diff-save-{run}-{tag}"
+        shutil.rmtree(saved, ignore_errors=True)
+        results = []
+        try:
+            first = dict(seq["steps"][0])
+            first["config"] = seq["config"]
+            results.append(self.once(binary, first, run, home, init=True))
+            for nth, one in enumerate(seq["steps"][1:], start=1):
+                if nth == len(seq["steps"]) - 1:
+                    shutil.copytree(home, saved)
+                results.append(self.once(binary, one, run, home, init=False))
+            return results, saved if saved.exists() else None
+        finally:
+            shutil.rmtree(parent, ignore_errors=True)
+
+    def cross(self, saved: Path, step: dict, run: str) -> dict | None:
+        """The same home, then the other build. Both must do the same thing."""
+        parent = Path(TMP) / f"anyr-diff-{run}"
+
+        def run_one(binary: Path) -> dict:
+            shutil.rmtree(parent, ignore_errors=True)
+            home = parent / "home"
+            shutil.copytree(saved, home)
+            try:
+                return self.once(binary, step, run, home, init=False)
+            finally:
+                shutil.rmtree(parent, ignore_errors=True)
+
+        rust = run_one(self.rust)
+        blood = run_one(self.blood)
+        return self.compare(step, rust, blood)
+
+    def diff_sequence(self, seq: dict) -> list[dict]:
+        run = f"s{seq['i']:08x}{self.port:04x}"
+        rust_steps, rust_saved = self.play(self.rust, seq, run)
+        blood_steps, blood_saved = self.play(self.blood, seq, run)
+        found = []
+        for nth, (rust, blood) in enumerate(zip(rust_steps, blood_steps)):
+            case = dict(seq["steps"][nth])
+            case["i"] = seq["i"]
+            case["argv"] = ["seq", str(seq["i"]), str(nth), *case["argv"]]
+            diff = self.compare(case, rust, blood)
+            if diff:
+                found.append(diff)
+        last = seq["steps"][-1]
+        for label, saved in (("r", rust_saved), ("b", blood_saved)):
+            if saved is None:
+                continue
+            diff = self.cross(saved, last, run)
+            shutil.rmtree(saved, ignore_errors=True)
+            if diff:
+                case = dict(last)
+                case["i"] = seq["i"]
+                case["argv"] = ["cross", label, str(seq["i"]), *last["argv"]]
+                diff["case"] = case
+                found.append(diff)
+        return found
 
     def compare(self, case: dict, rust: dict, blood: dict) -> dict | None:
         homes = [rust["home"], blood["home"]]
@@ -1404,6 +1737,8 @@ def main() -> None:
     parser.add_argument("--blood", type=Path, help="blood binary (default: langs.json bin)")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--count", type=int, default=2000)
+    parser.add_argument("--sequences", type=int, default=0,
+                        help="also run this many 3 to 6 command sequences, including the cross-home check")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--timeout", type=float, default=TIMEOUT)
     parser.add_argument("--only", help="comma separated case indexes (repeat a printed command)")
@@ -1493,6 +1828,40 @@ def main() -> None:
             }
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        if args.sequences:
+            seq_rng = Rng(args.seed + 9176)
+            sequences = [make_sequence(i, seq_rng, surface) for i in range(args.sequences)]
+            seq_diffs = []
+            seq_done = {"n": 0}
+
+            def one_seq(seq: dict):
+                found = runner.diff_sequence(seq)
+                with lock:
+                    seq_done["n"] += 1
+                    if seq_done["n"] % 100 == 0 or seq_done["n"] == len(sequences):
+                        print(f"sequences {seq_done['n']}/{len(sequences)}", file=sys.stderr)
+                return found
+
+            seq_started = time.perf_counter()
+            with ThreadPoolExecutor(max(1, args.jobs)) as pool:
+                for found in pool.map(one_seq, sequences):
+                    seq_diffs.extend(found)
+            seq_elapsed = time.perf_counter() - seq_started
+            seq_groups: dict[str, dict] = {}
+            for found in seq_diffs:
+                group = seq_groups.get(found["cause"])
+                if group is None:
+                    seq_groups[found["cause"]] = {**found, "count": 1, "seed": args.seed, "ran": args.sequences}
+                else:
+                    group["count"] += 1
+            seq_ordered = sorted(seq_groups.values(), key=lambda g: (-g["count"], g["case"]["i"]))
+            for group in seq_ordered:
+                print(render_group(group, len(sequences)))
+                print()
+            print(f"{len(seq_diffs)} sequence differences in {len(seq_ordered)} causes "
+                  f"({len(sequences)} sequences, seed {args.seed}, {seq_elapsed:.1f}s)")
+            if seq_ordered:
+                ordered = seq_ordered
         if ordered or not covered:
             sys.exit(1)
     finally:
