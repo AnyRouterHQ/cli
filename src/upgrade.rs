@@ -892,7 +892,10 @@ fn auto_stage(
     }
     let dest = install_dest()?;
     let staged = crate::autoupdate::sibling(&dest, "pending");
-    if state.pending_version.as_deref() == Some(latest.as_str()) && staged.is_file() {
+    if state.pending_version.as_deref() == Some(latest.as_str())
+        && state.pending_path.as_deref().map(Path::new) == Some(staged.as_path())
+        && staged.is_file()
+    {
         return Ok(());
     }
     if let Some(hint) = crate::autoupdate::package_manager_hint(&dest) {

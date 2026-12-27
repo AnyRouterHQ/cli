@@ -672,7 +672,7 @@ fn auto_stage(parsed: anyr.parse.ParsedArgs, mut state: anyr.autoupdate.State) n
     let dest = install_dest()?
     let staged = anyr.autoupdate.sibling(dest, "blood-pending")
     let pending: str = state.pending_version.clone() ?? ""
-    if pending == latest && anyr.autoupdate.is_file(staged) { return }
+    if pending == latest && state.pending_path == .Some(staged.clone()) && anyr.autoupdate.is_file(staged) { return }
     if anyr.autoupdate.package_manager_hint(dest) is .Some(hint) {
         state.hint = .Some(hint.clone())
         return

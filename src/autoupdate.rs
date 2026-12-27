@@ -665,6 +665,10 @@ pub fn apply_pending(
         }
         state.clear_pending();
     };
+    // Another install's staged build: keep its record so it can apply it.
+    if path != own_pending && path.is_file() {
+        return Ok(None);
+    }
     if !installable(state, dest, channel, &path, &version) {
         discard(state, &path);
         return Ok(None);
@@ -1569,10 +1573,11 @@ mod tests {
     }
 
     #[test]
-    fn foreign_pending_path_is_cleared_but_never_deleted() {
+    fn foreign_pending_path_is_kept_and_never_deleted() {
         // WHY: two installs share one ~/.anyrouter state file, so the pending
-        // path may name the other install's staging file; discarding it must
-        // clear the state without deleting that file.
+        // path may name the other install's staging file; this install must
+        // leave the record and the file for it. A record whose file is gone
+        // is cleared.
         let dir = tmp_dir("foreign");
         let dest_a = dir.join("a/anyr");
         let dest_b = dir.join("b/anyr");
@@ -1590,7 +1595,7 @@ mod tests {
         };
         let applied = apply_pending(&dest_a, &mut state, Channel::Stable, |_| true).unwrap();
         assert_eq!(applied, None);
-        assert_eq!(state.pending_path, None);
+        assert_eq!(state.pending_version.as_deref(), Some("999.0.0"));
         assert!(
             foreign_pending.exists(),
             "applying install A must not delete install B's staged build"
@@ -1601,5 +1606,7 @@ mod tests {
         assert!(foreign_pending.exists());
         remove_own_pending(&dest_b, &foreign_pending.to_string_lossy());
         assert!(!foreign_pending.exists());
+        apply_pending(&dest_a, &mut state, Channel::Stable, |_| true).unwrap();
+        assert_eq!(state.pending_path, None);
     }
 }

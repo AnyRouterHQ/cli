@@ -440,6 +440,8 @@ fn apply_pending(dest: str, mut state: State, channel: anyr.channel.Channel) -> 
     let version: str = state.pending_version.clone() ?? ""
     let sha: str = state.pending_sha256.clone() ?? ""
     if path.is_empty() || version.is_empty() || sha.is_empty() { return .None }
+    // Another install's staged build: keep its record so it can apply it.
+    if path != sibling(dest, "blood-pending") && is_file(path) { return .None }
     if !installable(state, dest, channel, path, version) {
         discard(mut state, dest, path)
         return .None
