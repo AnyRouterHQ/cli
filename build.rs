@@ -20,6 +20,9 @@ fn main() {
 /// Pack the relative relocations: a bitmap instead of 24 bytes for each of
 /// 10,000 pointers (239 KB). The loader needs glibc 2.36 for that; the build
 /// already needs 2.39 (setup.sh GLIBC_BASELINE).
+///
+/// `.gcc_except_table` (about 8 KB) is only read when a panic unwinds, and the
+/// release build aborts instead: the same reason as `.eh_frame`.
 fn shrink_linux_release() {
     let cfg = |key: &str| std::env::var(key).unwrap_or_default();
     if cfg("PROFILE") != "release"
@@ -33,7 +36,7 @@ fn shrink_linux_release() {
         .join("discard-eh-frame.ld");
     std::fs::write(
         &script,
-        "SECTIONS { /DISCARD/ : { *(.eh_frame) *(.eh_frame_hdr) } }\nINSERT BEFORE .text;\n",
+        "SECTIONS { /DISCARD/ : { *(.eh_frame) *(.eh_frame_hdr) *(.gcc_except_table) *(.gcc_except_table.*) } }\nINSERT BEFORE .text;\n",
     )
     .expect("write discard-eh-frame.ld");
     println!("cargo:rustc-link-arg-bins=-Wl,-T,{}", script.display());
