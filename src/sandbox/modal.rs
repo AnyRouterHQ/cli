@@ -34,7 +34,11 @@ impl Modal {
     fn helper_dir(&self) -> Result<PathBuf, String> {
         let base = match self.env.get("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
             Some(x) => PathBuf::from(x),
-            None => PathBuf::from(self.env.get("HOME").ok_or("HOME is not set")?).join(".cache"),
+            None => ["HOME", "USERPROFILE"]
+                .iter()
+                .find_map(|k| self.env.get(*k))
+                .map(|h| PathBuf::from(h).join(".cache"))
+                .ok_or("HOME is not set")?,
         };
         Ok(base.join("anyr").join("sandbox-modal"))
     }

@@ -827,16 +827,20 @@ const GROK_SHARED_ENTRIES: &[&str] = &[
     "sessions",
 ];
 
+/// The user's home. PowerShell and cmd set USERPROFILE, not HOME.
+fn user_home(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .find_map(|k| env(k).filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
 /// The Grok home the user would get without `anyr`: `$GROK_HOME`, else `~/.grok`.
 pub fn grok_user_home(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     env("GROK_HOME")
         .filter(|h| !h.is_empty())
-        .or_else(|| {
-            env("HOME")
-                .filter(|h| !h.is_empty())
-                .map(|h| format!("{h}/.grok"))
-        })
         .map(PathBuf::from)
+        .or_else(|| user_home(env).map(|h| h.join(".grok")))
 }
 
 /// Give Grok an AnyRouter-owned home so a `grok login` session cannot outrank the key.
@@ -1027,7 +1031,7 @@ pub fn crush_user_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     set("CRUSH_GLOBAL_CONFIG")
         .map(PathBuf::from)
         .or_else(|| set("XDG_CONFIG_HOME").map(|x| Path::new(&x).join("crush")))
-        .or_else(|| set("HOME").map(|h| Path::new(&h).join(".config").join("crush")))
+        .or_else(|| user_home(env).map(|h| h.join(".config").join("crush")))
 }
 
 /// The user's `crush.json` with an `anyrouter` provider listing the catalog,
@@ -3175,5 +3179,17 @@ mod tests {
         t.merge(&over);
         assert_eq!(t.command, "/opt/codex");
         assert_eq!(t.base_suffix, "/v1");
+    }
+
+    #[test]
+    fn a_missing_home_falls_back_to_the_windows_profile() {
+        // WHY: PowerShell sets no HOME; without this Grok and Crush start
+        // there without the user's own setup.
+        let env = |k: &str| (k == "USERPROFILE").then(|| "/users/a".to_string());
+        assert_eq!(grok_user_home(&env), Some(PathBuf::from("/users/a/.grok")));
+        assert_eq!(
+            crush_user_dir(&env),
+            Some(PathBuf::from("/users/a/.config/crush"))
+        );
     }
 }
