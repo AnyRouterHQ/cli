@@ -170,16 +170,13 @@ fn a_huge_credit_balance_is_out_of_range() {
 
 /// A preset check and the MCP lookup start together. A preset the gateway
 /// refuses must not skip the lookup: the cache is how the next launch knows.
-#[cfg(unix)]
 #[test]
 fn a_refused_preset_still_reads_the_mcp_setting() {
-    use std::os::unix::fs::PermissionsExt;
     let home = common::unique_temp_dir("anyr-diff-found");
     let bin = home.join("bin");
     std::fs::create_dir(&bin).unwrap();
     // The launch checks that the agent exists before it asks the gateway.
-    std::fs::write(bin.join("qwen"), "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(bin.join("qwen"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::install_agent(&bin, "qwen", "");
     let base = common::serve_routes(vec![
         ("/api/v1/mcp/config", 402, "<html>nope</html>".into()),
         ("/api/v1/presets/hello", 402, "<html>nope</html>".into()),
@@ -281,24 +278,21 @@ fn a_cut_stream_says_the_server_closed_the_connection() {
 
 /// `gh issue create` can succeed and print nothing. That is not "the label was
 /// refused": the issue stays labelled `captured`, and `gh` is not run again.
-#[cfg(unix)]
 #[test]
 fn report_keeps_the_label_when_gh_prints_nothing() {
-    use std::os::unix::fs::PermissionsExt;
     let home = common::unique_temp_dir("anyr-diff-found");
     let bin = home.join("bin");
     std::fs::create_dir(&bin).unwrap();
     let log = home.join("gh-args");
-    std::fs::write(
-        bin.join("gh"),
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\necho --- >> {}\nexit 0\n",
+    common::install_agent(
+        &bin,
+        "gh",
+        &format!(
+            "append-args {}\nappend-line {}\t---\n",
             log.display(),
             log.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
     cmd.env("HOME", &home)
         .env("ANYROUTER_HOME", &home)
@@ -322,15 +316,12 @@ fn report_keeps_the_label_when_gh_prints_nothing() {
 /// A credits refusal does not cancel the lookups that started with it. The MCP
 /// cache and the model request still happen, and the command still says the
 /// agent was not started.
-#[cfg(unix)]
 #[test]
 fn a_refused_probe_still_reads_mcp_and_the_model() {
-    use std::os::unix::fs::PermissionsExt;
     let home = common::unique_temp_dir("anyr-diff-found");
     let bin = home.join("bin");
     std::fs::create_dir(&bin).unwrap();
-    std::fs::write(bin.join("grok"), "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(bin.join("grok"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::install_agent(&bin, "grok", "");
     let (base, hits) = common::serve_scripted(vec![
         (
             "/api/v1/chat/completions",

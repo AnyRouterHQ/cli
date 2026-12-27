@@ -369,14 +369,13 @@ fn models_json_is_the_catalog_shape_scripts_rely_on() {
     );
 }
 
-/// Launch `anyr <agent>` with tests/fake-agent.py standing in for the agent,
-/// and return the requests it made to the gateway.
-#[cfg(unix)]
+/// Launch `anyr <agent>` with a stand-in agent, and return the requests it
+/// made to the gateway.
 fn launch_fake(agent: &str, version: &str, extra: &[&str]) -> (Mock, Vec<Req>) {
     let gw = gateway();
     let home = temp_home(&format!("launch-{agent}-{version}"));
     login(&home, &gw.base);
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-agent.py");
+    let fake = common::install_agent(&home, "fake-agent", "mode e2e\n");
     let path_var = format!("ANYROUTER_{}_PATH", agent.to_ascii_uppercase());
     let (code, out, err) = run(anyr(&home)
         .args([agent, "--yes", "--model", "z-ai/glm-4.7"])
@@ -404,7 +403,6 @@ fn launch_fake(agent: &str, version: &str, extra: &[&str]) -> (Mock, Vec<Req>) {
     (gw, inference)
 }
 
-#[cfg(unix)]
 fn assert_agent_used_the_key(agent: &str, version: &str, path: &str, reqs: &[Req]) {
     assert_eq!(reqs.len(), 1, "{agent} ({version}) requests: {reqs:?}");
     assert_eq!(
@@ -418,7 +416,6 @@ fn assert_agent_used_the_key(agent: &str, version: &str, path: &str, reqs: &[Req
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn pi_sends_the_inference_key_on_old_and_new_pi() {
     // Pi 0.73 reads a plain `apiKey` as an env var name; 0.79.4+ sends it as
@@ -431,7 +428,6 @@ fn pi_sends_the_inference_key_on_old_and_new_pi() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn claude_and_codex_send_the_inference_key_to_the_gateway() {
     let (_gw, reqs) = launch_fake("claude", "current", &[]);

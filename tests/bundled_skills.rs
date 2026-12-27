@@ -1,42 +1,11 @@
 //! AnyRouter's own skills reach every agent that can take them for one launch,
 //! beside the user's, and nothing of the user's changes. A stand-in agent
 //! looks for them where the real one does.
-#![cfg(unix)]
 
 mod common;
 use common::{unique_temp_dir, KEY};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
-
-/// Prints the skill directories this launch added, one per line.
-const AGENT: &str = r#"#!/usr/bin/env python3
-import json, os, sys
-agent, env, argv = os.environ["FAKE"], os.environ, sys.argv[1:]
-if argv == ["--version"]:
-    print(env["FAKE_VERSION"])
-    raise SystemExit(0)
-found = []
-if agent == "claude":
-    found = [a.split("=", 1)[1] + "/skills" for a in argv if a.startswith("--plugin-dir=")]
-elif agent == "pi":
-    found = [argv[i + 1] for i, a in enumerate(argv) if a == "--skill"]
-elif agent in ("opencode", "kilo"):
-    prefix = agent.upper()
-    if env.get(prefix + "_CONFIG_DIR"):
-        found = [env[prefix + "_CONFIG_DIR"] + "/skills"]
-    config = json.loads(env[prefix + "_CONFIG_CONTENT"])
-    found += config.get("skills", {}).get("paths", [])
-elif agent == "crush":
-    config = json.load(open(env["CRUSH_GLOBAL_CONFIG"] + "/crush.json"))
-    found = config.get("options", {}).get("skills_paths", [])
-elif agent == "grok":
-    text = open(env["GROK_HOME"] + "/config.toml").read()
-    if "[skills]" in text:
-        paths = text.split("paths = [", 1)[1].split("]", 1)[0]
-        found = [l.split('"')[1] for l in paths.splitlines() if '"' in l]
-print("\n".join(found))
-"#;
 
 const USER_FILES: [(&str, &str); 7] = [
     (".claude/settings.json", r#"{"model":"opus"}"#),
@@ -59,9 +28,7 @@ fn found(dir: &Path, agent: &str, args: &[&str], env: &[(&str, &str)]) -> Vec<St
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, body).unwrap();
     }
-    let bin = dir.join("agent");
-    std::fs::write(&bin, AGENT).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bin = common::install_agent(dir, "agent", "mode skills\n");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
     for name in ["CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "GROK_HOME"] {
         cmd.env_remove(name);
@@ -123,9 +90,10 @@ fn opencode_2_gets_them_beside_its_config_directory_not_instead_of_it() {
     let own = dir.join("anyr/bundled/anyr/skills").display().to_string();
     let theirs = ("OPENCODE_CONFIG_DIR", "/their/dir");
     let v2 = [("FAKE_VERSION", "2.6.7"), theirs];
+    let their_skills = Path::new("/their/dir").join("skills").display().to_string();
     assert_eq!(
         found(&dir, "opencode", &[], &v2),
-        ["/their/dir/skills", own.as_str()]
+        [their_skills.as_str(), own.as_str()]
     );
 }
 
@@ -133,7 +101,8 @@ fn opencode_2_gets_them_beside_its_config_directory_not_instead_of_it() {
 fn a_directory_or_plugin_of_the_users_wins_over_the_bundled_skills() {
     let dir = unique_temp_dir("anyr-skills-own");
     let theirs = ("KILO_CONFIG_DIR", "/their/dir");
-    assert_eq!(found(&dir, "kilo", &[], &[theirs]), ["/their/dir/skills"]);
+    let their_skills = Path::new("/their/dir").join("skills").display().to_string();
+    assert_eq!(found(&dir, "kilo", &[], &[theirs]), [their_skills.as_str()]);
 
     let config = dir.join("claude");
     std::fs::create_dir_all(&config).unwrap();

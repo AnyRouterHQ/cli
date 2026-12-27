@@ -1,10 +1,8 @@
 //! `anyr claude` with a model team and a skills directory, up to the argv and
 //! environment the agent gets. A stand-in agent records both.
-#![cfg(unix)]
 
 mod common;
 use common::{unique_temp_dir, KEY};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -13,13 +11,7 @@ const TEAM: &str = "team:\n  think: t/think\n  fast: anyrouter/free\n";
 /// `anyr <agent> --model m/main <args>` with `config` as the config file. The
 /// agent writes its argv, one per line, and its environment under `$D`.
 fn launch(dir: &Path, agent: &str, config: &str, args: &[&str]) -> Output {
-    let bin = dir.join("agent");
-    let script = format!(
-        "#!/bin/sh\nD=\"{}\"\nprintf '%s\\n' \"$@\" > \"$D/argv\"\nprintf '%s\\n' \"$ANTHROPIC_DEFAULT_OPUS_MODEL $ANTHROPIC_DEFAULT_SONNET_MODEL $ANTHROPIC_DEFAULT_HAIKU_MODEL\" > \"$D/slots\"\nfor a in \"$@\"; do case \"$a\" in --plugin-dir=*) cp -r \"${{a#*=}}\" \"$D/plugin-seen\";; esac; done\n",
-        dir.display()
-    );
-    std::fs::write(&bin, script).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bin = common::install_agent(dir, "agent", "mode model-team\n");
     std::fs::write(dir.join("config.yaml"), config).unwrap();
     Command::new(env!("CARGO_BIN_EXE_anyr"))
         .args([agent, "--model", "m/main", "--key", KEY])

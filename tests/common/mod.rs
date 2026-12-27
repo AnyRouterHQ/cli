@@ -1,6 +1,10 @@
 //! Shared scripted-HTTP-server helpers for integration tests.
 #![allow(dead_code)]
 
+mod pretend;
+#[allow(unused_imports)]
+pub use pretend::{install_agent, keep_spawn_env, path_with};
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;

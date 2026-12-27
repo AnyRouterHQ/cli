@@ -219,24 +219,11 @@ fn create_without_model_or_with_bad_slug_is_a_usage_error() {
 /// A fake agent that records that it ran and the model it was given.
 fn fake_agent(dir: &std::path::Path) -> (String, std::path::PathBuf) {
     let marker = dir.join("agent-ran");
-    let script = dir.join("fake-agent.sh");
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\necho \"$ANTHROPIC_MODEL\" > {}\n",
-            marker.display()
-        ),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let spec = format!("write-env {}\tANTHROPIC_MODEL\n", marker.display());
+    let script = common::install_agent(dir, "fake-agent", &spec);
     (script.display().to_string(), marker)
 }
 
-#[cfg(unix)]
 #[test]
 fn launch_with_a_missing_preset_fails_before_the_agent_starts() {
     let (base, rx) = serve(vec![(
@@ -268,7 +255,6 @@ fn launch_with_a_missing_preset_fails_before_the_agent_starts() {
     assert!(!marker.exists(), "agent must not run");
 }
 
-#[cfg(unix)]
 #[test]
 fn launch_with_an_existing_preset_runs_the_agent_on_the_preset_model() {
     let (base, rx) = serve(vec![(200, CODING.into())]);
@@ -301,7 +287,6 @@ fn launch_with_an_existing_preset_runs_the_agent_on_the_preset_model() {
 /// Most users hold only an inference key, which may not read /presets. The
 /// gateway still resolves `@preset/<slug>` for that key, so the launch must go
 /// on instead of demanding a management key.
-#[cfg(unix)]
 #[test]
 fn launch_with_only_an_inference_key_runs_the_agent_when_presets_are_forbidden() {
     let (base, rx) = serve(vec![(

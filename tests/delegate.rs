@@ -145,18 +145,14 @@ fn without_yes_and_without_terminal_it_refuses() {
     assert!(stderr.contains("--yes"), "{stderr}");
 }
 
-#[cfg(unix)]
 #[test]
 fn fake_agent_gets_task_env_and_its_exit_code_propagates() {
-    use std::os::unix::fs::PermissionsExt;
     let h = home("fake");
-    let script = h.join("fake-claude.sh");
-    std::fs::write(
-        &script,
-        "#!/bin/sh\necho \"ARGS:$*\"\necho \"KEY:$ANTHROPIC_AUTH_TOKEN$ANTHROPIC_API_KEY\"\necho \"BASE:$ANTHROPIC_BASE_URL\"\necho \"DEPTH:$ANYROUTER_DELEGATE_DEPTH\"\nexit 7\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script = common::install_agent(
+        &h,
+        "fake-claude",
+        "line-args ARGS:\nline-envs KEY:\tANTHROPIC_AUTH_TOKEN,ANTHROPIC_API_KEY\nline-envs BASE:\tANTHROPIC_BASE_URL\nline-envs DEPTH:\tANYROUTER_DELEGATE_DEPTH\nexit 7\n",
+    );
     let out = anyr(&h)
         .env("ANYROUTER_CLAUDE_PATH", &script)
         .args(["delegate", "--to", "claude", "do it", "--yes"])

@@ -1,17 +1,14 @@
 //! Agents that another app starts: `anyr acp` and the wrapper files `anyr t3`
 //! puts into T3 Code. Fake agents on disk print what reaches them.
-#![cfg(unix)]
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{json, Value};
 
 const KEY: &str = "sk-ar-v1-hosted0123456789abcdef";
-const FAKE: &str = "#!/bin/sh\necho \"pid=$$ args=$* model=$ANTHROPIC_MODEL token=$ANTHROPIC_AUTH_TOKEN claude=$CLAUDE_CODE_EXECUTABLE codex=$CODEX_CONFIG omit=$npm_config_omit\"\nexit 5\n";
 
 struct Home {
     dir: common::TempDir,
@@ -24,9 +21,7 @@ impl Home {
         let home = Home { dir };
         std::fs::create_dir_all(home.path("bin")).unwrap();
         for name in names {
-            let file = home.path("bin").join(name);
-            std::fs::write(&file, FAKE).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            common::install_agent(&home.path("bin"), name, "mode hosted\n");
         }
         std::fs::write(
             home.path("config.yaml"),
@@ -42,8 +37,9 @@ impl Home {
 
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut c = Command::new(program);
-        c.env_clear()
-            .env("HOME", self.path("user"))
+        c.env_clear();
+        common::keep_spawn_env(&mut c);
+        c.env("HOME", self.path("user"))
             .env("ANYROUTER_HOME", &*self.dir)
             .env("ANYR_NO_UPDATE", "1")
             .env("ANYR_TELEMETRY", "0")
@@ -96,7 +92,11 @@ fn acp_runs_the_adapter_with_a_clean_stdout_and_leaves_the_config_alone() {
     assert_eq!(out.lines().count(), 1, "{out}");
     assert!(out.contains("args=--x model=anyrouter/free"), "{out}");
     assert!(out.contains(&format!("token={KEY}")), "{out}");
-    let claude = h.path("bin/claude");
+    let claude = if cfg!(windows) {
+        h.path("bin/claude.exe")
+    } else {
+        h.path("bin/claude")
+    };
     assert!(
         out.contains(&format!("claude={}", claude.display())),
         "{out}"
@@ -175,13 +175,27 @@ fn a_hosted_agent_without_a_login_exits_3_instead_of_asking() {
         assert!(err.contains("login"), "{err}");
     }
     let (code, _, err) = h.anyr(&["t3", "--no-launch"]);
-    assert_eq!(code, 3, "{err}");
-    assert!(!h.settings().exists());
+    if cfg!(windows) {
+        // `anyr t3` is refused there; ACP is the supported path.
+        assert!(err.contains("On Windows"), "{err}");
+    } else {
+        assert_eq!(code, 3, "{err}");
+        assert!(!h.settings().exists());
+    }
 }
 
 #[test]
 fn the_wrapper_becomes_the_agent_and_passes_every_argument() {
     let h = Home::new("wrapper", &["claude"]);
+    if cfg!(windows) {
+        let (code, _, err) = h.anyr(&["t3", "--no-launch", "--model", "anyrouter/free"]);
+        assert_ne!(code, 0);
+        assert!(
+            err.contains("On Windows") && err.contains("anyr acp claude"),
+            "{err}"
+        );
+        return;
+    }
     let (code, out, err) = h.anyr(&["t3", "--no-launch", "--model", "anyrouter/free"]);
     assert_eq!(code, 0, "{out}{err}");
     let settings = json_file(&h.settings());
@@ -220,6 +234,11 @@ fn the_wrapper_becomes_the_agent_and_passes_every_argument() {
 #[test]
 fn t3_setup_is_repeatable_keeps_the_users_entries_and_can_be_undone() {
     let h = Home::new("t3", &["claude", "codex"]);
+    if cfg!(windows) {
+        let (_, _, err) = h.anyr(&["t3", "--dry-run"]);
+        assert!(err.contains("On Windows"), "{err}");
+        return;
+    }
     let mine = json!({
         "providerInstances": { "work": { "driver": "codex", "enabled": false } },
         "textGenerationModelSelection": { "instanceId": "work", "model": "gpt-6-luna" },
@@ -259,6 +278,11 @@ fn t3_setup_is_repeatable_keeps_the_users_entries_and_can_be_undone() {
 #[test]
 fn a_plain_rerun_keeps_the_account_and_model_of_the_last_setup() {
     let h = Home::new("rerun", &["claude"]);
+    if cfg!(windows) {
+        let (_, _, err) = h.anyr(&["t3", "--no-launch"]);
+        assert!(err.contains("On Windows"), "{err}");
+        return;
+    }
     let config = std::fs::read_to_string(h.path("config.yaml")).unwrap();
     std::fs::write(
         h.path("config.yaml"),
@@ -287,6 +311,11 @@ fn a_plain_rerun_keeps_the_account_and_model_of_the_last_setup() {
 #[test]
 fn t3_never_overwrites_a_settings_file_it_cannot_read() {
     let h = Home::new("broken", &["claude"]);
+    if cfg!(windows) {
+        let (_, _, err) = h.anyr(&["t3", "--no-launch"]);
+        assert!(err.contains("On Windows"), "{err}");
+        return;
+    }
     let body = "{ // T3 Code reads comments\n \"theme\": \"dark\", }";
     h.write_settings(body);
     for args in [&["t3", "--no-launch"][..], &["t3", "--remove"]] {
@@ -300,6 +329,11 @@ fn t3_never_overwrites_a_settings_file_it_cannot_read() {
 #[test]
 fn t3_starts_the_installed_t3_with_its_own_arguments() {
     let h = Home::new("start", &["claude", "t3"]);
+    if cfg!(windows) {
+        let (_, _, err) = h.anyr(&["t3", "--", "--port", "4000"]);
+        assert!(err.contains("On Windows"), "{err}");
+        return;
+    }
     let (code, out, err) = h.anyr(&["t3", "--", "--port", "4000"]);
     assert_eq!(code, 5, "{out}{err}");
     // T3 Code gets no AnyRouter variables: only the wrappers do.

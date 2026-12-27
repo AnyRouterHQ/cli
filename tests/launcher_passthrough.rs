@@ -764,19 +764,11 @@ fn launch_help_lists_portable_flags_for_that_agent() {
 
 /// A stand-in agent that lists `--search` and rejects anything else, the
 /// way a real agent fails on another agent's flag.
-#[cfg(unix)]
 #[test]
 fn launch_failure_names_the_flag_the_agent_does_not_list() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = common::unique_temp_dir("anyr-hint");
     std::fs::create_dir_all(&dir).unwrap();
-    let agent = dir.join("codex");
-    std::fs::write(
-        &agent,
-        "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --help) echo '  --search  Web search'; exit 0;; --serch) echo \"Error: Unknown option: $a\" >&2; exit 2;; esac; done\nexit 0\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = common::install_agent(&dir, "codex", "mode help-search\n");
     let run = |extra: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_anyr"))
             .args(["codex", "--yes", "--no-mcp", "--key", KEY, "--command-path"])
@@ -806,18 +798,10 @@ fn launch_failure_names_the_flag_the_agent_does_not_list() {
 
 /// A stand-in `agent` that prints a `--help` listing only `--search` and then
 /// fails on every other call right away, like an auth or network error.
-#[cfg(unix)]
 fn failing_agent(agent: &str, extra: &[&str]) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let dir = common::unique_temp_dir(&format!("anyr-fail-{agent}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let bin = dir.join(agent);
-    std::fs::write(
-        &bin,
-        "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --help ] && { echo '  --search  Web search'; exit 0; }; done\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bin = common::install_agent(&dir, agent, "mode help-fail\n");
     let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
         .args([agent, "--yes", "--no-mcp", "--key", KEY, "--command-path"])
         .arg(&bin)
@@ -832,7 +816,6 @@ fn failing_agent(agent: &str, extra: &[&str]) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-#[cfg(unix)]
 #[test]
 fn launch_failure_never_blames_a_portable_flag_anyr_rewrote() {
     for (agent, extra) in [

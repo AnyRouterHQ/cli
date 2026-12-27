@@ -109,17 +109,13 @@ fn anyr(dir: &Path, home: &Path, agent: &str, args: &[&str]) -> Command {
     cmd
 }
 
-#[cfg(unix)]
 #[test]
 fn each_new_agent_sends_the_anyrouter_key_from_env_and_leaves_user_config_alone() {
-    use std::os::unix::fs::PermissionsExt;
     for agent in ["qwen", "goose", "aider", "crush", "kilo"] {
         let dir = temp_dir(agent);
         let home = dir.join("home");
         plant_user_files(&home, agent);
-        let fake = dir.join(format!("fake-{agent}"));
-        std::fs::write(&fake, FAKE_AGENT).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fake = common::install_agent(&dir, &format!("fake-{agent}"), "mode more\n");
         let (base, rx) = serve(vec![(401, r#"{"error":{"message":"x"}}"#.into())]);
         let out = anyr(&dir, &home, agent, &["--base-url", &base, "--command-path"])
             .arg(&fake)
