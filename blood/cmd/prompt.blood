@@ -39,7 +39,7 @@ fn usage_line() -> anyr.exit.Fail needs { anyr.Cli } {
 }
 
 pub fn run_prompt(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let ctx = writer(anyr.api.context(parsed))
+    let ctx = writer(anyr.api.context(parsed)?)
     let words = parsed.passthrough.clone()
     if words.is_empty() {
         anyr.out.text(anyr.help.command_help("prompt") ?? "")

@@ -48,7 +48,7 @@ pub fn save_login(parsed: anyr.parse.ParsedArgs, key: str, account: Option<str>,
     let path = anyr.config.path_for(parsed)
     let existing = anyr.config.load_config(path)?
     let name = account_name(parsed, existing, account)
-    let base = login_base(parsed, existing, name)
+    let base = login_base(parsed, existing, name)?
     anyr.http.validate_key(base, key)?
     write_login(parsed, move path, move existing, move name, move base, key, launch_tool)?
 }
@@ -56,7 +56,7 @@ pub fn save_login(parsed: anyr.parse.ParsedArgs, key: str, account: Option<str>,
 /// The gateway `save_login` would check a key for `account` against.
 pub fn base_for(parsed: anyr.parse.ParsedArgs, account: Option<str>) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
     let existing = anyr.config.load_config(anyr.config.path_for(parsed))?
-    login_base(parsed, existing, account_name(parsed, existing, account))
+    login_base(parsed, existing, account_name(parsed, existing, account))?
 }
 
 /// The write half of `save_login` for a key the gateway has already accepted,
@@ -65,15 +65,15 @@ pub fn save_checked(parsed: anyr.parse.ParsedArgs, key: str, account: Option<str
     let path = anyr.config.path_for(parsed)
     let existing = anyr.config.load_config(path)?
     let name = account_name(parsed, existing, account)
-    let base = login_base(parsed, existing, name)
+    let base = login_base(parsed, existing, name)?
     write_login(parsed, move path, move existing, move name, move base, key, launch_tool)?
 }
 
 /// What a relogin keeps is the account's own. A new account starts clean, on
 /// the gateway the active account uses.
-pub fn login_base(parsed: anyr.parse.ParsedArgs, existing: Option<anyr.config.Config>, name: str) -> str {
+pub fn login_base(parsed: anyr.parse.ParsedArgs, existing: Option<anyr.config.Config>, name: str) -> str fails { anyr.exit.Fail } {
     let stored = profile_of(existing, name)
-    anyr.key.resolve_base_url(parsed.flags, if stored.is_some() { stored } else { active_of(existing) })
+    anyr.key.resolve_base_url(parsed.flags, if stored.is_some() { stored } else { active_of(existing) })?
 }
 
 /// The write half of `save_login`, after the gateway accepted the key.
@@ -224,7 +224,7 @@ fn offer_revoke_after_relogin(parsed: anyr.parse.ParsedArgs, base: str, previous
     }
     // DELETE /keys/{hash} refuses the sk-ar login key, so the offer can only be
     // accepted here with an ak_ management key.
-    let management_key = anyr.api.context(parsed).management_key
+    let management_key: Option<str> = try { anyr.api.context(parsed)?.management_key.clone() } catch { anyr.exit.Fail { .. } => .None }
     let interactive = management_key.is_some() && anyr.term.is_interactive() && !anyr.term.machine_output(parsed)
     let label = "\"${prev.name}\" (${anyr.cmd.key_audit.short_ref(prev)})"
     if !interactive {
@@ -279,7 +279,7 @@ pub fn run_login(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails {
             fail anyr.exit.err("Cancelled.")
         }
     }
-    let base = login_base(parsed, existing, name)
+    let base = login_base(parsed, existing, name)?
     let acquired = anyr.auth.acquire_api_key(parsed, base, .Some("cli"))?
     persist_login(parsed, acquired.api_key, acquired.source)?
 }

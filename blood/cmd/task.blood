@@ -287,7 +287,7 @@ pub fn run_task(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { 
     let joined = std.text.join(parsed.passthrough, " ")
     let task = anyr.cmd.cells.trim(joined)
     if task.is_empty() { fail anyr.cmd.dispatch.hint(USAGE_LINE) }
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let key = ctx.need_key()?
     let default_model = anyr.config.DEFAULT_MODEL.clone()
     if anyr.key.load_config_if_present(anyr.config.path_for(parsed)) is .Some(cfg) {

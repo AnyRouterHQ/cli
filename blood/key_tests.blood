@@ -1,0 +1,10 @@
+namespace anyr.key
+
+test "a base URL needs a host after two slashes" {
+    for good in ["http://127.0.0.1:1/api", "HTTPS://anyrouter.dev", "http://u:p@[::1]:2/api"] {
+        assert has_host(good)
+    }
+    for bad in ["http:///api", "http:/api", "http:api", "http:\\\\api", "http://\\api", "http://\tapi/x", "http://:80/api", "http://user@/api", "http://", "api", "localhost:3000/api", "file://x/api"] {
+        assert !has_host(bad)
+    }
+}

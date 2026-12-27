@@ -13,7 +13,7 @@ pub fn is_pool_subcommand(parsed: anyr.parse.ParsedArgs) -> bool {
 pub fn run_pool(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     if parsed.passthrough.len() != 1 { fail anyr.cmd.dispatch.hint("Usage: {bin} pool <stats|providers|free|relay> [--json]") }
     // All four endpoints are public: a key is sent when present, never required.
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     match parsed.passthrough[0] {
         "stats" => {
             let stats = anyr.api.get(ctx, "/v1/pool/stats", false)?

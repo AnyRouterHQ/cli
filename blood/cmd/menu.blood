@@ -261,9 +261,9 @@ fn Host.config(h: Host) -> anyr.config.Config needs { anyr.Cli } fails { anyr.ex
 
 fn Host.bin(h: Host) -> str needs { anyr.Cli } { anyr.help.invoked_bin() }
 
-fn Host.key_and_base(h: Host, cfg: anyr.config.Config) -> (Option<str>, str) needs { anyr.Cli } {
+fn Host.key_and_base(h: Host, cfg: anyr.config.Config) -> (Option<str>, str) needs { anyr.Cli } fails { anyr.exit.Fail } {
     let profile = cfg.profiles.get_cloned(cfg.active_profile)
-    (anyr.key.resolve_api_key(h.parsed.flags, profile), anyr.key.resolve_base_url(h.parsed.flags, profile))
+    (anyr.key.resolve_api_key(h.parsed.flags, profile), anyr.key.resolve_base_url(h.parsed.flags, profile)?)
 }
 
 /// A config error without the path and the hint around it.
@@ -295,7 +295,15 @@ pub fn Host.gather(h: Host) -> anyr.launcher.Facts needs { anyr.Cli } {
             broken = .Some("$shown: $detail")
         }
     }
-    let (key, base_url) = h.key_and_base(cfg)
+    let key: Option<str> = .None
+    let base_url = ""
+    try {
+        let found = h.key_and_base(cfg)?
+        key = found.0.clone()
+        base_url = found.1.clone()
+    } catch {
+        anyr.exit.Fail { message, .. } => { broken = .Some(message.clone()) }
+    }
     // WHY: an agent launches with its own account's key, so the active
     // account's key says nothing about whether it can start.
     let ready: Vec<str> = []
@@ -341,7 +349,8 @@ pub fn Host.warm(mut h: Host) needs { anyr.Cli } {
 /// account; otherwise a failed lookup keeps the last good answer.
 fn Host.kick(mut h: Host, forget: bool) needs { anyr.Cli } {
     let cfg = try { h.config()? } catch { anyr.exit.Fail { .. } => return }
-    let (key, base) = h.key_and_base(cfg)
+    // A gateway with no host is asked nothing.
+    let (key, base) = try { h.key_and_base(cfg)? } catch { anyr.exit.Fail { .. } => return }
     if forget { h.told = .None }
     let key: str = key ?? ""
     let profile = cfg.active_profile.clone()
@@ -508,7 +517,7 @@ fn Host.credits_report(mut h: Host, mut out: Vec<anyr.launcher.Msg>) needs { any
         .Some(why) => {
             if h.told == .Some(why.clone()) { return }
             let cfg = try { h.config()? } catch { anyr.exit.Fail { .. } => return }
-            let (_, base) = h.key_and_base(cfg)
+            let (_, base) = try { h.key_and_base(cfg)? } catch { anyr.exit.Fail { .. } => return }
             out.push(anyr.launcher.Msg.Notice(account_notice(why, base)))
             h.told = .Some(why.clone())
         }
@@ -551,7 +560,12 @@ fn Host.start_login(mut h: Host, account: Option<str>, agent: Option<str>, mut o
             return
         }
     }
-    let (_, base) = h.key_and_base(cfg)
+    let (_, base) = try { h.key_and_base(cfg)? } catch {
+        anyr.exit.Fail { message, .. } => {
+            out.push(anyr.launcher.Msg.DeviceFailed(message))
+            return
+        }
+    }
     h.cancel_login()
     let url = anyr.http.join_api(base, "/v1/auth/cli/device/start")
     let label = anyr.cmd.key_audit.device_key_label(anyr.cmd.key_audit.machine_host(), anyr.civil.now_secs())
@@ -804,7 +818,7 @@ fn model_title(setting: Option<anyr.cmd.settings.Setting>) -> str {
 
 fn Host.pick_model(mut h: Host, setting: Option<anyr.cmd.settings.Setting>) needs { anyr.Cli } fails { anyr.exit.Fail } {
     let cfg = h.config()?
-    let (key, base) = h.key_and_base(cfg)
+    let (key, base) = h.key_and_base(cfg)?
     let shared: Option<str> = match cfg.profiles.get_cloned(cfg.active_profile) {
         .Some(p) => .Some(p.default_model_or_default())
         .None => .None

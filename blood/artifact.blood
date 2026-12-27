@@ -87,7 +87,7 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
     let verb: str = args[0].clone()
     let rest: Vec<str> = []
     for i in 1..args.len() { rest.push(args[i].clone()) }
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let need = fn_need(bin, verb)
     match verb {
         "publish" => publish(ctx, parsed, first(rest, need, "file|dir")?)?

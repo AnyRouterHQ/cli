@@ -12,7 +12,7 @@ pub fn run_mcp(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { a
     let n = args.len()
     let first: str = if n > 0 { args[0].clone() } else { "" }
     if first == "url" && n == 1 {
-        let ctx = anyr.api.context(parsed)
+        let ctx = anyr.api.context(parsed)?
         let url = anyr.mcp_wiring.mcp_url(ctx.base)
         if parsed.flag_true("json") {
             anyr.cmd.view.print_json(anyr.lu.jobj([("url", anyr.json.s(anyr.url.redact(url)))]))
@@ -176,7 +176,7 @@ fn add(parsed: anyr.parse.ParsedArgs, agent: str) -> u8 needs { anyr.Cli } fails
     if !known_agent(agent) {
         fail anyr.cmd.dispatch.hint("Unknown agent \"$agent\". Usage: {bin} mcp add <claude|codex|opencode|cursor|grok>")
     }
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let url = anyr.mcp_wiring.mcp_url(ctx.base)
     let print_only = parsed.flag_true("print")
     let token: Option<str> = .None
@@ -270,7 +270,7 @@ fn auto(parsed: anyr.parse.ParsedArgs, value: Option<str>) -> u8 needs { anyr.Cl
 
 /// `mcp add grok` / `mcp remove grok`: the anyr-managed entry in Grok's config.
 fn grok(parsed: anyr.parse.ParsedArgs, adding: bool) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let path = anyr.config.path_for(parsed)
     let paths = match anyr.mcp_wiring.grok_paths(anyr.cmd.launch.process_env(), path) {
         .Some(p) => p
@@ -345,7 +345,7 @@ fn run_claude(url: str, key: str, json: bool) -> u8 needs { anyr.Cli } fails { a
 }
 
 fn connections(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let body = anyr.api.get(ctx, "/v1/connections", true)?
     if ctx.json {
         anyr.cmd.view.print_json(move body)

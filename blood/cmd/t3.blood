@@ -264,7 +264,7 @@ fn ensure_saved_login(parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { 
         .Some(c) => anyr.key.profile_for_agent(c, parsed.flags, "claude")
         .None => .None
     }
-    let base = anyr.key.resolve_base_url(parsed.flags, stored)
+    let base = anyr.key.resolve_base_url(parsed.flags, stored)?
     let acquired = anyr.auth.acquire_key_from(parsed, base, .Some("claude"), false)?
     let _saved = anyr.cmd.login.persist_login(parsed, acquired.api_key, acquired.source)?
 }

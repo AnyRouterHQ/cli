@@ -187,7 +187,7 @@ pub fn run_presets(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails
     if !anyr.one_of(verb, ["list", "ls", "show", "create", "edit", "rm"]) {
         fail anyr.cmd.dispatch.hint("$USAGE_LINE\nunknown presets subcommand \"$verb\"")
     }
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     // `--key ak_…` is a management key too.
     if ctx.management_key.is_none() {
         if ctx.key is .Some(k) {
@@ -319,7 +319,7 @@ pub fn launch_args(parsed: anyr.parse.ParsedArgs) -> Option<(anyr.parse.ParsedAr
 /// management key, falls back to the launch API key; when that key may not read
 /// presets, launch without the check.
 pub fn verify_for_launch(parsed: anyr.parse.ParsedArgs, base: str, api_key: str, slug: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let has_management = ctx.management_key.is_some()
     let key: str = ctx.management_key.clone() ?? api_key.clone()
     let url = anyr.http.join_api(base, path_for(slug))

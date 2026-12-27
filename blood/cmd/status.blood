@@ -296,7 +296,7 @@ fn build_view(parsed: anyr.parse.ParsedArgs, path: str) -> StatusView needs { an
         .Some(k) => k
         .None => fail anyr.exit.tag(anyr.exit.AUTH, anyr.help.with_bin("Not signed in. Run: {bin} login"))
     }
-    let base_url = anyr.key.resolve_base_url(parsed.flags, .Some(profile.clone()))
+    let base_url = anyr.key.resolve_base_url(parsed.flags, .Some(profile.clone()))?
 
     let me: Option<anyr.http.MeInfo> = .None
     let identity_error: Option<str> = .None
@@ -457,7 +457,7 @@ fn change_default_model(parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails 
     let account = account_name(cfg, parsed.flags)
     let profile = anyr.key.profile_or_default(cfg, account, parsed.flags)?
     let key = anyr.key.resolve_api_key(parsed.flags, .Some(profile.clone()))
-    let base = anyr.key.resolve_base_url(parsed.flags, .Some(profile.clone()))
+    let base = anyr.key.resolve_base_url(parsed.flags, .Some(profile.clone()))?
     let dir = std.path.parent_in(std.path.host_flavor(), path) ?? "."
     let current = profile.default_model_or_default()
     let id = anyr.cmd.model_picker.pick_model(dir, base, key, .Some(current), "Default model", false, false)?

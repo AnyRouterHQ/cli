@@ -99,8 +99,8 @@ pub fn sk_ar_key(parsed: anyr.parse.ParsedArgs) -> Option<str> needs { anyr.Cli 
 
 /// `…/api/v1` of the resolved base (`--base-url`, else the active profile, else
 /// prod), so staging and mock clouds get the relay's calls, not prod.
-pub fn api_base(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } {
-    let base = anyr.key.resolve_base_url(parsed.flags, profile())
+pub fn api_base(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let base = anyr.key.resolve_base_url(parsed.flags, profile())?
     let end = base.len()
     while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
     let stem = "${base[..end]}"
@@ -140,7 +140,7 @@ pub fn resolve_device_id(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli 
         .Some(k) => k
         .None => fail anyr.relay.view.fail_of("no AnyRouter key to look up this device", "", "`$bin login`")
     }
-    let base = api_base(parsed)
+    let base = api_base(parsed)?
     let r = anyr.http.http_get("$base/relay/devices", .Some(api_key))?
     let value = anyr.relay.state.parse_json(r.body)
     let ids: Vec<str> = []
@@ -168,7 +168,7 @@ pub fn set_pool(device_id: str, enabled: bool, parsed: anyr.parse.ParsedArgs) ne
         .Some(k) => k
         .None => fail anyr.exit.err("Could not resolve an AnyRouter API key to change pool sharing.")
     }
-    let base = api_base(parsed)
+    let base = api_base(parsed)?
     let o = anyr.json.object()
     o.push("pool_enabled", anyr.json.b(enabled))
     let r = anyr.http.http_patch("$base/relay/devices/$device_id", .Some(api_key), .Some(anyr.json.compact((move o).finish())))?

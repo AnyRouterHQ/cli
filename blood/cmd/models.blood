@@ -221,7 +221,7 @@ pub fn run_models_cli(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fa
         if use_id && !positional.is_empty() { return save_agent_model(path, a, positional)? }
     }
     let key = anyr.key.resolve_api_key(parsed.flags, profile)
-    let base = anyr.key.resolve_base_url(parsed.flags, profile)
+    let base = anyr.key.resolve_base_url(parsed.flags, profile)?
     let slots: Vec<str> = ["haiku", "sonnet", "opus", "fable"]
     let has_alias_flags = false
     for slot in slots {

@@ -51,7 +51,7 @@ fn usage(msg: str) -> anyr.exit.Fail needs { anyr.Cli } {
 
 /// BYOK routes take a management key (`ak_…`), not an inference key.
 fn mgmt_ctx(parsed: anyr.parse.ParsedArgs) -> anyr.api.Ctx needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let key = match ctx.management_key {
         .Some(k) => k.clone()
         .None => fail anyr.api.management_key_missing("byok needs", "read:byok and write:byok")
@@ -274,7 +274,7 @@ fn provider_rows(providers: Vec<std.json.Value>, keys: Option<Vec<std.json.Value
 }
 
 fn run_providers(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let plain = anyr.api.context(parsed)
+    let plain = anyr.api.context(parsed)?
     let body = anyr.api.get(plain, "/v1/byok/providers", false)?
     if plain.json {
         anyr.cmd.view.print_json(move body)

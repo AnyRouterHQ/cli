@@ -378,7 +378,7 @@ pub fn run_publish(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails
     let light = anyr.parse.string_flag(parsed.flags, "light")
     if light.is_some() && !is_page { fail usage("--light goes with an .html or .svg page") }
     let document: std.json.Value = if is_page { .Null } else { read_document(args)? }
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
 
     let schema_path = "/v1/apps/$app/schema"
     let spec = call(ctx, "GET", schema_path, .None, [], false)?.1
@@ -511,7 +511,7 @@ pub fn run_apps(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { 
         fail usage("missing <app>\n$mark $bin_usage")
     }
     let app = check_app(args[1], bin_usage)?
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let base = "/v1/apps/$app"
     match verb {
         "schema" => {

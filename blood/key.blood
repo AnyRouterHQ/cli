@@ -183,19 +183,49 @@ pub fn resolve_launch_key(flags: Map<str, anyr.parse.FlagValue>, config: Option<
     }
 }
 
+/// Whether `url` is `http(s)://` followed by a host. A URL parser reads
+/// `http:///api` and `http:/api` as the host `api`, so those must not reach it.
+pub fn has_host(url: str) -> bool {
+    let text = "${url.trim()}"
+    let at = try { std.text.find(text, "://")? } catch { std.NotFound => return false }
+    let scheme = "${text[..at]}"
+    if !std.text.eq_ignore_ascii_case(scheme, "http") && !std.text.eq_ignore_ascii_case(scheme, "https") { return false }
+    let authority = "${text[at + 3..anyr.url.authority_end(text, at + 3)]}"
+    let users = std.text.split(authority, "@")
+    let server = "${users[users.len() - 1]}"
+    let v6 = server.starts_with("[")
+    let from: u64 = if v6 { 1 } else { 0 }
+    let parts = std.text.split("${server[from..]}", if v6 { "]" } else { ":" })
+    let host = "${parts[0]}"
+    for c in std.text.chars(host) {
+        if std.text.is_whitespace(c) || c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    !host.is_empty()
+}
+
 /// The gateway: `--base-url`, then `ANYROUTER_BASE_URL`, then the account's
-/// `base_url`, then production.
-pub fn resolve_base_url(flags: Map<str, anyr.parse.FlagValue>, profile: Option<anyr.config.Profile>) -> str {
-    for flag in ["base-url", "env-base-url"] {
-        match anyr.parse.string_flag(flags, flag) {
-            .Some(url) => return url.clone()
-            .None => {}
+/// `base_url`, then production. One with no host is a usage error: the key must
+/// not be sent wherever a parser guesses it points.
+pub fn resolve_base_url(flags: Map<str, anyr.parse.FlagValue>, profile: Option<anyr.config.Profile>) -> str fails { anyr.exit.Fail } {
+    let url = ""
+    let from = ""
+    if anyr.parse.string_flag(flags, "base-url") is .Some(v) {
+        url = v.clone()
+        from = "--base-url"
+    } else if anyr.parse.string_flag(flags, ENV_BASE_URL_FLAG) is .Some(v) {
+        url = v.clone()
+        from = "ANYROUTER_BASE_URL"
+    } else {
+        url = match profile {
+            .Some(p) => p.base_url_or_default()
+            .None => anyr.config.DEFAULT_BASE_URL.clone()
         }
+        from = "base_url in the config"
     }
-    match profile {
-        .Some(p) => p.base_url_or_default()
-        .None => anyr.config.DEFAULT_BASE_URL.clone()
-    }
+    if has_host(url) { return url }
+    // The value is not repeated: it may hold a password.
+    let example = anyr.config.DEFAULT_BASE_URL
+    fail anyr.exit.usage("The base URL from $from has no host (expected one like $example)")
 }
 
 /// Best effort, for completion and background readers. Never decide a gateway,

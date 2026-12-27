@@ -32,7 +32,7 @@ pub fn run_decision(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fail
         .Some(k) => k.clone()
         .None => fail anyr.key.no_key_error()
     }
-    let base = anyr.key.resolve_base_url(parsed.flags, profile)
+    let base = anyr.key.resolve_base_url(parsed.flags, profile)?
     let response = create_decision(base, api_key, body)?
     let rendered = if parsed.flag_true("json") {
         anyr.json.compact(anyr.exit.ok_envelope(response.clone()))

@@ -333,7 +333,7 @@ pub fn run_eval(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { 
     let max_tokens = positive(parsed.flag("max-tokens"), "max-tokens", 4_294_967_295)?
     let concurrency = positive(parsed.flag("concurrency"), "concurrency", MAX_CONCURRENCY)? ?? DEFAULT_CONCURRENCY
     let prompts = load_prompts(parsed)?
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let key = ctx.need_key()?
     let url = anyr.http.join_api(ctx.base, "/v1/chat/completions")
 

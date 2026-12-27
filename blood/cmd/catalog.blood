@@ -210,7 +210,7 @@ fn table_rows(models: Vec<std.json.Value>) -> Vec<Vec<str>> {
 
 pub fn run_list(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     let filter = filter_from_args(parsed)?
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let body = anyr.api.get(ctx, "/v1/models", false)?
     let shown = apply(anyr.api.rows(body), filter)
     if ctx.json {
@@ -229,7 +229,7 @@ pub fn run_list(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { 
 pub fn run_show(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     let id: str = if parsed.passthrough.len() > 1 { parsed.passthrough[1].clone() } else { "" }
     if id.is_empty() { fail anyr.cmd.dispatch.hint("Usage: {bin} models show <id> [--json]") }
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let model = fetch_one(ctx, id)?
     if ctx.json { anyr.cmd.view.print_json(move model) } else { anyr.out.text(render_detail(model)) }
     0

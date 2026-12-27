@@ -32,7 +32,7 @@ pub fn session(tool_name: str, parsed: anyr.parse.ParsedArgs) -> Session needs {
         .Some(c) => anyr.key.profile_for_agent(c, parsed.flags, tool_name)
         .None => .None
     }
-    let base = anyr.key.resolve_base_url(parsed.flags, stored)
+    let base = anyr.key.resolve_base_url(parsed.flags, stored)?
     let profile = match stored {
         .Some(p) => p.clone()
         .None => anyr.spawn.default_profile_for_env(.Some(base.clone()), .Some(key.clone()))

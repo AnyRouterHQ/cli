@@ -5,7 +5,7 @@ namespace anyr.cmd.logs
 const MAX_LIMIT: u64 = 100
 
 pub fn run_logs(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let limit = anyr.cmd.view.parse_limit(parsed.flag("limit"), MAX_LIMIT)?
     if parsed.passthrough.len() > 1 {
         fail anyr.cmd.dispatch.hint("Usage: {bin} logs [<id>|sessions] [--limit N] [--status ok|error] [--model <id>] [--json]")

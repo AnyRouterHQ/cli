@@ -134,7 +134,7 @@ pub fn run_embed(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails {
         dimensions = .Some(n)
     }
     let inputs = collect_inputs(parsed.passthrough, parsed.flag("file"))?
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let _key = ctx.need_key()?
     let model: str = match parsed.flag("model") {
         .Some(m) => m.clone()

@@ -72,7 +72,7 @@ pub fn redact_all(text: str) -> str {
     out
 }
 
-fn authority_end(url: str, from: u64) -> u64 {
+pub fn authority_end(url: str, from: u64) -> u64 {
     let end = from
     while end < url.len() {
         let c = url.byte(end)
@@ -101,8 +101,10 @@ pub fn parse(text: str) -> Option<Url> {
     let scheme = std.text.ascii_lower_str("${clean[..colon]}")
     if scheme != "http" && scheme != "https" { return .None }
     let u = Url { https: scheme == "https" }
-    let start = colon + 1
-    while start < clean.len() && (clean.byte(start) == '/' || clean.byte(start) == '\\') { start += 1 }
+    // The url crate skips any number of slashes, so `http:///api` would be the
+    // host `api`. Only `://` and a host after it are read.
+    if !"${clean[colon..]}".starts_with("://") { return .None }
+    let start = colon + 3
     let end = authority_end(clean, start)
     let authority = "${clean[start..end]}"
     let found: std.Result<u64, std.NotFound> = try std.text.rfind(authority, "@")

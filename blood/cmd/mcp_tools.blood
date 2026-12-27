@@ -148,7 +148,7 @@ pub fn tools(parsed: anyr.parse.ParsedArgs, words: Vec<str>) -> u8 needs { anyr.
     let query = std.text.join(words, " ")
     let max: u64 = if query.is_empty() { 1000 } else { SEARCH_MAX }
     let limit = anyr.cmd.view.parse_limit(anyr.parse.string_flag(parsed.flags, "limit"), max)?
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let found: Vec<Tool> = []
     if query.is_empty() {
         let all = listed(ctx)?
@@ -231,7 +231,7 @@ pub fn call(parsed: anyr.parse.ParsedArgs, name: str, raw: Option<str>) -> u8 ne
     // It would run another tool without that tool's own hints.
     if name == CALL { fail anyr.cmd.dispatch.hint("Name the tool itself: {bin} mcp call <tool> '{…}'") }
     let arguments = arguments_of(name, raw)?
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let direct = true
     let tool = named(listed(ctx)?, name)
     if tool.is_none() {

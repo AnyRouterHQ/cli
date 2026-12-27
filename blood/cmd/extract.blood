@@ -150,7 +150,7 @@ pub fn run_extract(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails
     // Read every file before the first request: a typo costs nothing.
     let texts: Vec<str> = []
     for p in parsed.passthrough { texts.push(anyr.api.read_file_capped(p)?) }
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let _key = ctx.need_key()?
     let wanted: str = match parsed.flag("model") {
         .Some(m) => m.clone()

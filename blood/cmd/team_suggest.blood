@@ -84,7 +84,7 @@ fn suggested(agent: str, url: str, key: str, roles: Vec<anyr.team.Role>, answers
 /// driver no thread can wake.
 pub fn Host.suggest_team(mut h: Host, agent: str, mut out: Vec<anyr.launcher.Msg>) needs { anyr.Cli } fails { anyr.exit.Fail } {
     let cfg = h.config()?
-    let (key, base) = h.key_and_base(cfg)
+    let (key, base) = h.key_and_base(cfg)?
     let key: str = match key {
         .Some(k) => k.clone()
         .None => ""

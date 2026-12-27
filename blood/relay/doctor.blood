@@ -143,7 +143,14 @@ fn other_servers() -> Vec<str> needs { anyr.Cli, anyr.relay.live.Log } {
 }
 
 pub fn run_checks(parsed: anyr.parse.ParsedArgs, bin: str) -> Vec<Check> needs { anyr.Cli, anyr.relay.live.Log } {
-    let base = anyr.relay.config.api_base(parsed)
+    // A base URL with no host fails both cloud checks, and nothing is sent.
+    let base = ""
+    let refused: Option<str> = .None
+    try {
+        base = anyr.relay.config.api_base(parsed)?
+    } catch {
+        anyr.exit.Fail { message, .. } => { refused = .Some(message.clone()) }
+    }
     let key = anyr.relay.config.sk_ar_key(parsed)
     let health_url = "$base/health"
     let auth_url = "$base/relay/devices"
@@ -153,7 +160,7 @@ pub fn run_checks(parsed: anyr.parse.ParsedArgs, bin: str) -> Vec<Check> needs {
         .Some(k) => .Some(k.clone())
         .None => .None
     }
-    let direct = health_proxy.is_none() && auth_proxy.is_none()
+    let direct = refused.is_none() && health_proxy.is_none() && auth_proxy.is_none()
     let decider = false
     let others: Vec<str> = []
     let network = Got { status: .None }
@@ -176,6 +183,10 @@ pub fn run_checks(parsed: anyr.parse.ParsedArgs, bin: str) -> Vec<Check> needs {
     if health_proxy is .Some(p) { network = get_status_via(health_url, .None, p) }
     if auth_proxy is .Some(p) {
         if key is .Some(k) { auth = get_status_via(auth_url, .Some(k.clone()), p) }
+    }
+    if refused is .Some(why) {
+        network = Got { status: .None, why: why.clone() }
+        auth = Got { status: .None, why: why.clone() }
     }
 
     let out: Vec<Check> = []

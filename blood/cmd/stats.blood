@@ -38,7 +38,7 @@ pub fn run_stats(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails {
         }
     }
     check_flags(parsed, report)?
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let names: Vec<str> = []
     for f in report.flags { names.push(f.0.clone()) }
     let query = anyr.api.query(parsed, names)

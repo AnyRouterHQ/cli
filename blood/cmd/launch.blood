@@ -441,7 +441,7 @@ pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Hea
     let guard_stored = stored_profile(existing, parsed.flags, tool_name)
     let guard_profile = match guard_stored {
         .Some(p) => p.clone()
-        .None => anyr.spawn.default_profile_for_env(.Some(anyr.key.resolve_base_url(parsed.flags, .None)), .None)
+        .None => anyr.spawn.default_profile_for_env(.Some(anyr.key.resolve_base_url(parsed.flags, .None)?), .None)
     }
     let guard_model = resolve_launch_model(parsed.flags, existing, guard_profile, tool_name)
     if is_systemone_model(guard_model) { fail anyr.exit.err(chat_model_error(guard_model, tool_name)) }
@@ -482,7 +482,7 @@ pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Hea
             }
         }
         .None => {
-            let base = anyr.key.resolve_base_url(parsed.flags, stored_profile(existing, parsed.flags, tool_name))
+            let base = anyr.key.resolve_base_url(parsed.flags, stored_profile(existing, parsed.flags, tool_name))?
             let acquired = anyr.auth.acquire_api_key(parsed, base, .Some(tool_name.clone()))?
             let _saved = anyr.cmd.login.persist_login(parsed, acquired.api_key, acquired.source)?
             key = acquired.api_key.clone()
@@ -490,7 +490,7 @@ pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Hea
     }
     let existing = load(path)?
     let stored = stored_profile(existing, parsed.flags, tool_name)
-    let base = anyr.key.resolve_base_url(parsed.flags, stored)
+    let base = anyr.key.resolve_base_url(parsed.flags, stored)?
     let profile = match stored {
         .Some(p) => p.clone()
         .None => anyr.spawn.default_profile_for_env(.Some(base.clone()), .Some(key.clone()))

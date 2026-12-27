@@ -48,7 +48,7 @@ pub struct Ctx {
     json: bool = false
 }
 
-pub fn context(parsed: anyr.parse.ParsedArgs) -> Ctx needs { anyr.Cli } {
+pub fn context(parsed: anyr.parse.ParsedArgs) -> Ctx needs { anyr.Cli } fails { anyr.exit.Fail } {
     let cfg = anyr.key.load_config_if_present(anyr.config.path_for(parsed))
     let profile: Option<anyr.config.Profile> = match cfg {
         .Some(c) => {
@@ -74,7 +74,7 @@ pub fn context(parsed: anyr.parse.ParsedArgs) -> Ctx needs { anyr.Cli } {
         .None => true
     }
     Ctx {
-        base: anyr.key.resolve_base_url(parsed.flags, profile)
+        base: anyr.key.resolve_base_url(parsed.flags, profile)?
         key: anyr.key.resolve_api_key(parsed.flags, profile)
         management_key: if blank { .None } else { management }
         json: parsed.flag_true("json")
@@ -457,7 +457,7 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
         anyr.out.text(help())
         return 0
     }
-    let ctx = context(parsed)
+    let ctx = context(parsed)?
 
     // Raw: `api /path …` or `api METHOD /path …`.
     let method_word = args[0].upper()

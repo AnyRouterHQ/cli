@@ -11,7 +11,7 @@ pub fn run_usage(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails {
         .Some(k) => k
         .None => fail anyr.key.no_key_error()
     }
-    let base = anyr.key.resolve_base_url(parsed.flags, profile)
+    let base = anyr.key.resolve_base_url(parsed.flags, profile)?
     let credits = anyr.http.fetch_credits(base, key)?
     anyr.out.text(anyr.http.format_usage_report(credits, parsed.flag_true("json")))
     0

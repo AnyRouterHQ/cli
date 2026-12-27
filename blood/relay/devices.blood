@@ -61,7 +61,7 @@ pub fn parse(words: Vec<str>, yes: bool) -> Devices needs { anyr.Cli } fails { a
 }
 
 pub fn run(parsed: anyr.parse.ParsedArgs, cmd: Devices) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     match cmd {
         .List => {
             let body = fetch(ctx)?
@@ -105,7 +105,7 @@ pub fn run(parsed: anyr.parse.ParsedArgs, cmd: Devices) -> u8 needs { anyr.Cli }
 
 /// `anyr relay models --devices`.
 pub fn run_models(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let ctx = anyr.api.context(parsed)
+    let ctx = anyr.api.context(parsed)?
     let body = fetch(ctx)?
     if ctx.json { anyr.cmd.view.print_json(move body) } else { print_model_status(body) }
     0

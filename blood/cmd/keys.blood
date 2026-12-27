@@ -26,7 +26,7 @@ fn keys_credential(parsed: anyr.parse.ParsedArgs) -> Credential needs { anyr.Cli
     let cfg = anyr.key.config_for_credential(path, parsed.flags)?
     let name: str = anyr.parse.string_flag(parsed.flags, "profile") ?? cfg.active_profile.clone()
     let profile = anyr.key.profile_or_default(cfg, name, parsed.flags)?
-    let base = anyr.key.resolve_base_url(parsed.flags, .Some(profile.clone()))
+    let base = anyr.key.resolve_base_url(parsed.flags, .Some(profile.clone()))?
     let key = match anyr.key.resolve_api_key(parsed.flags, .Some(profile)) {
         .Some(k) => k
         .None => fail anyr.cmd.dispatch.hint("No stored credential. Run \"{bin} login\" first.")
@@ -67,7 +67,7 @@ fn agent_mint_credential(parsed: anyr.parse.ParsedArgs, agent: str) -> Credentia
             fail anyr.exit.tag(anyr.exit.AUTH, missing.message)
         }
     }
-    let base = anyr.key.resolve_base_url(parsed.flags, .Some(profile))
+    let base = anyr.key.resolve_base_url(parsed.flags, .Some(profile))?
     Credential { path, cfg: move cfg, base, key, account }
 }
 
@@ -78,7 +78,7 @@ fn key_ctx(parsed: anyr.parse.ParsedArgs, base: str, key: str) -> anyr.api.Ctx {
 /// PATCH and DELETE on `/keys/{hash}` refuse the `sk-ar-` login key: they need
 /// an `ak_` key, with the same base URL the login key used.
 fn mutation_ctx(parsed: anyr.parse.ParsedArgs, base: str, what: str) -> anyr.api.Ctx needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let ctx = anyr.api.management_ctx(anyr.api.context(parsed), what, "write:llm-keys")?
+    let ctx = anyr.api.management_ctx(anyr.api.context(parsed)?, what, "write:llm-keys")?
     ctx.base = base.clone()
     ctx
 }
