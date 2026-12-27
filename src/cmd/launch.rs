@@ -90,6 +90,35 @@ fn lists_models(agent: &str) -> bool {
     matches!(agent, "pi" | "crush" | "fx" | "opencode" | "kilo")
 }
 
+/// The agent writes the catalog into its own config, and the model lookup will
+/// not ask for it. Pi still wants the list when catalog lookup is off.
+fn prefetch_catalog(
+    tool: &str,
+    model: &str,
+    env: &BTreeMap<String, String>,
+    spot: &CacheSpot<'_>,
+    base: &str,
+    key: &str,
+) -> bool {
+    // No threads there: the list stays where `catalog_or_selected` fetches it.
+    if !cfg!(feature = "native") || spot.dry_run {
+        return false;
+    }
+    let wants = tool == "pi" || (lists_models(tool) && catalog_lookup_enabled(env));
+    if !wants || crate::launch_cache::catalog_is_cached(spot.dir, base, Some(key)) {
+        return false;
+    }
+    // A concrete model already fetches the catalog beside the other lookups,
+    // unless a saved window let that lookup return before opening the list.
+    if !is_virtual_preset(model) && !is_user_preset(model) && catalog_lookup_enabled(env) {
+        let now = crate::launch_cache::now_secs();
+        if crate::launch_cache::cached_window(spot.dir, base, Some(key), model, now).is_none() {
+            return false;
+        }
+    }
+    true
+}
+
 /// `take_catalog` for an agent that rebuilds its list on every launch: a
 /// failed load leaves only the selected model, and the launch says so.
 fn catalog_or_selected(
@@ -748,7 +777,12 @@ pub(crate) fn launch(
         dry_run: parsed.flag_true("dry-run"),
     };
     // A cold launch asks for the catalog, the MCP setting and a `--preset`
-    // check at the same time.
+    // check at the same time. An agent that lists models still needs the
+    // catalog when the model itself is a preset and was not looked up.
+    let prefetch = prefetch_catalog(tool_name, &requested, env, &spot, &base, &key);
+    if prefetch && !quiet {
+        eprintln!("{} loading the model list", term::dim("anyr:"));
+    }
     let probe_model = requested.clone();
     let probe = !spot.dry_run
         && preset_slug.is_none()
@@ -760,50 +794,60 @@ pub(crate) fn launch(
     // Only a dry run with no preset keeps to one thread. Anything that may ask
     // the gateway stays where it was: the last failed request id is per thread.
     let apart = !spot.dry_run || preset_slug.is_some();
-    let (probed, (verified, (mut resolved, mcp_decision))) = both_if(
-        apart,
-        || -> Result<(), String> {
-            if !probe {
-                return Ok(());
-            }
-            #[cfg(feature = "native")]
-            return crate::preflight::probe(&base, &key, tool_name, &probe_model);
-            #[cfg(not(feature = "native"))]
-            Ok(())
+    let (list, (probed, (verified, (mut resolved, mcp_decision)))) = both_if(
+        prefetch,
+        || {
+            prefetch.then(|| {
+                crate::launch_cache::catalog_for_list(spot.dir, &base, Some(&key), false, &|| {})
+            })
         },
         || {
             both_if(
                 apart,
-                || match &preset_slug {
-                    Some(slug) => {
-                        crate::cmd::presets::verify_for_launch(parsed, env, &base, &key, slug)
+                || -> Result<(), String> {
+                    if !probe {
+                        return Ok(());
                     }
-                    None => Ok(()),
+                    #[cfg(feature = "native")]
+                    return crate::preflight::probe(&base, &key, tool_name, &probe_model);
+                    #[cfg(not(feature = "native"))]
+                    Ok(())
                 },
                 || {
-                    // A dry run reads both from the caches on disk.
                     both_if(
-                        !spot.dry_run,
-                        || {
-                            resolve_session_model(
-                                &requested,
-                                &base,
-                                Some(&key),
-                                env,
-                                &spot,
-                                lists_models(tool_name),
-                            )
+                        apart,
+                        || match &preset_slug {
+                            Some(slug) => crate::cmd::presets::verify_for_launch(
+                                parsed, env, &base, &key, slug,
+                            ),
+                            None => Ok(()),
                         },
                         || {
-                            crate::mcp_wiring::decide(&crate::mcp_wiring::DecideInput {
-                                tool: tool_name,
-                                no_mcp_flag: parsed.flag_true("no-mcp"),
-                                config: existing.as_ref(),
-                                base: &base,
-                                key: &key,
-                                cache_dir: path.parent(),
-                                dry_run: parsed.flag_true("dry-run"),
-                            })
+                            // A dry run reads both from the caches on disk.
+                            both_if(
+                                !spot.dry_run,
+                                || {
+                                    resolve_session_model(
+                                        &requested,
+                                        &base,
+                                        Some(&key),
+                                        env,
+                                        &spot,
+                                        lists_models(tool_name),
+                                    )
+                                },
+                                || {
+                                    crate::mcp_wiring::decide(&crate::mcp_wiring::DecideInput {
+                                        tool: tool_name,
+                                        no_mcp_flag: parsed.flag_true("no-mcp"),
+                                        config: existing.as_ref(),
+                                        base: &base,
+                                        key: &key,
+                                        cache_dir: path.parent(),
+                                        dry_run: parsed.flag_true("dry-run"),
+                                    })
+                                },
+                            )
                         },
                     )
                 },
@@ -812,6 +856,13 @@ pub(crate) fn launch(
     );
     probed?;
     verified?;
+    if let Some(list) = list {
+        if resolved.catalog.is_none() {
+            // An empty list is "nothing came back", not "ask again".
+            resolved.refresh = resolved.refresh.take().or(list.refresh);
+            resolved.catalog = Some(list.models.unwrap_or_default());
+        }
+    }
     let model = std::mem::take(&mut resolved.id);
     if !quiet {
         // These wait longer for the list and say so themselves.

@@ -79,6 +79,51 @@ fn take_catalog(mut resolved: ResolvedModel, spot: CacheSpot, base: str, key: st
 /// The agents a launch hands the whole model list.
 fn lists_models(agent: str) -> bool { anyr.one_of(agent, ["pi", "crush", "fx", "opencode", "kilo"]) }
 
+/// The agent writes the catalog into its own config, and the model lookup will
+/// not ask for it. Pi still wants the list when catalog lookup is off.
+fn list_prefetch(tool: str, model: str, base: str, key: str, env: std.BTreeMap<str, str>, spot: CacheSpot) -> bool needs { anyr.Cli } {
+    if spot.dry_run { return false }
+    let wants = tool == "pi" || (lists_models(tool) && catalog_lookup_enabled(env))
+    if !wants || anyr.launch_cache.catalog_is_cached(spot.dir, base, .Some(key.clone())) { return false }
+    // A concrete model already fetches the catalog beside the other lookups,
+    // unless a saved window let that lookup return before opening the list.
+    if !anyr.spawn.is_virtual_preset(model) && !anyr.spawn.is_user_preset(model) && catalog_lookup_enabled(env) {
+        let window = anyr.launch_cache.cached_window(spot.dir, base, .Some(key.clone()), model, anyr.launch_cache.now_secs())
+        if window.is_none() { return false }
+    }
+    true
+}
+
+fn list_job(base: str, key: str) -> anyr.http.Job {
+    anyr.http.Job { call: anyr.http.Call { method: .Get, url: anyr.http.join_api(base, "/v1/models?privacy=0&sort=usage"), key: .Some(key.clone()), limits: anyr.http.Limits.within(anyr.launch_cache.LIST_FETCH_MS) }, retry: true }
+}
+
+/// Keep a list fetched with the other lookups. An empty list means nothing
+/// came back, so a later step must not ask again.
+fn keep_list(resolved: ResolvedModel, got: anyr.http.Fetched, spot: CacheSpot, base: str, key: str) -> ResolvedModel needs { anyr.Cli } {
+    // Called only when the model lookup did not fetch the list itself.
+    let models: Option<Vec<anyr.http.CatalogModel>> = .None
+    if got.reply is .Some(r) {
+        let parsed: std.Result<Vec<anyr.http.CatalogModel>, anyr.exit.Fail> = try anyr.http.models_from_reply(r)
+        if parsed is .Ok(m) { models = .Some(m) }
+    }
+    let out = plain(resolved.id)
+    out.context_window = resolved.context_window
+    out.refresh = resolved.refresh
+    out.lookup_failed = resolved.lookup_failed
+    match models {
+        .Some(m) => {
+            anyr.launch_cache.store_catalog(spot.dir, base, .Some(key.clone()), copy_models(m))
+            out.catalog = .Some(copy_models(m))
+        }
+        .None => {
+            let empty: Vec<anyr.http.CatalogModel> = []
+            out.catalog = .Some(empty)
+        }
+    }
+    out
+}
+
 fn catalog_or_selected(mut resolved: ResolvedModel, spot: CacheSpot, base: str, key: str, quiet: bool, agent: str) -> Vec<anyr.http.CatalogModel> needs { anyr.Cli } {
     match take_catalog(mut resolved, spot, base, key, quiet) {
         .Some(m) => copy_models(m)
@@ -235,7 +280,7 @@ fn finish_model(move plan: ModelPlan, got: Option<anyr.http.Fetched>, base: str,
 }
 
 /// Collect the requests, send them, then finish probe, MCP, preset, model.
-fn lookups(parsed: anyr.parse.ParsedArgs, tool: str, requested_id: str, base: str, key: str, env: std.BTreeMap<str, str>, spot: CacheSpot, probe: bool, preset_slug: Option<str>, mcp_auto: Option<bool>, lists: bool) -> (ResolvedModel, anyr.mcp_wiring.Decision) needs { anyr.Cli } fails { anyr.exit.Fail } {
+fn lookups(parsed: anyr.parse.ParsedArgs, tool: str, requested_id: str, base: str, key: str, env: std.BTreeMap<str, str>, spot: CacheSpot, probe: bool, preset_slug: Option<str>, mcp_auto: Option<bool>, lists: bool, prefetch: bool) -> (ResolvedModel, anyr.mcp_wiring.Decision) needs { anyr.Cli } fails { anyr.exit.Fail } {
     let jobs: Vec<anyr.http.Job> = []
     let probe_at: Option<u64> = .None
     if probe { probe_at = .Some(jobs.len()); jobs.push(anyr.preflight.probe_job(base, key, requested_id)) }
@@ -252,6 +297,8 @@ fn lookups(parsed: anyr.parse.ParsedArgs, tool: str, requested_id: str, base: st
     let (planned, model_job) = model_plan(requested_id, base, key, env, spot, lists)
     let model_at: Option<u64> = .None
     if model_job is .Some(j) { model_at = .Some(jobs.len()); jobs.push(j) }
+    let list_at: Option<u64> = .None
+    if prefetch { list_at = .Some(jobs.len()); jobs.push(list_job(base, key)) }
     let got = anyr.http.send_together(move jobs)
     let probe_err: Option<anyr.exit.Fail> = .None
     if probe_at is .Some(i) { probe_err = anyr.preflight.probe_refusal(got[i].clone(), tool, requested_id, base) }
@@ -265,6 +312,10 @@ fn lookups(parsed: anyr.parse.ParsedArgs, tool: str, requested_id: str, base: st
     let model_reply: Option<anyr.http.Fetched> = .None
     if model_at is .Some(i) { model_reply = .Some(got[i].clone()) }
     let resolved = finish_model(move planned, model_reply, base, key, spot)
+    if list_at is .Some(i) {
+        let next = keep_list(resolved, got[i].clone(), spot, base, key)
+        resolved = next
+    }
     if probe_err is .Some(e) { fail e.clone() }
     if preset_err is .Some(e) { fail e.clone() }
     (resolved, decision)
@@ -639,7 +690,9 @@ pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Hea
         .None => .None
     }
     // A refused probe still leaves the other replies on disk.
-    let (resolved, mcp_decision) = lookups(parsed, tool_name, requested_id, base, key, env, spot, probe, preset_slug, mcp_auto, lists_models(tool_name))?
+    let prefetch = list_prefetch(tool_name, requested_id, base, key, env, spot)
+    if prefetch && !quiet { std.sys.Stdio.eprintln("${anyr.term.dim("anyr:")} loading the model list") }
+    let (resolved, mcp_decision) = lookups(parsed, tool_name, requested_id, base, key, env, spot, probe, preset_slug, mcp_auto, lists_models(tool_name), prefetch)?
     let model = resolved.id.clone()
     if !quiet {
         // Agents that list models wait longer and say so themselves.

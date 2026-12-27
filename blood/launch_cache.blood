@@ -45,7 +45,7 @@ const CATALOG_VERSION: u64 = 2
 const FRESH_SECS: u64 = 300
 const STALE_SECS: u64 = 86_400
 pub const COLD_FETCH_MS: u64 = 1500
-const LIST_FETCH_MS: u64 = 8000
+pub const LIST_FETCH_MS: u64 = 8000
 /// How long a launch waits for one lookup it can go ahead without.
 pub const LOOKUP_CAP_MS: u64 = 1500
 
