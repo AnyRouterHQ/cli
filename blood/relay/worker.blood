@@ -103,6 +103,7 @@ fn forward(serial: u64, id: str, url: str, body: str, env: std.BTreeMap<str, str
         body: .Some(std.bytes.of_str(body))
         limits: anyr.http.Limits.model()
         cancel: .Some(cancel)
+        detail: true
     }
     try {
         let (reply, stream) = anyr.http.split_streamed(anyr.http.open_following(call, env)?)

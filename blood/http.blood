@@ -334,6 +334,8 @@ pub struct Call {
     service: str = "AnyRouter"
     /// Cancelling it stops the request at its next wait. Only the relay sets it.
     cancel: Option<std.tasks.CancelToken> = .None
+    /// Say why a connect failed, as Rust's relay does.
+    detail: bool = false
 }
 
 pub fn user_agent() -> str {
@@ -439,6 +441,7 @@ fn open_with(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} needs { O
         total_ms: l.total_ms
         idle_ms: l.idle_ms
         cancel: c.cancel
+        detail: c.detail
     }
     let stream: anyr.wire.Stream = try { anyr.wire.open(request)? } catch {
         anyr.wire.Broken { why, reset, tunnel, unreached: _ } => {
@@ -658,7 +661,7 @@ pub fn open_following(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} 
                         if !std.text.eq_ignore_ascii_case(h.0, "Authorization") { keep.push((h.0.clone(), h.1.clone())) }
                     }
                     let method = if status == 307 || status == 308 || call.method is .Head { call.method } else { http.Method.Get }
-                    call = Call { method, url: absolute(call.url, to), key: .None, headers: keep, body: .None, limits: call.limits, service: call.service.clone(), cancel: call.cancel }
+                    call = Call { method, url: absolute(call.url, to), key: .None, headers: keep, body: .None, limits: call.limits, service: call.service.clone(), cancel: call.cancel, detail: call.detail }
                     hop += 1
                     continue
                 }

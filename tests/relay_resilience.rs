@@ -558,6 +558,29 @@ fn h_a_reply_cut_by_the_local_server_ends_in_an_error() {
     );
 }
 
+/// WHY: a model server that is not running is the usual failure, and the
+/// message must say so.
+#[test]
+fn h_a_local_server_that_refuses_is_named_with_the_reason() {
+    let free = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let (cloud, reply) = one_request();
+    let relay = Relay::start(&bin(), &cloud.url(), &format!("http://{free}/v1"), SCALE);
+    let frames = reply
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|e| panic!("no reply: {e}\n{}", relay.log()));
+    assert_eq!(types_for(&frames, "req-1"), ["error"], "{frames:?}");
+    assert_eq!(
+        frames[0]["message"],
+        format!(
+            "Local target unreachable: http://{free}/v1/chat/completions: Connection Failed: Connect error: {}",
+            std::io::Error::from_raw_os_error(libc::ECONNREFUSED)
+        )
+    );
+}
+
 /// WHY: a caller who hangs up must free the model at once, and hear no more.
 #[test]
 fn h_a_cancel_in_mid_reply_hangs_up_on_the_local_server() {

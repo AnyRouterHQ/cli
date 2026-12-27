@@ -30,6 +30,8 @@ pub struct Request {
     idle_ms: u64
     /// Cancelling it stops the request at its next wait.
     cancel: Option<std.tasks.CancelToken> = .None
+    /// Say why a connect failed, in the words of the Rust client's own error.
+    detail: bool = false
 }
 
 /// Why there is no reply, or why its body stops early.
@@ -339,7 +341,7 @@ fn send_all(conn: Conn, data: [u8], deadline: u64, cancel: Option<std.tasks.Canc
 }
 
 /// A socket connected to `host`.
-fn dial(host: str, port: u16, connect_ms: u64, cancel: Option<std.tasks.CancelToken>) -> std.os.Fd from {} needs { anyr.http.Online } fails { Broken } {
+fn dial(host: str, port: u16, connect_ms: u64, cancel: Option<std.tasks.CancelToken>, detail: bool) -> std.os.Fd from {} needs { anyr.http.Online } fails { Broken } {
     let addresses: Vec<str> = []
     if host.contains(":") {
         addresses.push(host.clone())
@@ -347,21 +349,26 @@ fn dial(host: str, port: u16, connect_ms: u64, cancel: Option<std.tasks.CancelTo
         addresses = try { http.HostLookup.resolve(host)? } catch { _ => fail Broken { why: "DNS lookup failed", unreached: true } }
     }
     let wait = std.os.Timespec { sec: (connect_ms / 1000).to_i64(), nsec: ((connect_ms % 1000) * 1_000_000).to_i64() }
+    let last = ""
     for ip in addresses {
         let target = try { std.sys.SocketAddr.parse_ip(ip, port)? } catch { std.Malformed { .. } => continue }
         if cancel.is_none() {
             match try std.sys.Net.connect(target, .Some(wait)) {
                 .Ok(fd) => return fd
-                .Err(_) => {}
+                .Err(e) => last = os_text(e.kind)
             }
         } else {
             match try connect_sliced(target, connect_ms, cancel) {
                 .Ok(fd) => return fd
-                .Err(_) => check_wait(std.u64.MAX, cancel)?
+                .Err(e) => {
+                    last = e.why.clone()
+                    check_wait(std.u64.MAX, cancel)?
+                }
             }
         }
     }
-    fail Broken { why: "could not connect", unreached: true }
+    let why: str = if detail && !last.is_empty() { "Connection Failed: Connect error: $last" } else { "could not connect" }
+    fail Broken { why, unreached: true }
 }
 
 /// `std.sys.Net.connect` that a cancel can stop.
@@ -382,8 +389,17 @@ fn connect_sliced(target: std.sys.SocketAddr, connect_ms: u64, cancel: Option<st
             }
         }
     } catch {
-        std.sys.IoError { kind, .. } => fail io_broken(kind)
+        std.sys.IoError { kind, .. } => fail Broken { why: os_text(kind) }
         Broken { why, reset, tunnel, unreached } => fail Broken { why, reset, tunnel, unreached }
+    }
+}
+
+/// An I/O error as Rust prints it: `Connection refused (os error 111)`.
+fn os_text(kind: std.sys.IoKind) -> str {
+    let why = io_broken(kind).why.clone()
+    match kind {
+        .Other { code } => "$why (os error $code)"
+        _ => why
     }
 }
 
@@ -391,8 +407,8 @@ fn connect_sliced(target: std.sys.SocketAddr, connect_ms: u64, cancel: Option<st
 /// CONNECT tunnel and TLS where the URL asks for them.
 fn connect(r: Request) -> Conn from {} needs { anyr.http.Online } fails { Broken } {
     let fd: std.os.Fd = match r.proxy {
-        .None => dial(r.url.host, r.url.port, r.connect_ms, r.cancel)?
-        .Some(p) => dial(p.host, p.port, r.connect_ms, r.cancel)?
+        .None => dial(r.url.host, r.url.port, r.connect_ms, r.cancel, r.detail)?
+        .Some(p) => dial(p.host, p.port, r.connect_ms, r.cancel, r.detail)?
     }
     if !r.url.https { return Conn.Plain(move fd) }
     if r.proxy is .Some(p) {
@@ -435,12 +451,7 @@ fn secure(move fd: std.os.Fd, host: str, timeout_ms: u64, cancel: Option<std.tas
             Conn.Tls(move stream)
         } else {
             let stream = http.Tls.connect_start(raw.to_u64(), config)?
-            errdefer http.Tls.close(move stream)
-            let deadline = deadline_after(timeout_ms)
-            while http.Tls.handshake_within(stream, .Some(slice(deadline, cancel)))?.is_none() {
-                check_wait(deadline, cancel)?
-            }
-            Conn.Tls(move stream)
+            handshake(move stream, timeout_ms, cancel)?
         }
     } catch {
         Broken { why, reset, tunnel, unreached } => fail Broken { why, reset, tunnel, unreached }
@@ -449,6 +460,26 @@ fn secure(move fd: std.os.Fd, host: str, timeout_ms: u64, cancel: Option<std.tas
             fail tls_broken(e)
         }
     }
+}
+
+/// Finish a TLS handshake in slices. The stream owns the socket from here, so
+/// only closing the stream closes it.
+fn handshake(move stream: http.TlsStream, timeout_ms: u64, cancel: Option<std.tasks.CancelToken>) -> Conn from {} needs { anyr.http.Online } fails { Broken } {
+    let deadline = deadline_after(timeout_ms)
+    let failed: Option<Broken> = .None
+    try {
+        while http.Tls.handshake_within(stream, .Some(slice(deadline, cancel)))?.is_none() {
+            check_wait(deadline, cancel)?
+        }
+    } catch {
+        Broken { why, reset, tunnel, unreached } => failed = .Some(Broken { why, reset, tunnel, unreached })
+        e => failed = .Some(tls_broken(e))
+    }
+    if failed is .Some(b) {
+        http.Tls.close(move stream)
+        fail Broken { why: b.why.clone(), reset: b.reset }
+    }
+    Conn.Tls(move stream)
 }
 
 fn request_bytes(r: Request) -> std.bytes.Bytes {

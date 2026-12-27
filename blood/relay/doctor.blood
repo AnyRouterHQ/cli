@@ -73,7 +73,7 @@ struct Got { status: Option<u16>, why: str = "" }
 /// One GET on its own thread. With a key the body is read too, as Rust's auth
 /// check does, and a failure keeps its whole sentence.
 fn get_status(url: str, key: Option<str>, env: std.BTreeMap<str, str>) -> Got needs { anyr.http.Online } {
-    let c = anyr.http.Call { method: .Get, url: url.clone(), key: key.clone(), limits: anyr.http.Limits.within(CLOUD_TIMEOUT_MS) }
+    let c = anyr.http.Call { method: .Get, url: url.clone(), key: key.clone(), limits: anyr.http.Limits.within(CLOUD_TIMEOUT_MS), detail: key.is_none() }
     try {
         if key.is_some() { return Got { status: .Some(anyr.http.send_over(c, env)?.status) } }
         let (reply, body) = anyr.http.split_streamed(anyr.http.open_following(c, env)?)
