@@ -1210,3 +1210,41 @@ fn no_input_on_a_terminal_prints_help_instead_of_opening_the_launcher() {
     assert!(!screen.contents().contains("q quit"), "{}", dump(&screen));
     pty.finish();
 }
+
+/// Ctrl-D on a non-empty secret line flushes the text and keeps reading, the
+/// same as a canonical `read_line`. It must not be an immediate end of file.
+#[test]
+fn ctrl_d_on_a_secret_line_does_not_end_input() {
+    let base = server();
+    let sandbox = Sandbox::signed_out(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut cmd = sandbox.command(&shell, &script("login"), &[("CI", "1")]);
+    cmd.env_remove("ANYROUTER_API_KEY");
+    let mut pty = Pty::spawn(cmd, 80, ROWS);
+    pty.wait_for(&["Paste your AnyRouter API key"]);
+    pty.send(b"glm");
+    pty.send(b"\x04");
+    std::thread::sleep(Duration::from_millis(500));
+    let screen = pty.screen();
+    assert!(
+        !screen.contents().contains("Unexpected end of file"),
+        "ctrl-d ended a non-empty secret:\n{}",
+        dump(&screen)
+    );
+    pty.send(b"\r");
+    pty.finish();
+}
+
+/// A websocket that is not an upgrade. The screen names the code and the
+/// standard reason, `HTTP error: 404 Not Found`, not only the number.
+#[test]
+fn a_relay_http_refusal_names_the_status_and_the_reason() {
+    let base = server();
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let cmd = sandbox.command(&shell, &script("relay start"), &[]);
+    let mut pty = Pty::spawn(cmd, 80, ROWS);
+    pty.wait_for(&["HTTP error: 404 Not Found"]);
+    pty.send(b"q");
+    pty.finish();
+}
