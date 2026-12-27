@@ -4,7 +4,8 @@
 namespace anyr.relay.conn
 
 /// How long one poll of the socket waits before the queue is checked again.
-const SOCKET_POLL_NS: u64 = 250_000_000
+/// 40ms, same as Rust, so q is seen before an 80ms quiet settle.
+const SOCKET_POLL_NS: u64 = 40_000_000
 /// The same while the queue still holds frames.
 const BUSY_POLL_NS: u64 = 1_000_000
 /// And while requests run, so their first chunk is not held a full poll.
@@ -732,7 +733,9 @@ fn pause(mut r: Run, delay: u64, jobs: std.sync.Channel<anyr.relay.worker.Job>, 
         beat(mut r, signals, mut supervisor, jobs)
         let now = std.sys.Clock.now()
         if now >= until { break }
-        std.sys.Clock.sleep(std.time.nanos(std.num.min(until - now, 100_000_000)))
+        // 20ms, same as Rust. A longer sleep hides q from a snapshot that
+        // settles after 80ms of quiet.
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(until - now, 20_000_000)))
     }
 }
 
@@ -825,7 +828,8 @@ fn session(
     let bin = anyr.help.invoked_bin()
     let t = timing()
     let router = refresh_router(mut r, f, supervisor.tags())
-    if !f.quiet { print_start_summary(router, f) }
+    // The live screen is the status. Rust prints this block only for the plain log.
+    if !f.quiet && !anyr.relay.screen.wanted(f.quiet, f.detached) { print_start_summary(router, f) }
     if anyr.relay.screen.wanted(f.quiet, f.detached) { r.live_screen = anyr.relay.screen.enter() }
     write_snapshot(mut r)
     let attempt: u64 = 0

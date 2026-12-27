@@ -107,14 +107,24 @@ pub fn pick_inline(header: Vec<str>, question: str, items: Vec<str>, footer: str
     let cursor = std.num.min(current ?? 0, items.len() - 1)
     let last: u64 = 0
     let dirty = true
+    let seen_cols: u64 = 0
+    let seen_rows: u64 = 0
     let input = anyr.tui.Input.new()
     loop {
-        if dirty { last = repaint(render_inline_menu(header, question, items, cursor, footer), last) }
+        if dirty {
+            last = repaint(render_inline_menu(header, question, items, cursor, footer), last)
+            let (c, r) = anyr.tui.screen_size()
+            seen_cols = c
+            seen_rows = r
+        }
         dirty = true
         let key = match input.next(500) {
             .Some(k) => k
             .None => {
-                dirty = false
+                // A resize has no key. Rust redraws on it; staying quiet here
+                // left the old rows on screen (the profile, not the menu).
+                let (c, r) = anyr.tui.screen_size()
+                if c == seen_cols && r == seen_rows { dirty = false }
                 continue
             }
         }
@@ -168,14 +178,22 @@ pub fn pick_checkboxes(question: str, items: Vec<str>, checked: Vec<bool>) -> Ve
     let cursor: u64 = 0
     let last: u64 = 0
     let dirty = true
+    let seen_cols: u64 = 0
+    let seen_rows: u64 = 0
     let input = anyr.tui.Input.new()
     loop {
-        if dirty { last = repaint(render_checkboxes(question, items, state, cursor), last) }
+        if dirty {
+            last = repaint(render_checkboxes(question, items, state, cursor), last)
+            let (c, r) = anyr.tui.screen_size()
+            seen_cols = c
+            seen_rows = r
+        }
         dirty = true
         let key = match input.next(500) {
             .Some(k) => k
             .None => {
-                dirty = false
+                let (c, r) = anyr.tui.screen_size()
+                if c == seen_cols && r == seen_rows { dirty = false }
                 continue
             }
         }
