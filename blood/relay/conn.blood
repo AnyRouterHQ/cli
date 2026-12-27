@@ -825,7 +825,8 @@ fn session(
     let bin = anyr.help.invoked_bin()
     let t = timing()
     let router = refresh_router(mut r, f, supervisor.tags())
-    if !f.quiet { print_start_summary(router, f) }
+    // The live screen is the status. Rust prints this block only for the plain log.
+    if !f.quiet && !anyr.relay.screen.wanted(f.quiet, f.detached) { print_start_summary(router, f) }
     if anyr.relay.screen.wanted(f.quiet, f.detached) { r.live_screen = anyr.relay.screen.enter() }
     write_snapshot(mut r)
     let attempt: u64 = 0

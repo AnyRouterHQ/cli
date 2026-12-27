@@ -1,0 +1,44 @@
+/// A left arrow must stay one key when the read splits it (blood/tui/screen.blood).
+namespace anyr.tui.tests
+
+fn is_left(key: anyr.tui.Key) -> bool {
+    match key {
+        .Left => true
+        _ => false
+    }
+}
+
+fn is_esc(key: anyr.tui.Key) -> bool {
+    match key {
+        .Esc => true
+        _ => false
+    }
+}
+
+test "a left arrow split after escape is not typed as text" {
+    let keys: Vec<anyr.tui.Key> = []
+    let rest = anyr.tui.decode_keys([27], mut keys, true)
+    assert keys.len() == 0
+    assert rest.len() == 1
+    let more: Vec<u8> = []
+    for b in rest { more.push(b) }
+    more.push(91)
+    more.push(68)
+    let keys2: Vec<anyr.tui.Key> = []
+    let rest2 = anyr.tui.decode_keys(more.view_of(), mut keys2, true)
+    assert rest2.len() == 0
+    assert keys2.len() == 1
+    assert is_left(keys2[0].clone())
+}
+
+test "an unfinished arrow is held, and a lone escape is still escape" {
+    let keys: Vec<anyr.tui.Key> = []
+    let rest = anyr.tui.decode_keys([27, 91], mut keys, true)
+    assert keys.len() == 0
+    assert rest.len() == 2
+    let given: Vec<anyr.tui.Key> = []
+    let tail = anyr.tui.decode_keys([27], mut given, false)
+    assert tail.len() == 0
+    assert given.len() == 1
+    assert is_esc(given[0].clone())
+}

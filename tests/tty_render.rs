@@ -274,6 +274,25 @@ impl Pty {
         self.writer.flush().unwrap();
     }
 
+    /// Shrink or grow the pty and the emulator together. The child is told
+    /// with SIGWINCH. Without `set_size` the old rows would still hold the menu.
+    fn resize(&mut self, cols: u16, rows: u16) {
+        let ws = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&self.writer);
+        let rc = unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) };
+        assert_eq!(rc, 0, "TIOCSWINSZ failed");
+        let pid = self.child.id() as libc::pid_t;
+        unsafe {
+            libc::kill(pid, libc::SIGWINCH);
+        }
+        self.parser.lock().unwrap().set_size(rows, cols);
+    }
+
     fn finish(mut self) {
         let start = Instant::now();
         loop {
@@ -1398,7 +1417,8 @@ fn the_model_picker_asks_for_models_and_benchmarks() {
         hits_of(&hits, scores) >= 1,
         "picker sent no benchmarks request"
     );
-    pty.wait_for(&["type to search"]);
+    // The question before it is a picker too: Esc must reach the second one.
+    pty.wait_for(&["Default model"]);
     pty.send(b"\x1b");
     pty.finish();
 }
@@ -1412,7 +1432,16 @@ fn no_full_screen(env: &[(&str, &str)], cols: u16, rows: u16) {
         cols,
         rows,
     );
-    std::thread::sleep(Duration::from_millis(500));
+    // The plain log says how to stop. The live screen never prints this line.
+    let start = Instant::now();
+    while !String::from_utf8_lossy(&pty.raw()).contains("Stop with Ctrl-C") {
+        assert!(
+            start.elapsed() < DEADLINE,
+            "no plain log ({cols}x{rows} {env:?}):\n{}",
+            dump(&pty.screen())
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let raw = pty.raw();
     assert!(
         !raw.windows(8).any(|w| w == b"\x1b[?1049h"),
@@ -1444,6 +1473,30 @@ fn the_status_menu_keeps_the_selection_on_a_short_window() {
     assert!(
         text.contains('›'),
         "the selected row is off the 20x6 screen:\n{text}"
+    );
+    pty.send(b"q");
+    pty.finish();
+}
+
+#[test]
+fn the_status_menu_redraws_after_the_window_shrinks() {
+    let base = server();
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(
+        sandbox.command(&shell, &script("status"), &[("ANYR_TELEMETRY", "0")]),
+        80,
+        24,
+    );
+    pty.wait_for(&["Switch account"]);
+    pty.resize(20, 6);
+    // The top of the old 24-row screen is the profile, not the menu. A build
+    // that does not redraw fails this: the six new rows never say Switch account.
+    let screen = pty.wait_for(&["Switch account"]);
+    let text = dump(&screen);
+    assert!(
+        text.contains('›'),
+        "the selected row left the screen after the shrink:\n{text}"
     );
     pty.send(b"q");
     pty.finish();
