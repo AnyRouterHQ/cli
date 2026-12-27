@@ -128,7 +128,48 @@ fn sync_pool(mut r: Run, on: bool, jobs: std.sync.Channel<anyr.relay.worker.Job>
         .Some(id) => id.clone()
         .None => anyr.relay.config.cached_device_id() ?? ""
     }
-    if id.is_empty() { return }
+    if id.is_empty() {
+        // No device frame yet. Rust asks the account which device this is, and
+        // says so when the account has none. Skipping the lookup hid the GET.
+        let key = match r.pool_key {
+            .Some(k) => k.clone()
+            .None => {
+                pool_failed(on, "Could not resolve an AnyRouter API key to change pool sharing.")
+                return
+            }
+        }
+        let base = r.pool_url.clone()
+        let got: std.Result<anyr.http.Reply, anyr.exit.Fail> = try {
+            anyr.http.http_get("$base/relay/devices", .Some(key.clone()))?
+        }
+        let reply = match got {
+            .Ok(v) => v
+            .Err(e) => {
+                pool_failed(on, e.message)
+                return
+            }
+        }
+        let value = anyr.relay.state.parse_json(reply.body)
+        let ids: Vec<str> = []
+        if anyr.json.at_view(value, "/data") is .Some(data) {
+            if data is .List { items } {
+                for d in std.buf.view_of(items) {
+                    if (anyr.json.str_at(d, "/status") ?? "") != "active" { continue }
+                    if anyr.json.str_at(d, "/id") is .Some(found) { ids.push(found.clone()) }
+                }
+            }
+        }
+        let bin = anyr.help.invoked_bin()
+        if reply.status < 200 || reply.status >= 300 || ids.is_empty() {
+            pool_failed(on, anyr.relay.view.error("this device is not paired yet", "it pairs on its first connect", "`$bin relay start` (or `$bin relay pair`)"))
+            return
+        }
+        if ids.len() > 1 {
+            pool_failed(on, anyr.relay.view.error("several paired devices found; cannot tell which one this is", "this machine has no cached device id", "manage it at ${anyr.relay.view.DEVICES_URL}, or `$bin relay unpair --yes` then `$bin relay pair`"))
+            return
+        }
+        id = ids[0].clone()
+    }
     let key = match r.pool_key {
         .Some(k) => k.clone()
         .None => {
@@ -173,6 +214,13 @@ fn on_keys(mut r: Run, jobs: std.sync.Channel<anyr.relay.worker.Job>) needs { an
             .Pool => {
                 let on = !r.stats.pool
                 r.stats.pool = on
+                // Same as Rust: the choice is saved before the cloud is told.
+                let prefs = anyr.relay.state.load_prefs(r.paths)
+                prefs.pool = .Some(on)
+                let _saved: bool = try { anyr.relay.state.save_prefs(r.paths, prefs)?; true } catch {
+                    anyr.exit.Fail { .. } => false
+                }
+                anyr.relay.live.log("pool turned ${if on { "on" } else { "off" }} (saved)")
                 sync_pool(mut r, on, jobs)
             }
         }

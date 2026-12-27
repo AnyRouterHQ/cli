@@ -438,7 +438,11 @@ pub fn prompt_secret(label: str) -> str needs { anyr.Cli } fails { anyr.exit.Fai
     if failed is .Some(e) {
         // Ctrl-C ends the program here, as at any other prompt.
         if e.code == INTERRUPTED {
-            std.sys.Stdio.eprintln("")
+            // A cooked prompt dies by SIGINT and prints nothing, so the cursor
+            // stays on the prompt. A newline here would drop it a row.
+            try { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 2)? } catch {
+                std.os.Errno { .. } => std.sys.Process.exit(INTERRUPTED)
+            }
             std.sys.Process.exit(INTERRUPTED)
         }
         fail e.clone()
