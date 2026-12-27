@@ -72,7 +72,7 @@ jobs:
         if: contains(matrix.triple, 'musl')
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
 
-      - name: clean and warm build
+      - name: clean build and one edit
         shell: bash
         env:
           LANG_ID: ${{ matrix.lang }}

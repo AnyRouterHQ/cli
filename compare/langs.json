@@ -89,7 +89,7 @@
     ],
     "exclude": [],
     "notes": "Shipping CLI and the reference. opt-level z, fat LTO, 1 codegen unit, stripped, panic=abort.",
-    "touch": "src/main.rs",
+    "touch": "src/help.rs",
     "fetch": "cargo fetch --locked",
     "scratch_env": {}
   },
@@ -173,7 +173,7 @@
       "blood/assets_gen.blood"
     ],
     "notes": "Experimental. Release build, opt-level z like Rust, BLOOD_CPU=generic. No Intel Mac build: Blood supports macOS on Apple silicon only. TLS and crypto are unaudited.",
-    "touch": "blood/main.blood",
+    "touch": "blood/help.blood",
     "fetch": "{python} gen-assets.py && blood pkg fetch",
     "scratch_env": {
       "BLOOD_CACHE_DIR": "{scratch}/cache"

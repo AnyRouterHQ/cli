@@ -137,7 +137,7 @@ const local=/^(--version|--help|schema|completion|agents|claude|config)/;
 const groups={Startup:cmds.filter(c=>local.test(c.command)).map(c=>row(c.command,c.rust.median_ms,c.blood.median_ms,ms)),
 'API calls':cmds.filter(c=>!local.test(c.command)).map(c=>row(c.command,c.rust.median_ms,c.blood.median_ms,ms)),
 Memory:cmds.filter(c=>c.rust.peak_rss_bytes&&c.blood.peak_rss_bytes).map(c=>row(c.command,c.rust.peak_rss_bytes,c.blood.peak_rss_bytes,mb)),
-Build:rb&&bb?[row('clean build',rb.clean.wall_ms,bb.clean.wall_ms,ms),row('after one edit',rb.warm.wall_ms,bb.warm.wall_ms,ms),row('CPU time, clean',rb.clean.cpu_ms,bb.clean.cpu_ms,ms),row('compiler memory',rb.clean.peak_rss_bytes,bb.clean.peak_rss_bytes,mb)]:[],
+Build:rb&&bb?[row('clean build',rb.clean.wall_ms,bb.clean.wall_ms,ms),...(rb.edit&&bb.edit?[row('after one edit',rb.edit.wall_ms,bb.edit.wall_ms,ms)]:[]),row('CPU time, clean',rb.clean.cpu_ms,bb.clean.cpu_ms,ms),row('compiler memory',rb.clean.peak_rss_bytes,bb.clean.peak_rss_bytes,mb)]:[],
 Size:targets.filter(t=>PR[t]&&PB[t]).map(t=>row(t,PR[t].bytes,PB[t].bytes,mb))};
 const delayed=(D.bench.delayed||[]).filter(c=>c.rust&&c.blood);
 if(delayed.length) groups.Lookups=delayed.map(c=>row(c.command,c.rust.median_ms,c.blood.median_ms,ms));
