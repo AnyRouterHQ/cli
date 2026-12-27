@@ -7,9 +7,32 @@ const LEAVE: str = "\x1b[?25h\x1b[?1049l"
 
 pub enum Press { Stop(u8), Rescan, Pool }
 
+/// Same rule as the menu: dumb, `ANYR_TUI=0`, or a window under 28 by 8
+/// cannot draw a full screen.
 pub fn wanted(quiet: bool, detached: bool) -> bool needs { anyr.Cli } {
-    let kind: str = anyr.env("TERM") ?? ""
-    !quiet && !detached && kind != "dumb" && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    if quiet || detached { return false }
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return false }
+    let size: Option<std.sys.Winsize> = (try std.os.term_winsize(1)).ok()
+    let (cols, rows) = if size is .Some(s) && s.cols > 0 && s.rows > 0 {
+        (s.cols.to_u64(), s.rows.to_u64())
+    } else {
+        let cols = std.num.parse_u64((std.sys.Env.var("COLUMNS") ?? "").trim()) ?? 0
+        let rows = std.num.parse_u64((std.sys.Env.var("LINES") ?? "").trim()) ?? 0
+        (if cols > 0 { cols } else { 80 }, if rows > 0 { rows } else { 24 })
+    }
+    anyr.launcher.detect_caps(true, cols, rows).driver == .Fullscreen
+}
+
+fn clip_to_rows(body: str, rows: u64) -> str {
+    if rows == 0 { return body.clone() }
+    let lines = std.text.split(body, "\n")
+    if lines.len() <= rows { return body.clone() }
+    let out = ""
+    for i in 0..rows {
+        if i > 0 { out.push("\n") }
+        out.push(lines[i])
+    }
+    out
 }
 
 /// Raw mode and the alternate screen; both come back on every way out.
@@ -49,6 +72,12 @@ pub fn draw(snap: anyr.relay.state.Snapshot) needs { anyr.Cli, anyr.relay.live.L
     let p = anyr.relay.view.painter()
     let body = anyr.relay.view.render_running(snap, anyr.relay.state.now_secs(), p)
     let footer = anyr.relay.view.render_live_footer(anyr.relay.live.Log.events(), p)
-    let frame = anyr.term.raw_frame_bytes("$body$footer", anyr.term.width())
+    let size: Option<std.sys.Winsize> = (try std.os.term_winsize(1)).ok()
+    let rows: u64 = match size {
+        .Some(s) => s.rows.to_u64()
+        .None => 0
+    }
+    let shown = clip_to_rows("$body$footer", rows)
+    let frame = anyr.term.raw_frame_bytes(shown, anyr.term.width())
     anyr.out.text("\x1b[H\x1b[J$frame")
 }

@@ -315,7 +315,21 @@ pub fn dump(catalog: anyr.cmd.models.PickerCatalog, current: Option<str>, local:
 
 /// The catalog a picker that opened without one was waiting for. False when
 /// the gateway did not answer with it.
-pub fn fill(mut state: anyr.tui.PickerState, loading: anyr.tui.Loading, got: anyr.http.Fetched) -> bool needs { anyr.Cli } {
+fn keep_scores(dir: str, base: str, scores: anyr.http.Fetched) needs { anyr.Cli } {
+    if scores.reply is .Some(r) && r.is_success() {
+        try {
+            let map = anyr.http.parse_intelligence_body(r.body)?
+            anyr.launch_cache.store_scores(dir, base, map)
+        } catch {
+            anyr.exit.Fail { .. } => {}
+        }
+    }
+}
+
+pub fn fill(mut state: anyr.tui.PickerState, loading: anyr.tui.Loading, got: anyr.http.Fetched, scores: anyr.http.Fetched) -> bool needs { anyr.Cli } {
+    // Scores are asked beside the model list, not after it. Store them first
+    // so filling the table does not send the request a second time.
+    keep_scores(loading.dir, loading.base, scores)
     let reply: anyr.http.Reply = try { anyr.http.fetched_reply(loading.url, loading.key, got)? } catch {
         anyr.exit.Fail { .. } => return false
     }

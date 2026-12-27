@@ -227,6 +227,7 @@ pub fn StatusView.render(v: StatusView) -> str needs { anyr.Cli } {
 /// A failed lookup in a few words for a status row: `timed out`, `offline`,
 /// `HTTP 500`. The full error stays in `--json` and `--verbose`.
 pub fn short_reason(err: str) -> str {
+    let err = anyr.exit.plain(err)
     let lower = std.text.ascii_lower_str(err)
     if lower.contains("timed out") || lower.contains("timeout") { return "timed out" }
     if err.contains(anyr.http.KEY_REJECTED) { return "key rejected" }
@@ -437,7 +438,7 @@ fn status_picker(parsed: anyr.parse.ParsedArgs, path: str) -> u8 needs { anyr.Cl
         if idx >= 4 { return 0 }
         let ran: std.Result<(), anyr.exit.Fail> = try run_status_action(idx, parsed)
         if ran is .Err(e) {
-            if e.message != "Cancelled." { std.sys.Stdio.eprintln(anyr.term.err(e.message)) }
+            if e.message != "Cancelled." { std.sys.Stdio.eprintln(anyr.term.err(anyr.exit.plain(e.message))) }
         }
         if idx == 2 { return 0 }
         let view: std.Result<StatusView, anyr.exit.Fail> = try build_view(parsed, path)

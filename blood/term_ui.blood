@@ -69,9 +69,31 @@ fn write_err(s: str) needs { anyr.Cli } {
 }
 
 /// Draw `frame` over the last one of `last` lines; the new line count.
+/// The rows that fit, with the selected line (`›`) kept on screen.
+fn window_around_selection(frame: str, rows: u64) -> str {
+    let lines = frame_lines(frame)
+    if rows == 0 || lines.len() <= rows { return frame.clone() }
+    let at: u64 = 0
+    let found = false
+    for i in 0..lines.len() {
+        if lines[i].contains("›") { at = i; found = true; break }
+    }
+    if !found { at = 0 }
+    let half = rows / 2
+    let from: u64 = if at > half { at - half } else { 0 }
+    if from + rows > lines.len() { from = lines.len() - rows }
+    let out = ""
+    for i in from..from + rows {
+        if !out.is_empty() { out.push("\n") }
+        out.push(lines[i])
+    }
+    out
+}
+
 fn repaint(frame: str, last: u64) -> u64 needs { anyr.Cli } {
     if last > 0 { write_err("\x1b[1G\x1b[${last}A\x1b[J") }
-    let (cols, _) = anyr.tui.screen_size()
+    let (cols, rows) = anyr.tui.screen_size()
+    let frame = window_around_selection(frame, rows)
     write_err(raw_frame_bytes(frame, .Some(cols)))
     std.num.max(frame_lines(frame).len(), 1)
 }
