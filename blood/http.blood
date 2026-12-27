@@ -397,8 +397,8 @@ pub fn split_streamed(move s: Streamed) -> (Reply, anyr.wire.Stream) {
 /// the body on every path.
 pub fn open(c: Call) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } { open_with(c, proxy_env())? }
 
-/// A name that is a token and a value with no control byte: nothing a header
-/// could smuggle a second line in.
+/// A name that is a token and a value of printable ASCII, spaces and tabs, which
+/// is all the Rust client will send.
 fn header_ok(name: str, value: str) -> bool {
     if name.is_empty() { return false }
     for i in 0..name.len() {
@@ -407,7 +407,7 @@ fn header_ok(name: str, value: str) -> bool {
     }
     for i in 0..value.len() {
         let b = value.byte(i)
-        if (b < 32 && b != 9) || b == 127 { return false }
+        if (b < 32 && b != 9) || b >= 127 { return false }
     }
     true
 }
@@ -420,7 +420,7 @@ fn open_with(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} needs { O
     let shown = url.href()
     let headers = wire_headers(c)
     for h in headers {
-        if !header_ok(h.0, h.1) { fail NoAnswer { message: "Could not call ${c.service}: invalid header ${h.0}" } }
+        if !header_ok(h.0, h.1) { fail NoAnswer { message: "Could not reach ${c.service}: invalid header ${h.0}" } }
     }
     let pick = pick_proxy(shown, env)
     let via: Option<anyr.wire.Proxy> = .None

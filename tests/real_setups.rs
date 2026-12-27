@@ -550,6 +550,25 @@ fn errors_are_said_in_plain_words() {
     assert!(err.contains("Exec format error"), "{err}");
 }
 
+/// A key that no header can carry would break every later command, so it is
+/// refused before it is saved, and the refusal does not repeat it.
+#[test]
+fn login_refuses_a_key_that_cannot_be_sent() {
+    for bad in ["\u{feff}", "\u{0}", "\u{e9}"] {
+        let sandbox = Sandbox::new("bad-key");
+        let (base, _rx) = gateway();
+        let key = format!("{bad}{KEY}");
+        let (code, out, err) = finish(
+            sandbox.anyr(&base, &["login", "--key", "-"]),
+            format!("{key}\n").as_bytes(),
+        );
+        assert_eq!(code, 8, "{bad:?}: {out}{err}");
+        assert!(err.contains("invalid header"), "{err}");
+        assert!(!out.contains(KEY) && !err.contains(KEY), "{out}{err}");
+        assert!(!sandbox.anyr_home().join("config.yaml").exists());
+    }
+}
+
 /// A name that is not UTF-8 is still a file in the folder; a listing that
 /// leaves it out tells the model it is not there.
 #[cfg(target_os = "linux")]
