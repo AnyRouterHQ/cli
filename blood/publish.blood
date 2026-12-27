@@ -207,22 +207,10 @@ fn read_document(args: Vec<str>) -> std.json.Value needs { anyr.Cli } fails { an
     } catch {
         anyr.exit.Fail { message, .. } => fail usage(message)
     }
-    try {
-        anyr.json.parse(text)?
-    } catch {
-        std.json.Bad { at, expected, .. } => {
-            let line: u64 = 1
-            let column: u64 = 1
-            for i in 0..std.num.min(at, text.len()) {
-                if text.byte(i) == '\n' {
-                    line += 1
-                    column = 1
-                } else {
-                    column += 1
-                }
-            }
-            fail usage("input is not valid JSON: expected $expected at line $line column $column")
-        }
+    // serde's words, not std.json's: an empty file is "EOF ... column 0".
+    match anyr.cmd.serde_error.parse(text) {
+        .Ok(v) => v
+        .Err(why) => fail usage("input is not valid JSON: $why")
     }
 }
 
