@@ -757,6 +757,10 @@ fn h_a_reply_cut_by_the_local_server_ends_in_an_error() {
         message.starts_with("Local target unreachable: "),
         "{message}"
     );
+    assert!(
+        message.contains("response body closed before all bytes were read"),
+        "{message}"
+    );
 }
 
 /// WHY: a model server that is not running is the usual failure, and the
@@ -780,6 +784,169 @@ fn h_a_local_server_that_refuses_is_named_with_the_reason() {
             std::io::Error::from_raw_os_error(libc::ECONNREFUSED)
         )
     );
+}
+
+/// WHY: bad chunks must be named the way the Rust client names them.
+#[test]
+fn h_bad_chunks_from_the_local_server_are_named() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            std::thread::spawn(move || {
+                let mut seen = [0u8; 4096];
+                let n = stream.read(&mut seen).unwrap_or(0);
+                let models = r#"{"data":[{"id":"stub-model"}]}"#;
+                if seen[..n].starts_with(b"GET") {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{models}",
+                        models.len()
+                    );
+                    return;
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nzzzz",
+                );
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+    let (cloud, reply) = one_request();
+    let relay = Relay::start(&bin(), &cloud.url(), &url, SCALE);
+    let frames = reply
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|e| panic!("no reply: {e}\n{}", relay.log()));
+    let message = frames
+        .last()
+        .and_then(|f| f["message"].as_str())
+        .unwrap_or("");
+    assert!(
+        message.contains("Error while decoding chunks"),
+        "{frames:?}\n{}",
+        relay.log()
+    );
+}
+
+/// WHY: a cancel while a 3 MB body is still going to a server that does not
+/// read must close that socket within a second. Unread bytes must not hide it.
+#[test]
+fn h_a_cancel_during_an_unread_body_closes_within_a_second() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let ready_rx = Arc::new(Mutex::new(ready_rx));
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = Arc::new(Mutex::new(Some(go_rx)));
+    let (hung_tx, hung_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let ready_tx = ready_tx.clone();
+            let hung_tx = hung_tx.clone();
+            let go_rx = Arc::clone(&go_rx);
+            std::thread::spawn(move || {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                loop {
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                    if head.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                    if head.len() > 65_536 {
+                        return;
+                    }
+                }
+                if head.starts_with(b"GET") {
+                    let models = r#"{"data":[{"id":"stub-model"}]}"#;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{models}",
+                        models.len()
+                    );
+                    return;
+                }
+                let _ = ready_tx.send(());
+                // Time the close from the cancel, not from the headers.
+                if let Some(rx) = go_rx.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(10));
+                }
+                let start = Instant::now();
+                // Unread body bytes hide POLLHUP. Drain until EOF or the deadline.
+                let closed = eof_within(&mut stream, Duration::from_secs(1));
+                let _ = hung_tx.send(closed.then_some(start.elapsed()));
+            });
+        }
+    });
+    let body = format!(
+        r#"{{"model":"stub-model","messages":[{{"role":"user","content":"{}"}}]}}"#,
+        "p".repeat(3 << 20)
+    );
+    let cloud = Cloud::start(move |_, mut ws| {
+        greet(&mut ws);
+        let request = serde_json::json!({
+            "type": "request",
+            "id": "big",
+            "path": "/chat/completions",
+            "body": body,
+            "stream": false
+        });
+        ws.send(Message::text(request.to_string())).unwrap();
+        if ready_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(20))
+            .is_ok()
+        {
+            ws.send(Message::text(r#"{"type":"cancel","id":"big"}"#))
+                .unwrap();
+            let _ = go_tx.send(());
+        }
+        idle(ws);
+    });
+    let relay = Relay::start(&bin(), &cloud.url(), &url, "1");
+    let hung = hung_rx
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|e| panic!("the local server never saw the body: {e}\n{}", relay.log()));
+    match hung {
+        Some(lag) => assert!(
+            lag < Duration::from_secs(1),
+            "the unread body stayed open for {lag:?}\n{}",
+            relay.log()
+        ),
+        None => panic!(
+            "the connection was still open two seconds after the headers\n{}",
+            relay.log()
+        ),
+    }
+}
+
+/// Read whatever is queued until EOF, or give up at `limit`. EOF means the relay
+/// hung up. A peer that is only blocked, not closed, stops sending once the
+/// buffer is empty and this returns false.
+fn eof_within(stream: &mut TcpStream, limit: Duration) -> bool {
+    let start = Instant::now();
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    let mut buf = [0u8; 65_536];
+    while start.elapsed() < limit {
+        match stream.read(&mut buf) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 /// WHY: a caller who hangs up must free the model at once, and hear no more.
