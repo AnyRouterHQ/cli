@@ -569,6 +569,55 @@ fn login_refuses_a_key_that_cannot_be_sent() {
     }
 }
 
+/// A full disk must not look like success, and a slow reader on a
+/// non-blocking pipe still gets every byte.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_write_says_so_and_a_slow_pipe_gets_everything() {
+    use std::os::unix::net::UnixStream;
+    let sandbox = Sandbox::new("stdout");
+    let text = "x".repeat(2 * 1024 * 1024);
+    let body = format!("{{\"data\":\"{text}\"}}");
+    let reply = ok(&body);
+    let (port, _rx) = raw_server("127.0.0.1", move |_| reply.clone()).unwrap();
+    let base = format!("http://127.0.0.1:{port}/api");
+
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out = sandbox
+        .anyr(&base, &["api", "/credits"])
+        .stdin(Stdio::null())
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "could not write output: No space left on device\n"
+    );
+
+    let (mut read, write) = UnixStream::pair().unwrap();
+    write.set_nonblocking(true).unwrap();
+    let mut cmd = sandbox.anyr(&base, &["api", "/credits"]);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::from(std::os::fd::OwnedFd::from(write)))
+        .stderr(Stdio::piped());
+    let child = cmd.spawn().unwrap();
+    // The command keeps our end of the pair open until it is dropped.
+    drop(cmd);
+    std::thread::sleep(Duration::from_millis(500));
+    let mut got = Vec::new();
+    read.read_to_end(&mut got).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got.len(), body.len() + 1);
+}
+
 /// A name that is not UTF-8 is still a file in the folder; a listing that
 /// leaves it out tells the model it is not there.
 #[cfg(target_os = "linux")]

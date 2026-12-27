@@ -41,6 +41,7 @@ pub shareable extern service Shim {
     fn keep(slot: u8, text: [u8]) = "anyr_crash_keep";
     fn text(slot: u8, mut out: [u8]) -> u64 = "anyr_crash_text";
     fn crumb(index: u8) = "anyr_crumb";
+    fn write_out(text: [u8]) -> i32 = "anyr_write_out";
     fn trail(mut out: [u8]) -> u64 = "anyr_crash_trail";
 }
 

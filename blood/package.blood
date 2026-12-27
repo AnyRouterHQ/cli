@@ -9,7 +9,7 @@ Package {
     /// and the file 0600, whatever the umask.
     /// `crash_shim.c` is linked in for crash capture (see crash.blood).
     ffi: Ffi {
-        symbols: ["anyr_crash_*", "anyr_crumb", "anyr_blood_crash"]
+        symbols: ["anyr_crash_*", "anyr_crumb", "anyr_blood_crash", "anyr_write_out"]
         common: Link { c_sources: ["crash_shim.c"] }
     }
     deps: [

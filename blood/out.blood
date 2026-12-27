@@ -1,12 +1,23 @@
 /// Stdout. A closed pipe ends the run quietly, as SIGPIPE ends the Rust one.
+/// Any other failure says so and ends it with exit 1.
 namespace anyr.out
 
 /// Rust's `print!`.
 pub fn text(s: str) needs { anyr.Cli } {
-    try {
-        if std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(s))? { return }
-        std.sys.Process.exit(141)
-    } catch { std.sys.IoError { .. } => std.sys.Process.exit(1) }
+    if anyr.lu.windows() {
+        try {
+            if std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(s))? { return }
+            std.sys.Process.exit(141)
+        } catch { std.sys.IoError { .. } => std.sys.Process.exit(1) }
+        return
+    }
+    let code = anyr.crash.Shim.write_out(std.bytes.of_str(s).view_of())
+    if code == 0 { return }
+    // EPIPE, where SIGPIPE is ignored.
+    if code == 32 { std.sys.Process.exit(141) }
+    let why = std.os.Errno.message(std.os.Errno { code })
+    std.sys.Stdio.eprintln("could not write output: $why")
+    std.sys.Process.exit(1)
 }
 
 /// Rust's `println!`.

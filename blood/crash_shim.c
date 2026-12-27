@@ -72,6 +72,7 @@ void anyr_crash_arm(void (*h)(void)) { handler = h; }
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -160,12 +161,37 @@ __attribute__((constructor)) static void clear_inherited_signal_flags(void) {
 }
 #endif
 
+/* All of `p` on stdout, and 0, else the errno. A non-blocking stdout (a pipe
+   from a parent that set it so) is waited for, not given up on. */
+int anyr_write_out(const uint8_t *p, size_t n) {
+    while (n > 0) {
+        ssize_t put = write(1, p, n);
+        if (put >= 0) {
+            p += put;
+            n -= (size_t)put;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            struct pollfd out = {1, POLLOUT, 0};
+            poll(&out, 1, -1);
+        } else if (errno != EINTR) {
+            return errno;
+        }
+    }
+    return 0;
+}
+
 #else /* _WIN32 */
 
 /* On Windows a trap writes its line and the backtrace with WriteFile, and
  * leaves through _exit as well. Declared by hand: windows.h would mark
  * WriteFile as imported. The real one is looked up by name. */
 #include <string.h>
+
+/* Windows writes through std (out.blood); this only has to link. */
+int anyr_write_out(const uint8_t *p, size_t n) {
+    (void)p;
+    (void)n;
+    return 0;
+}
 
 typedef int(__stdcall *write_file)(void *file, const void *data, uint32_t n, uint32_t *written,
                                    void *overlapped);
