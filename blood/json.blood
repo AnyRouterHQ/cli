@@ -5,6 +5,12 @@
 namespace anyr.json
 
 pub fn parse(text: str) -> std.json.Value fails { std.json.Bad } {
+    // serde refuses a number it cannot store. std.json turns 1e309 into inf,
+    // so a caller would keep a value the Rust build does not.
+    let why = anyr.cmd.serde_error.message(text)
+    if why != "invalid JSON" {
+        fail std.json.Bad { at: 0, expected: "value", found: .Number }
+    }
     std.json.Value.parse(text)?
 }
 

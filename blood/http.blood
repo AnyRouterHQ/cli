@@ -1074,10 +1074,11 @@ fn text_field(v: std.json.Value, key: str) -> Option<str> {
 }
 
 pub fn parse_me(body: str) -> MeInfo fails { anyr.exit.Fail } {
-    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => {
-        let why = anyr.cmd.serde_error.message(body)
-        fail anyr.exit.err("Invalid /me response: $why")
-    } }
+    // serde refuses a number it cannot store. std.json turns 1e309 into inf.
+    let v = match anyr.cmd.serde_error.parse(body) {
+        .Ok(parsed) => parsed
+        .Err(why) => fail anyr.exit.err("Invalid /me response: $why")
+    }
     let balance: Option<f64> = match v.get_view("balance") {
         .Some(b) => b.as_f64()
         .None => Option.None
@@ -1135,10 +1136,10 @@ fn text_list(v: std.json.Value, key: str) -> Option<Vec<str>> {
 }
 
 pub fn parse_key_info(body: str) -> KeyInfo fails { anyr.exit.Fail } {
-    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => {
-        let why = anyr.cmd.serde_error.message(body)
-        fail anyr.exit.err("Invalid /key response: $why")
-    } }
+    let v = match anyr.cmd.serde_error.parse(body) {
+        .Ok(parsed) => parsed
+        .Err(why) => fail anyr.exit.err("Invalid /key response: $why")
+    }
     let data = anyr.json.at(v, "/data") ?? v.clone()
     let free: Option<bool> = match data.get_view("is_free_tier") {
         .Some(b) => b.as_bool()
