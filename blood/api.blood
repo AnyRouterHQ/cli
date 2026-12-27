@@ -355,6 +355,41 @@ pub fn confirm(parsed: anyr.parse.ParsedArgs, question: str) needs { anyr.Cli } 
     if !parsed.skip_confirm() && !anyr.term.confirm(question) { fail anyr.exit.err("cancelled") }
 }
 
+/// `--limit` on a list the gateway does not page. Same refusal as the routes
+/// that do send it: a whole number from 1 up.
+fn shown_limit(parsed: anyr.parse.ParsedArgs) -> Option<u64> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    anyr.cmd.view.parse_limit(anyr.parse.string_flag(parsed.flags, "limit"), 4294967295)?
+}
+
+/// Keep the first `n` rows. A bare array, or the `data` array, is the list.
+fn take_rows(v: std.json.Value, n: Option<u64>) -> std.json.Value {
+    let count = match n {
+        .Some(x) => x
+        .None => return v.clone()
+    }
+    if v is .List(_) { return trim_list(v, count) }
+    if anyr.json.at(v, "/data") is .Some(data) {
+        if data is .List(_) { return anyr.json.with(v, "data", trim_list(data, count)) }
+    }
+    v.clone()
+}
+
+fn trim_list(v: std.json.Value, n: u64) -> std.json.Value {
+    match v {
+        .List { items } => {
+            let out: buf<std.json.Value> = std.buf.new()
+            let i: u64 = 0
+            for item in std.buf.view_of(items) {
+                if i >= n { break }
+                std.buf.push(mut out, item.clone())
+                i += 1
+            }
+            .List(move out)
+        }
+        other => other.clone()
+    }
+}
+
 /// The items of a list reply: the array itself, or its `data` array.
 pub fn rows(v: std.json.Value) -> Vec<std.json.Value> {
     let out: Vec<std.json.Value> = []
@@ -518,8 +553,8 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
                 let id = ask.arg("model-id")?
                 return show(ctx, get(ctx, "/v1/models/$id", false)?)
             }
-            let q = query(parsed, ["limit"])
-            list(ctx, get(ctx, "/v1/models$q", false)?, ["id", "name", "context_length"])
+            let n = shown_limit(parsed)?
+            list(ctx, take_rows(get(ctx, "/v1/models", false)?, n), ["id", "name", "context_length"])
         }
         "providers" => {
             if verb == "get" {
@@ -532,8 +567,8 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
                 }
                 fail anyr.exit.err("provider \"$id\" not found")
             }
-            let q = query(parsed, ["limit"])
-            list(ctx, get(ctx, "/v1/providers$q", false)?, ["id", "name", "status", "model_count"])
+            let n = shown_limit(parsed)?
+            list(ctx, take_rows(get(ctx, "/v1/providers", false)?, n), ["id", "name", "status", "model_count"])
         }
         "dashboard" => show(ctx, get(ctx, "/v1/dashboard/overview", true)?)
         "hubs" => {
@@ -541,16 +576,16 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
                 let slug = ask.arg("slug")?
                 return show(ctx, get(ctx, "/v1/hubs/$slug", true)?)
             }
-            let q = query(parsed, ["limit"])
-            list(ctx, get(ctx, "/v1/hubs$q", true)?, ["slug", "name", "visibility", "updated_at"])
+            let n = shown_limit(parsed)?
+            list(ctx, take_rows(get(ctx, "/v1/hubs", true)?, n), ["slug", "name", "visibility", "updated_at"])
         }
         _ => {
             if verb == "get" {
                 let id = ask.arg("id")?
                 return show(ctx, get(ctx, "/v1/connections/$id", true)?)
             }
-            let q = query(parsed, ["limit"])
-            list(ctx, get(ctx, "/v1/connections$q", true)?, ["id", "name", "server_url", "status", "calls"])
+            let n = shown_limit(parsed)?
+            list(ctx, take_rows(get(ctx, "/v1/connections", true)?, n), ["id", "name", "server_url", "status", "calls"])
         }
     }
 }
@@ -582,12 +617,10 @@ fn takes_flag(resource: str, verb: str, flag: str) -> bool {
     if resource == "keys" && verb == "list" { return flag == "limit" }
     if resource == "keys" && verb == "create" { return flag == "name" }
     if resource == "keys" && verb == "update" { return flag == "name" || flag == "data" }
-    if resource == "keys" && verb == "revoke" { return flag == "yes" }
     if resource == "logs" && verb == "list" { return flag == "limit" || flag == "model" || flag == "status" }
     if resource == "logs" && verb == "sessions" { return flag == "limit" }
     if resource == "presets" && verb == "list" { return flag == "limit" }
     if resource == "presets" && (verb == "create" || verb == "update") { return flag == "name" || flag == "data" }
-    if resource == "presets" && verb == "delete" { return flag == "yes" }
     if (resource == "models" || resource == "providers" || resource == "hubs" || resource == "connections") && verb == "list" {
         return flag == "limit"
     }
@@ -595,7 +628,8 @@ fn takes_flag(resource: str, verb: str, flag: str) -> bool {
 }
 
 fn refuse_unused(parsed: anyr.parse.ParsedArgs, resource: str, verb: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    for flag in ["yes", "limit", "model", "status", "type", "name", "data", "method", "idempotency-key"] {
+    // `--yes` is not here: scripts add it to every command, and it only skips a question.
+    for flag in ["limit", "model", "status", "type", "name", "data", "method", "idempotency-key"] {
         if parsed.flags.contains(flag) && !takes_flag(resource, verb, flag) {
             fail anyr.exit.usage("Unknown flag --$flag for \"api $resource $verb\".")
         }
@@ -665,8 +699,8 @@ fn keys_resource(ctx: Ctx, parsed: anyr.parse.ParsedArgs, ask: Ask) -> u8 needs 
             0
         }
         _ => {
-            let q = query(parsed, ["limit"])
-            list(ctx, get(ctx, "/v1/keys$q", true)?, ["hash", "name", "label", "disabled", "usage", "limit", "created_at"])
+            let n = shown_limit(parsed)?
+            list(ctx, take_rows(get(ctx, "/v1/keys", true)?, n), ["hash", "name", "label", "disabled", "usage", "limit", "created_at"])
         }
     }
 }
@@ -711,8 +745,8 @@ fn presets(ctx: Ctx, parsed: anyr.parse.ParsedArgs, ask: Ask) -> u8 needs { anyr
             0
         }
         _ => {
-            let q = query(parsed, ["limit"])
-            list(mctx, get(mctx, "/v1/presets$q", true)?, ["slug", "name", "description", "updated_at"])
+            let n = shown_limit(parsed)?
+            list(mctx, take_rows(get(mctx, "/v1/presets", true)?, n), ["slug", "name", "description", "updated_at"])
         }
     }
 }
