@@ -610,24 +610,30 @@ fn outputs() -> Value {
 /// its own (refs resolve against the entry's root).
 fn with_defs(schema: &Value, defs: &Value) -> Value {
     let mut used = serde_json::Map::new();
-    let mut text = schema.to_string();
-    loop {
-        let before = used.len();
-        for (name, def) in defs.as_object().into_iter().flatten() {
-            if !used.contains_key(name) && text.contains(&format!("#/$defs/{name}\"")) {
-                text.push_str(&def.to_string());
-                used.insert(name.clone(), def.clone());
-            }
-        }
-        if used.len() == before {
-            break;
-        }
-    }
+    add_refs(schema, defs, &mut used);
     let mut out = schema.clone();
     if !used.is_empty() {
         out["$defs"] = Value::Object(used);
     }
     out
+}
+
+/// Add to `used` every definition `v` refers to, and what those refer to.
+fn add_refs(v: &Value, defs: &Value, used: &mut serde_json::Map<String, Value>) {
+    match v {
+        Value::String(s) => {
+            let Some(name) = s.strip_prefix("#/$defs/") else {
+                return;
+            };
+            if let Some(def) = defs.get(name).filter(|_| !used.contains_key(name)) {
+                used.insert(name.to_string(), def.clone());
+                add_refs(def, defs, used);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| add_refs(v, defs, used)),
+        Value::Object(map) => map.values().for_each(|v| add_refs(v, defs, used)),
+        _ => {}
+    }
 }
 
 /// One `anyr schema` entry: a command (`keys`) or a subcommand (`keys create`).
