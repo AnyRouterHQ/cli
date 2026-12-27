@@ -494,7 +494,8 @@ def cmd_matrix(args: argparse.Namespace) -> None:
              if lang["build"] and not (args.released and lang["status"] == "partial")]
     build = [{"lang": lang["id"], "experimental": lang["status"] != "shipping",
               **{k: t[k] for k in ("target", "triple", "runner", "asset", "blocking", "run")}}
-             for lang in langs for t in lang["targets"]]
+             for lang in langs for t in lang["targets"]
+             if not (args.pull_request and lang["id"] == "rust" and "darwin" in t["triple"])]
     print(f"build={json.dumps(build)}")
     print(f"langs={json.dumps([lang['id'] for lang in langs])}")
 
@@ -857,6 +858,8 @@ def parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("matrix", help="CI matrix from langs.json")
     p.add_argument("--released", action="store_true", help="leave out partial languages")
+    p.add_argument("--pull-request", action="store_true",
+                   help="leave out the Rust builds for macOS: ci.yml makes them, and Macs are scarce")
     p.set_defaults(func=cmd_matrix)
 
     p = sub.add_parser("bench", help="interleaved startup and latency of two binaries")

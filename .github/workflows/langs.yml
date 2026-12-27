@@ -41,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: matrix
-        run: python3 compare/run.py matrix >> "$GITHUB_OUTPUT"
+        run: python3 compare/run.py matrix ${{ github.event_name == 'pull_request' && '--pull-request' || '' }} >> "$GITHUB_OUTPUT"
 
   build:
     name: build ${{ matrix.lang }} ${{ matrix.target }}
