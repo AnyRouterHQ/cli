@@ -520,6 +520,36 @@ fn another_install_leaves_a_staged_build_for_its_owner() {
     assert_swapped(&a);
 }
 
+/// A virus scanner opens a new exe for a moment, and Windows then refuses to
+/// rename it. The update must wait for that instead of throwing it away.
+#[cfg(windows)]
+#[test]
+fn a_staged_build_held_by_a_scanner_is_still_swapped_in() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let mock = serve(vec![Release::good("v999.0.0", false)], Duration::ZERO);
+    let install = Install::new();
+    install.run(&mock, &["config"], &[]);
+    install.wait_checked();
+    let pending = install.sibling("pending");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&pending)
+        .unwrap();
+    assert!(
+        fs::rename(&pending, install.root.join("moved")).is_err(),
+        "the open file must block a rename, or this test proves nothing"
+    );
+    let scanner = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(1));
+        drop(held);
+    });
+    install.run(&mock, &["config"], &[]);
+    scanner.join().unwrap();
+    assert_swapped(&install);
+}
+
 /// A staging file left beside this install is not its pending build when the
 /// record names the other install's file: the check must stage its own again.
 #[test]
