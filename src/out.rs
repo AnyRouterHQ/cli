@@ -54,6 +54,22 @@ fn wait_for(_fd: i32) {
     std::thread::sleep(std::time::Duration::from_millis(10));
 }
 
+/// Write to a program we started. It may close its input early (`gh` that is
+/// not signed in, a clipboard tool with no display), and with the default
+/// SIGPIPE from `main` that write would end anyr without a word. Here it is an
+/// error for the caller, who then reads what the program said.
+pub(crate) fn feed(pipe: &mut std::process::ChildStdin, bytes: &[u8]) -> io::Result<()> {
+    // SAFETY: only swaps the disposition of one signal, and puts it back.
+    #[cfg(unix)]
+    let before = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    let done = pipe.write_all(bytes);
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, before);
+    }
+    done
+}
+
 /// Stdin that waits when a pipe was set non-blocking and nothing is there yet.
 /// The lock is taken per read, so another prompt can use stdin in between.
 pub struct WaitingStdin;
@@ -188,4 +204,24 @@ macro_rules! eprintln {
     ($($arg:tt)*) => {
         $crate::out::eprint(format_args!("{}\n", format_args!($($arg)*)))
     };
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    /// Without `feed` this kills the test process, as it killed `anyr report`.
+    #[test]
+    fn a_program_that_left_early_is_an_error_and_not_the_end_of_anyr() {
+        let mut child = Command::new("true").stdin(Stdio::piped()).spawn().unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        assert!(child.wait().unwrap().success());
+        // SAFETY: as `main` does; put back below.
+        let before = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        let sent = feed(&mut pipe, b"report");
+        let after = unsafe { libc::signal(libc::SIGPIPE, before) };
+        assert_eq!(sent.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(after, libc::SIG_DFL, "the old behaviour is back afterwards");
+    }
 }

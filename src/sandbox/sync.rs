@@ -3,7 +3,6 @@
 //! inside the sandbox, and `pull` brings back `git diff --binary` against that
 //! base. The local working tree is touched only by `pull --apply`.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -80,7 +79,7 @@ pub fn pack(dir: &Path, include_env: bool) -> Result<Vec<u8>, String> {
         .spawn()
         .map_err(|e| format!("tar: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("tar: no stdin")?;
-    let writer = std::thread::spawn(move || stdin.write_all(&paths));
+    let writer = std::thread::spawn(move || crate::out::feed(&mut stdin, &paths));
     let out = child.wait_with_output().map_err(|e| format!("tar: {e}"))?;
     writer
         .join()
@@ -160,6 +159,7 @@ pub fn apply_patch(dir: &Path, patch_file: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn env_files_are_dropped_but_templates_stay() {

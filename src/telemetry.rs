@@ -607,7 +607,6 @@ pub fn on_exit(code: i32, env: &BTreeMap<String, String>) {
 /// no home directory, so nothing but the exact JSON leaves this machine.
 #[cfg(feature = "native")]
 fn spawn_daily_sender(body: &Value, url: &str) {
-    use std::io::Write;
     use std::process::{Command, Stdio};
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -643,7 +642,7 @@ fn spawn_daily_sender(body: &Value, url: &str) {
     }
     if let Ok(mut child) = cmd.spawn() {
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(body.to_string().as_bytes());
+            let _ = crate::out::feed(&mut stdin, body.to_string().as_bytes());
         }
         // Detached: the child finishes its one POST after we exit.
     }

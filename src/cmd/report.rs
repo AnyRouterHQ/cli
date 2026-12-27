@@ -150,7 +150,6 @@ fn find_gh(env: &BTreeMap<String, String>) -> Option<PathBuf> {
 
 /// Run `gh args…` with `stdin`, returning its trimmed stdout on success.
 fn gh(bin: &PathBuf, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
-    use std::io::Write;
     use std::process::{Command, Stdio};
     let mut child = Command::new(bin)
         .args(args)
@@ -160,7 +159,7 @@ fn gh(bin: &PathBuf, args: &[&str], stdin: Option<&str>) -> Result<String, Strin
         .spawn()
         .map_err(|e| format!("could not run gh: {e}"))?;
     if let Some(mut pipe) = child.stdin.take() {
-        let _ = pipe.write_all(stdin.unwrap_or_default().as_bytes());
+        let _ = crate::out::feed(&mut pipe, stdin.unwrap_or_default().as_bytes());
     }
     let out = child
         .wait_with_output()

@@ -11,7 +11,6 @@
 //! handed to the helper's own environment, never written to disk or argv.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -117,7 +116,7 @@ impl Modal {
             .map_err(|e| format!("node is needed for the Modal adapter: {e}"))?;
         let mut stdin = child.stdin.take().ok_or("helper: no stdin")?;
         let body = req.to_string();
-        let writer = std::thread::spawn(move || stdin.write_all(body.as_bytes()));
+        let writer = std::thread::spawn(move || crate::out::feed(&mut stdin, body.as_bytes()));
         let out = child
             .wait_with_output()
             .map_err(|e| format!("helper: {e}"))?;

@@ -4,7 +4,6 @@
 //! discover + migration sources) plus CLI-only `fix` and `deploy`. Keep
 //! prompts self-contained and pointed at raw markdown docs.
 
-use std::io::Write;
 use std::process::{Command, Stdio};
 
 use crate::parse::ParsedArgs;
@@ -173,7 +172,7 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
             continue;
         };
         if let Some(mut stdin) = child.stdin.take() {
-            if stdin.write_all(text.as_bytes()).is_err() {
+            if crate::out::feed(&mut stdin, text.as_bytes()).is_err() {
                 continue;
             }
         }
