@@ -16,6 +16,8 @@ pub struct Meta {
     usage: Option<(u64, u64)> = .None
     reasoning_tokens: Option<u64> = .None
     cost: Option<f64> = .None
+    /// A chunk carried a `finish_reason`: the reply is complete.
+    finished: bool = false
 }
 
 /// Facts about the latest reply.
@@ -246,8 +248,12 @@ fn chunk_meta(v: std.json.Value) -> Meta {
         usage
         reasoning_tokens: reasoning
         cost
+        finished: !(text_at(v, "/choices/0/finish_reason") ?? "").is_empty()
     }
 }
+
+/// Said when a stream ends before the reply does.
+pub const CUT_OFF: str = "Stream interrupted: the connection closed before the reply ended. Try again."
 
 /// Take every field `other` carries.
 fn Meta.absorb(mut m: Meta, other: Meta) {
@@ -257,6 +263,7 @@ fn Meta.absorb(mut m: Meta, other: Meta) {
     if other.usage is .Some(v) { m.usage = .Some(v) }
     if other.reasoning_tokens is .Some(v) { m.reasoning_tokens = .Some(v) }
     if other.cost is .Some(v) { m.cost = .Some(v) }
+    if other.finished { m.finished = true }
 }
 
 fn thinking(text: str) -> str needs { anyr.Cli } {
@@ -534,12 +541,15 @@ fn Session.round(s: Session, key: str, show_reasoning: bool, watcher: Option<std
     if failure.is_none() && !cancelled && !live.done && pending.len() > 0 {
         failure = live.flush_line(mut pending)
     }
-    if failure.is_none() && !cancelled && !live.sse {
-        if completion_line(live.plain) is .Some(answer) {
-            match answer {
-                .Ok(line) => { live.take_line(line) }
-                .Err(why) => { failure = .Some(why.clone()) }
-            }
+    if failure.is_none() && !cancelled && !live.done {
+        // A gateway may ignore `stream: true` and answer one JSON object.
+        let whole: Option<std.Result<str, str>> = if live.sse { .None } else { completion_line(live.plain) }
+        match whole {
+            .Some(.Ok(line)) => { live.take_line(line) }
+            .Some(.Err(why)) => { failure = .Some(why.clone()) }
+            // A body that stops with no `[DONE]` and no `finish_reason` was
+            // cut off, which the reader cannot always tell.
+            .None => { if !live.meta.finished { failure = .Some(CUT_OFF.clone()) } }
         }
     }
     live.close_thought()

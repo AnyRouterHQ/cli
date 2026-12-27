@@ -118,6 +118,8 @@ struct Heard {
     text: str = ""
     usage: Option<(u64, u64)> = .None
     done: bool = false
+    /// A chunk carried a `finish_reason`.
+    finished: bool = false
     pending: Vec<u8> = []
     /// What arrived before the first `data:` line.
     plain: str = ""
@@ -145,6 +147,7 @@ fn take_line(mut read: Heard, line: str) needs { anyr.Cli } {
         .Some(x) => x
         .None => return
     }
+    if !(anyr.json.str_at(v, "/choices/0/finish_reason") ?? "").is_empty() { read.finished = true }
     if anyr.json.str_at(v, "/choices/0/delta/content") is .Some(t) {
         if !t.is_empty() {
             read.text.push(t)
@@ -191,12 +194,13 @@ fn finish(mut read: Heard) needs { anyr.Cli } fails { anyr.exit.Fail } {
         let line = read.pending.clone()
         emit(mut read, line)?
     }
-    if read.sse { return }
-    if anyr.chat.completion_line(read.plain) is .Some(answer) {
-        match answer {
-            .Ok(line) => { take_line(mut read, line) }
-            .Err(why) => fail anyr.exit.err(why)
-        }
+    if read.done { return }
+    let whole: Option<std.Result<str, str>> = if read.sse { .None } else { anyr.chat.completion_line(read.plain) }
+    match whole {
+        .Some(.Ok(line)) => { take_line(mut read, line) }
+        .Some(.Err(why)) => fail anyr.exit.err(why)
+        // Neither `[DONE]` nor a `finish_reason`: the reply was cut off.
+        .None => { if !read.finished { fail anyr.exit.err(anyr.chat.CUT_OFF) } }
     }
 }
 
