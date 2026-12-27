@@ -115,9 +115,15 @@ fn openers() -> Vec<Vec<str>> {
 
 fn run_quiet(argv: Vec<str>) -> bool needs { anyr.Cli } {
     let raw: Vec<std.bytes.Bytes> = []
+    let first = true
     for a in argv {
+        let word = a.clone()
+        if first {
+            word = anyr.proc.system_program(word)
+            first = false
+        }
         let b = std.bytes.Bytes.new()
-        b.push_str(a)
+        b.push_str(word)
         raw.push(move b)
     }
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
@@ -159,7 +165,7 @@ pub fn open_url_detached(url: str) -> bool needs { anyr.Cli } {
     }
     if !found { return false }
     let cmd = if windows {
-        let c = std.sys.command("rundll32")
+        let c = std.sys.command(anyr.proc.system_program("rundll32"))
         std.sys.arg(mut c, "url.dll,FileProtocolHandler")
         std.sys.arg(mut c, url)
         c

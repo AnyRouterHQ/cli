@@ -64,7 +64,7 @@ fn pick_variant() -> u64 needs { anyr.Cli } fails { anyr.exit.Fail } {
 
 /// Feed `text` to one clipboard tool; false when it is missing or fails.
 fn pipe_to(program: str, args: Vec<str>, text: str) -> bool needs { anyr.Cli } {
-    let cmd = std.sys.command(program)
+    let cmd = std.sys.command(anyr.proc.system_program(program))
     for a in args { std.sys.arg(mut cmd, a) }
     let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
     let ok = false

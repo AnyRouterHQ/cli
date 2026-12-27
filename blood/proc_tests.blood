@@ -26,3 +26,28 @@ test "a line break is refused" {
     assert line(["a\ncalc"]) == "refused"
     assert line(["a\rcalc"]) == "refused"
 }
+
+test "windows system programs fall back to system32" {
+    // PATH wins. A name that is not there, and is one of Windows' own
+    // programs, is the copy in System32. git and node are not.
+    assert resolve_system_program(true, false, "C:\\Windows", "clip.exe") == "C:\\Windows\\System32\\clip.exe"
+    assert resolve_system_program(true, true, "C:\\Windows", "clip.exe") == "clip.exe"
+    assert resolve_system_program(false, false, "C:\\Windows", "clip.exe") == "clip.exe"
+    assert resolve_system_program(true, false, "C:\\Windows", "rundll32") == "C:\\Windows\\System32\\rundll32.exe"
+    assert resolve_system_program(true, false, "C:\\Windows", "tar") == "C:\\Windows\\System32\\tar.exe"
+    assert resolve_system_program(true, false, "C:\\Windows", "where") == "C:\\Windows\\System32\\where.exe"
+    assert resolve_system_program(true, false, "C:\\Windows", "taskkill") == "C:\\Windows\\System32\\taskkill.exe"
+    assert resolve_system_program(true, false, "C:\\Windows", "explorer") == "C:\\Windows\\System32\\explorer.exe"
+    assert resolve_system_program(true, false, "C:\\Windows", "cmd") == "C:\\Windows\\System32\\cmd.exe"
+    assert resolve_system_program(true, false, "C:\\Windows", "git") == "git"
+    assert resolve_system_program(true, false, "C:\\Windows", "node") == "node"
+    assert resolve_system_program(true, false, "C:\\Windows", "powershell") == "powershell"
+    assert resolve_system_program(true, false, "C:\\Windows", "C:\\Windows\\System32\\clip.exe") == "C:\\Windows\\System32\\clip.exe"
+}
+
+test "a file windows cannot run is not called an i/o error" {
+    let bad = std.sys.IoKind.Other { code: 5 }
+    assert program_start_text(true, bad) == "it is not a program this Windows can run (os error 5)"
+    assert program_start_text(false, bad) == "Input/output error (os error 5)"
+    assert program_start_text(true, std.sys.IoKind.NotFound) == "No such file or directory (os error 2)"
+}

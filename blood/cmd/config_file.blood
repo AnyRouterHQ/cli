@@ -47,7 +47,7 @@ fn launch_editor(candidates: Vec<Vec<str>>, path: str) needs { anyr.Cli } fails 
             }
             .Err(e) => {
                 if !(e.kind is .NotFound) {
-                    fail anyr.exit.err("could not start editor `${argv[0]}`: ${anyr.config.io_text(e.kind)}")
+                    fail anyr.exit.err("could not start editor `${argv[0]}`: ${anyr.proc.program_start_text(anyr.lu.windows(), e.kind)}")
                 }
             }
         }

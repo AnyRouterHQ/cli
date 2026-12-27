@@ -395,7 +395,7 @@ fn save(session: anyr.chat.Session, arg: Option<str>) needs { anyr.Cli } fails {
 /// Pipe `text` into the first clipboard tool that works.
 fn copy_to_clipboard(text: str) -> bool needs { anyr.Cli } {
     for tool in CLIPBOARD {
-        let cmd = std.sys.command(tool.0.clone())
+        let cmd = std.sys.command(anyr.proc.system_program(tool.0.clone()))
         let args: Vec<str> = []
         for a in tool.1.split(" ") {
             if !a.is_empty() { args.push("$a") }

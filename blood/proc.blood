@@ -75,7 +75,61 @@ fn is_batch(program: str) -> bool { anyr.lu.windows() && std.sys.win_is_batch_ex
 /// The system's own cmd.exe, never one from PATH or the current folder.
 fn cmd_exe() -> str needs { anyr.Cli } {
     let root = anyr.env("SYSTEMROOT") ?? "C:\\Windows"
-    anyr.lu.join(anyr.lu.join(root, "System32"), "cmd.exe")
+    system32_path(root, "cmd")
+}
+
+/// Bare names that live in System32. git, node and powershell do not
+/// (powershell sits under WindowsPowerShell).
+pub fn system32_tool(name: str) -> bool {
+    if name.contains("/") || name.contains("\\") { return false }
+    if name.len() >= 2 && name.byte(1) == ':' { return false }
+    let base = name.lower()
+    if base.ends_with(".exe") { base = "${base[..base.len() - 4]}" }
+    anyr.one_of(base, ["clip", "taskkill", "cmd", "where", "rundll32", "explorer", "tar"])
+}
+
+pub fn system32_path(root: str, name: str) -> str {
+    let file = name.clone()
+    if !file.lower().ends_with(".exe") { file = "$file.exe" }
+    std.path.join_in(.Windows, std.path.join_in(.Windows, root, "System32"), file)
+}
+
+/// `name` when it is on PATH, or it is not one of Windows' own programs.
+/// Otherwise the System32 copy. CreateProcess looks there even when PATH does
+/// not; Blood only walks PATH.
+pub fn resolve_system_program(windows: bool, on_path: bool, root: str, name: str) -> str {
+    if !windows || on_path || !system32_tool(name) { return name.clone() }
+    system32_path(root, name)
+}
+
+fn name_on_path(name: str) -> bool needs { anyr.Cli } {
+    let path = anyr.env("PATH") ?? ""
+    let endings: Vec<str> = [""]
+    if !name.lower().ends_with(".exe") { endings.push(".exe") }
+    for dir in anyr.lu.path_dirs(path) {
+        if dir.is_empty() { continue }
+        for end in endings {
+            if anyr.lu.exists(anyr.lu.join(dir, "$name$end")) { return true }
+        }
+    }
+    false
+}
+
+pub fn system_program(name: str) -> str needs { anyr.Cli } {
+    if !anyr.lu.windows() || !system32_tool(name) { return name.clone() }
+    let root = anyr.env("SYSTEMROOT") ?? "C:\\Windows"
+    resolve_system_program(true, name_on_path(name), root, name)
+}
+
+/// Blood maps Windows 193 and 216 (not a program this machine can run) onto
+/// os error 5, whose usual words are "Input/output error". Say what happened.
+pub fn program_start_text(windows: bool, kind: std.sys.IoKind) -> str {
+    if windows {
+        if kind is .Other { code } {
+            if code == 5 { return "it is not a program this Windows can run (os error 5)" }
+        }
+    }
+    anyr.config.io_text(kind)
 }
 
 /// `program` with `args`, for a run whose output is read.
@@ -87,7 +141,7 @@ pub fn command(program: str, args: Vec<str>) -> std.sys.Command needs { anyr.Cli
             return cmd
         }
     }
-    let cmd = std.sys.command(program)
+    let cmd = std.sys.command(system_program(program))
     cmd.args = args.clone()
     cmd
 }
@@ -114,7 +168,7 @@ pub fn run_inherit(program: str, args: Vec<str>, set: std.BTreeMap<str, str>, un
     }
     let argv: Vec<std.bytes.Bytes> = []
     let first = std.bytes.Bytes.new()
-    first.push_str(if raw is .None { program } else { cmd_exe() })
+    first.push_str(if raw is .None { system_program(program) } else { cmd_exe() })
     argv.push(move first)
     if raw is .None {
         for a in args {
@@ -136,6 +190,6 @@ pub fn run_inherit(program: str, args: Vec<str>, set: std.BTreeMap<str, str>, un
             _ => 1
         })
     } catch {
-        std.sys.IoError { kind, .. } => .Err(anyr.config.io_text(kind))
+        std.sys.IoError { kind, .. } => .Err(program_start_text(anyr.lu.windows(), kind))
     }
 }

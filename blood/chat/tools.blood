@@ -164,7 +164,7 @@ fn bash(command: str) -> std.Result<str, str> needs { anyr.Cli } {
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
     let ran: Ran = try { drive(move cmd, options)? } catch {
         std.sys.IoError { kind, .. } => {
-            let why = anyr.config.io_text(kind)
+            let why = anyr.proc.program_start_text(anyr.lu.windows(), kind)
             return .Err("Could not start $shell: $why")
         }
     }

@@ -20,7 +20,7 @@ pub struct Spec {
 /// A local command's exit code and raw output; `needed` names it in the error
 /// when it cannot start.
 pub fn output(program: str, args: Vec<str>, needed: str) -> Exec needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let cmd = std.sys.command(program)
+    let cmd = std.sys.command(anyr.proc.system_program(program))
     cmd.args = args.clone()
     let batch: Vec<std.sys.Command> = []
     batch.push(move cmd)
@@ -40,7 +40,7 @@ pub fn output(program: str, args: Vec<str>, needed: str) -> Exec needs { anyr.Cl
         Exec { code, stdout: done.stdout.clone(), stderr: done.stderr.clone() }
     } catch {
         std.sys.IoError { kind, .. } => {
-            let why = anyr.config.io_text(kind)
+            let why = anyr.proc.program_start_text(anyr.lu.windows(), kind)
             fail anyr.exit.err("$needed: $why")
         }
         anyr.exit.Fail { code, message, .. } => fail anyr.exit.tag(code, message)
@@ -49,7 +49,7 @@ pub fn output(program: str, args: Vec<str>, needed: str) -> Exec needs { anyr.Cl
 
 fn spawn_text(e: std.sys.IoError) -> str needs { anyr.Cli } {
     match e {
-        std.sys.IoError { kind, .. } => anyr.config.io_text(kind)
+        std.sys.IoError { kind, .. } => anyr.proc.program_start_text(anyr.lu.windows(), kind)
     }
 }
 
@@ -127,7 +127,7 @@ fn inherit(move cmd: std.sys.Command, needed: str) -> u8 needs { anyr.Cli } fail
         }
     } catch {
         std.sys.IoError { kind, .. } => {
-            let why = anyr.config.io_text(kind)
+            let why = anyr.proc.program_start_text(anyr.lu.windows(), kind)
             fail anyr.exit.err("$needed: $why")
         }
     }

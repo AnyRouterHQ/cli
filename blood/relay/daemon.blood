@@ -77,7 +77,7 @@ pub fn spawn(paths: anyr.relay.state.Paths, h: Handoff, bin: str) -> u8 needs { 
         detached: true
     }
     let child = try { std.sys.spawn_io(cmd, options)? } catch {
-        std.sys.IoError { kind, .. } => fail anyr.relay.view.fail_of("could not start the background relay", anyr.config.io_text(kind), "")
+        std.sys.IoError { kind, .. } => fail anyr.relay.view.fail_of("could not start the background relay", anyr.proc.program_start_text(anyr.lu.windows(), kind), "")
     }
     let pid = child.pid().to_u64()
 
