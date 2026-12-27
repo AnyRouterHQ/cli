@@ -537,7 +537,7 @@ fn stage_binary(url: str, dest: str) -> (str, str) needs { anyr.Cli } fails { an
     let pending = anyr.autoupdate.sibling(dest, "blood-pending")
     try { anyr.autoupdate.io_sharing({ => try std.sys.Fs.rename(tmp, pending) })? } catch {
         std.sys.IoError { kind, .. } => {
-            try { anyr.autoupdate.io_sharing({ => try std.sys.Fs.remove(tmp) })? } catch { std.sys.IoError { .. } => {} }
+            anyr.autoupdate.remove(tmp)
             let why = anyr.config.io_text(kind)
             fail anyr.exit.err("could not stage $pending: $why")
         }

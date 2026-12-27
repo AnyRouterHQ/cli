@@ -251,38 +251,23 @@ pub fn dir_writable(dest: str) -> bool needs { anyr.Cli } {
 
 const BUSY_LIMIT_NS: u64 = 2_000_000_000
 
-priv fn sharing_code(code: i32) -> bool { code == 5 || code == 32 || code == 33 }
-
-priv fn kind_code(kind: std.sys.IoKind) -> i32 {
-    match kind {
-        .Other { code } => code
-        _ => 0
-    }
-}
-
-/// Try `op` again while it fails with code 5, 32, or 33 and `pause` is true.
-/// `retry` is false off Windows, so those builds try once. Any other code
-/// comes back at once, and `pause` is not called for it.
-priv fn retry_sharing<T>(retry: bool, op: () -> Result<T, i32> from { op }, pause: () -> bool from { pause }) -> Result<T, i32> {
+/// Win32 5, 32, and 33 all arrive as `Denied` (EACCES). Try `op` again while
+/// it fails that way and `pause` returns true. Any other error comes back at
+/// once. Callers off Windows do not use this.
+priv fn retry_sharing<T>(op: () -> Result<T, std.sys.IoKind> from { op }, pause: () -> bool from { pause }) -> Result<T, std.sys.IoKind> {
     loop {
         match op() {
             .Ok(v) => return .Ok(v)
-            .Err(code) => {
-                if !(retry && sharing_code(code) && pause()) { return .Err(code) }
+            .Err(kind) => {
+                if !(kind is .Denied && pause()) { return .Err(kind) }
             }
         }
     }
 }
 
-priv fn sharing_text(message: str) -> bool {
-    message.contains("(os error 5)") || message.contains("(os error 32)") || message.contains("(os error 33)")
-}
-
-/// A Windows file lock keeps the staged build. Anything else drops it.
-priv fn keep_staged(windows: bool, message: str) -> bool { windows && sharing_text(message) }
-
-/// One rename or removal. On Windows a sharing error waits 50ms, for up to 2s.
-/// Elsewhere this is the single call it always was.
+/// One rename. On Windows a held file (`Denied`) waits 50ms, for up to 2s of
+/// wall time. The std already sleeps up to 63ms inside one rename
+/// (1+2+4+8+16+32); that time counts toward the 2s. Elsewhere this is one call.
 pub fn io_sharing(op: () -> Result<(), std.sys.IoError> from { op }) needs { anyr.Cli } fails { std.sys.IoError } {
     if !anyr.lu.windows() {
         match op() {
@@ -292,12 +277,12 @@ pub fn io_sharing(op: () -> Result<(), std.sys.IoError> from { op }) needs { any
     }
     let started = std.sys.Clock.now()
     let last = std.cell.Cell.new(std.sys.IoKind.Invalid)
-    let out = retry_sharing(true, { =>
+    let out = retry_sharing({ =>
         match op() {
             .Ok(()) => .Ok(())
             .Err(e) => {
                 last.set(e.kind)
-                .Err(kind_code(e.kind))
+                .Err(e.kind)
             }
         }
     }, { =>
@@ -317,7 +302,7 @@ pub fn io_sharing(op: () -> Result<(), std.sys.IoError> from { op }) needs { any
 
 /// Empty a name that is about to be reused; a busy file is moved aside.
 fn clear_slot(path: str) needs { anyr.Cli } {
-    try { io_sharing({ => try std.sys.Fs.remove(path) })? } catch { std.sys.IoError { .. } => {} }
+    remove(path)
     if !exists(path) { return }
     let now = now_secs()
     let aside = sibling(path, "blood-trash-$now")
@@ -393,7 +378,7 @@ pub fn swap_in(new: str, dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } 
     keep_old(dest, old)?
     try { io_sharing({ => try std.sys.Fs.rename(new, dest) })? } catch {
         std.sys.IoError { kind, .. } => {
-            try { io_sharing({ => try std.sys.Fs.remove(old) })? } catch { std.sys.IoError { .. } => {} }
+            remove(old)
             let why = anyr.config.io_text(kind)
             fail anyr.exit.err("could not replace $dest: $why")
         }
@@ -544,8 +529,6 @@ fn apply_pending(dest: str, mut state: State, channel: anyr.channel.Channel) -> 
     }
     try { swap_in(path, dest)? } catch {
         anyr.exit.Fail { code, message, .. } => {
-            // A file lock is momentary: keep the staged build and try next run.
-            if keep_staged(anyr.lu.windows(), message) { fail anyr.exit.tag(code, message) }
             discard(mut state, dest, path)
             let bin = anyr.help.invoked_bin()
             state.hint = .Some("sudo $bin update")

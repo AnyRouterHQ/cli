@@ -1,23 +1,21 @@
 namespace anyr.autoupdate
 
-priv fn counter() -> std.cell.Cell<i32> { std.cell.Cell.new<i32>(0) }
+priv fn counter() -> std.cell.Cell<i32> { std.cell.Cell.new(0) }
 
-priv fn fail_code(code: i32) -> Result<i32, i32> { .Err(code) }
-
-test "retry_sharing tries a sharing error again then uses the file" {
+test "retry_sharing tries a held file again then uses it" {
     let tries = counter()
     let pauses = counter()
-    let got: Result<i32, i32> = retry_sharing(true, { =>
+    let got: Result<i32, std.sys.IoKind> = retry_sharing({ =>
         let n = tries.get() + 1
         tries.set(n)
-        if n <= 3 { fail_code(32) } else { .Ok(9) }
+        if n <= 3 { .Err(std.sys.IoKind.Denied) } else { .Ok(9) }
     }, { =>
         pauses.set(pauses.get() + 1)
         true
     })
     match got {
         .Ok(n) => assert n == 9
-        .Err(code) => assert code == 0
+        .Err(_) => assert false
     }
     assert tries.get() == 4
     assert pauses.get() == 3
@@ -26,64 +24,31 @@ test "retry_sharing tries a sharing error again then uses the file" {
 test "retry_sharing returns any other error at once" {
     let tries = counter()
     let pauses = counter()
-    let got: Result<i32, i32> = retry_sharing(true, { =>
+    let got: Result<i32, std.sys.IoKind> = retry_sharing({ =>
         tries.set(tries.get() + 1)
-        fail_code(2)
+        .Err(std.sys.IoKind.NotFound)
     }, { =>
-        pauses.set(1)
+        pauses.set(pauses.get() + 1)
         false
     })
     match got {
+        .Err(kind) => assert kind is .NotFound
         .Ok(_) => assert false
-        .Err(code) => assert code == 2
     }
     assert tries.get() == 1
     assert pauses.get() == 0
 }
 
-test "retry_sharing stops when the wait is over and tries once off windows" {
+test "retry_sharing stops when the wait is over" {
     let tries = counter()
-    let got: Result<i32, i32> = retry_sharing(true, { =>
+    let got: Result<i32, std.sys.IoKind> = retry_sharing({ =>
         tries.set(tries.get() + 1)
-        fail_code(5)
+        .Err(std.sys.IoKind.Denied)
     }, { => false })
     match got {
-        .Err(code) => assert code == 5
+        .Err(kind) => assert kind is .Denied
         .Ok(_) => assert false
     }
     assert tries.get() == 1
-    tries.set(0)
-    let once: Result<i32, i32> = retry_sharing(false, { =>
-        tries.set(tries.get() + 1)
-        fail_code(33)
-    }, { => false })
-    match once {
-        .Err(code) => assert code == 33
-        .Ok(_) => assert false
-    }
-    assert tries.get() == 1
-}
-
-test "retry_sharing retries only codes 5, 32, and 33" {
-    for code in [5i32, 32, 33] {
-        let tries = counter()
-        let got: Result<i32, i32> = retry_sharing(true, { =>
-            tries.set(tries.get() + 1)
-            fail_code(code)
-        }, { => tries.get() == 1 })
-        match got {
-            .Err(back) => assert back == code
-            .Ok(_) => assert false
-        }
-        assert tries.get() == 2
-    }
-}
-
-test "a windows sharing error keeps the staged build" {
-    assert keep_staged(true, "could not replace d: Access is denied. (os error 5)")
-    assert keep_staged(true, "could not replace d: busy (os error 32)")
-    assert keep_staged(true, "could not replace d: busy (os error 33)")
-    assert !keep_staged(true, "could not replace d: No such file or directory (os error 2)")
-    assert !keep_staged(false, "could not replace d: busy (os error 32)")
-    assert !keep_staged(true, "could not replace d: Permission denied (os error 13)")
+    assert BUSY_LIMIT_NS == 2_000_000_000
 }
