@@ -562,7 +562,7 @@ fn stage_binary(
     let (tmp, sha) = download_verified(url, dest, false, env)?;
     let pending = crate::autoupdate::sibling(dest, "pending");
     crate::autoupdate::io_sharing(|| fs::rename(&tmp, &pending)).map_err(|e| {
-        let _ = crate::autoupdate::io_sharing(|| fs::remove_file(&tmp));
+        let _ = fs::remove_file(&tmp);
         format!("could not stage {}: {e}", pending.display())
     })?;
     Ok((pending, sha))
