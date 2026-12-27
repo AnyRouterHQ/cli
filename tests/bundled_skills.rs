@@ -57,8 +57,17 @@ fn found(dir: &Path, agent: &str, args: &[&str], env: &[(&str, &str)]) -> Vec<St
     let out = String::from_utf8(out.stdout).unwrap();
     out.split_terminator('\n')
         .filter(|line| !line.is_empty())
-        .map(str::to_string)
+        .map(slashes)
         .collect()
+}
+
+/// Windows takes both separators, and a path may hold either.
+fn slashes(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    }
 }
 
 const AGENTS: [&str; 6] = ["claude", "opencode", "kilo", "pi", "grok", "crush"];
@@ -67,7 +76,7 @@ const AGENTS: [&str; 6] = ["claude", "opencode", "kilo", "pi", "grok", "crush"];
 fn every_agent_that_can_gets_the_skills_for_one_launch() {
     for agent in AGENTS {
         let dir = unique_temp_dir(&format!("anyr-skills-{agent}"));
-        let own = dir.join("anyr/bundled/anyr/skills").display().to_string();
+        let own = slashes(dir.join("anyr/bundled/anyr/skills").to_str().unwrap());
         // WHY: the second launch must not add them twice.
         for _ in 0..2 {
             let mut seen = found(&dir, agent, &[], &[]);
@@ -87,13 +96,12 @@ fn every_agent_that_can_gets_the_skills_for_one_launch() {
 #[test]
 fn opencode_2_gets_them_beside_its_config_directory_not_instead_of_it() {
     let dir = unique_temp_dir("anyr-skills-oc2");
-    let own = dir.join("anyr/bundled/anyr/skills").display().to_string();
+    let own = slashes(dir.join("anyr/bundled/anyr/skills").to_str().unwrap());
     let theirs = ("OPENCODE_CONFIG_DIR", "/their/dir");
     let v2 = [("FAKE_VERSION", "2.6.7"), theirs];
-    let their_skills = Path::new("/their/dir").join("skills").display().to_string();
     assert_eq!(
         found(&dir, "opencode", &[], &v2),
-        [their_skills.as_str(), own.as_str()]
+        ["/their/dir/skills", own.as_str()]
     );
 }
 
@@ -101,8 +109,7 @@ fn opencode_2_gets_them_beside_its_config_directory_not_instead_of_it() {
 fn a_directory_or_plugin_of_the_users_wins_over_the_bundled_skills() {
     let dir = unique_temp_dir("anyr-skills-own");
     let theirs = ("KILO_CONFIG_DIR", "/their/dir");
-    let their_skills = Path::new("/their/dir").join("skills").display().to_string();
-    assert_eq!(found(&dir, "kilo", &[], &[theirs]), [their_skills.as_str()]);
+    assert_eq!(found(&dir, "kilo", &[], &[theirs]), ["/their/dir/skills"]);
 
     let config = dir.join("claude");
     std::fs::create_dir_all(&config).unwrap();

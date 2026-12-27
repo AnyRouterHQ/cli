@@ -92,15 +92,17 @@ fn acp_runs_the_adapter_with_a_clean_stdout_and_leaves_the_config_alone() {
     assert_eq!(out.lines().count(), 1, "{out}");
     assert!(out.contains("args=--x model=anyrouter/free"), "{out}");
     assert!(out.contains(&format!("token={KEY}")), "{out}");
-    let claude = if cfg!(windows) {
-        h.path("bin/claude.exe")
+    let claude = format!("claude={}", h.path("bin").join("claude").display());
+    if cfg!(windows) {
+        // The extension is spelled as PATHEXT has it.
+        let out = out.to_lowercase();
+        assert!(
+            out.contains(&format!("{}.exe", claude.to_lowercase())),
+            "{out}"
+        );
     } else {
-        h.path("bin/claude")
-    };
-    assert!(
-        out.contains(&format!("claude={}", claude.display())),
-        "{out}"
-    );
+        assert!(out.contains(&format!("{claude} ")), "{out}");
+    }
 
     let (_, out, _) = h.anyr(&["acp", "codex"]);
     let sent = out
