@@ -175,6 +175,28 @@ fn a_307_on_a_write_is_not_turned_into_a_get() {
 }
 
 #[test]
+fn a_delete_307_or_308_is_not_a_success_and_the_key_stays() {
+    // No body, so a client might follow 307/308. The delete was not made here,
+    // and the key must not go to the target. Exit 0 only if that target did it.
+    for status in [307u16, 308] {
+        let (listener, _addr, base) = listen();
+        let rx = serve_on(
+            listener,
+            vec![redirect_reply(status, "/api/v1/next"), ok_reply()],
+        );
+        let (code, _, err) = common::run(&base, &["api", "DELETE", "/widgets"], None);
+        assert_ne!(code, 0, "{status}: {err}");
+        let hit = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(hit.method, "DELETE", "{status}");
+        assert!(hit.auth.starts_with("Bearer "), "{status}: {hit:?}");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(400)).is_err(),
+            "{status} followed the redirect"
+        );
+    }
+}
+
+#[test]
 fn gateway_502_503_504_are_retryable_and_500_is_not() {
     // A read is sent twice on 502/503/504. Both answers are the same status.
     for status in [502u16, 503, 504] {
@@ -218,35 +240,125 @@ fn gateway_502_503_504_are_retryable_and_500_is_not() {
 }
 
 #[test]
-fn list_verbs_send_limit_and_other_flags_are_refused() {
+fn list_limit_is_local_and_other_flags_are_refused() {
+    // The gateway ignores limit on these six. anyr keeps the first N rows.
+    let body =
+        r#"{"data":[{"name":"row-1"},{"name":"row-2"},{"name":"row-3"}],"total":3,"note":"keep"}"#;
     let lists = ["keys", "models", "providers", "hubs", "connections"];
     for resource in lists {
-        let (base, rx) = common::serve(vec![(200, r#"{"data":[]}"#.into())]);
-        let (code, _, err) = common::run(&base, &["api", resource, "list", "--limit", "2"], None);
+        let (base, rx) = common::serve(vec![(200, body.into())]);
+        let (code, out, err) = common::run(
+            &base,
+            &["api", resource, "list", "--limit", "2", "--json"],
+            None,
+        );
         assert_eq!(code, 0, "{resource}: {err}");
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(5)).unwrap().path,
-            format!("/api/v1/{resource}?limit=2")
+            format!("/api/v1/{resource}"),
+            "{resource} must not send limit"
         );
+        let v = common::data(&out);
+        assert_eq!(v["data"].as_array().unwrap().len(), 2, "{resource}: {out}");
+        assert_eq!(v["data"][0]["name"], "row-1", "{out}");
+        assert_eq!(v["data"][1]["name"], "row-2", "{out}");
+        assert_eq!(v["total"], 3, "{out}");
+        assert_eq!(v["note"], "keep", "{out}");
     }
-    let (base, rx) = common::serve(vec![(200, r#"{"data":[]}"#.into())]);
-    let (code, _, err) = common::run_with_env(
+    let (base, rx) = common::serve(vec![(200, body.into())]);
+    let (code, out, err) = common::run_with_env(
         &base,
-        &["api", "presets", "list", "--limit", "2"],
+        &["api", "presets", "list", "--limit", "2", "--json"],
         None,
         &[("ANYROUTER_MANAGEMENT_KEY", "ak_test_mgmt")],
     );
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(5)).unwrap().path,
-        "/api/v1/presets?limit=2"
+        "/api/v1/presets"
     );
+    let v = common::data(&out);
+    assert_eq!(v["data"].as_array().unwrap().len(), 2, "{out}");
+    assert_eq!(v["total"], 3, "{out}");
+
+    // The table (piped, so TSV) drops the same rows.
+    let (base, _rx) = common::serve(vec![(200, body.into())]);
+    let (code, out, err) = common::run(&base, &["api", "keys", "list", "--limit", "2"], None);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("row-1") && out.contains("row-2"), "{out}");
+    assert!(!out.contains("row-3"), "{out}");
+
+    // A bare array is the list too.
+    let bare = r#"[{"name":"row-1"},{"name":"row-2"},{"name":"row-3"}]"#;
+    let (base, _rx) = common::serve(vec![(200, bare.into())]);
+    let (code, out, err) = common::run(
+        &base,
+        &["api", "models", "list", "--limit", "1", "--json"],
+        None,
+    );
+    assert_eq!(code, 0, "{err}");
+    let v = common::data(&out);
+    assert_eq!(v.as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(v[0]["name"], "row-1", "{out}");
+
+    for bad in ["0", "-1", "x", "1.5"] {
+        let (base, rx) = common::serve(vec![(200, body.into())]);
+        let (code, _, err) = common::run(&base, &["api", "keys", "list", "--limit", bad], None);
+        assert_eq!(code, 2, "{bad}: {err}");
+        assert!(err.contains("--limit"), "{bad}: {err}");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "{bad} sent a request"
+        );
+    }
+
+    // These three still ask the gateway for the page.
+    let (base, rx) = common::serve(vec![(200, body.into())]);
+    let (code, _, err) = common::run(&base, &["api", "logs", "list", "--limit", "2"], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap().path,
+        "/api/v1/logs?limit=2"
+    );
+    let (base, rx) = common::serve(vec![(200, body.into())]);
+    let (code, _, err) = common::run(&base, &["api", "logs", "sessions", "--limit", "2"], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap().path,
+        "/api/v1/logs/sessions?limit=2"
+    );
+    let (base, rx) = common::serve(vec![(200, body.into())]);
+    let (code, _, err) = common::run(
+        &base,
+        &["api", "credits", "transactions", "--limit", "2"],
+        None,
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap().path,
+        "/api/v1/credits/transactions?limit=2"
+    );
+
+    // `--yes` is harmless where nothing is asked.
+    for args in [
+        vec!["api", "me", "--yes"],
+        vec!["api", "logs", "list", "--yes"],
+        vec!["api", "keys", "list", "--yes"],
+    ] {
+        let (base, rx) = common::serve(vec![(200, r#"{"data":[]}"#.into())]);
+        let refs: Vec<&str> = args.to_vec();
+        let (code, _, err) = common::run(&base, &refs, None);
+        assert_eq!(code, 0, "{args:?}: {err}");
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "{args:?} sent nothing"
+        );
+    }
 
     // Flags the help gives a job, on a route that does not do that job.
     let refused = [
         vec!["api", "me", "--limit", "1"],
         vec!["api", "me", "--data", "{}"],
-        vec!["api", "me", "--yes"],
         vec!["api", "me", "--method", "POST"],
         vec!["api", "me", "--name", "n"],
         vec!["api", "me", "--model", "m"],
@@ -257,11 +369,9 @@ fn list_verbs_send_limit_and_other_flags_are_refused() {
         vec!["api", "logs", "list", "--type", "usage"],
         vec!["api", "logs", "list", "--name", "n"],
         vec!["api", "logs", "list", "--data", "{}"],
-        vec!["api", "logs", "list", "--yes"],
         vec!["api", "logs", "list", "--method", "POST"],
         vec!["api", "logs", "list", "--idempotency-key", "k"],
         vec!["api", "keys", "list", "--model", "m"],
-        vec!["api", "keys", "list", "--yes"],
         vec!["api", "models", "get", "some/id", "--limit", "1"],
         vec!["api", "aliases", "list", "--limit", "1"],
     ];
