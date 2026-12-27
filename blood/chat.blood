@@ -255,6 +255,15 @@ fn chunk_meta(v: std.json.Value) -> Meta {
 /// Said when a stream ends before the reply does.
 pub const CUT_OFF: str = "Stream interrupted: the connection closed before the reply ended. Try again."
 
+/// A read that died because the peer dropped the socket. The wire says only
+/// that the reply was cut off; the Rust client names the closed connection.
+pub fn stream_fail(why: str) -> str {
+    if why == "the reply was cut off" {
+        return "Stream interrupted: the server closed the connection before the reply arrived. Try again."
+    }
+    "Stream interrupted: $why"
+}
+
 /// Take every field `other` carries.
 fn Meta.absorb(mut m: Meta, other: Meta) {
     if other.model is .Some(v) { m.model = .Some(v.clone()) }
@@ -509,7 +518,7 @@ fn Session.round(s: Session, key: str, show_reasoning: bool, watcher: Option<std
         let chunk: Option<Vec<u8>> = try { stream.next_chunk()? } catch {
             e => {
                 let why = e.why.clone()
-                failure = .Some("Stream interrupted: ${why}")
+                failure = .Some(stream_fail(why))
                 break
             }
         }
