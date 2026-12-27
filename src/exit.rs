@@ -283,16 +283,19 @@ pub fn json_line(code: i32, message: &str) -> String {
     if let Some(rest) = msg.strip_prefix("error:") {
         msg = rest.trim_start().to_string();
     }
-    let mut err = serde_json::json!({
-        "code": name(code),
-        "exit": number(code),
-        "message": msg,
-        "retryable": retryable(code),
-    });
     let status = plain
         .split_once("HTTP ")
         .and_then(|(_, rest)| rest.get(..3))
         .and_then(|s| s.parse::<u16>().ok());
+    // A gateway 502/503/504 is worth another try. The exit stays 1. This
+    // envelope does not know a read from a write, so a write is retryable too.
+    let retry = retryable(code) || matches!(status, Some(502..=504));
+    let mut err = serde_json::json!({
+        "code": name(code),
+        "exit": number(code),
+        "message": msg,
+        "retryable": retry,
+    });
     if let Some(status) = status {
         err["status"] = status.into();
     }

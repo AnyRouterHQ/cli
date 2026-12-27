@@ -110,7 +110,7 @@ Resources
 Flags
   --json            Print server JSON (default when piped for get)
   --yes             Skip confirmation on revoke/delete
-  --limit <n>       Page size for list verbs
+  --limit <n>       Rows to show in a list
   --data <json>     JSON body: inline, @file, or - for stdin (raw / presets)
   -H key:value      Extra request header on raw calls (repeatable)
   --idempotency-key <k>  Send an Idempotency-Key header on raw calls
@@ -1855,7 +1855,7 @@ Output
                                 "exit":3,"message":"…","hint":"…",
                                 "retryable":false,"request_id":"…"}}
                                 on stdout too; people text goes to stderr.
-                                retryable is true for exits 6 and 8; request_id
+                                retryable is true for exits 6 and 8, and for a gateway 502, 503 or 504; request_id
                                 is there when the server's reply carried one.
                                 Not wrapped: api (the server's body), schema,
                                 commands, help and eval (their own documents)

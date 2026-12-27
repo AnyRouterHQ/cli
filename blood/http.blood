@@ -640,7 +640,9 @@ fn without_dot_segments(path: str) -> str {
 
 /// `open`, following redirects as ureq does in the Rust build: a 307 or 308 is
 /// followed only for a request with no body, the key never goes along, and
-/// the fifth 3xx in a row is an error.
+/// the fifth 3xx in a row is an error. A 301, 302 or 303 on a write is an
+/// error (the target, with no user:password) instead of a GET. A relayed
+/// request still follows: only the relay sets `cancel`.
 pub fn open_following(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} needs { Online } fails { NoAnswer } {
     // The telemetry ping and a relayed request are not part of what the command did.
     if c.service != "telemetry" && c.cancel.is_none() { anyr.crash.http_crumb(c.url) }
@@ -652,6 +654,15 @@ pub fn open_following(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} 
             if hop + 1 >= MAX_REDIRECTS {
                 (move body).close()
                 fail NoAnswer { message: "Could not call ${c.service}: ${c.url}: Too Many Redirects: reached max redirects ($MAX_REDIRECTS)", reset: false }
+            }
+            let write = !(call.method is .Get || call.method is .Head)
+            if write && call.cancel.is_none() && (status == 301 || status == 302 || status == 303) {
+                if header_in(headers, "location") is .Some(to) {
+                    (move body).close()
+                    let where = anyr.url.redact(absolute(call.url, to))
+                    let code = status.to_u64()
+                    fail NoAnswer { message: "The gateway redirected the request to $where (HTTP $code).", reset: false }
+                }
             }
             if redirect_of(status, call.method) {
                 if header_in(headers, "location") is .Some(to) {

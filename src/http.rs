@@ -293,12 +293,13 @@ pub(crate) fn request(method: &str, url: &str) -> ureq::Request {
 }
 
 /// The shared 30 s agent for `url`. One per proxy and scheme (a plain http one
-/// may sign in to its proxy), so connections are reused.
+/// may sign in to its proxy), so connections are reused. `follow` is false for
+/// a write: ureq would resend 301/302/303 as a GET and the command would exit 0.
 #[cfg(feature = "native")]
-fn agent_for(url: &str) -> ureq::Agent {
+fn shared_agent(url: &str, follow: bool) -> ureq::Agent {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    type Key = (Option<String>, bool);
+    type Key = (Option<String>, bool, bool);
     static AGENTS: OnceLock<Mutex<HashMap<Key, ureq::Agent>>> = OnceLock::new();
     let proxy = proxy_for(url, &|k| std::env::var(k).ok());
     let mut agents = AGENTS
@@ -306,13 +307,28 @@ fn agent_for(url: &str) -> ureq::Agent {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     agents
-        .entry((proxy, is_plain_http(url)))
+        .entry((proxy, is_plain_http(url), follow))
         .or_insert_with(|| {
-            builder_for(url)
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
+            let mut builder = builder_for(url).timeout(std::time::Duration::from_secs(30));
+            // Do not turn redirects back on. A plain-http proxy sign-in already
+            // set 0 so the password cannot follow a redirect.
+            if !follow {
+                builder = builder.redirects(0);
+            }
+            builder.build()
         })
         .clone()
+}
+
+#[cfg(feature = "native")]
+fn agent_for(url: &str) -> ureq::Agent {
+    shared_agent(url, true)
+}
+
+/// Writes do not follow redirects. Relay calls `builder_for` itself and is unchanged.
+#[cfg(feature = "native")]
+fn agent_noredir(url: &str) -> ureq::Agent {
+    shared_agent(url, false)
 }
 
 /// Join a CLI profile `base_url` (`https://anyrouter.dev/api`, no `/v1`) with
@@ -602,6 +618,85 @@ fn into_status_body(result: Result<ureq::Response, ureq::Error>) -> Result<(u16,
 }
 
 #[cfg(feature = "native")]
+fn is_read(method: &str) -> bool {
+    method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD")
+}
+
+/// Where a `Location` points, with any `user:password@` removed.
+#[cfg(feature = "native")]
+fn redirect_target(from: &str, location: &str) -> String {
+    let location = location.trim();
+    let joined = if let Some(rest) = location.strip_prefix("//") {
+        let scheme = from.split("://").next().unwrap_or("http");
+        format!("{scheme}://{rest}")
+    } else if location.contains("://") {
+        location.to_string()
+    } else if let Some((origin, path)) = split_origin(from) {
+        if location.starts_with('/') {
+            format!("{origin}{location}")
+        } else if location.starts_with(['?', '#']) {
+            let path_only = path.split(['?', '#']).next().unwrap_or("/");
+            let path_only = if path_only.is_empty() { "/" } else { path_only };
+            format!("{origin}{path_only}{location}")
+        } else {
+            let path_only = path.split(['?', '#']).next().unwrap_or("/");
+            let dir = match path_only.rfind('/') {
+                Some(i) => &path_only[..=i],
+                None => "/",
+            };
+            format!("{origin}{dir}{location}")
+        }
+    } else {
+        location.to_string()
+    };
+    hide_url_password(&joined)
+}
+
+#[cfg(feature = "native")]
+fn split_origin(url: &str) -> Option<(&str, &str)> {
+    let i = url.find("://")?;
+    let rest = &url[i + 3..];
+    let auth = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    Some((&url[..i + 3 + auth], &url[i + 3 + auth..]))
+}
+
+/// 301/302/303 on a write. ureq would send it again as a GET with no key.
+#[cfg(feature = "native")]
+fn redirected_write(method: &str, resp: &ureq::Response) -> Option<String> {
+    if is_read(method) || !matches!(resp.status(), 301..=303) {
+        return None;
+    }
+    let loc = resp.header("location")?;
+    Some(format!(
+        "The gateway redirected the request to {} (HTTP {}).",
+        redirect_target(resp.get_url(), loc),
+        resp.status()
+    ))
+}
+
+#[cfg(feature = "native")]
+fn stop_write_redirect(
+    method: &str,
+    result: Result<ureq::Response, ureq::Error>,
+) -> Result<Result<ureq::Response, ureq::Error>, String> {
+    if let Ok(resp) | Err(ureq::Error::Status(_, resp)) = &result {
+        if let Some(msg) = redirected_write(method, resp) {
+            note_request_id(resp);
+            return Err(msg);
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(feature = "native")]
+fn finish(
+    method: &str,
+    result: Result<ureq::Response, ureq::Error>,
+) -> Result<(u16, String), String> {
+    into_status_body(stop_write_redirect(method, result)?)
+}
+
+#[cfg(feature = "native")]
 pub fn http_get(url: &str, api_key: Option<&str>) -> Result<(u16, String), String> {
     into_status_body(with_auth(agent_for(url).get(url), api_key).call())
 }
@@ -798,8 +893,9 @@ pub fn http_post(
     api_key: Option<&str>,
     json_body: Option<&str>,
 ) -> Result<(u16, String), String> {
-    let req = with_auth(agent_for(url).post(url), api_key).set("Content-Type", "application/json");
-    into_status_body(req.send_string(json_body.unwrap_or("{}")))
+    let req =
+        with_auth(agent_noredir(url).post(url), api_key).set("Content-Type", "application/json");
+    finish("POST", req.send_string(json_body.unwrap_or("{}")))
 }
 
 /// Connect and per-read limits for a call that may run a model. There is no
@@ -811,6 +907,7 @@ fn model_agent(url: &str) -> ureq::Agent {
         .timeout_read(std::time::Duration::from_secs(300))
         // ureq waits this long twice: for the write, and again when it closes.
         .timeout_write(std::time::Duration::from_secs(150))
+        .redirects(0)
         .build()
 }
 
@@ -828,7 +925,7 @@ pub fn http_post_model(
         req = req.set(k, v);
     }
     let req = req.set("Content-Type", "application/json");
-    into_status_body(req.send_string(body.unwrap_or("{}")))
+    finish("POST", req.send_string(body.unwrap_or("{}")))
 }
 
 /// POST JSON and hand back the status plus the unread body, for SSE streams.
@@ -858,6 +955,10 @@ pub fn http_post_stream_headers(
         Err(ureq::Error::Status(_, resp)) => resp,
         Err(err) => return Err(unreachable("AnyRouter", &err)),
     };
+    if let Some(msg) = redirected_write("POST", &resp) {
+        note_request_id(&resp);
+        return Err(msg);
+    }
     note_request_id(&resp);
     let status = resp.status();
     let headers = resp
@@ -946,6 +1047,7 @@ fn post_json(
 ) -> Result<HttpReply, String> {
     let agent = builder_for(url)
         .timeout(std::time::Duration::from_secs(120))
+        .redirects(0)
         .build();
     let mut req = with_auth(agent.post(url), Some(api_key)).set("Content-Type", "application/json");
     if let Some(accept) = accept {
@@ -956,6 +1058,10 @@ fn post_json(
         Err(ureq::Error::Status(_, r)) => r,
         Err(err) => return Err(unreachable("AnyRouter", &err)),
     };
+    if let Some(msg) = redirected_write("POST", &resp) {
+        note_request_id(&resp);
+        return Err(msg);
+    }
     note_request_id(&resp);
     let status = resp.status();
     let headers = resp
@@ -979,19 +1085,30 @@ pub fn http_send(
     headers: &[(String, String)],
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
-    let mut req = with_auth(agent_for(url).request(method, url), api_key);
+    let agent = if is_read(method) {
+        agent_for(url)
+    } else {
+        agent_noredir(url)
+    };
+    let mut req = with_auth(agent.request(method, url), api_key);
     for (k, v) in headers {
         req = req.set(k, v);
     }
     match body {
-        Some(b) => into_status_body(req.set("Content-Type", "application/json").send_string(b)),
-        None => into_status_body(req.call()),
+        Some(b) => finish(
+            method,
+            req.set("Content-Type", "application/json").send_string(b),
+        ),
+        None => finish(method, req.call()),
     }
 }
 
 #[cfg(feature = "native")]
 pub fn http_delete(url: &str, api_key: Option<&str>) -> Result<(u16, String), String> {
-    into_status_body(with_auth(agent_for(url).delete(url), api_key).call())
+    finish(
+        "DELETE",
+        with_auth(agent_noredir(url).delete(url), api_key).call(),
+    )
 }
 
 #[cfg(feature = "native")]
@@ -1000,8 +1117,9 @@ pub fn http_patch(
     api_key: Option<&str>,
     json_body: Option<&str>,
 ) -> Result<(u16, String), String> {
-    let req = with_auth(agent_for(url).patch(url), api_key).set("Content-Type", "application/json");
-    into_status_body(req.send_string(json_body.unwrap_or("{}")))
+    let req =
+        with_auth(agent_noredir(url).patch(url), api_key).set("Content-Type", "application/json");
+    finish("PATCH", req.send_string(json_body.unwrap_or("{}")))
 }
 
 /// PUT a local file as the raw request body, buffered from disk.
@@ -1027,10 +1145,10 @@ pub fn http_put_file(
         return Err(format!("File {} changed while publishing", path.display()));
     }
     let len = body.len();
-    let req = with_auth(agent_for(url).put(url), api_key)
+    let req = with_auth(agent_noredir(url).put(url), api_key)
         .set("Content-Type", "application/octet-stream")
         .set("Content-Length", &len.to_string());
-    into_status_body(req.send(std::io::Cursor::new(body)))
+    finish("PUT", req.send(std::io::Cursor::new(body)))
 }
 
 /// POST the native Decisions envelope and return the structured response.
