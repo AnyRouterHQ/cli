@@ -812,7 +812,7 @@ fn erase_rows(mark: (u64, u64), now: Option<(u64, u64)>, submitted: str, pending
 }
 
 fn read_stdin_text() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let bytes: std.bytes.Bytes = try { std.sys.Stdio.read_all_bytes(anyr.api.MAX_INPUT_BYTES)? } catch {
+    let bytes: std.bytes.Bytes = try { std.sys.Stdio.read_all_bytes(std.u64.MAX)? } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)
             fail anyr.exit.err("Could not read stdin: $why")

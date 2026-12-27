@@ -264,6 +264,30 @@ fn t3_writes_through_a_dangling_settings_link() {
         .is_symlink());
 }
 
+#[test]
+fn chat_takes_a_piped_prompt_of_any_size() {
+    let sandbox = Sandbox::new("big-prompt");
+    let reply = r#"{"choices":[{"message":{"content":"fin"},"finish_reason":"stop"}]}"#;
+    let (base, rx) = common::serve(vec![(200, reply.into())]);
+    let prompt = vec![b'x'; 600 * 1024];
+    let cmd = sandbox.anyr(&base, &["chat", "--model", MODEL, "--no-stream"]);
+    let (code, out, err) = finish(cmd, &prompt);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("fin"), "{out}");
+    let seen = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(seen.body.len() > prompt.len());
+}
+
+#[test]
+fn api_names_the_limit_when_stdin_is_too_large() {
+    let sandbox = Sandbox::new("big-body");
+    let (base, _rx) = gateway();
+    let cmd = sandbox.anyr(&base, &["api", "/x", "--data", "-"]);
+    let (code, _, err) = finish(cmd, &vec![b'x'; 600 * 1024]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("stdin is larger than 256 KiB"), "{err}");
+}
+
 /// A name that is not UTF-8 is still a file in the folder; a listing that
 /// leaves it out tells the model it is not there.
 #[cfg(target_os = "linux")]

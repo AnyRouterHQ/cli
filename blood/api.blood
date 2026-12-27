@@ -264,7 +264,14 @@ fn capped_text(data: Vec<u8>, what: str) -> str fails { anyr.exit.Fail } {
 }
 
 pub fn read_stdin() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let data = try { std.sys.Stdio.read_all_bytes(MAX_INPUT_BYTES + 1)? } catch {
+    // One byte past the limit is enough to know the input is too large.
+    // `read_all_bytes` with that cap would fail with "Invalid argument" instead.
+    let data = std.bytes.Bytes.new()
+    try {
+        while data.len() <= MAX_INPUT_BYTES {
+            if std.sys.Stdio.read_in_max(mut data, MAX_INPUT_BYTES + 1 - data.len())? == 0 { break }
+        }
+    } catch {
         e => fail anyr.exit.err("cannot read stdin: ${os_reason(e)}")
     }
     capped_text(data.view_of().to_vec(), "stdin")?
