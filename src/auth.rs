@@ -530,7 +530,7 @@ pub fn acquire_api_key(
 ) -> Result<AcquiredKey, String> {
     if let Some(key) = get_string_flag(flags, "key") {
         if let Some(acquired) =
-            key_from_flag(&key, &mut std::io::stdin().lock(), &mut std::io::stderr())?
+            key_from_flag(&key, &mut crate::out::stdin_lines(), &mut std::io::stderr())?
         {
             return Ok(acquired);
         }

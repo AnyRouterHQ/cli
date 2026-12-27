@@ -68,7 +68,7 @@ fn read_stdin_json(parsed: &ParsedArgs) -> Result<Option<String>, String> {
     }
 
     let mut input = String::new();
-    io::stdin()
+    crate::out::WaitingStdin
         .read_to_string(&mut input)
         .map_err(|err| format!("Could not read decision JSON from stdin: {err}"))?;
     Ok((!input.trim().is_empty()).then_some(input))

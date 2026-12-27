@@ -658,7 +658,7 @@ pub fn send_from_stdin(env: &BTreeMap<String, String>) {
         return;
     };
     let mut buf = String::new();
-    let _ = std::io::stdin().read_to_string(&mut buf);
+    let _ = crate::out::WaitingStdin.read_to_string(&mut buf);
     match serde_json::from_str::<Value>(buf.trim()) {
         // The daily ping and any crash reports: one POST each, at most six.
         Ok(Value::Array(bodies)) => {

@@ -177,7 +177,7 @@ fn arguments(tool: &str, raw: Option<&str>) -> Result<Value, String> {
     let bad = |why: String| crate::cmd::dispatch::hint(&format!("Arguments for {tool} {why}."));
     let text = match raw {
         None => return Ok(Value::Object(Map::new())),
-        Some("-") => std::io::read_to_string(std::io::stdin())
+        Some("-") => std::io::read_to_string(crate::out::WaitingStdin)
             .map_err(|e| format!("cannot read stdin: {e}"))?,
         Some(raw) => match raw.strip_prefix('@') {
             Some(path) => std::fs::read_to_string(path)

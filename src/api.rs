@@ -864,7 +864,7 @@ fn read_capped(r: impl std::io::Read, what: &str) -> Result<String, String> {
 }
 
 pub(crate) fn read_stdin() -> Result<String, String> {
-    read_capped(std::io::stdin(), "stdin")
+    read_capped(crate::out::WaitingStdin, "stdin")
 }
 
 pub(crate) fn read_file_capped(path: &str) -> Result<String, String> {

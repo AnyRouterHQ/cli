@@ -876,7 +876,7 @@ pub fn machine_output_flags(
 }
 
 pub fn prompt(label: &str) -> Result<String, String> {
-    prompt_from(label, &mut io::stdin().lock())
+    prompt_from(label, &mut crate::out::stdin_lines())
 }
 
 /// `prompt` over an explicit reader, so tests never block on real stdin.

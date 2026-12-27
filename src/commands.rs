@@ -278,7 +278,7 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
         };
         if let Err(err) = crate::key::normalize_key_flag(
             &mut parsed.flags,
-            &mut std::io::stdin().lock(),
+            &mut crate::out::stdin_lines(),
             &mut warn,
         ) {
             return usage_fail(&err);

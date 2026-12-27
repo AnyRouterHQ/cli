@@ -487,7 +487,7 @@ pub(crate) fn run_keys(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
             if std::io::stdin().is_terminal() {
                 eprint!("Paste the key for {agent}, then press Enter: ");
             }
-            let (key, _) = key_from_flag("-", &mut std::io::stdin().lock(), &mut std::io::sink())?
+            let (key, _) = key_from_flag("-", &mut crate::out::stdin_lines(), &mut std::io::sink())?
                 .ok_or_else(|| hint("Usage: {bin} keys set --agent <agent> -   (reads the key from stdin)"))?;
             let path = config_path(parsed, env);
             let mut cfg = load_config_if_present(&path).unwrap_or_default();

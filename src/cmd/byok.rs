@@ -289,7 +289,7 @@ fn run_test(
     let (res, secret, verdict): (Value, String, fn(&str, &Value) -> Verdict) =
         if parsed.flag_true("key-stdin") {
             let mut buf = String::new();
-            std::io::stdin()
+            crate::out::WaitingStdin
                 .read_to_string(&mut buf)
                 .map_err(|e| format!("could not read the provider key from stdin: {e}"))?;
             let secret = buf.trim().to_string();
@@ -396,7 +396,7 @@ fn read_key(env: &BTreeMap<String, String>) -> Result<String, String> {
     }
     if !std::io::stdin().is_terminal() {
         let mut buf = String::new();
-        std::io::stdin()
+        crate::out::WaitingStdin
             .read_to_string(&mut buf)
             .map_err(|e| format!("could not read the provider key from stdin: {e}"))?;
         return Ok(buf.trim().to_string());

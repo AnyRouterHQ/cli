@@ -260,7 +260,7 @@ fn set(
     }
     if key_stdin {
         let (key, _) =
-            crate::key::key_from_flag("-", &mut std::io::stdin().lock(), &mut std::io::sink())?
+            crate::key::key_from_flag("-", &mut crate::out::stdin_lines(), &mut std::io::sink())?
                 .ok_or_else(|| hint(USAGE))?;
         crate::cmd::keys::set_agent_key(&mut cfg, id, &key)?;
     }

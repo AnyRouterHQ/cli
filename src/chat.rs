@@ -991,7 +991,7 @@ Raise --max-turns to allow more."
             let agent = self.agent.as_mut().expect("checked above");
             let results = agent.run_calls(
                 &streamed.tool_calls,
-                &mut io::stdin().lock(),
+                &mut crate::out::stdin_lines(),
                 &mut crate::out::Stdout,
             );
             self.messages.extend(results);
@@ -1229,12 +1229,12 @@ pub(crate) fn run_chat(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
     let json_out = parsed.flag_true("json");
     let buffered = json_out || parsed.flag_true("no-stream");
     // Bind first: the stdin lock must drop before the arm below reads stdin.
-    let words = read_prompt(&parsed.passthrough, &mut io::stdin().lock())?;
+    let words = read_prompt(&parsed.passthrough, &mut crate::out::stdin_lines())?;
     let prompt = match words {
         Some(p) => Some(p),
         None if !interactive => {
             let mut piped = String::new();
-            io::stdin()
+            crate::out::WaitingStdin
                 .read_to_string(&mut piped)
                 .map_err(|e| format!("Could not read stdin: {e}"))?;
             Some(piped)
@@ -1310,7 +1310,10 @@ fn run_repl(
         } else {
             // The fallback treats Ctrl-C as an empty line, which the REPL
             // ignores.
-            Ok(repl::read_plain(&mut io::stdin().lock(), &mut io::stderr()))
+            Ok(repl::read_plain(
+                &mut crate::out::stdin_lines(),
+                &mut io::stderr(),
+            ))
         }?;
         let line = match input {
             Input::Eof => {

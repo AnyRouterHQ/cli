@@ -16,7 +16,9 @@ fn main() {
     let code = match args {
         Ok(args) => anyr_cli::run(args, anyr_cli::env_vars().collect()),
         Err(arg) => {
-            eprintln!("error: the argument {arg:?} is not valid UTF-8");
+            anyr_cli::out::complain(format_args!(
+                "error: the argument {arg:?} is not valid UTF-8\n"
+            ));
             anyr_cli::exit::USAGE
         }
     };
