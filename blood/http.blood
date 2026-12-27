@@ -837,6 +837,17 @@ fn get_call(url: str, key: str, ms: u64) -> Call {
     Call { method: .Get, url: url.clone(), key: .Some(key.clone()), limits: Limits.within(ms) }
 }
 
+/// A request a launch may send beside others. `retry` tries a 502, 503, 504 or a
+/// reset once more, inside the same limit. A probe, a preset and MCP stay once.
+pub struct Job {
+    call: Call
+    retry: bool = false
+}
+
+fn copy_call(c: Call) -> Call {
+    Call { method: c.method, url: c.url.clone(), key: c.key.clone(), headers: c.headers.clone(), body: c.body.clone(), limits: c.limits, service: c.service.clone(), detail: c.detail }
+}
+
 /// One send, and whether a failure may be sent again.
 fn worker_once(c: Call, env: std.BTreeMap<str, str>) -> (Fetched, bool) needs { Online } {
     let why = ""
@@ -853,30 +864,83 @@ fn worker_once(c: Call, env: std.BTreeMap<str, str>) -> (Fetched, bool) needs { 
     (Fetched { why }, reset)
 }
 
-/// `http_get_retrying_within` for a worker thread, with the proxy variables the
-/// main thread read. A 502, 503, 504 or a reset is tried once more.
-pub fn worker_get_via(url: str, key: str, within_ms: u64, env: std.BTreeMap<str, str>) -> Fetched needs { Online } {
+/// Send `job` with proxy variables already read. One try, unless `job.retry`.
+pub fn deliver(move job: Job, env: std.BTreeMap<str, str>) -> Fetched needs { Online } {
     let start = std.sys.Clock.now()
-    let (first, reset) = worker_once(get_call(url, key, within_ms), env)
-    let again = match first.reply {
-        .Some(r) => r.status >= 502 && r.status <= 504
-        .None => reset
+    let limit = job.call.limits.total_ms
+    let again_call = copy_call(job.call)
+    let (first, reset) = worker_once(copy_call(job.call), env)
+    let again = if !job.retry {
+        false
+    } else {
+        match first.reply {
+            .Some(r) => r.status >= 502 && r.status <= 504
+            .None => reset
+        }
     }
     let spent = (std.sys.Clock.now() - start) / 1_000_000 + RETRY_BACKOFF_MS
-    let left = if within_ms > spent { within_ms - spent } else { 0 }
+    let left = if limit > spent { limit - spent } else { 0 }
     let out = first
     if again && left >= MIN_RETRY_BUDGET_MS {
         std.sys.Clock.sleep(std.time.millis(RETRY_BACKOFF_MS.to_i64()))
-        let (second, _) = worker_once(get_call(url, key, left), env)
-        out = second
+        let second = again_call
+        second.limits = Limits.within(left)
+        let (got, _) = worker_once(second, env)
+        out = got
     }
     out.noted = !env.is_empty()
     out
 }
 
+/// `http_get_retrying_within` for a worker thread, with the proxy variables the
+/// main thread read. A 502, 503, 504 or a reset is tried once more.
+pub fn worker_get_via(url: str, key: str, within_ms: u64, env: std.BTreeMap<str, str>) -> Fetched needs { Online } {
+    deliver(Job { call: get_call(url, key, within_ms), retry: true }, env)
+}
+
 /// `worker_get_via` for a caller that has already seen no proxy applies.
 pub fn worker_get(url: str, key: str, within_ms: u64) -> Fetched needs { Online } {
     worker_get_via(url, key, within_ms, std.BTreeMap.new())
+}
+
+fn fan(jobs: Vec<Job>, env: std.BTreeMap<str, str>) -> Vec<Fetched> needs { Online, std.tasks.Tasks } {
+    let out: Vec<Fetched> = []
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<Fetched, std.tasks.NoError>>()
+        for i in 0..jobs.len() {
+            tasks.push_linear(fork { deliver(Job { call: copy_call(jobs[i].call), retry: jobs[i].retry }, anyr.lu.copy_env(env)) })
+        }
+        tasks.drain_with({ move task => out.push(task.join_ok()) })
+    }
+    out
+}
+
+/// Send every job. One request stays on this thread. Two or more start together.
+pub fn send_together(move jobs: Vec<Job>) -> Vec<Fetched> needs { anyr.Cli, std.tasks.Tasks } {
+    let n = jobs.len()
+    if n < 2 {
+        let env = proxy_env()
+        let out: Vec<Fetched> = []
+        while !jobs.is_empty() {
+            let taken: std.Result<Job, std.NotFound> = try jobs.remove(0)
+            match move taken {
+                .Ok(j) => { out.push(deliver(move j, anyr.lu.copy_env(env))) }
+                .Err(_) => { break }
+            }
+        }
+        return out
+    }
+    let env = proxy_env()
+    // Block hangup before the pool starts, so every worker inherits the block.
+    // A worker that can still take SIGHUP dies on it, and a closed terminal
+    // would skip restoring Claude's model. Closing restores only this thread.
+    let opened: std.Result<std.sys.SignalWatcher, std.sys.IoError> = try std.sys.Signals.open([std.sys.Signal.Hup])
+    let out = fan(jobs, env)
+    match move opened {
+        .Ok(watcher) => { try { watcher.close()? } catch { std.sys.IoError { .. } => {} } }
+        .Err(_) => {}
+    }
+    out
 }
 
 /// One JSON POST on a worker thread. A request that got no reply is sent once
@@ -1390,6 +1454,11 @@ pub fn fetch_models_sorted(base_url: str, api_key: Option<str>, sort: str) -> Ve
 /// `fetch_models` with an overall timeout, for a launch that must not wait long.
 pub fn fetch_models_timeout(base_url: str, api_key: Option<str>, ms: u64) -> Vec<CatalogModel> needs { anyr.Cli } fails { anyr.exit.Fail } {
     let r = http_get_retrying_within(join_api(base_url, "/v1/models?privacy=0&sort=usage"), api_key, ms)?
+    models_from_reply(r)?
+}
+
+/// The catalog in one reply, or the same failure `fetch_models_timeout` raises.
+pub fn models_from_reply(r: Reply) -> Vec<CatalogModel> fails { anyr.exit.Fail } {
     if !r.is_success() { fail r.fail(anyr.exit.ERROR, status_failure("models", r.status)) }
     parse_models_body(r.body)?
 }
@@ -1408,6 +1477,11 @@ pub enum ModelWindow {
 pub fn fetch_model_window(base_url: str, api_key: Option<str>, id: str, ms: u64) -> ModelWindow needs { anyr.Cli } fails { anyr.exit.Fail } {
     let path = encode_path(id)
     let r = http_get_retrying_within(join_api(base_url, "/v1/models/$path"), api_key, ms)?
+    model_window_from(r)?
+}
+
+/// What one `GET /v1/models/{id}` reply says. A transport failure never reaches here.
+pub fn model_window_from(r: Reply) -> ModelWindow fails { anyr.exit.Fail } {
     if r.status == 404 { return .NotFound }
     if !r.is_success() { fail r.fail(anyr.exit.ERROR, status_failure("model", r.status)) }
     let v = parse_json(r, "model")?
@@ -1419,6 +1493,8 @@ pub fn fetch_model_window(base_url: str, api_key: Option<str>, id: str, ms: u64)
 }
 
 /// Percent-encode each path segment, keeping the slashes.
+pub fn encode_model_id(id: str) -> str { encode_path(id) }
+
 fn encode_path(id: str) -> str {
     let out = std.bytes.Bytes.new()
     let hex = "0123456789ABCDEF"

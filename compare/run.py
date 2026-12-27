@@ -517,6 +517,10 @@ BENCH_COMMANDS = (["--version"], ["--help"], ["schema"], ["account", "--json"],
                   ["claude", "--dry-run", "--json"], ["whoami", "--json"],
                   ["keys", "list", "--json"], ["usage", "--json"], ["logs", "--json"],
                   ["credits", "--json"], ["stats", "--json"])
+# A gateway that waits before each answer. Kept out of `commands`, so the speed
+# score and its history stay the 11 above.
+DELAYED_COMMANDS = (["claude", "--model", "owner/slow"], ["claude", "--preset", "hello"],
+                    ["whoami"], ["opencode"])
 
 
 def start_mock(work: Path, env: dict) -> tuple[subprocess.Popen, int]:
@@ -575,9 +579,10 @@ def summarize(samples: list[float], rss: list) -> dict:
             "peak_rss_bytes": int(statistics.median(known)) if known else None}
 
 
-def bench_commands(bins: dict, env: dict, work: Path, rounds: int) -> list[dict]:
+def bench_commands(bins: dict, env: dict, work: Path, rounds: int,
+                   commands: tuple = BENCH_COMMANDS) -> list[dict]:
     rows, live = [], []
-    for command in BENCH_COMMANDS:
+    for command in commands:
         codes = {lang: timed([path, *command], env, str(work))[1] for lang, path in bins.items()}
         row = {"command": " ".join(command)}
         rows.append(row)
@@ -632,11 +637,12 @@ def cmd_bench(args: argparse.Namespace) -> None:
                 f"active_profile: default\nprofiles:\n  default:\n    api_key: {API_KEY}\n"
                 f"    base_url: http://127.0.0.1:{port}/api\n    management_key: {MGMT_KEY}\n")
             rows = bench_commands(bins, env, work, args.rounds)
+            delayed = delayed_commands(bins, env, work, config, args.rounds)
         finally:
             mock.kill()
             mock.wait()
     record = {"kind": "bench", "langs": list(bins), "rounds": args.rounds, "commands": rows,
-              **machine()}
+              "delayed": delayed, **machine()}
     write_json(Path(args.out) if args.out else
                ROOT / "target" / "compare" / "results" / "bench.json", record)
     print("\n".join(bench_table(record)))
@@ -667,12 +673,10 @@ def table(head: list[str], rows: list[list]) -> list[str]:
             *("| " + " | ".join(str(c) for c in row) + " |" for row in rows)]
 
 
-def bench_table(bench: dict) -> list[str]:
+def command_rows(bench: dict, commands: list[dict]) -> tuple[list[list], list[str]]:
     first, second = bench["langs"]
-    head = ["Command", f"{first} median / p95 ms", f"{second} median / p95 ms",
-            f"{second}/{first}", f"{first} RSS", f"{second} RSS"]
     rows, skipped = [], []
-    for row in bench["commands"]:
+    for row in commands:
         if "skipped" in row:
             skipped.append(f"- `{row['command']}` skipped: {row['skipped']}")
             continue
@@ -680,11 +684,60 @@ def bench_table(bench: dict) -> list[str]:
         rows.append([f"`{row['command']}`", f"{a['median_ms']} / {a['p95_ms']}",
                      f"{b['median_ms']} / {b['p95_ms']}", f"{row['ratio']}x",
                      mib(a["peak_rss_bytes"]), mib(b["peak_rss_bytes"])])
+    return rows, skipped
+
+
+def bench_head(bench: dict) -> list[str]:
+    first, second = bench["langs"]
+    return ["Command", f"{first} median / p95 ms", f"{second} median / p95 ms",
+            f"{second}/{first}", f"{first} RSS", f"{second} RSS"]
+
+
+def bench_table(bench: dict) -> list[str]:
+    rows, skipped = command_rows(bench, bench["commands"])
     lines = [f"{bench['rounds']} interleaved rounds on {bench['cpu']}. Runner times are noisy: "
              "read the ratio.", ""]
     if rows:
-        lines += table(head, rows) + [""]
-    return lines + skipped
+        lines += table(bench_head(bench), rows) + [""]
+    lines += skipped
+    # Absent on a record from before this table existed.
+    delayed = bench.get("delayed") or []
+    if delayed:
+        extra, missed = command_rows(bench, delayed)
+        lines += ["", "Lookups against a gateway that waits 50 ms. Not part of the speed score.", ""]
+        if extra:
+            lines += table(bench_head(bench), extra) + [""]
+        lines += missed
+    return lines
+
+
+def delayed_commands(bins: dict, env: dict, work: Path, config: Path, rounds: int) -> list[dict]:
+    """The four launches, on a gateway that waits 50 ms. Not part of `commands`."""
+    if WINDOWS:
+        return []
+    bindir = work / "bin"
+    bindir.mkdir()
+    for name in ("claude", "opencode"):
+        path = bindir / name
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(0o755)
+    slow = work / "slow"
+    slow.mkdir()
+    mock_env = dict(os.environ)
+    mock_env["SMOKE_DELAY_MS"] = "50"
+    mock_env["SMOKE_LAUNCH"] = "1"
+    mock, port = start_mock(slow, mock_env)
+    try:
+        (config / "config.yaml").write_text(
+            f"active_profile: default\nprofiles:\n  default:\n    api_key: {API_KEY}\n"
+            f"    base_url: http://127.0.0.1:{port}/api\n    management_key: {MGMT_KEY}\n")
+        run_env = dict(env)
+        run_env.pop("ANYR_NO_CATALOG", None)
+        run_env["PATH"] = str(bindir) + os.pathsep + run_env.get("PATH", "")
+        return bench_commands(bins, run_env, work, rounds, DELAYED_COMMANDS)
+    finally:
+        mock.kill()
+        mock.wait()
 
 
 def markdown(record: dict) -> str:

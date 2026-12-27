@@ -1,8 +1,8 @@
 /// `anyr <agent>` (src/cmd/launch.rs): resolve the account, model and agent,
 /// prepare what the agent reads, run it, and put back what it changed.
 ///
-/// The lookups Rust runs side by side run one after another here: a thread in
-/// Blood cannot use the run's state.
+/// The lookups Rust runs side by side run side by side here too, when more than
+/// one of them will ask the gateway. One request stays on this thread.
 namespace anyr.cmd.launch
 
 const APPLE_MODEL_ID: str = "apple/foundation-model"
@@ -118,51 +118,156 @@ fn resolve_from_catalog(id: str, base: str, key: str, spot: CacheSpot) -> Resolv
 }
 
 pub fn resolve_session_model(requested: str, base: str, key: str, env: std.BTreeMap<str, str>, spot: CacheSpot, needs_list: bool) -> ResolvedModel needs { anyr.Cli } {
+    let (plan, job) = model_plan(requested, base, key, env, spot, needs_list)
+    let got: Option<anyr.http.Fetched> = .None
+    if job is .Some(j) {
+        let replies = anyr.http.send_together([j])
+        if replies.len() > 0 { got = .Some(replies[0].clone()) }
+    }
+    finish_model(move plan, got, base, key, spot)
+}
+
+/// The model's first request, if it still needs one. A follow-up stays here.
+enum ModelPlan {
+    Ready { resolved: ResolvedModel }
+    Window { id: str, cold: bool, prior: ResolvedModel }
+    Catalog { id: str }
+}
+
+fn window_job(base: str, key: str, id: str) -> anyr.http.Job {
+    let path = anyr.http.encode_model_id(id)
+    anyr.http.Job { call: anyr.http.Call { method: .Get, url: anyr.http.join_api(base, "/v1/models/$path"), key: .Some(key.clone()), limits: anyr.http.Limits.within(MODEL_WINDOW_FETCH_MS) }, retry: true }
+}
+
+fn catalog_job(base: str, key: str) -> anyr.http.Job {
+    anyr.http.Job { call: anyr.http.Call { method: .Get, url: anyr.http.join_api(base, "/v1/models?privacy=0&sort=usage"), key: .Some(key.clone()), limits: anyr.http.Limits.within(anyr.launch_cache.COLD_FETCH_MS) }, retry: true }
+}
+
+fn model_plan(requested: str, base: str, key: str, env: std.BTreeMap<str, str>, spot: CacheSpot, needs_list: bool) -> (ModelPlan, Option<anyr.http.Job>) needs { anyr.Cli } {
     let wanted = anyr.spawn.catalog_model_id(requested)
     let id = if anyr.spawn.is_auto_model(wanted) { anyr.spawn.display_model_id(wanted) } else { wanted }
     // Virtual anyrouter/* stays the preset plus floor suffix.
-    if anyr.spawn.is_virtual_preset(id) || anyr.spawn.is_user_preset(id) || !catalog_lookup_enabled(env) { return plain(id) }
-    let now = anyr.launch_cache.now_secs()
-    // A window saved by an earlier launch needs no network at all.
-    if anyr.launch_cache.cached_window(spot.dir, base, .Some(key.clone()), id, now) is .Some(window) {
+    if anyr.spawn.is_virtual_preset(id) || anyr.spawn.is_user_preset(id) || !catalog_lookup_enabled(env) {
+        return (ModelPlan.Ready { resolved: plain(id) }, .None)
+    }
+    if anyr.launch_cache.cached_window(spot.dir, base, .Some(key.clone()), id, anyr.launch_cache.now_secs()) is .Some(window) {
         let out = plain(id)
         out.context_window = .Some(window)
-        return out
+        return (ModelPlan.Ready { resolved: out }, .None)
     }
-    if spot.dry_run || needs_list || anyr.launch_cache.catalog_is_cached(spot.dir, base, .Some(key.clone())) {
-        let resolved = resolve_from_catalog(id, base, key, spot)
-        // The copy has no such row: ask for this one model.
-        if resolved.context_window.is_none() && !spot.dry_run {
-            if model_window(base, key, resolved.id) is .Some(w) {
-                if w is .Known(window) {
-                    anyr.launch_cache.save_window(spot.dir, base, .Some(key.clone()), resolved.id, window, now)
-                    resolved.context_window = .Some(window)
+    if spot.dry_run { return (ModelPlan.Ready { resolved: resolve_from_catalog(id, base, key, spot) }, .None) }
+    if needs_list || anyr.launch_cache.catalog_is_cached(spot.dir, base, .Some(key.clone())) {
+        if anyr.launch_cache.catalog_is_cached(spot.dir, base, .Some(key.clone())) {
+            let resolved = resolve_from_catalog(id, base, key, spot)
+            if resolved.context_window.is_none() {
+                return (ModelPlan.Window { id: id.clone(), cold: false, prior: resolved }, .Some(window_job(base, key, id)))
+            }
+            return (ModelPlan.Ready { resolved }, .None)
+        }
+        return (ModelPlan.Catalog { id: id.clone() }, .Some(catalog_job(base, key)))
+    }
+    (ModelPlan.Window { id: id.clone(), cold: true, prior: plain(id) }, .Some(window_job(base, key, id)))
+}
+
+fn window_of(got: anyr.http.Fetched) -> Option<anyr.http.ModelWindow> {
+    let r = match got.reply { .Some(r) => r, .None => return .None }
+    let parsed: std.Result<anyr.http.ModelWindow, anyr.exit.Fail> = try anyr.http.model_window_from(r)
+    match parsed { .Ok(w) => .Some(w), .Err(_) => .None }
+}
+
+fn keep_window(id: str, base: str, key: str, spot: CacheSpot, window: i64) needs { anyr.Cli } {
+    anyr.launch_cache.save_window(spot.dir, base, .Some(key.clone()), id, window, anyr.launch_cache.now_secs())
+}
+
+fn finish_model(move plan: ModelPlan, got: Option<anyr.http.Fetched>, base: str, key: str, spot: CacheSpot) -> ResolvedModel needs { anyr.Cli } {
+    match move plan {
+        .Ready { resolved } => resolved
+        .Window { id, cold, prior } => {
+            let parsed: Option<anyr.http.ModelWindow> = .None
+            if got is .Some(g) { parsed = window_of(g) }
+            if !cold {
+                if parsed is .Some(.Known(window)) {
+                    keep_window(id, base, key, spot, window)
+                    prior.context_window = .Some(window)
+                }
+                return prior
+            }
+            match parsed {
+                .Some(.Known(window)) => {
+                    keep_window(id, base, key, spot, window)
+                    let out = plain(id)
+                    out.context_window = .Some(window)
+                    out
+                }
+                .Some(.Unlisted) => plain(id)
+                .Some(.NotFound) => resolve_from_catalog(id, base, key, spot)
+                .None => { let out = plain(id); out.lookup_failed = true; out }
+            }
+        }
+        .Catalog { id } => {
+            let models: Option<Vec<anyr.http.CatalogModel>> = .None
+            if got is .Some(g) {
+                if g.reply is .Some(r) {
+                    let parsed: std.Result<Vec<anyr.http.CatalogModel>, anyr.exit.Fail> = try anyr.http.models_from_reply(r)
+                    if parsed is .Ok(m) { models = .Some(m) }
                 }
             }
-        }
-        return resolved
-    }
-    // Cold: ask for this one model first, a few KB instead of the whole list.
-    match model_window(base, key, id) {
-        .Some(w) => match w {
-            .Known(window) => {
-                anyr.launch_cache.save_window(spot.dir, base, .Some(key.clone()), id, window, now)
-                let out = plain(id)
-                out.context_window = .Some(window)
-                return out
-            }
-            .Unlisted => return plain(id)
-            // An alias or an unknown id: only the list can resolve it.
-            .NotFound => {}
-        }
-        // No answer: no window, and never a guessed one.
-        .None => {
             let out = plain(id)
-            out.lookup_failed = true
-            return out
+            match models {
+                .Some(m) => {
+                    anyr.launch_cache.store_catalog(spot.dir, base, .Some(key.clone()), copy_models(m))
+                    out.context_window = anyr.spawn.catalog_context_window(id, copy_models(m))
+                    out.catalog = .Some(copy_models(m))
+                }
+                .None => { out.lookup_failed = !spot.dry_run }
+            }
+            if out.context_window.is_none() && !spot.dry_run {
+                if model_window(base, key, out.id) is .Some(w) {
+                    if w is .Known(window) {
+                        keep_window(out.id, base, key, spot, window)
+                        out.context_window = .Some(window)
+                    }
+                }
+            }
+            out
         }
     }
-    resolve_from_catalog(id, base, key, spot)
+}
+
+/// Collect the requests, send them, then finish probe, MCP, preset, model.
+fn lookups(parsed: anyr.parse.ParsedArgs, tool: str, requested_id: str, base: str, key: str, env: std.BTreeMap<str, str>, spot: CacheSpot, probe: bool, preset_slug: Option<str>, mcp_auto: Option<bool>, lists: bool) -> (ResolvedModel, anyr.mcp_wiring.Decision) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let jobs: Vec<anyr.http.Job> = []
+    let probe_at: Option<u64> = .None
+    if probe { probe_at = .Some(jobs.len()); jobs.push(anyr.preflight.probe_job(base, key, requested_id)) }
+    let mcp_in = anyr.mcp_wiring.DecideInput { tool: tool.clone(), no_mcp_flag: parsed.flag_true("no-mcp"), mcp_auto, base: base.clone(), key: key.clone(), cache_dir: .Some(spot.dir.clone()), dry_run: spot.dry_run }
+    let mcp_at: Option<u64> = .None
+    if anyr.mcp_wiring.fetch_job(mcp_in) is .Some(job) { mcp_at = .Some(jobs.len()); jobs.push(job) }
+    let preset_plan: Option<anyr.cmd.presets.PresetPlan> = .None
+    let preset_at: Option<u64> = .None
+    if preset_slug is .Some(slug) {
+        let (plan, job) = anyr.cmd.presets.plan_verify(parsed, base, key, slug)
+        preset_plan = .Some(plan)
+        if job is .Some(j) { preset_at = .Some(jobs.len()); jobs.push(j) }
+    }
+    let (planned, model_job) = model_plan(requested_id, base, key, env, spot, lists)
+    let model_at: Option<u64> = .None
+    if model_job is .Some(j) { model_at = .Some(jobs.len()); jobs.push(j) }
+    let got = anyr.http.send_together(move jobs)
+    let probe_err: Option<anyr.exit.Fail> = .None
+    if probe_at is .Some(i) { probe_err = anyr.preflight.probe_refusal(got[i].clone(), tool, requested_id, base) }
+    let decision = if mcp_at is .Some(i) { anyr.mcp_wiring.decide_fetched(mcp_in, got[i].clone()) } else { anyr.mcp_wiring.decide(mcp_in) }
+    let preset_err: Option<anyr.exit.Fail> = .None
+    if preset_plan is .Some(plan) {
+        let reply: Option<anyr.http.Fetched> = .None
+        if preset_at is .Some(i) { reply = .Some(got[i].clone()) }
+        try { anyr.cmd.presets.finish_plan(plan, reply)? } catch { e => preset_err = .Some(e) }
+    }
+    let model_reply: Option<anyr.http.Fetched> = .None
+    if model_at is .Some(i) { model_reply = .Some(got[i].clone()) }
+    let resolved = finish_model(move planned, model_reply, base, key, spot)
+    if probe_err is .Some(e) { fail e.clone() }
+    if preset_err is .Some(e) { fail e.clone() }
+    (resolved, decision)
 }
 
 fn launch_model_id(raw: str) -> str {
@@ -529,31 +634,12 @@ pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Hea
     let spot = CacheSpot { dir: anyr.lu.parent(path), dry_run }
     let no_preflight: str = env.get_cloned("ANYR_NO_PREFLIGHT") ?? ""
     let probe = !dry_run && preset_slug.is_none() && catalog_lookup_enabled(env) && (no_preflight.is_empty() || no_preflight == "0") && !anyr.spawn.is_auto_model(requested_id)
-    // Rust starts the probe, the preset check, the model lookup and the MCP
-    // read together. A refused probe still leaves the other replies on disk.
-    let probe_err: Option<anyr.exit.Fail> = if probe {
-        try { anyr.preflight.probe(base, key, tool_name, requested_id)?; .None } catch { e => .Some(e) }
-    } else { .None }
     let mcp_auto: Option<bool> = match existing {
         .Some(c) => c.mcp_auto
         .None => .None
     }
-    let mcp_decision = anyr.mcp_wiring.decide(anyr.mcp_wiring.DecideInput {
-        tool: tool_name.clone()
-        no_mcp_flag: parsed.flag_true("no-mcp")
-        mcp_auto
-        base: base.clone()
-        key: key.clone()
-        cache_dir: .Some(spot.dir.clone())
-        dry_run
-    })
-    let preset_err: Option<anyr.exit.Fail> = match preset_slug {
-        .Some(slug) => try { anyr.cmd.presets.verify_for_launch(parsed, base, key, slug)?; .None } catch { e => .Some(e) }
-        .None => .None
-    }
-    let resolved = resolve_session_model(requested_id, base, key, env, spot, lists_models(tool_name))
-    if probe_err is .Some(e) { fail e }
-    if preset_err is .Some(e) { fail e }
+    // A refused probe still leaves the other replies on disk.
+    let (resolved, mcp_decision) = lookups(parsed, tool_name, requested_id, base, key, env, spot, probe, preset_slug, mcp_auto, lists_models(tool_name))?
     let model = resolved.id.clone()
     if !quiet {
         // Agents that list models wait longer and say so themselves.

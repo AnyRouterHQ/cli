@@ -7,7 +7,7 @@ const SCOPES: str = "read:presets and write:presets"
 
 const USAGE_LINE: str = "Usage: {bin} presets [list|show <slug>|create <slug> --model a,b|edit <slug>|rm <slug> --yes] [--json]"
 
-fn path_for(slug: str) -> str {
+pub fn path_for(slug: str) -> str {
     let part = anyr.api.encode(slug)
     "/v1/presets/$part"
 }
@@ -315,25 +315,70 @@ pub fn launch_args(parsed: anyr.parse.ParsedArgs) -> Option<(anyr.parse.ParsedAr
     .Some((move next, slug))
 }
 
+/// What the preset check knew before the request, plus that request when it
+/// still wants one. `early` is a failure that is not a missing preset.
+pub struct PresetPlan {
+    slug: str
+    has_management: bool = false
+    early: Option<anyr.exit.Fail> = .None
+}
+
+fn preset_job(base: str, key: str, slug: str) -> anyr.http.Job {
+    anyr.http.Job { call: anyr.http.Call { method: .Get, url: anyr.http.join_api(base, path_for(slug)), key: .Some(key.clone()), limits: anyr.http.Limits.within(anyr.launch_cache.LOOKUP_CAP_MS) } }
+}
+
+/// The preset request, or none when context failed first. No retry.
+pub fn plan_verify(parsed: anyr.parse.ParsedArgs, base: str, api_key: str, slug: str) -> (PresetPlan, Option<anyr.http.Job>) needs { anyr.Cli } {
+    let early: Option<anyr.exit.Fail> = .None
+    let held: Option<anyr.api.Ctx> = .None
+    try {
+        held = .Some(anyr.api.context(parsed)?)
+    } catch {
+        e => { early = .Some(e.clone()) }
+    }
+    if early is .Some(e) { return (PresetPlan { slug: slug.clone(), early: .Some(e.clone()) }, .None) }
+    let ctx = match held {
+        .Some(c) => c
+        .None => return (PresetPlan { slug: slug.clone() }, .None)
+    }
+    let has_management = ctx.management_key.is_some()
+    let key: str = ctx.management_key.clone() ?? api_key.clone()
+    (PresetPlan { slug: slug.clone(), has_management }, .Some(preset_job(base, key, slug)))
+}
+
+/// Apply a preset reply. A transport failure launches anyway.
+pub fn finish_plan(plan: PresetPlan, got: Option<anyr.http.Fetched>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if plan.early is .Some(e) { fail e.clone() }
+    let status: u16 = 0
+    let failed = ""
+    if got is .Some(g) {
+        match g.reply {
+            .Some(r) => { status = r.status }
+            .None => { failed = g.why.clone() }
+        }
+    }
+    finish_verify(plan.slug, plan.has_management, status, failed)?
+}
+
 /// Fail before the agent starts when the preset does not exist. Prefers the
 /// management key, falls back to the launch API key; when that key may not read
 /// presets, launch without the check.
 pub fn verify_for_launch(parsed: anyr.parse.ParsedArgs, base: str, api_key: str, slug: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let ctx = anyr.api.context(parsed)?
-    let has_management = ctx.management_key.is_some()
-    let key: str = ctx.management_key.clone() ?? api_key.clone()
-    let url = anyr.http.join_api(base, path_for(slug))
-    let status: u16 = 0
-    try {
-        let reply = anyr.http.http_get_timeout(url, .Some(key.clone()), anyr.launch_cache.LOOKUP_CAP_MS)?
-        status = reply.status
-    } catch {
-        // A gateway that does not answer is no reason to hold the launch.
-        anyr.exit.Fail { message, .. } => {
-            let note = anyr.term.dim("note:")
-            std.sys.Stdio.eprintln("$note could not check preset \"$slug\" ($message); launching anyway. A missing preset fails on the first request.")
-            return
-        }
+    let (plan, job) = plan_verify(parsed, base, api_key, slug)
+    let got: Option<anyr.http.Fetched> = .None
+    if job is .Some(j) {
+        let replies = anyr.http.send_together([j])
+        got = .Some(replies[0].clone())
+    }
+    finish_plan(plan, got)?
+}
+
+/// The preset check once the reply (or the reason there is none) is in hand.
+pub fn finish_verify(slug: str, has_management: bool, status: u16, failed: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !failed.is_empty() {
+        let note = anyr.term.dim("note:")
+        std.sys.Stdio.eprintln("$note could not check preset \"$slug\" ($failed); launching anyway. A missing preset fails on the first request.")
+        return
     }
     if status >= 200 && status <= 299 { return }
     let bin = anyr.help.invoked_bin()
