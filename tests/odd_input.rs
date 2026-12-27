@@ -365,30 +365,32 @@ fn a_reply_cut_off_in_the_middle_is_an_error() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
 
-/// A plain HTTP proxy on `host` that answers one request with a balance and
-/// reports the head it was sent. None when this machine has no such address.
-fn proxy_on(host: &str) -> Option<(String, std::sync::mpsc::Receiver<String>)> {
+/// A plain HTTP proxy on `host` that sends `reply` to each request and reports
+/// the heads it was sent. None when this machine has no such address.
+fn proxy_on(host: &str, reply: String) -> Option<(String, std::sync::mpsc::Receiver<String>)> {
     use std::io::{BufRead, BufReader, Write};
 
     let listener = std::net::TcpListener::bind(format!("{host}:0")).ok()?;
     let at = listener.local_addr().unwrap().to_string();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut head = String::new();
-        while reader.read_line(&mut head).unwrap_or(0) > 0 && !head.ends_with("\r\n\r\n") {}
-        let body = r#"{"data":{"balance":1}}"#;
-        let _ = write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = tx.send(head);
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while reader.read_line(&mut head).unwrap_or(0) > 0 && !head.ends_with("\r\n\r\n") {}
+            let _ = tx.send(head);
+            let _ = stream.write_all(reply.as_bytes());
+        }
     });
     Some((at, rx))
+}
+
+fn balance() -> String {
+    let body = r#"{"data":{"balance":1}}"#;
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
 }
 
 /// The head a proxy named by `HTTP_PROXY={value}` saw for one request.
@@ -406,10 +408,55 @@ fn through_proxy(value: &str, seen: std::sync::mpsc::Receiver<String>) -> String
 
 #[test]
 fn a_proxy_at_an_ipv6_address_is_used() {
-    let Some((at, seen)) = proxy_on("[::1]") else {
+    let Some((at, seen)) = proxy_on("[::1]", balance()) else {
         eprintln!("skipped: no IPv6 loopback");
         return;
     };
     let head = through_proxy(&format!("http://{at}"), seen);
     assert!(head.starts_with("GET http://gateway.invalid/api/v1/credits "), "{head}");
+}
+
+/// `user:pass@` in the proxy URL is how every client is told to sign in to a
+/// proxy, with what a URL cannot hold percent-encoded.
+#[test]
+fn a_proxy_user_and_password_are_sent_to_the_proxy() {
+    // base64 of `user:p@ss/word`.
+    let want = "proxy-authorization: basic dxnlcjpwqhnzl3dvcmq=";
+    let (at, seen) = proxy_on("127.0.0.1", balance()).unwrap();
+    let head = through_proxy(&format!("http://user:p%40ss%2Fword@{at}"), seen);
+    assert!(head.to_ascii_lowercase().contains(want), "{head}");
+
+    // A tunnel to an https gateway signs in the same way.
+    let refused = "HTTP/1.1 403 No\r\nContent-Length: 0\r\n\r\n".to_string();
+    let (at, seen) = proxy_on("127.0.0.1", refused).unwrap();
+    let out = command(&home())
+        .env("HTTPS_PROXY", format!("http://user:p%40ss%2Fword@{at}"))
+        .args(["api", "/credits", "--key", KEY])
+        .args(["--base-url", "https://gateway.invalid/api"])
+        .output()
+        .unwrap();
+    let head = seen.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(head.starts_with("CONNECT "), "{head}");
+    assert!(head.to_ascii_lowercase().contains(want), "{head}");
+    // Neither half of the password is in the error.
+    assert!(!stderr(&out).contains("ss%2F"), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("ss/word"), "{}", stderr(&out));
+}
+
+/// The header would follow a redirect to an https address, through the tunnel
+/// to a server that is not the proxy.
+#[test]
+fn a_redirect_is_not_followed_with_the_proxy_password() {
+    let moved = "HTTP/1.1 302 Found\r\nLocation: https://elsewhere.invalid/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let (at, seen) = proxy_on("127.0.0.1", moved.to_string()).unwrap();
+    let out = command(&home())
+        .env("HTTP_PROXY", format!("http://user:secret@{at}"))
+        .args(["api", "/credits", "--key", KEY])
+        .args(["--base-url", "http://gateway.invalid/api"])
+        .output()
+        .unwrap();
+    assert_ne!(out.status.code(), Some(0), "{}", stderr(&out));
+    let wait = std::time::Duration::from_secs(5);
+    assert!(seen.recv_timeout(wait).unwrap().starts_with("GET "));
+    assert!(seen.try_recv().is_err(), "the redirect was followed");
 }

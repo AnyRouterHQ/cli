@@ -193,12 +193,43 @@ pub fn proxy_refusal_in(why: &str) -> Option<&str> {
         .map(|i| why[i..].trim_end_matches('.'))
 }
 
+/// `%xx` turned back into the byte it stands for.
+#[cfg(feature = "native")]
+fn percent_decode(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let mut rest = s.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        let escaped = tail
+            .get(..2)
+            .filter(|hex| first == b'%' && hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        out.push(escaped.unwrap_or(first));
+        rest = if escaped.is_some() { &tail[2..] } else { tail };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A proxy value split as ureq splits it: `user:password` if it has one, and
+/// the server.
+#[cfg(feature = "native")]
+fn proxy_parts(proxy: &str) -> (Option<(&str, &str)>, &str) {
+    let rest = proxy.split_once("://").map_or(proxy, |(_, rest)| rest);
+    match rest.trim_end_matches('/').rsplit_once('@') {
+        Some((sign_in, server)) => (sign_in.split_once(':'), server),
+        None => (None, rest),
+    }
+}
+
+#[cfg(feature = "native")]
+fn is_plain_http(url: &str) -> bool {
+    split_target(url).is_some_and(|(https, _, _)| !https)
+}
+
 /// The `[v6]:port` of a proxy named by an IPv6 address. ureq splits a proxy's
 /// host from its port at the first colon, so it would look up `[`.
 #[cfg(feature = "native")]
 fn ipv6_proxy(proxy: &str) -> Option<String> {
-    let rest = proxy.split_once("://").map_or(proxy, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    let authority = proxy_parts(proxy).1.split(['/', '?', '#']).next()?;
     if !authority.starts_with('[') {
         return None;
     }
@@ -219,8 +250,30 @@ pub(crate) fn builder_for(url: &str) -> ureq::AgentBuilder {
     let Some((_, value)) = env_pick(url).used else {
         return builder;
     };
-    if let Ok(proxy) = ureq::Proxy::new(&value) {
+    let (sign_in, server) = proxy_parts(&value);
+    let sign_in = sign_in.map(|(user, password)| {
+        format!("{}:{}", percent_decode(user), percent_decode(password))
+    });
+    // ureq takes the two as written, and signs in only on a CONNECT.
+    let decoded = match &sign_in {
+        Some(both) => format!("http://{both}@{server}"),
+        None => value.clone(),
+    };
+    if let Ok(proxy) = ureq::Proxy::new(decoded) {
         builder = builder.proxy(proxy);
+    }
+    if let Some(both) = sign_in.filter(|_| is_plain_http(url)) {
+        let header = format!(
+            "Basic {}",
+            crate::sandbox::modal::base64_encode(both.as_bytes())
+        );
+        // ureq keeps the header across a redirect, so one to https would send
+        // it through the tunnel to another server: follow none.
+        builder = builder.redirects(0).middleware(
+            move |request: ureq::Request, next: ureq::MiddlewareNext| {
+                next.handle(request.set("Proxy-Authorization", &header))
+            },
+        );
     }
     // Behind a proxy, the proxy's address is the only one ureq resolves.
     if let Some(at) = ipv6_proxy(&value) {
@@ -237,19 +290,21 @@ pub(crate) fn request(method: &str, url: &str) -> ureq::Request {
     builder_for(url).build().request(method, url)
 }
 
-/// The shared 30 s agent for `url`. One per proxy, so connections are reused.
+/// The shared 30 s agent for `url`. One per proxy and scheme (a plain http one
+/// may sign in to its proxy), so connections are reused.
 #[cfg(feature = "native")]
 fn agent_for(url: &str) -> ureq::Agent {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    static AGENTS: OnceLock<Mutex<HashMap<Option<String>, ureq::Agent>>> = OnceLock::new();
+    type Key = (Option<String>, bool);
+    static AGENTS: OnceLock<Mutex<HashMap<Key, ureq::Agent>>> = OnceLock::new();
     let proxy = proxy_for(url, &|k| std::env::var(k).ok());
     let mut agents = AGENTS
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     agents
-        .entry(proxy)
+        .entry((proxy, is_plain_http(url)))
         .or_insert_with(|| {
             builder_for(url)
                 .timeout(std::time::Duration::from_secs(30))
