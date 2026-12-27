@@ -118,11 +118,132 @@ fn basic(spec: &str) {
             let mut buf = Vec::new();
             std::io::stdin().read_to_end(&mut buf).ok();
             std::fs::write(path, buf).unwrap_or_else(|e| die(&e.to_string()));
+        } else if let Some(path) = strip_cmd(line, "trace") {
+            // The diff harness compares this file. It replaces the shell
+            // stand-in, which cannot run on Windows.
+            write_diff_trace(Path::new(if path.is_empty() { "agent-trace.txt" } else { path }));
+            finish_fake_mode();
         } else {
             die(&format!("unknown spec line: {line}"));
         }
     }
     std::process::exit(code);
+}
+
+/// What the parent passed in: argv, stdin, the environment, and any file an
+/// absolute argument or env value pointed at. Written next to a temp name and
+/// renamed, so a reader never sees a half-written trace.
+fn write_diff_trace(path: &Path) {
+    let mut stdin = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut stdin);
+    let args: Vec<String> = std::env::args().collect();
+    let rest: &[String] = if args.is_empty() { &[] } else { &args[1..] };
+    let mut out = String::new();
+    out.push_str("argv0 ");
+    out.push_str(args.first().map(String::as_str).unwrap_or(""));
+    out.push('\n');
+    out.push_str(&format!("argc {}\n", rest.len()));
+    for (i, arg) in rest.iter().enumerate() {
+        out.push_str(&format!("arg {}={arg}\n", i + 1));
+        if let Some(file) = arg_file(arg) {
+            push_file(&mut out, file);
+        }
+    }
+    out.push_str("stdin:\n");
+    out.push_str(&String::from_utf8_lossy(&stdin));
+    out.push_str("env:\n");
+    let mut rows: Vec<String> = std::env::vars()
+        .filter(|(key, _)| !matches!(key.as_str(), "_" | "SHLVL" | "PWD" | "OLDPWD"))
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    rows.sort();
+    for row in &rows {
+        out.push_str(row);
+        out.push('\n');
+    }
+    out.push_str("files:\n");
+    for row in &rows {
+        let value = row.split_once('=').map(|(_, v)| v).unwrap_or("");
+        if is_abs_path(value) {
+            push_file(&mut out, value);
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, out.as_bytes()).unwrap_or_else(|e| die(&e.to_string()));
+    let _ = std::fs::remove_file(path);
+    std::fs::rename(&tmp, path).unwrap_or_else(|e| die(&e.to_string()));
+}
+
+fn is_abs_path(text: &str) -> bool {
+    if text.starts_with('/') || text.starts_with('\\') {
+        return true;
+    }
+    let b = text.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+/// An absolute path passed as an argument, or as `--flag=/abs/path`.
+fn arg_file(arg: &str) -> Option<&str> {
+    if let Some((_, rest)) = arg.split_once('=') {
+        if is_abs_path(rest) {
+            return Some(rest);
+        }
+    }
+    if is_abs_path(arg) { Some(arg) } else { None }
+}
+
+fn push_file(out: &mut String, text: &str) {
+    let path = Path::new(text);
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    out.push_str("file ");
+    out.push_str(text);
+    out.push('\n');
+    out.push_str(&String::from_utf8_lossy(&bytes));
+    // The shell stand-in ran `echo` after `cat`, so a file always ended with a newline.
+    out.push('\n');
+}
+
+fn finish_fake_mode() -> ! {
+    let mode = env("ANYR_FAKE_MODE");
+    if let Some(text) = mode.strip_prefix("exit:") {
+        let code: i32 = text.parse().unwrap_or_else(|_| die("bad exit"));
+        std::process::exit(code);
+    }
+    if let Some(name) = mode.strip_prefix("signal:") {
+        raise_signal(name);
+    }
+    std::process::exit(0);
+}
+
+fn raise_signal(name: &str) -> ! {
+    #[cfg(unix)]
+    {
+        // Same as the shell stand-in: the parent sees a signal, not an exit code.
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-s", name, &std::process::id().to_string()])
+            .status();
+        std::process::exit(1);
+    }
+    #[cfg(windows)]
+    {
+        // No POSIX signals here. Both builds see this same exit.
+        let n: i32 = match name {
+            "HUP" | "SIGHUP" => 1,
+            "INT" | "SIGINT" => 2,
+            "KILL" | "SIGKILL" => 9,
+            "TERM" | "SIGTERM" => 15,
+            _ => 1,
+        };
+        std::process::exit(128 + n);
+    }
 }
 
 fn strip_cmd<'a>(line: &'a str, name: &str) -> Option<&'a str> {
