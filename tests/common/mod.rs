@@ -42,7 +42,8 @@ pub fn checksums_file() -> &'static str {
 /// The ending of a file the updater keeps beside the program: `.anyr.pending`.
 pub fn own_sibling(kind: &str) -> String {
     if is_blood() {
-        format!("blood-{kind}")
+        // Blood starts only .exe files on Windows, and a new build is started once first.
+        format!("blood-{kind}{}", if cfg!(windows) { ".exe" } else { "" })
     } else {
         kind.into()
     }

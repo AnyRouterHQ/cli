@@ -6,7 +6,7 @@
 /// `on_trap` from the runtime's `_exit`, after the terminal is back. It writes
 /// only when telemetry was already decided on for this run; a trap before that
 /// prints and leaves nothing. A stack overflow or segfault is not a trap and is
-/// not captured (Rust's panic hook misses it too). Windows captures nothing.
+/// not captured (Rust's panic hook misses it too).
 /// A crash file read back has every field checked again.
 namespace anyr.crash
 

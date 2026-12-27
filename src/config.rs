@@ -493,6 +493,15 @@ pub fn create_default_profile(input: DefaultProfileInput) -> Profile {
     }
 }
 
+/// The user's home. PowerShell and cmd set no HOME, and the config, with the
+/// API key in it, must not land in the current folder.
+fn home_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME");
+    #[cfg(windows)]
+    let home = home.or_else(|| std::env::var_os("USERPROFILE"));
+    home.map(PathBuf::from)
+}
+
 pub fn resolve_config_path(flag: Option<&str>, env: &BTreeMap<String, String>) -> PathBuf {
     if let Some(p) = flag.filter(|s| !s.is_empty()) {
         return PathBuf::from(p);
@@ -504,8 +513,7 @@ pub fn resolve_config_path(flag: Option<&str>, env: &BTreeMap<String, String>) -
     {
         return PathBuf::from(home).join("config.yaml");
     }
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
+    home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".anyrouter")
         .join("config.yaml")

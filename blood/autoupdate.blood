@@ -227,11 +227,13 @@ pub fn package_manager_hint(path: str) -> Option<str> {
 
 fn base_name(path: str) -> str { (try std.path.file_name_in(std.path.host_flavor(), path)).ok() ?? "anyr" }
 
-/// `<dir>/.<name>.<kind>`, beside the binary.
+/// `<dir>/.<name>.<kind>`, beside the binary. On Windows it ends in `.exe`:
+/// Blood starts no other file there, and each new build is started once first.
 pub fn sibling(dest: str, kind: str) -> str {
     let name = base_name(dest)
     let dir: str = if dest.ends_with(name) { "${dest[..dest.len() - name.len()]}" } else { "" }
-    "$dir.$name.$kind"
+    let ending = if anyr.lu.windows() { ".exe" } else { "" }
+    "$dir.$name.$kind$ending"
 }
 
 fn parent_dir(path: str) -> str { (try std.path.parent_in(std.path.host_flavor(), path)).ok() ?? "." }
