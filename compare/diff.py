@@ -14,6 +14,7 @@ a closed local port, and PATH holds only fake agents.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -233,7 +235,7 @@ def load_surface(binary: Path) -> dict:
         if code != 0 or not commands_text.strip():
             die(f"{binary} commands --json failed ({code})")
     schema = json.loads(schema_text)
-    commands = json.loads(commands_text)
+    listed = json.loads(commands_text)
     entries = {}
     for entry in schema.get("commands") or []:
         name = entry.get("name")
@@ -242,7 +244,7 @@ def load_surface(binary: Path) -> dict:
     verbs = []
     subs = {}
     flag_names = {}
-    for row in commands.get("commands") or []:
+    for row in listed.get("commands") or []:
         name = row.get("name")
         if not isinstance(name, str) or not name:
             continue
@@ -269,8 +271,20 @@ def load_surface(binary: Path) -> dict:
         typed[name] = [f for f in entry.get("flags") or [] if isinstance(f, dict)]
     # Drop the banned verbs here so a generated line never starts one.
     verbs = [v for v in dict.fromkeys(verbs) if v not in BANNED_VERBS]
+    commands = []
+    alias_of = {}
+    for row in listed.get("commands") or []:
+        name = row.get("name")
+        if not isinstance(name, str) or not name or name in BANNED_VERBS:
+            continue
+        commands.append(name)
+        alias_of[name] = name
+        for alias in row.get("aliases") or []:
+            if isinstance(alias, str) and alias:
+                alias_of[alias] = name
     return {"verbs": verbs, "subs": subs, "entries": entries, "typed": typed,
-            "globals": globals_, "flag_names": {k: sorted(v) for k, v in flag_names.items()}}
+            "globals": globals_, "flag_names": {k: sorted(v) for k, v in flag_names.items()},
+            "commands": commands, "alias_of": alias_of}
 
 
 def merge_surface(a: dict, b: dict) -> dict:
@@ -286,7 +300,11 @@ def merge_surface(a: dict, b: dict) -> dict:
     for name, names in b["flag_names"].items():
         flag_names[name] = sorted(set(flag_names.get(name, [])) | set(names))
     globals_ = a["globals"] or b["globals"]
-    return {"verbs": verbs, "subs": subs, "typed": typed, "globals": globals_, "flag_names": flag_names}
+    commands = list(dict.fromkeys(a["commands"] + b["commands"]))
+    alias_of = dict(a["alias_of"])
+    alias_of.update(b["alias_of"])
+    return {"verbs": verbs, "subs": subs, "typed": typed, "globals": globals_, "flag_names": flag_names,
+            "commands": commands, "alias_of": alias_of}
 
 
 def typed_flags(surface: dict, command: str, sub: str | None) -> list[dict]:
@@ -361,6 +379,181 @@ def add_flag(argv: list[str], flag: dict, rng: Rng, form: str) -> None:
         argv.append(flag_value(flag, rng))
 
 
+LAUNCHERS = (
+    "claude", "codex", "opencode", "pi", "fx", "grok", "pool", "qwen", "goose",
+    "aider", "crush", "kilo", "acp", "t3",
+)
+# Commands that reach the gateway when the config and the key are good.
+NETWORK = (
+    ["whoami", "--json"],
+    ["status", "--json"],
+    ["models", "--json"],
+    ["models", "list", "--json"],
+    ["models", "--free"],
+    ["models", "show", "z-ai/glm-4.7"],
+    ["models", "use", "z-ai/glm-4.7"],
+    ["keys", "list", "--json"],
+    ["keys", "create", "--name", "demo", "--yes"],
+    ["usage", "--json"],
+    ["credits", "--json"],
+    ["credits", "balance", "--json"],
+    ["stats", "--json"],
+    ["stats", "summary", "--json"],
+    ["logs", "--json"],
+    ["logs", "sessions", "--json"],
+    ["presets", "--json"],
+    ["presets", "list", "--json"],
+    ["embed", "hello"],
+    ["api", "me", "get", "--json"],
+    ["api", "credits", "get", "--json"],
+    ["api", "models", "list", "--json"],
+    ["api", "keys", "list", "--json"],
+    ["transactions", "--json"],
+    ["byok", "list", "--json"],
+    ["byok", "providers", "--json"],
+    ["generation", "gen_diff", "--json"],
+    ["prompt", "search", "hello", "--json"],
+    ["apps", "schema", "explain", "--json"],
+    ["artifact", "ls", "--json"],
+    ["account", "list", "--json"],
+    ["auth", "status", "--json"],
+    ["telemetry", "status", "--json"],
+)
+SKIP_FLAGS = {"detach", "follow", "install", "fixture", "force", "edit", "open"}
+
+
+def error_styles() -> list[str]:
+    """Every bad reply the gateway can give. `good` is chosen separately, half the time."""
+    styles = []
+    bodies = ("ours", "openai", "anthropic", "html", "empty")
+    for status in (400, 401, 402, 403, 404, 409, 422, 500, 502, 503, 504):
+        for body in bodies:
+            styles.append(f"{status}-{body}")
+    for body in bodies:
+        styles.append(f"429-{body}")
+        styles.append(f"429-{body}-retry")
+    for name in ("empty", "broken", "list", "nulls", "textnums", "missing", "huge", "extra", "controls"):
+        styles.append(f"200-{name}")
+    for name in ("nodone", "errorevent", "crlf", "comments", "multidata", "splitchar"):
+        styles.append(f"stream-{name}")
+    styles.extend(["chunked-cut", "redirect", "gzip"])
+    return styles
+
+
+BAD_REPLIES = error_styles()
+
+
+def choose_reply(rng: Rng) -> str:
+    # Half the cases are a normal reply. The rest share the bad modes.
+    if rng.chance(50):
+        return "good"
+    return rng.choice(BAD_REPLIES)
+
+
+def sensible_value(flag: dict) -> str | None:
+    """A value the flag accepts. None means the flag takes no value."""
+    name = flag.get("name") or ""
+    kind = flag.get("type") or "string"
+    enums = flag.get("enum") or []
+    if kind == "bool":
+        return None
+    if enums:
+        return str(enums[0])
+    if name in ("base-url", "url"):
+        return "@BASE@"
+    if name in ("key", "token"):
+        return "@KEY@"
+    if name in ("model", "haiku", "sonnet", "opus", "fable"):
+        return "z-ai/glm-4.7"
+    if name in ("config",):
+        return "@CONFIG@"
+    if name in ("to", "provider", "agent"):
+        return "claude"
+    if name in ("name", "label", "profile"):
+        return "demo"
+    if kind == "int" or name in ("limit", "page", "timeout", "lines", "days", "max-hours"):
+        return "10"
+    if name in ("file", "schema", "data"):
+        return "@FILE@"
+    return "hello"
+
+
+def add_sensible(argv: list[str], flag: dict) -> None:
+    name = flag.get("name") or ""
+    if not name or name in SKIP_FLAGS:
+        return
+    argv.append(f"--{name}")
+    value = sensible_value(flag)
+    if value is not None:
+        argv.append(value)
+
+
+def valid_command(bucket: int, rng: Rng, surface: dict) -> tuple[list[str], str]:
+    """A command with the right words. Chat, task, a dry-run launch, and a piped answer each get a turn."""
+    if bucket == 0:
+        kind = rng.rand(4)
+        if kind == 0:
+            return ["chat", "--no-tools", "--no-stream", "hello"], ""
+        if kind == 1:
+            return ["chat", "--no-tools", "hello"], ""
+        if kind == 2:
+            return ["chat", "--no-tools", "--no-stream", "-"], "hello\n"
+        return ["chat", "--json", "--no-tools", "--no-stream", "hello"], ""
+    if bucket == 1:
+        if rng.chance(50):
+            return ["task", "say hi", "--yes", "--plan-model", "z-ai/glm-4.7", "--do-model", "z-ai/glm-4.7"], ""
+        return ["task", "--yes", "--plan-model", "z-ai/glm-4.7", "--do-model", "z-ai/glm-4.7"], "say hi\n"
+    if bucket == 2:
+        tool = LAUNCHERS[rng.rand(len(LAUNCHERS))]
+        argv = [tool, "--dry-run", "--model", "z-ai/glm-4.7"]
+        if rng.chance(70):
+            argv.append("hello")
+        return argv, ""
+    if bucket == 3:
+        kind = rng.rand(3)
+        if kind == 0:
+            return ["login", "--key", "-"], KEY + "\n"
+        if kind == 1:
+            return ["account", "add", "--key-stdin"], KEY + "\n"
+        return ["config", "set", "default_model", "anyrouter/auto"], "y\n"
+    if rng.chance(45):
+        return list(rng.choice(NETWORK)), ""
+    commands = surface.get("commands") or ["models"]
+    verb = rng.choice(commands)
+    if verb in BANNED_VERBS:
+        verb = "models"
+    argv = [verb]
+    subs = [s for s in surface["subs"].get(verb, []) if not (verb == "relay" and s in BANNED_RELAY)]
+    if subs:
+        argv.append(rng.choice(subs))
+    flags = typed_flags(surface, verb, argv[1] if len(argv) > 1 else None)
+    added = 0
+    for flag in flags:
+        if added >= 3:
+            break
+        if rng.chance(40):
+            before = len(argv)
+            add_sensible(argv, flag)
+            if len(argv) != before:
+                added += 1
+    names = {f.get("name") for f in flags}
+    if "json" in names and "--json" not in argv:
+        argv.append("--json")
+    if "yes" in names and "--yes" not in argv:
+        argv.append("--yes")
+    if verb in LAUNCHERS and "--dry-run" not in argv:
+        argv.append("--dry-run")
+    if verb in ("chat", "embed", "task", "delegate", "extract", "eval", "decision") and not any(
+            a and not a.startswith("-") and a != verb and a not in surface["subs"].get(verb, []) for a in argv):
+        argv.append("hello")
+    stdin = ""
+    if verb == "login":
+        stdin = KEY + "\n"
+    elif verb == "chat" and "-" in argv:
+        stdin = "hello\n"
+    return argv, stdin
+
+
 def banned(argv: list[str]) -> bool:
     words = [a for a in argv if a and not a.startswith("-")]
     if not words:
@@ -375,6 +568,22 @@ def banned(argv: list[str]) -> bool:
 
 
 def make_case(index: int, rng: Rng, surface: dict) -> dict:
+    reply = choose_reply(rng)
+    # Most commands are valid. One in ten is missing, repeated, or misspelt.
+    if index % 10 != 9:
+        argv, stdin = valid_command(index % 20, rng, surface)
+        if banned(argv):
+            argv, stdin = ["models", "--json"], ""
+        extra = {"ANYROUTER_API_KEY": "@KEY@", "ANYROUTER_MANAGEMENT_KEY": AK, "NO_COLOR": "1"}
+        names = set()
+        if argv:
+            names = {f.get("name") for f in typed_flags(surface, argv[0], None)}
+            names |= set(surface["flag_names"].get(argv[0], []))
+        use_flag = "base-url" in names
+        if use_flag and "--base-url" not in argv:
+            argv = argv + ["--base-url", "@BASE@"]
+        return {"i": index, "argv": argv, "stdin": stdin, "config": "good", "extra": extra,
+                "base_via": "flag" if use_flag else "config", "reply": reply}
     verbs = surface["verbs"] or ["help"]
     command = rng.choice(verbs)
     sub = None
@@ -458,7 +667,7 @@ def make_case(index: int, rng: Rng, surface: dict) -> dict:
     if use_flag:
         argv = argv + ["--base-url", "@BASE@"]
     return {"i": index, "argv": argv, "stdin": stdin, "config": config, "extra": extra,
-            "base_via": "flag" if use_flag else "config"}
+            "base_via": "flag" if use_flag else "config", "reply": reply}
 
 
 def write_config(home: Path, kind: str, base: str) -> None:
@@ -520,6 +729,9 @@ class Recorder(BaseHTTPRequestHandler):
     """One fake gateway. The run id in the path buckets the request."""
 
     server_version = "anyr-diff"
+    # Chunked bodies are only defined for HTTP/1.1. 1.0 makes the client treat
+    # the chunk sizes as the body.
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args: object) -> None:
         return
@@ -550,9 +762,16 @@ class Recorder(BaseHTTPRequestHandler):
         store = self.server.records  # type: ignore[attr-defined]
         with store["lock"]:
             store["by_run"].setdefault(run, []).append(record)
-        self.reply(body)
+            mode = store["mode"].get(run, "good")
+        self.reply(body, run, mode)
 
-    def reply(self, body: bytes) -> None:
+    def reply(self, body: bytes, run: str, mode: str) -> None:
+        if mode != "good":
+            self.reply_mode(body, run, mode)
+            return
+        self.reply_good(body)
+
+    def reply_good(self, body: bytes) -> None:
         path = self.path.split("?", 1)[0]
         path = RUN_RE.sub("", path)
         if path.startswith("/v1/"):
@@ -602,7 +821,190 @@ class Recorder(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD":
+            self.write_quiet(data)
+
+    def write_quiet(self, data: bytes) -> None:
+        try:
             self.wfile.write(data)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+    def send_bytes(self, status: int, data: bytes, content_type: str, extra: list[tuple[str, str]] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Request-Id", "req_diff")
+        self.send_header("Connection", "close")
+        for name, value in extra or []:
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.write_quiet(data)
+
+    def reply_mode(self, body: bytes, run: str, mode: str) -> None:
+        """One reply shape for this case. Both builds share it, because the case does."""
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        if "bounced=1" in query:
+            # The 307 came back to this same gateway. Answer it, or it loops.
+            self.reply_good(body)
+            return
+        if mode == "redirect":
+            port = self.server.server_address[1]
+            path = self.path.split("?", 1)[0]
+            join = "&" if query else "?"
+            location = f"http://127.0.0.1:{port}{path}{('?' + query) if query else ''}{join}bounced=1"
+            self.send_response(307)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        if mode == "gzip":
+            accept = (self.headers.get("Accept-Encoding") or "").lower()
+            if "gzip" not in accept:
+                self.reply_good(body)
+                return
+            # Build the normal body, then compress it. The client asked for gzip.
+            raw = self.good_payload(body)
+            packed = gzip.compress(raw)
+            self.send_bytes(200, packed, "application/json", [("Content-Encoding", "gzip")])
+            return
+        if mode == "chunked-cut":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                # A chunk, then the connection closes with no last chunk.
+                self.write_quiet(b"5\r\nhello\r\n")
+            return
+        if mode.startswith("stream-"):
+            self.reply_stream(mode)
+            return
+        if mode.startswith("200-"):
+            data, content_type = shaped_body(mode)
+            self.send_bytes(200, data, content_type)
+            return
+        status, style, retry = parse_status_mode(mode)
+        data, content_type = error_body(style)
+        extra = [("Retry-After", "1")] if retry else None
+        self.send_bytes(status, data, content_type, extra)
+
+    def good_payload(self, body: bytes) -> bytes:
+        """The bytes reply_good would send, without writing them."""
+        path = self.path.split("?", 1)[0]
+        path = RUN_RE.sub("", path)
+        if path.startswith("/v1/"):
+            path = "/api" + path
+        payload = OK
+        if path.rstrip("/") in ("/api/v1/chat/completions", "/api/v1/completions") or path.endswith("/chat/completions"):
+            if b'"stream":true' in body.replace(b" ", b"") or b'"stream": true' in body:
+                payload = SSE
+            else:
+                payload = CHAT
+        elif path.endswith("/embeddings"):
+            payload = EMBED
+        elif path.rstrip("/") in ("/api/v1/models", "/v1/models"):
+            payload = CATALOG
+        elif "/models/" in path:
+            payload = MODEL
+        elif path.rstrip("/").endswith("/v1/me"):
+            payload = ME
+        elif path.rstrip("/").endswith("/v1/key"):
+            payload = KEY_INFO
+        elif path.rstrip("/").endswith("/v1/keys"):
+            payload = CREATED if self.command in ("POST", "PUT", "PATCH") else KEYS
+        elif path.rstrip("/").endswith("/v1/credits"):
+            payload = CREDITS
+        elif "analytics" in path or path.rstrip("/").endswith("/stats"):
+            payload = SUMMARY
+        elif "/logs" in path:
+            payload = LOGS
+        elif "preset" in path:
+            payload = PRESETS
+        elif path.rstrip("/").endswith(("/v1/providers", "/v1/transactions")):
+            payload = EMPTY
+        return payload.encode()
+
+    def reply_stream(self, mode: str) -> None:
+        kind = mode.split("-", 1)[1]
+        if kind == "nodone":
+            text = 'data: {"id":"chatcmpl-diff","choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n'
+        elif kind == "errorevent":
+            text = 'event: error\ndata: {"error":{"message":"boom"}}\n\n'
+        elif kind == "crlf":
+            text = 'data: {"id":"chatcmpl-diff","choices":[{"index":0,"delta":{"content":"ok"}}]}\r\n\r\ndata: [DONE]\r\n\r\n'
+        elif kind == "comments":
+            text = ': keep-alive\n\ndata: {"id":"chatcmpl-diff","choices":[{"index":0,"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+        elif kind == "multidata":
+            text = (
+                'data: {"id":"chatcmpl-diff","choices":[{"index":0,"delta":{"content":"a"}}]}\n'
+                'data: {"id":"chatcmpl-diff","choices":[{"index":0,"delta":{"content":"b"}}]}\n\n'
+                "data: [DONE]\n\n"
+            )
+        else:
+            text = ""
+        if kind == "splitchar":
+            first = b'data: {"id":"chatcmpl-diff","choices":[{"index":0,"delta":{"content":"o'
+            second = b'k"}}]}\n\ndata: [DONE]\n\n'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                for part in (first, second):
+                    self.write_quiet(f"{len(part):x}\r\n".encode())
+                    self.write_quiet(part + b"\r\n")
+                self.write_quiet(b"0\r\n\r\n")
+            return
+        self.send_bytes(200, text.encode(), "text/event-stream")
+
+
+def error_body(style: str) -> tuple[bytes, str]:
+    if style == "openai":
+        payload = {"error": {"message": "nope", "type": "invalid_request_error", "param": None, "code": "nope"}}
+        return json.dumps(payload).encode(), "application/json"
+    if style == "anthropic":
+        payload = {"type": "error", "error": {"type": "invalid_request_error", "message": "nope"}}
+        return json.dumps(payload).encode(), "application/json"
+    if style == "html":
+        return b"<html><body><h1>nope</h1></body></html>", "text/html"
+    if style == "empty":
+        return b"", "application/json"
+    payload = {"error": {"message": "nope", "type": "invalid_request", "code": "nope"}}
+    return json.dumps(payload).encode(), "application/json"
+
+
+def shaped_body(mode: str) -> tuple[bytes, str]:
+    kind = mode.split("-", 1)[1]
+    if kind == "empty":
+        return b"", "application/json"
+    if kind == "broken":
+        return b"{", "application/json"
+    if kind == "list":
+        return b"[1, 2]", "application/json"
+    if kind == "nulls":
+        return b'{"data": null, "id": null, "object": null}', "application/json"
+    if kind == "textnums":
+        return b'{"data": {"balance": "12.5", "total_tokens": "3"}}', "application/json"
+    if kind == "missing":
+        return b"{}", "application/json"
+    if kind == "huge":
+        return b'{"data": {"balance": 1e309, "n": -999999999999999999}}', "application/json"
+    if kind == "extra":
+        return b'{"ok": true, "data": {"id": "diff"}, "unknown_field": {"a": 1}}', "application/json"
+    # A name that contains a control character and an escape code, once parsed.
+    return json.dumps({"data": [{"id": "bad\u0001name\u001b[31m", "name": "line\nbreak"}]}).encode(), "application/json"
+
+
+def parse_status_mode(mode: str) -> tuple[int, str, bool]:
+    retry = mode.endswith("-retry")
+    text = mode[: -len("-retry")] if retry else mode
+    status_text, style = text.split("-", 1)
+    return int(status_text), style, retry
 
 
 class Gateway(ThreadingHTTPServer):
@@ -612,7 +1014,7 @@ class Gateway(ThreadingHTTPServer):
 
 
 def start_gateway() -> tuple[Gateway, int]:
-    records: dict = {"lock": threading.Lock(), "by_run": {}}
+    records: dict = {"lock": threading.Lock(), "by_run": {}, "mode": {}}
     server = Gateway(("127.0.0.1", 0), Recorder)
     server.records = records  # type: ignore[attr-defined]
     port = server.server_address[1]
@@ -713,6 +1115,9 @@ def normalise(text: str, homes: list[str], bins: list[str], ports: list[int], ve
     text = re.sub(r"/run/\d+/", "/run/PID/", text)
     # The client times the reply. The mock's body is fixed; this field is not.
     text = re.sub(r'("total_ms"\s*:\s*)\d+', r"\1TIME", text)
+    # An eval row times the call in a column of its own. 0ms and 1ms are the
+    # same wait.
+    text = re.sub(r"(?<=\t)\d+ms(?=\t)", "TIME", text)
     return text
 
 
@@ -765,6 +1170,10 @@ class Runner:
         home.mkdir(parents=True)
         try:
             write_config(home, case["config"], base)
+            store = self.gateway.records  # type: ignore[attr-defined]
+            with store["lock"]:
+                store["mode"][run] = case.get("reply", "good")
+            before = snapshot(home)
             # A missing config still has to name the fake gateway. The flag does
             # that when the command accepts it; otherwise the env does, which is
             # the same channel as ANYROUTER_BASE_URL in the config resolver.
@@ -797,7 +1206,8 @@ class Runner:
             files = snapshot(home)
             reqs = take_records(self.gateway, run)
             return {"code": code, "out": out.decode("utf-8", "replace"),
-                    "err": err.decode("utf-8", "replace"), "files": files, "reqs": reqs, "home": str(home)}
+                    "err": err.decode("utf-8", "replace"), "files": files, "reqs": reqs,
+                    "home": str(home), "wrote": files != before}
         finally:
             shutil.rmtree(parent, ignore_errors=True)
 
@@ -808,7 +1218,7 @@ class Runner:
         run = f"{case['i']:08x}{self.port:04x}"
         rust = self.execute(self.rust, case, run)
         blood = self.execute(self.blood, case, run)
-        return self.compare(case, rust, blood)
+        return self.compare(case, rust, blood), rust_stats(case, rust)
 
     def compare(self, case: dict, rust: dict, blood: dict) -> dict | None:
         homes = [rust["home"], blood["home"]]
@@ -844,7 +1254,7 @@ def shorten(runner: Runner, case: dict, cause: str) -> list[str]:
         trial_case = dict(case)
         trial_case["argv"] = trial
         # A new index would change the run id only; compare does not care.
-        found = runner.diff_case(trial_case)
+        found, _stats = runner.diff_case(trial_case)
         return found is not None and found["cause"] == cause
 
     n = 2
@@ -893,7 +1303,7 @@ def render_group(group: dict, total_cases: int) -> str:
         f"cause ({group['count']} of {total_cases})",
         f"  repeat: python3 compare/diff.py --seed {group['seed']} --count {group['ran']} --only {case['i']}",
         f"  short:  anyr {' '.join(group['short']) if group['short'] else '(no words)'}",
-        f"  config: {case['config']}  stdin: {clip(repr(case['stdin']), 80)}",
+        f"  config: {case['config']}  reply: {case.get('reply', 'good')}  stdin: {clip(repr(case['stdin']), 80)}",
         f"  exit: rust={rust['code']} blood={blood['code']}",
     ]
     lines += show_side("stdout", rust["out"], blood["out"])
@@ -915,6 +1325,62 @@ def render_group(group: dict, total_cases: int) -> str:
                 lines += show_side(name, rust["files"][name], blood["files"][name])
                 break
     return "\n".join(lines)
+
+
+def rust_stats(case: dict, rust: dict) -> dict:
+    verb = ""
+    for word in case["argv"]:
+        if word and not word.startswith("-"):
+            verb = word
+            break
+    paths = []
+    for record in rust["reqs"]:
+        path = record["path"].split("?", 1)[0]
+        path = RUN_RE.sub("/api/r/RUN", path)
+        paths.append(f"{record['method']} {path}")
+    return {"code": rust["code"], "reqs": len(rust["reqs"]), "wrote": rust["wrote"],
+            "verb": verb, "paths": paths}
+
+
+def print_summary(cases: list[dict], stats: list[dict], surface: dict, elapsed: float) -> bool:
+    """How the Rust build ended. Returns False when too few commands did any work."""
+    codes: dict[str, int] = {}
+    asked = 0
+    wrote = 0
+    either = 0
+    paths: set[str] = set()
+    past: set[str] = set()
+    alias_of = surface.get("alias_of") or {}
+    for row in stats:
+        code = row["code"]
+        label = "timeout" if code is None else str(code)
+        codes[label] = codes.get(label, 0) + 1
+        if row["reqs"]:
+            asked += 1
+        if row["wrote"]:
+            wrote += 1
+        if row["reqs"] or row["wrote"]:
+            either += 1
+        paths.update(row["paths"])
+        canon = alias_of.get(row["verb"], row["verb"])
+        if code not in (None, 2):
+            past.add(canon)
+    order = sorted(codes, key=lambda item: (item == "timeout", item))
+    print("rust exits: " + " ".join(f"{label}={codes[label]}" for label in order))
+    print(f"rust sent a request: {asked}/{len(cases)}")
+    print(f"rust wrote a file: {wrote}/{len(cases)}")
+    print(f"rust request or file: {either}/{len(cases)}")
+    print(f"rust methods: {len(paths)}")
+    for pair in sorted(paths):
+        print(f"  {pair}")
+    commands = [name for name in surface.get("commands") or [] if name not in BANNED_VERBS]
+    never = [name for name in commands if name not in past]
+    print("verbs that never got past a usage error: " + (", ".join(never) if never else "(none)"))
+    print(f"{len(cases)} commands took {elapsed:.1f}s")
+    if cases and either * 2 < len(cases):
+        print("too few commands reached the gateway or wrote a file")
+        return False
+    return True
 
 
 def version_of(binary: Path) -> str:
@@ -968,20 +1434,24 @@ def main() -> None:
     done = {"n": 0}
     lock = threading.Lock()
     diffs = []
+    stats = []
 
     def one(case: dict):
-        found = runner.diff_case(case)
+        found, row = runner.diff_case(case)
         with lock:
             done["n"] += 1
             if done["n"] % 100 == 0 or done["n"] == len(cases):
                 print(f"compared {done['n']}/{len(cases)}", file=sys.stderr)
-        return found
+        return found, row
 
     try:
+        started = time.perf_counter()
         with ThreadPoolExecutor(max(1, args.jobs)) as pool:
-            for found in pool.map(one, cases):
+            for found, row in pool.map(one, cases):
+                stats.append(row)
                 if found:
                     diffs.append(found)
+        elapsed = time.perf_counter() - started
         groups: dict[str, dict] = {}
         for found in diffs:
             group = groups.get(found["cause"])
@@ -1006,6 +1476,7 @@ def main() -> None:
             print()
         print(f"{len(diffs)} differences in {len(ordered)} causes "
               f"({len(cases)} commands, seed {args.seed})")
+        covered = print_summary(cases, stats, surface, elapsed)
         if args.out:
             payload = {
                 "seed": args.seed,
@@ -1022,7 +1493,7 @@ def main() -> None:
             }
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        if ordered:
+        if ordered or not covered:
             sys.exit(1)
     finally:
         gateway.shutdown()
