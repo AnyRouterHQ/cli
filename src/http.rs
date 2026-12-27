@@ -251,9 +251,8 @@ pub(crate) fn builder_for(url: &str) -> ureq::AgentBuilder {
         return builder;
     };
     let (sign_in, server) = proxy_parts(&value);
-    let sign_in = sign_in.map(|(user, password)| {
-        format!("{}:{}", percent_decode(user), percent_decode(password))
-    });
+    let sign_in = sign_in
+        .map(|(user, password)| format!("{}:{}", percent_decode(user), percent_decode(password)));
     // ureq takes the two as written, and signs in only on a CONNECT.
     let decoded = match &sign_in {
         Some(both) => format!("http://{both}@{server}"),
@@ -503,7 +502,9 @@ fn read_reply(service: &str, resp: ureq::Response) -> Result<(u16, String), Stri
                 }
                 _ => e.to_string(),
             };
-            Err(format!("Could not read the reply from {service}: {url}: {why}"))
+            Err(format!(
+                "Could not read the reply from {service}: {url}: {why}"
+            ))
         }
         Err(_) => Ok((status, String::new())),
     }
@@ -1247,7 +1248,7 @@ pub fn fetch_model_window(
     Ok(value
         .get("context_length")
         .or_else(|| value.pointer("/top_provider/context_length"))
-        .and_then(|v| v.as_i64())
+        .and_then(whole_number)
         .filter(|n| *n > 0)
         .map_or(ModelWindow::Unlisted, ModelWindow::Known))
 }
@@ -1281,6 +1282,12 @@ pub fn most_used_model_id(models: &[CatalogModel]) -> Option<String> {
     })
 }
 
+/// A JSON count as i64, held at the top of the range rather than wrapped to -1.
+pub(crate) fn whole_number(v: &serde_json::Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_u64().map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
+}
+
 pub(crate) fn parse_models_body(body: &str) -> Result<Vec<CatalogModel>, String> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|e| format!("Invalid models response: {e}"))?;
@@ -1304,14 +1311,12 @@ pub(crate) fn parse_models_body(body: &str) -> Result<Vec<CatalogModel>, String>
                     .get("owned_by")
                     .and_then(|v| v.as_str())
                     .map(str::to_string),
-                context_length: item.get("context_length").and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_u64().map(|n| n as i64))
-                        .or_else(|| v.as_f64().map(|n| n as i64))
-                }),
+                context_length: item
+                    .get("context_length")
+                    .and_then(|v| whole_number(v).or_else(|| v.as_f64().map(|n| n as i64))),
                 max_completion_tokens: item
                     .pointer("/top_provider/max_completion_tokens")
-                    .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|n| n as i64))),
+                    .and_then(whole_number),
                 capabilities: item
                     .get("capabilities")
                     .and_then(|v| v.as_array())

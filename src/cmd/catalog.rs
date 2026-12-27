@@ -114,7 +114,11 @@ pub(crate) fn apply(models: &[Value], f: &Filter) -> Vec<Value> {
                 )
         }),
         Some("context") => crate::sort::sort_by_key(&mut out, |m| {
-            std::cmp::Reverse(m.get("context_length").and_then(Value::as_i64).unwrap_or(0))
+            std::cmp::Reverse(
+                m.get("context_length")
+                    .and_then(crate::http::whole_number)
+                    .unwrap_or(0),
+            )
         }),
         Some("new") => crate::sort::sort_by_key(&mut out, |m| {
             std::cmp::Reverse(m.get("created").and_then(Value::as_i64).unwrap_or(0))
@@ -146,7 +150,7 @@ pub(crate) fn table_rows(models: &[Value]) -> Vec<Vec<String>> {
             vec![
                 text(m.get("id")),
                 model_type(m).to_string(),
-                context_label(m.get("context_length").and_then(Value::as_i64)),
+                context_label(m.get("context_length").and_then(crate::http::whole_number)),
                 usd_per_m(price(m, "input_per_1m")),
                 usd_per_m(price(m, "output_per_1m")),
                 if is_free(m) { "free" } else { "" }.to_string(),
@@ -216,7 +220,7 @@ pub(crate) fn render_detail(m: &Value) -> String {
     line("owner", text(m.get("owned_by")));
     line(
         "context",
-        context_label(m.get("context_length").and_then(Value::as_i64)),
+        context_label(m.get("context_length").and_then(crate::http::whole_number)),
     );
     let modalities = |k: &str| {
         m.pointer(&format!("/architecture/{k}"))

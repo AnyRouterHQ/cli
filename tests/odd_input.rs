@@ -206,7 +206,12 @@ fn a_failed_turn_in_the_chat_prompt_prints_no_control_bytes() {
 #[test]
 fn a_full_disk_exits_1_with_one_line() {
     let h = home();
-    let full = || std::fs::File::options().write(true).open("/dev/full").unwrap();
+    let full = || {
+        std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
     let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n";
     let (base, _requests) = common::serve(vec![(200, sse.into())]);
     let chat = ["chat", "hi", "--key", KEY, "--base-url", &base];
@@ -360,7 +365,8 @@ fn a_reply_cut_off_in_the_middle_is_an_error() {
     }
 
     // A finish reason ends a reply too, with or without `[DONE]`.
-    let done = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n";
+    let done =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n";
     let out = run(&["chat", "hi"], format!("{OK_HEAD}\r\n{done}"));
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
@@ -403,7 +409,8 @@ fn through_proxy(value: &str, seen: std::sync::mpsc::Receiver<String>) -> String
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{value}: {}", stderr(&out));
-    seen.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+    seen.recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap()
 }
 
 #[test]
@@ -413,7 +420,10 @@ fn a_proxy_at_an_ipv6_address_is_used() {
         return;
     };
     let head = through_proxy(&format!("http://{at}"), seen);
-    assert!(head.starts_with("GET http://gateway.invalid/api/v1/credits "), "{head}");
+    assert!(
+        head.starts_with("GET http://gateway.invalid/api/v1/credits "),
+        "{head}"
+    );
 }
 
 /// `user:pass@` in the proxy URL is how every client is told to sign in to a
@@ -435,7 +445,9 @@ fn a_proxy_user_and_password_are_sent_to_the_proxy() {
         .args(["--base-url", "https://gateway.invalid/api"])
         .output()
         .unwrap();
-    let head = seen.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let head = seen
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
     assert!(head.starts_with("CONNECT "), "{head}");
     assert!(head.to_ascii_lowercase().contains(want), "{head}");
     // Neither half of the password is in the error.
@@ -459,4 +471,25 @@ fn a_redirect_is_not_followed_with_the_proxy_password() {
     let wait = std::time::Duration::from_secs(5);
     assert!(seen.recv_timeout(wait).unwrap().starts_with("GET "));
     assert!(seen.try_recv().is_err(), "the redirect was followed");
+}
+
+/// A number past i64 must not wrap round to -1.
+#[test]
+fn a_huge_context_length_stays_huge() {
+    let max = u64::MAX;
+    let body = format!(
+        r#"{{"data":[{{"id":"a/big","context_length":{max},"top_provider":{{"max_completion_tokens":{max}}}}}]}}"#
+    );
+    for json in [false, true] {
+        let (base, _requests) = common::serve(vec![(200, body.clone()); 3]);
+        let mut args = vec!["models", "--key", KEY, "--base-url", &base];
+        if json {
+            args.push("--json");
+        }
+        let out = anyr(&home(), &args);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("a/big"), "{text}");
+        assert!(!text.contains("-1"), "{text}");
+    }
 }
