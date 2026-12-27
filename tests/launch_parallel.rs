@@ -2,14 +2,12 @@
 //! answers only once every expected request is in flight, and only waits a
 //! second: that is shorter than any one lookup's own limit, so a client that
 //! sends the next request after the previous reply can never collect them.
-#![cfg(unix)]
 
 mod common;
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -120,9 +118,7 @@ fn gate(expected: &[&str]) -> Gate {
 fn launch(home: &Path, base: &str, args: &[&str]) -> (i32, String, String) {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let agent = bin.join("claude");
-    std::fs::write(&agent, "#!/bin/sh\necho AGENT-STARTED\n").unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::install_agent(&bin, "claude", "stdout AGENT-STARTED\n");
     let config = home.join(".anyrouter");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
@@ -133,9 +129,11 @@ fn launch(home: &Path, base: &str, args: &[&str]) -> (i32, String, String) {
         ),
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
-        .env_clear()
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
+    cmd.env_clear();
+    common::keep_spawn_env(&mut cmd);
+    let out = cmd
+        .env("PATH", common::path_with(&bin))
         .env("HOME", home)
         .env("ANYROUTER_HOME", &config)
         .env("ANYR_NO_UPDATE", "1")
