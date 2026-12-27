@@ -7,7 +7,7 @@ const SCOPES: str = "read:presets and write:presets"
 
 const USAGE_LINE: str = "Usage: {bin} presets [list|show <slug>|create <slug> --model a,b|edit <slug>|rm <slug> --yes] [--json]"
 
-fn path_for(slug: str) -> str {
+pub fn path_for(slug: str) -> str {
     let part = anyr.api.encode(slug)
     "/v1/presets/$part"
 }
@@ -324,16 +324,23 @@ pub fn verify_for_launch(parsed: anyr.parse.ParsedArgs, base: str, api_key: str,
     let key: str = ctx.management_key.clone() ?? api_key.clone()
     let url = anyr.http.join_api(base, path_for(slug))
     let status: u16 = 0
+    let failed = ""
     try {
         let reply = anyr.http.http_get_timeout(url, .Some(key.clone()), anyr.launch_cache.LOOKUP_CAP_MS)?
         status = reply.status
     } catch {
         // A gateway that does not answer is no reason to hold the launch.
-        anyr.exit.Fail { message, .. } => {
-            let note = anyr.term.dim("note:")
-            std.sys.Stdio.eprintln("$note could not check preset \"$slug\" ($message); launching anyway. A missing preset fails on the first request.")
-            return
-        }
+        anyr.exit.Fail { message, .. } => { failed = message.clone() }
+    }
+    finish_verify(slug, has_management, status, failed)?
+}
+
+/// The preset check once the reply (or the reason there is none) is in hand.
+pub fn finish_verify(slug: str, has_management: bool, status: u16, failed: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !failed.is_empty() {
+        let note = anyr.term.dim("note:")
+        std.sys.Stdio.eprintln("$note could not check preset \"$slug\" ($failed); launching anyway. A missing preset fails on the first request.")
+        return
     }
     if status >= 200 && status <= 299 { return }
     let bin = anyr.help.invoked_bin()

@@ -3,7 +3,7 @@
 namespace anyr.preflight
 
 /// Longer than this and the upstream is only slow, not refusing.
-const BLOCK_MS: u64 = 3_500
+pub const BLOCK_MS: u64 = 3_500
 
 fn origin(base: str) -> str {
     let b = anyr.spawn.trim_end_slashes(base)

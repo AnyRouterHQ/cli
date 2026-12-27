@@ -57,15 +57,8 @@ fn strategy(tool: str) -> anyr.agents.Strategy {
 
 /// Decide without touching the network unless every local opt-out is clear.
 pub fn decide(input: DecideInput) -> Decision needs { anyr.Cli } {
-    if input.no_mcp_flag { return Decision.Off { why: "--no-mcp" } }
-    if input.mcp_auto is .Some(on) {
-        if !on { return Decision.Off { why: "mcp.auto is off on this machine (`anyr mcp auto on`)" } }
-    }
-    if strategy(input.tool) is .Unsupported(why) { return Decision.Off { why: why.clone() } }
-    let cache: Option<str> = match input.cache_dir {
-        .Some(d) => .Some(anyr.lu.join(d, CACHE_FILE))
-        .None => .None
-    }
+    if opt_out(input) is .Some(d) { return d }
+    let cache = cache_path(input)
     let key = cache_key(input.base, input.key)
     let cached: Option<Lookup> = .None
     if cache is .Some(p) { cached = read_cache(p, key, anyr.launch_cache.now_secs()) }
@@ -78,6 +71,48 @@ pub fn decide(input: DecideInput) -> Decision needs { anyr.Cli } {
             fetched
         }
     }
+    from_lookup(input, looked)
+}
+
+/// True when `decide` will ask the gateway. A cache hit, a dry run and an opt-out do not.
+pub fn will_fetch(input: DecideInput) -> bool needs { anyr.Cli } {
+    if opt_out(input).is_some() { return false }
+    let cache = cache_path(input)
+    let key = cache_key(input.base, input.key)
+    if cache is .Some(p) {
+        if read_cache(p, key, anyr.launch_cache.now_secs()).is_some() { return false }
+    }
+    if input.dry_run { return false }
+    true
+}
+
+/// `decide` when the gateway reply was already collected on another thread.
+pub fn decide_fetched(input: DecideInput, got: anyr.http.Fetched) -> Decision needs { anyr.Cli } {
+    let looked = lookup_from_fetched(got)
+    if cache_path(input) is .Some(p) {
+        write_cache(p, cache_key(input.base, input.key), looked, anyr.launch_cache.now_secs())
+    }
+    from_lookup(input, looked)
+}
+
+fn cache_path(input: DecideInput) -> Option<str> {
+    match input.cache_dir {
+        .Some(d) => .Some(anyr.lu.join(d, CACHE_FILE))
+        .None => .None
+    }
+}
+
+/// A decision that does not ask the gateway, or none when the lookup still might.
+fn opt_out(input: DecideInput) -> Option<Decision> {
+    if input.no_mcp_flag { return .Some(Decision.Off { why: "--no-mcp" }) }
+    if input.mcp_auto is .Some(on) {
+        if !on { return .Some(Decision.Off { why: "mcp.auto is off on this machine (`anyr mcp auto on`)" }) }
+    }
+    if strategy(input.tool) is .Unsupported(why) { return .Some(Decision.Off { why: why.clone() }) }
+    .None
+}
+
+fn from_lookup(input: DecideInput, looked: Lookup) -> Decision {
     match looked.setting {
         .Some(s) => match s {
             .Search => Decision.On { url: search_url(input.base) }
@@ -119,23 +154,35 @@ fn fetch_enabled(base: str, key: str) -> Lookup needs { anyr.Cli } {
     let url = anyr.http.join_api(base, "/v1/mcp/config")
     try {
         let reply = anyr.http.http_get_timeout(url, .Some(key.clone()), anyr.launch_cache.LOOKUP_CAP_MS)?
-        let status = reply.status
-        if status >= 200 && status <= 299 {
-            let found: Option<Setting> = match anyr.lu.parse(reply.body) {
-                .Some(v) => parse_setting(v)
-                .None => .None
-            }
-            return match found {
-                .Some(s) => Lookup { setting: .Some(s) }
-                .None => lookup_error("unexpected response")
-            }
-        }
-        if status == 401 { return lookup_error("the key was rejected (HTTP 401)") }
-        if status == 403 || status == 404 { return Lookup { setting: .Some(.Absent) } }
-        lookup_error("HTTP $status")
+        reply_lookup(reply)
     } catch {
         anyr.exit.Fail { message, .. } => lookup_error(message)
     }
+}
+
+fn lookup_from_fetched(got: anyr.http.Fetched) -> Lookup {
+    // The worker already put the proxy note in `why`, the way `http_get_timeout` does.
+    match got.reply {
+        .Some(r) => reply_lookup(r)
+        .None => lookup_error(got.why)
+    }
+}
+
+fn reply_lookup(reply: anyr.http.Reply) -> Lookup {
+    let status = reply.status
+    if status >= 200 && status <= 299 {
+        let found: Option<Setting> = match anyr.lu.parse(reply.body) {
+            .Some(v) => parse_setting(v)
+            .None => .None
+        }
+        return match found {
+            .Some(s) => Lookup { setting: .Some(s) }
+            .None => lookup_error("unexpected response")
+        }
+    }
+    if status == 401 { return lookup_error("the key was rejected (HTTP 401)") }
+    if status == 403 || status == 404 { return Lookup { setting: .Some(.Absent) } }
+    lookup_error("HTTP $status")
 }
 
 fn enabled_of(v: std.json.Value) -> Option<bool> { anyr.lu.as_bool(anyr.lu.jget(v, "enabled")?) }

@@ -1390,6 +1390,11 @@ pub fn fetch_models_sorted(base_url: str, api_key: Option<str>, sort: str) -> Ve
 /// `fetch_models` with an overall timeout, for a launch that must not wait long.
 pub fn fetch_models_timeout(base_url: str, api_key: Option<str>, ms: u64) -> Vec<CatalogModel> needs { anyr.Cli } fails { anyr.exit.Fail } {
     let r = http_get_retrying_within(join_api(base_url, "/v1/models?privacy=0&sort=usage"), api_key, ms)?
+    models_from_reply(r)?
+}
+
+/// The catalog in one reply, or the same failure `fetch_models_timeout` raises.
+pub fn models_from_reply(r: Reply) -> Vec<CatalogModel> fails { anyr.exit.Fail } {
     if !r.is_success() { fail r.fail(anyr.exit.ERROR, status_failure("models", r.status)) }
     parse_models_body(r.body)?
 }
@@ -1408,6 +1413,11 @@ pub enum ModelWindow {
 pub fn fetch_model_window(base_url: str, api_key: Option<str>, id: str, ms: u64) -> ModelWindow needs { anyr.Cli } fails { anyr.exit.Fail } {
     let path = encode_path(id)
     let r = http_get_retrying_within(join_api(base_url, "/v1/models/$path"), api_key, ms)?
+    model_window_from(r)?
+}
+
+/// What one `GET /v1/models/{id}` reply says. A transport failure never reaches here.
+pub fn model_window_from(r: Reply) -> ModelWindow fails { anyr.exit.Fail } {
     if r.status == 404 { return .NotFound }
     if !r.is_success() { fail r.fail(anyr.exit.ERROR, status_failure("model", r.status)) }
     let v = parse_json(r, "model")?
@@ -1419,6 +1429,8 @@ pub fn fetch_model_window(base_url: str, api_key: Option<str>, id: str, ms: u64)
 }
 
 /// Percent-encode each path segment, keeping the slashes.
+pub fn encode_model_id(id: str) -> str { encode_path(id) }
+
 fn encode_path(id: str) -> str {
     let out = std.bytes.Bytes.new()
     let hex = "0123456789ABCDEF"
