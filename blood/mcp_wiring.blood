@@ -55,35 +55,33 @@ fn strategy(tool: str) -> anyr.agents.Strategy {
     }
 }
 
-/// Decide without touching the network unless every local opt-out is clear.
-pub fn decide(input: DecideInput) -> Decision needs { anyr.Cli } {
-    if opt_out(input) is .Some(d) { return d }
-    let cache = cache_path(input)
-    let key = cache_key(input.base, input.key)
-    let cached: Option<Lookup> = .None
-    if cache is .Some(p) { cached = read_cache(p, key, anyr.launch_cache.now_secs()) }
-    let looked: Lookup = match cached {
-        .Some(l) => Lookup { setting: l.setting, error: l.error.clone() }
-        .None => {
-            if input.dry_run { return .Unchecked }
-            let fetched = fetch_enabled(input.base, input.key)
-            if cache is .Some(p) { write_cache(p, key, fetched, anyr.launch_cache.now_secs()) }
-            fetched
-        }
-    }
-    from_lookup(input, looked)
+fn config_job(base: str, key: str) -> anyr.http.Job {
+    anyr.http.Job { call: anyr.http.Call { method: .Get, url: anyr.http.join_api(base, "/v1/mcp/config"), key: .Some(key.clone()), limits: anyr.http.Limits.within(anyr.launch_cache.LOOKUP_CAP_MS) } }
 }
 
-/// True when `decide` will ask the gateway. A cache hit, a dry run and an opt-out do not.
-pub fn will_fetch(input: DecideInput) -> bool needs { anyr.Cli } {
-    if opt_out(input).is_some() { return false }
-    let cache = cache_path(input)
-    let key = cache_key(input.base, input.key)
-    if cache is .Some(p) {
-        if read_cache(p, key, anyr.launch_cache.now_secs()).is_some() { return false }
+/// A decision that does not ask the gateway, or none when the lookup still must.
+fn local_decision(input: DecideInput) -> Option<Decision> needs { anyr.Cli } {
+    if opt_out(input) is .Some(d) { return .Some(d) }
+    if cache_path(input) is .Some(p) {
+        if read_cache(p, cache_key(input.base, input.key), anyr.launch_cache.now_secs()) is .Some(l) {
+            return .Some(from_lookup(input, Lookup { setting: l.setting, error: l.error.clone() }))
+        }
     }
-    if input.dry_run { return false }
-    true
+    if input.dry_run { return .Some(.Unchecked) }
+    .None
+}
+
+/// The MCP request `decide` would send, or none. No retry.
+pub fn fetch_job(input: DecideInput) -> Option<anyr.http.Job> needs { anyr.Cli } {
+    if local_decision(input).is_some() { return .None }
+    .Some(config_job(input.base, input.key))
+}
+
+/// Decide without touching the network unless every local opt-out is clear.
+pub fn decide(input: DecideInput) -> Decision needs { anyr.Cli } {
+    if local_decision(input) is .Some(d) { return d }
+    let got = anyr.http.send_together([config_job(input.base, input.key)])
+    decide_fetched(input, got[0].clone())
 }
 
 /// `decide` when the gateway reply was already collected on another thread.
@@ -149,16 +147,6 @@ pub fn search_url(base: str) -> str {
 }
 
 fn lookup_error(text: str) -> Lookup { Lookup { error: text.clone() } }
-
-fn fetch_enabled(base: str, key: str) -> Lookup needs { anyr.Cli } {
-    let url = anyr.http.join_api(base, "/v1/mcp/config")
-    try {
-        let reply = anyr.http.http_get_timeout(url, .Some(key.clone()), anyr.launch_cache.LOOKUP_CAP_MS)?
-        reply_lookup(reply)
-    } catch {
-        anyr.exit.Fail { message, .. } => lookup_error(message)
-    }
-}
 
 fn lookup_from_fetched(got: anyr.http.Fetched) -> Lookup {
     // The worker already put the proxy note in `why`, the way `http_get_timeout` does.

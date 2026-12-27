@@ -34,8 +34,8 @@ pub fn card(status: u16, body: str, retry_after: Option<u64>, tool: str, model: 
     .Some(anyr.exit.tag(code, text))
 }
 
-/// Probe `model` on `base`; fails only when it refused the launch.
-pub fn probe(base: str, key: str, tool: str, model: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+/// The probe request. One try: a timeout means the upstream is slow, not down.
+pub fn probe_job(base: str, key: str, model: str) -> anyr.http.Job {
     let url = anyr.http.join_api(base, "/v1/chat/completions")
     // WHY: a BYOK upstream rejects a high output ceiling before generating.
     let body = anyr.json.compact(anyr.lu.jobj([
@@ -43,27 +43,25 @@ pub fn probe(base: str, key: str, tool: str, model: str) needs { anyr.Cli } fail
         ("max_tokens", anyr.json.n(32000)),
         ("messages", anyr.json.array([anyr.lu.jobj([("role", anyr.json.s("user")), ("content", anyr.json.s("ping"))])])),
     ]))
-    let reply: Option<anyr.http.Reply> = .None
-    try {
-        reply = .Some(anyr.http.call(anyr.http.Call {
-            method: .Post
-            url
-            key: .Some(key.clone())
-            headers: [("Content-Type", "application/json")]
-            body: .Some(std.bytes.of_str(body))
-            limits: anyr.http.Limits.within(BLOCK_MS)
-        })?)
-    } catch {
-        anyr.exit.Fail { .. } => return
+    anyr.http.Job { call: anyr.http.Call { method: .Post, url, key: .Some(key.clone()), headers: [("Content-Type", "application/json")], body: .Some(std.bytes.of_str(body)), limits: anyr.http.Limits.within(BLOCK_MS) } }
+}
+
+/// A refusal, or none when the probe is missing, slow, or fine.
+pub fn probe_refusal(got: anyr.http.Fetched, tool: str, model: str, base: str) -> Option<anyr.exit.Fail> {
+    let r = match got.reply {
+        .Some(r) => r
+        .None => return .None
     }
-    let r = match reply {
-        .Some(r) => move r
-        .None => return
-    }
-    if r.status >= 200 && r.status < 300 { return }
+    if r.status >= 200 && r.status < 300 { return .None }
     let retry_after: Option<u64> = match r.header("retry-after") {
         .Some(v) => (try std.num.parse_u64(v.trim())).ok()
         .None => .None
     }
-    if card(r.status, r.body, retry_after, tool, model, base) is .Some(f) { fail anyr.exit.tag(f.code, f.message.clone()) }
+    card(r.status, r.body, retry_after, tool, model, base)
+}
+
+/// Probe `model` on `base`; fails only when it refused the launch.
+pub fn probe(base: str, key: str, tool: str, model: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let got = anyr.http.send_together([probe_job(base, key, model)])
+    if probe_refusal(got[0].clone(), tool, model, base) is .Some(f) { fail anyr.exit.tag(f.code, f.message.clone()) }
 }
