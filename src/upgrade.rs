@@ -746,7 +746,15 @@ const ANOTHER_UPDATE_RUNNING: &str = "another anyr update is running; try again 
 /// owner exits or is killed, so there is no staleness rule and the file is
 /// never deleted: unlinking it could free a newer owner.
 pub(crate) struct UpdateLock {
-    _file: fs::File,
+    file: fs::File,
+}
+
+impl Drop for UpdateLock {
+    /// Closing alone is late: a child another thread is starting holds a copy
+    /// of the open file until it execs, and the lock with it.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// Take the update lock without waiting. Err says why: another update holds
@@ -775,7 +783,7 @@ pub(crate) fn try_lock(env: &BTreeMap<String, String>) -> Result<UpdateLock, Str
     // The pid is for a human reading the file; nothing parses it.
     let _ = file.set_len(0);
     let _ = writeln!(file, "{}", std::process::id());
-    Ok(UpdateLock { _file: file })
+    Ok(UpdateLock { file })
 }
 
 /// `anyr update --auto`, run detached by `autoupdate::on_startup`. Checks
