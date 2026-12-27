@@ -102,3 +102,54 @@ fn a_base_url_without_a_host_is_refused_before_anything_is_sent() {
     check("config", anyr(&h, &["api", "/credits"]));
     check("config chat", anyr(&h, &["chat", "hi"]));
 }
+
+/// A variable or a file name in another encoding is ordinary on Unix. It is
+/// none of anyr's business, and the agent must get it byte for byte.
+#[cfg(unix)]
+#[test]
+fn bytes_that_are_not_utf8_do_not_crash_a_launch_and_reach_the_agent() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = home();
+    let seen = h.join("seen");
+    let agent = h.join("agent.sh");
+    std::fs::write(h.join("config.yaml"), "skills: off\n").unwrap();
+    std::fs::write(
+        &agent,
+        format!(
+            "#!/bin/sh\nprintf '%s' \"$ODD_BYTES\" > '{}'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (base, _requests) = common::serve(vec![(200, "{}".into()); 8]);
+    let odd = OsStr::from_bytes(b"a\xffz");
+
+    let out = command(&h)
+        .env("ODD_BYTES", odd)
+        .env(OsStr::from_bytes(b"ODD_\xfe"), "1")
+        .env("ANYR_NO_CATALOG", "1")
+        .args([
+            "codex",
+            "--yes",
+            "--no-mcp",
+            "--key",
+            KEY,
+            "--base-url",
+            &base,
+        ])
+        .arg("--command-path")
+        .arg(&agent)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(std::fs::read(&seen).unwrap(), b"a\xffz");
+
+    // anyr reads its own arguments as text, so say which one it cannot.
+    let out = command(&h).arg("chat").arg(odd).output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("not valid UTF-8"), "{}", stderr(&out));
+}

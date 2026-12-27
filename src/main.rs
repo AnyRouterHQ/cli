@@ -8,9 +8,17 @@ fn main() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    let code = anyr_cli::run(
-        std::env::args().skip(1).collect(),
-        std::env::vars().collect(),
-    );
+    // `std::env::args` panics on an argument that is not UTF-8.
+    let args: Result<Vec<String>, _> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect();
+    let code = match args {
+        Ok(args) => anyr_cli::run(args, anyr_cli::env_vars().collect()),
+        Err(arg) => {
+            eprintln!("error: the argument {arg:?} is not valid UTF-8");
+            anyr_cli::exit::USAGE
+        }
+    };
     std::process::exit(code);
 }

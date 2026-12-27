@@ -151,7 +151,7 @@ impl Drop for LiveTerminal {
 /// What the pickers draw with. Only the environment decides, never the
 /// window: a small window still gets the picker, as before.
 pub(crate) fn picker_caps() -> Caps {
-    let env: BTreeMap<String, String> = crate::sort::map(std::env::vars());
+    let env: BTreeMap<String, String> = crate::sort::map(crate::env_vars());
     Caps::detect(&env, true, 80, 24)
 }
 

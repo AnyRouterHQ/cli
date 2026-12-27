@@ -64,3 +64,9 @@ pub use parse::parse_cli_args;
 pub use spawn::{build_tool_env, redact_value, render_dry_run};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The environment as anyr reads it. A name or value that is not UTF-8 is left
+/// out (`std::env::vars` panics on one); an agent still inherits it unchanged.
+pub fn env_vars() -> impl Iterator<Item = (String, String)> {
+    std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+}

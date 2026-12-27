@@ -108,7 +108,9 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
         return ran.unwrap_or_else(|err| fail(&err));
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let argv0 = std::env::args().next();
+    let argv0 = std::env::args_os()
+        .next()
+        .and_then(|a| a.into_string().ok());
     #[cfg(target_arch = "wasm32")]
     let argv0: Option<String> = None;
     set_invoked_bin(resolve_bin(
