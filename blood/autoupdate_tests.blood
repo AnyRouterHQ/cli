@@ -1,0 +1,54 @@
+namespace anyr.autoupdate
+
+priv fn counter() -> std.cell.Cell<i32> { std.cell.Cell.new(0) }
+
+test "retry_sharing tries a held file again then uses it" {
+    let tries = counter()
+    let pauses = counter()
+    let got: Result<i32, std.sys.IoKind> = retry_sharing({ =>
+        let n = tries.get() + 1
+        tries.set(n)
+        if n <= 3 { .Err(std.sys.IoKind.Denied) } else { .Ok(9) }
+    }, { =>
+        pauses.set(pauses.get() + 1)
+        true
+    })
+    match got {
+        .Ok(n) => assert n == 9
+        .Err(_) => assert false
+    }
+    assert tries.get() == 4
+    assert pauses.get() == 3
+}
+
+test "retry_sharing returns any other error at once" {
+    let tries = counter()
+    let pauses = counter()
+    let got: Result<i32, std.sys.IoKind> = retry_sharing({ =>
+        tries.set(tries.get() + 1)
+        .Err(std.sys.IoKind.NotFound)
+    }, { =>
+        pauses.set(pauses.get() + 1)
+        false
+    })
+    match got {
+        .Err(kind) => assert kind is .NotFound
+        .Ok(_) => assert false
+    }
+    assert tries.get() == 1
+    assert pauses.get() == 0
+}
+
+test "retry_sharing stops when the wait is over" {
+    let tries = counter()
+    let got: Result<i32, std.sys.IoKind> = retry_sharing({ =>
+        tries.set(tries.get() + 1)
+        .Err(std.sys.IoKind.Denied)
+    }, { => false })
+    match got {
+        .Err(kind) => assert kind is .Denied
+        .Ok(_) => assert false
+    }
+    assert tries.get() == 1
+    assert BUSY_LIMIT_NS == 2_000_000_000
+}
