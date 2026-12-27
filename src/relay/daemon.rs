@@ -209,7 +209,7 @@ pub(super) fn logs(paths: &Paths, follow: bool, lines: usize, bin: &str) -> Resu
         if n > 0 {
             print!("{buf}");
             use std::io::Write as _;
-            let _ = std::io::stdout().flush();
+            let _ = crate::out::Stdout.flush();
             pos += n as u64;
         }
     }

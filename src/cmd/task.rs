@@ -152,7 +152,7 @@ fn call_stream(
         let _ = reader.read_to_string(&mut text);
         return Err(crate::http::status_error(status, &text));
     }
-    let (text, usage) = stream_reply_usage(io::BufReader::new(reader), &mut io::stdout().lock())?;
+    let (text, usage) = stream_reply_usage(io::BufReader::new(reader), &mut crate::out::Stdout)?;
     println!();
     let cost = match (price, usage) {
         (Some(p), Some((i, o))) => Some(p.cost(i, o)),

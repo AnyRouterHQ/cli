@@ -1,5 +1,9 @@
 //! AnyRouter native CLI library. Shared by the `anyr` binary and tests.
 
+// First, so its `print!` and `println!` reach every module below.
+#[macro_use]
+pub mod out;
+
 pub mod agents;
 pub mod api;
 pub mod artifact;

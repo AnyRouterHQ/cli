@@ -899,7 +899,7 @@ impl Session {
                     let reader = io::BufReader::new(reader);
                     let streamed = stream_live(
                         reader,
-                        &mut io::stdout().lock(),
+                        &mut crate::out::Stdout,
                         round,
                         &CANCEL,
                         show_reasoning,
@@ -910,7 +910,7 @@ impl Session {
                     Ok(reader) => {
                         let streamed = stream_live(
                             reader,
-                            &mut io::stdout().lock(),
+                            &mut crate::out::Stdout,
                             round,
                             &CANCEL,
                             show_reasoning,
@@ -974,7 +974,7 @@ Raise --max-turns to allow more."
             let results = agent.run_calls(
                 &streamed.tool_calls,
                 &mut io::stdin().lock(),
-                &mut io::stdout().lock(),
+                &mut crate::out::Stdout,
             );
             self.messages.extend(results);
         };
@@ -1132,7 +1132,7 @@ fn erase_rows(
 /// line right above that.
 fn erase_footer(rows: usize) {
     print!("\x1b[{}A\r\x1b[M\x1b[{}B", rows + 1, rows);
-    let _ = io::stdout().flush();
+    let _ = crate::out::Stdout.flush();
 }
 
 pub(crate) fn run_chat(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, String> {

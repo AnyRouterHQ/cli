@@ -20,5 +20,7 @@ fn main() {
             anyr_cli::exit::USAGE
         }
     };
+    // `exit` drops what is still buffered, and any error writing it.
+    let _ = std::io::Write::flush(&mut anyr_cli::out::Stdout);
     std::process::exit(code);
 }

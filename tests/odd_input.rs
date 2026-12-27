@@ -201,3 +201,76 @@ fn a_failed_turn_in_the_chat_prompt_prints_no_control_bytes() {
     pty.send(b"/exit\r");
     pty.finish();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_exits_1_with_one_line() {
+    let h = home();
+    let full = || std::fs::File::options().write(true).open("/dev/full").unwrap();
+    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n";
+    let (base, _requests) = common::serve(vec![(200, sse.into())]);
+    let chat = ["chat", "hi", "--key", KEY, "--base-url", &base];
+    for args in [&["--help"][..], &["version", "--json"], &chat] {
+        let out = command(&h).args(args).stdout(full()).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {}", stderr(&out));
+        let err = stderr(&out);
+        let lines: Vec<&str> = err.lines().filter(|l| !l.starts_with("warning:")).collect();
+        assert_eq!(
+            lines,
+            ["could not write output: No space left on device"],
+            "{args:?}"
+        );
+    }
+}
+
+/// libuv, expect and some CI runners leave the pipe they hand a child in
+/// non-blocking mode, so a write can be turned away with "try again".
+#[cfg(unix)]
+#[test]
+fn a_non_blocking_pipe_gets_the_whole_output() {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+
+    let h = home();
+    // Far more than a pipe holds.
+    let text = "x".repeat(1 << 20);
+    let json = format!("{{\"data\":\"{text}\"}}");
+    let sse = format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}}}}]}}\n\ndata: [DONE]\n\n"
+    );
+    for (args, reply, want) in [
+        (&["api", "/credits"][..], &json, format!("{json}\n")),
+        (&["chat", "hi"], &sse, format!("{text}\n")),
+    ] {
+        let (base, _requests) = common::serve(vec![(200, reply.clone())]);
+        let mut fds = [0; 2];
+        // SAFETY: pipe fills two descriptors that are wrapped right away.
+        let (mut reader, writer) = unsafe {
+            assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+            let flags = libc::fcntl(fds[1], libc::F_GETFL);
+            libc::fcntl(fds[1], libc::F_SETFL, flags | libc::O_NONBLOCK);
+            // The child must not hold the read end of its own pipe.
+            libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC);
+            (
+                std::fs::File::from_raw_fd(fds[0]),
+                std::fs::File::from_raw_fd(fds[1]),
+            )
+        };
+        let mut cmd = command(&h);
+        cmd.args(args)
+            .args(["--key", KEY, "--base-url", &base])
+            .stdout(writer)
+            .stderr(Stdio::piped());
+        let child = cmd.spawn().unwrap();
+        // The command holds a copy of the write end.
+        drop(cmd);
+        // Let the pipe fill before anything reads it.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let mut got = Vec::new();
+        reader.read_to_end(&mut got).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        assert_eq!(got.len(), want.len(), "{args:?}");
+        assert!(got == want.as_bytes(), "{args:?}");
+    }
+}
