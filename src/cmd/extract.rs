@@ -145,7 +145,7 @@ pub(crate) fn run_extract(
         .iter()
         .map(|p| read_file_capped(p))
         .collect::<Result<_, _>>()?;
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     ctx.key()?;
     let model = catalog_model_id(
         &get_string_flag(&parsed.flags, "model").unwrap_or_else(|| default_model(parsed, env)),

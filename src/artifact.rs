@@ -132,7 +132,7 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
             .copied()
             .ok_or_else(|| format!("{USAGE}Usage: {bin} artifact {verb} <{what}>"))
     };
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let outcome = match verb {
         "publish" => publish(&ctx, parsed, need("file|dir")?),
         "ls" | "list" => list(&ctx, parsed),

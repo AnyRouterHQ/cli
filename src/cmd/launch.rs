@@ -650,9 +650,10 @@ pub(crate) fn launch(
     // Reject a known Decisions model before acquiring a key or spawning a chat
     // agent. The explicit flag path is important for non-interactive callers:
     // they should get the routing error, not a login prompt first.
-    let guard_profile = stored.cloned().unwrap_or_else(|| {
-        default_profile_for_env(Some(&resolve_base_url(&parsed.flags, None)), None)
-    });
+    let guard_profile = match stored {
+        Some(profile) => profile.clone(),
+        None => default_profile_for_env(Some(&resolve_base_url(&parsed.flags, None)?), None),
+    };
     let guard_model =
         resolve_launch_model(&parsed.flags, existing.as_ref(), &guard_profile, tool_name);
     if is_systemone_model(&guard_model) {
@@ -698,7 +699,7 @@ pub(crate) fn launch(
     {
         (key, matches!(source, KeySource::Flag | KeySource::Env))
     } else {
-        let base = resolve_base_url(&parsed.flags, stored);
+        let base = resolve_base_url(&parsed.flags, stored)?;
         let acquired = acquire_api_key(&parsed.flags, env, &base, Some(tool_name))?;
         persist_login(parsed, env, &acquired.api_key, &acquired.source)?;
         (acquired.api_key, false)
@@ -707,7 +708,7 @@ pub(crate) fn launch(
     let stored = existing
         .as_ref()
         .and_then(|c| profile_for_agent(c, &parsed.flags, env, tool_name));
-    let base = resolve_base_url(&parsed.flags, stored);
+    let base = resolve_base_url(&parsed.flags, stored)?;
     let profile_name = get_string_flag(&parsed.flags, "profile")
         .or_else(|| env.get("ANYROUTER_PROFILE").cloned())
         .or_else(|| existing.as_ref().map(|c| c.active_profile.clone()))

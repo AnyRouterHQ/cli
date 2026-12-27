@@ -1511,7 +1511,7 @@ fn resolve_relay_device_id(
             &format!("`{bin} login`"),
         )
     })?;
-    let url = format!("{}/relay/devices", relay_api_base(parsed, env));
+    let url = format!("{}/relay/devices", relay_api_base(parsed, env)?);
     let (status, body) = crate::http::http_get(&url, Some(&api_key))?;
     let value: serde_json::Value = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
     let active_ids: Vec<&str> = value
@@ -1571,7 +1571,7 @@ fn set_relay_pool(
     let api_key = resolve_sk_ar_key(parsed, env).ok_or_else(|| {
         "Could not resolve an AnyRouter API key to change pool sharing.".to_string()
     })?;
-    let url = format!("{}/relay/devices/{device_id}", relay_api_base(parsed, env));
+    let url = format!("{}/relay/devices/{device_id}", relay_api_base(parsed, env)?);
     let body = json!({ "pool_enabled": enabled }).to_string();
     let (status, resp) = crate::http::http_patch(&url, Some(&api_key), Some(&body))?;
     if !(200..300).contains(&status) {
@@ -1588,14 +1588,17 @@ fn set_relay_pool(
 
 /// `…/api/v1` of the resolved base (`--base-url`, else the active profile,
 /// else prod), so staging and mock clouds get the relay's calls, not prod.
-fn relay_api_base(parsed: &crate::parse::ParsedArgs, env: &BTreeMap<String, String>) -> String {
+fn relay_api_base(
+    parsed: &crate::parse::ParsedArgs,
+    env: &BTreeMap<String, String>,
+) -> Result<String, String> {
     let path = crate::config::resolve_config_path(None, env);
     let cfg = crate::key::load_config_if_present(&path);
     let base = crate::key::resolve_base_url(
         &parsed.flags,
         cfg.as_ref().and_then(|c| c.profiles.get(&c.active_profile)),
-    );
-    format!("{}/v1", base.trim_end_matches('/'))
+    )?;
+    Ok(format!("{}/v1", base.trim_end_matches('/')))
 }
 
 /// The relay websocket for an API base: `https`→`wss`, `http`→`ws`.
@@ -2485,7 +2488,7 @@ fn run_foreground(f: Foreground<'_>) -> Result<i32, String> {
     let live_screen =
         live::wants_live_screen(f.quiet, f.detached, f.env.get("TERM").map(String::as_str));
 
-    let default_ws = relay_ws_url(&relay_api_base(f.parsed, f.env));
+    let default_ws = relay_ws_url(&relay_api_base(f.parsed, f.env)?);
     let ws_base = f
         .args
         .url
@@ -3572,12 +3575,11 @@ impl doctor::Probe for SystemProbe<'_> {
             .collect()
     }
     fn network(&self) -> Result<(), String> {
-        match crate::http::request(
-            "GET",
-            &format!("{}/health", relay_api_base(self.parsed, self.env)),
-        )
-        .timeout(DOCTOR_CLOUD_TIMEOUT)
-        .call()
+        let base =
+            relay_api_base(self.parsed, self.env).map_err(|e| crate::exit::classify(&e).1)?;
+        match crate::http::request("GET", &format!("{base}/health"))
+            .timeout(DOCTOR_CLOUD_TIMEOUT)
+            .call()
         {
             Ok(_) | Err(ureq::Error::Status(_, _)) => Ok(()),
             Err(e) => Err(e.to_string()),
@@ -3590,7 +3592,10 @@ impl doctor::Probe for SystemProbe<'_> {
                 None => doctor::Auth::None,
             };
         };
-        let url = format!("{}/relay/devices", relay_api_base(self.parsed, self.env));
+        let url = match relay_api_base(self.parsed, self.env) {
+            Ok(base) => format!("{base}/relay/devices"),
+            Err(e) => return doctor::Auth::Unverified(crate::exit::classify(&e).1),
+        };
         match crate::http::http_get_timeout(&url, Some(&key), DOCTOR_CLOUD_TIMEOUT) {
             Ok((s, _)) if (200..300).contains(&s) => doctor::Auth::KeyOk,
             Ok((s @ (401 | 403), _)) => doctor::Auth::KeyRejected(s),

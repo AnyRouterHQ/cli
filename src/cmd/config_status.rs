@@ -19,7 +19,7 @@ pub(crate) fn print_config_status(
     let cfg = load_config_if_present(path).unwrap_or_default();
     let profile = cfg.profiles.get(&cfg.active_profile);
     let key = resolve_api_key(&parsed.flags, env, profile);
-    let base = resolve_base_url(&parsed.flags, profile);
+    let base = resolve_base_url(&parsed.flags, profile)?;
     // Account and credits cost two network calls; a pipe or script gets the
     // local settings at once unless it asks with --verbose.
     let online = term::is_interactive() || parsed.flag_true("verbose");

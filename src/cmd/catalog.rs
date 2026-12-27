@@ -157,7 +157,7 @@ pub(crate) fn table_rows(models: &[Value]) -> Vec<Vec<String>> {
 
 pub(crate) fn run_list(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, String> {
     let filter = Filter::from_args(parsed)?;
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let body = get(&ctx, "/v1/models", false)?;
     let shown = apply(&rows(&body), &filter);
     if ctx.json {
@@ -174,7 +174,7 @@ pub(crate) fn run_show(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
     let Some(id) = parsed.passthrough.get(1).filter(|s| !s.is_empty()) else {
         return Err(hint("Usage: {bin} models show <id> [--json]"));
     };
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let model = fetch_one(&ctx, id)?;
     if ctx.json {
         print_json(&model);

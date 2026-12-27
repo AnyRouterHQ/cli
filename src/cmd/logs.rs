@@ -16,7 +16,7 @@ const HEADERS: &[&str] = &[
 ];
 
 pub(crate) fn run_logs(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, String> {
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let limit = parse_limit(
         get_string_flag(&parsed.flags, "limit").as_deref(),
         MAX_LIMIT,

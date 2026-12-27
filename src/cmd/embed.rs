@@ -137,7 +137,7 @@ pub(crate) fn run_embed(
         get_string_flag(&parsed.flags, "file").as_deref(),
         read_stdin,
     )?;
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     ctx.key()?;
     let model = match get_string_flag(&parsed.flags, "model") {
         Some(m) => m,

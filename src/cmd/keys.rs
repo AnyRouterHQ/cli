@@ -26,7 +26,7 @@ pub(crate) fn keys_credential(
     let name =
         get_string_flag(&parsed.flags, "profile").unwrap_or_else(|| cfg.active_profile.clone());
     let profile = profile_or_default(&cfg, &name, &parsed.flags, env)?;
-    let base = resolve_base_url(&parsed.flags, Some(&profile));
+    let base = resolve_base_url(&parsed.flags, Some(&profile))?;
     let api_key = resolve_api_key(&parsed.flags, env, Some(&profile))
         .ok_or_else(|| hint("No stored credential. Run \"{bin} login\" first."))?;
     Ok((path, cfg, base, api_key))
@@ -72,7 +72,7 @@ fn agent_mint_credential(
             )),
         )
     })?;
-    let base = resolve_base_url(&parsed.flags, Some(profile));
+    let base = resolve_base_url(&parsed.flags, Some(profile))?;
     Ok((path, cfg, base, cred, account))
 }
 
@@ -96,7 +96,7 @@ fn mutation_ctx(
     what: &str,
 ) -> Result<Ctx, String> {
     let mut ctx =
-        crate::api::management_ctx(&crate::api::context(parsed, env), what, "write:llm-keys")?;
+        crate::api::management_ctx(&crate::api::context(parsed, env)?, what, "write:llm-keys")?;
     ctx.base = base.to_string();
     Ok(ctx)
 }
@@ -611,7 +611,7 @@ fn run_keys_rotate(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Resul
     crate::api::require_yes_off_tty(parsed, &format!("Rotate key {needle}?"))?;
     let (path, _cfg, base, cred) = keys_credential(parsed, env)?;
     let mut mctx = crate::api::management_ctx(
-        &crate::api::context(parsed, env),
+        &crate::api::context(parsed, env)?,
         "key rotations",
         "write:llm-keys",
     )?;

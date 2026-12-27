@@ -17,7 +17,7 @@ pub(crate) fn run_usage(
         .as_ref()
         .and_then(|c| c.profiles.get(&c.active_profile));
     let key = resolve_api_key(&parsed.flags, env, profile).ok_or_else(no_key_error)?;
-    let base = resolve_base_url(&parsed.flags, profile);
+    let base = resolve_base_url(&parsed.flags, profile)?;
     let credits = fetch_credits(&base, &key)?;
     print!(
         "{}",

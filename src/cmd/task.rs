@@ -183,7 +183,7 @@ pub(crate) fn run_task(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
     if task.is_empty() {
         return Err(hint(USAGE_LINE));
     }
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let key = ctx.key()?.to_string();
     let cfg = load_config_if_present(&config_path(parsed, env));
     let default_model = cfg

@@ -106,7 +106,7 @@ pub fn run(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, S
 }
 
 /// Base URL, API key and management key for this invocation.
-pub(crate) fn context(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Ctx {
+pub(crate) fn context(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<Ctx, String> {
     let path = crate::config::resolve_config_path(
         get_string_flag(&parsed.flags, "config").as_deref(),
         env,
@@ -118,8 +118,8 @@ pub(crate) fn context(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Ct
             .unwrap_or_else(|| c.active_profile.clone());
         c.profiles.get(&name)
     });
-    Ctx {
-        base: resolve_base_url(&parsed.flags, profile),
+    Ok(Ctx {
+        base: resolve_base_url(&parsed.flags, profile)?,
         key: resolve_api_key(&parsed.flags, env, profile),
         management_key: env
             .get("ANYROUTER_MANAGEMENT_KEY")
@@ -127,7 +127,7 @@ pub(crate) fn context(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Ct
             .or_else(|| profile.and_then(|p| p.management_key.clone()))
             .filter(|k| !k.trim().is_empty()),
         json: parsed.flag_true("json"),
-    }
+    })
 }
 
 fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, String> {
@@ -136,7 +136,7 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
         print!("{}", help());
         return Ok(0);
     }
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
 
     // Raw: `api /path …` or `api METHOD /path …`.
     let method_word = args[0].to_ascii_uppercase();

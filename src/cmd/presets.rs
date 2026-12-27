@@ -266,7 +266,7 @@ pub(crate) fn run_presets(
             "{USAGE_LINE}\nunknown presets subcommand \"{verb}\""
         )));
     }
-    let mut ctx = context(parsed, env);
+    let mut ctx = context(parsed, env)?;
     // `--key ak_…` is a management key too.
     if ctx.management_key.is_none() && ctx.key.as_deref().is_some_and(|k| k.starts_with("ak_")) {
         ctx.management_key = ctx.key.clone();
@@ -430,7 +430,7 @@ pub(crate) fn verify_for_launch(
     api_key: &str,
     slug: &str,
 ) -> Result<(), String> {
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let has_management = ctx.management_key.is_some();
     let key = ctx.management_key.clone().unwrap_or_else(|| api_key.into());
     let ctx = Ctx {

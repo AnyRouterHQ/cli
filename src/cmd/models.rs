@@ -675,7 +675,7 @@ pub(crate) fn run_models(
         }
     }
     let key = resolve_api_key(&parsed.flags, env, profile);
-    let base = resolve_base_url(&parsed.flags, profile);
+    let base = resolve_base_url(&parsed.flags, profile)?;
     let flag_slots = [
         ("haiku", get_string_flag(&parsed.flags, "haiku")),
         ("sonnet", get_string_flag(&parsed.flags, "sonnet")),

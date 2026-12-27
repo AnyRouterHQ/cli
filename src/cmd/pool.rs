@@ -26,7 +26,7 @@ pub(crate) fn run_pool(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
             "Usage: {bin} pool <stats|providers|free|relay> [--json]",
         ));
     };
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     // All four endpoints are public: a key is sent when present, never required.
     let fetch = |path: &str| get(&ctx, path, false);
     match sub.as_str() {

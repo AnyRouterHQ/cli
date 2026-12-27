@@ -341,7 +341,7 @@ pub(crate) fn run_eval(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
     )?
     .unwrap_or(DEFAULT_CONCURRENCY);
     let prompts = load_prompts(parsed)?;
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let key = ctx.key()?.to_string();
     let url = join_api(&ctx.base, "/v1/chat/completions");
 

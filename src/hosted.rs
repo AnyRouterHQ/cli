@@ -49,7 +49,7 @@ pub(crate) fn session(
     let stored = config
         .as_ref()
         .and_then(|c| profile_for_agent(c, &parsed.flags, env, tool_name));
-    let base = resolve_base_url(&parsed.flags, stored);
+    let base = resolve_base_url(&parsed.flags, stored)?;
     let mut profile = stored
         .cloned()
         .unwrap_or_else(|| default_profile_for_env(Some(&base), Some(&key)));

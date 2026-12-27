@@ -83,7 +83,7 @@ pub(super) fn run(
     env: &BTreeMap<String, String>,
     cmd: Devices,
 ) -> Result<i32, String> {
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     match cmd {
         Devices::List => {
             let body = fetch(&ctx)?;
@@ -149,7 +149,7 @@ pub(super) fn run_models(
     parsed: &ParsedArgs,
     env: &BTreeMap<String, String>,
 ) -> Result<i32, String> {
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let body = fetch(&ctx)?;
     if ctx.json {
         print_json(&body);

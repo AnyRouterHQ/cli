@@ -33,7 +33,7 @@ pub(crate) fn run_mcp(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Re
     let args: Vec<&str> = parsed.passthrough.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["url"] => {
-            let url = mcp_url(&context(parsed, env).base);
+            let url = mcp_url(&context(parsed, env)?.base);
             if parsed.flag_true("json") {
                 print_json(&json!({ "url": url }));
             } else {
@@ -244,7 +244,7 @@ fn add(parsed: &ParsedArgs, env: &BTreeMap<String, String>, agent: &str) -> Resu
             AGENTS.join("|")
         )));
     }
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let url = mcp_url(&ctx.base);
     let print_only = parsed.flag_true("print");
     let token = if parsed.flag_true("show-key") {
@@ -360,7 +360,7 @@ fn auto(
 /// `mcp add grok` / `mcp remove grok`: the anyr-managed entry in Grok's config.
 fn grok(parsed: &ParsedArgs, env: &BTreeMap<String, String>, add: bool) -> Result<i32, String> {
     use crate::mcp_wiring::{grok_paths, sync_grok, GrokAuth, GrokSync};
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let path = crate::cmd::dispatch::config_path(parsed, env);
     let paths = grok_paths(env, &path).ok_or("cannot find Grok's home (set GROK_HOME)")?;
     let url = mcp_url(&ctx.base);
@@ -436,7 +436,7 @@ fn run_claude(
 }
 
 fn connections(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, String> {
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let body = get(&ctx, "/v1/connections", true)?;
     if ctx.json {
         print_json(&body);

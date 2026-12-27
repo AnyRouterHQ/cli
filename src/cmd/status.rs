@@ -329,7 +329,7 @@ fn build_view(
     let key = resolve_api_key(&parsed.flags, env, Some(&profile)).ok_or_else(|| {
         crate::exit::tag(crate::exit::AUTH, hint("Not signed in. Run: {bin} login"))
     })?;
-    let base_url = resolve_base_url(&parsed.flags, Some(&profile));
+    let base_url = resolve_base_url(&parsed.flags, Some(&profile))?;
     let (me, key_info) = std::thread::scope(|s| {
         let key_info = s.spawn(|| fetch_key_within(&base_url, &key, IDENTITY_TIMEOUT));
         let me = fetch_me_within(&base_url, &key, IDENTITY_TIMEOUT);
@@ -527,7 +527,7 @@ fn change_default_model(
 ) -> Result<(), String> {
     let (_, account, profile) = resolve_account(parsed, env, path)?;
     let key = resolve_api_key(&parsed.flags, env, Some(&profile));
-    let base = resolve_base_url(&parsed.flags, Some(&profile));
+    let base = resolve_base_url(&parsed.flags, Some(&profile))?;
     let id = pick(&profile, key.as_deref(), &base)?;
     save_profile_model_slot(
         load_config_if_present(path),

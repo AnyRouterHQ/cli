@@ -42,7 +42,7 @@ pub(crate) fn run_decision(
         None => None,
     };
     let api_key = resolve_api_key(&parsed.flags, env, profile).ok_or_else(no_key_error)?;
-    let base_url = resolve_base_url(&parsed.flags, profile);
+    let base_url = resolve_base_url(&parsed.flags, profile)?;
     let response = create_decision(&base_url, &api_key, &body)?;
 
     let rendered = if parsed.flag_true("json") {

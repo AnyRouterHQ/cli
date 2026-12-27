@@ -291,7 +291,7 @@ fn ensure_saved_login(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Re
     let stored = config
         .as_ref()
         .and_then(|c| profile_for_agent(c, &parsed.flags, &saved_only, "claude"));
-    let base = resolve_base_url(&parsed.flags, stored);
+    let base = resolve_base_url(&parsed.flags, stored)?;
     let acquired = acquire_api_key(&parsed.flags, &saved_only, &base, Some("claude"))?;
     persist_login(parsed, &saved_only, &acquired.api_key, &acquired.source).map(|_| ())
 }

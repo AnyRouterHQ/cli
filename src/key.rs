@@ -283,20 +283,50 @@ pub fn resolve_launch_model(
 /// command lists: `assert_known_flags` lets it through.
 pub const ENV_BASE_URL_FLAG: &str = "env-base-url";
 
+/// Whether `url` is `http(s)://` followed by a host. A URL parser reads
+/// `http:///api` and `http:/api` as the host `api`, so those must not reach it.
+fn has_host(url: &str) -> bool {
+    let Some((scheme, rest)) = url.trim().split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next(),
+        None => host.split(':').next(),
+    }
+    .unwrap_or_default();
+    !host.is_empty() && !host.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// The gateway: `--base-url`, then `ANYROUTER_BASE_URL`, then the account's
-/// `base_url`, then production.
+/// `base_url`, then production. One with no host is a usage error: the key must
+/// not be sent wherever a parser guesses it points.
 pub fn resolve_base_url(
     flags: &std::collections::HashMap<String, FlagValue>,
     profile: Option<&Profile>,
-) -> String {
-    for flag in ["base-url", ENV_BASE_URL_FLAG] {
-        if let Some(url) = get_string_flag(flags, flag) {
-            return url;
-        }
+) -> Result<String, String> {
+    let given = [
+        ("base-url", "--base-url"),
+        (ENV_BASE_URL_FLAG, "ANYROUTER_BASE_URL"),
+    ]
+    .into_iter()
+    .find_map(|(flag, from)| get_string_flag(flags, flag).map(|url| (url, from)));
+    let (url, from) = given.unwrap_or_else(|| {
+        let url = profile.map_or(DEFAULT_BASE_URL, Profile::base_url);
+        (url.to_string(), "base_url in the config")
+    });
+    if has_host(&url) {
+        return Ok(url);
     }
-    profile
-        .map(|p| p.base_url().to_string())
-        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
+    // The value is not repeated: it may hold a password.
+    Err(format!(
+        "{}The base URL from {from} has no host (expected one like {DEFAULT_BASE_URL})",
+        crate::cmd::dispatch::USAGE
+    ))
 }
 
 /// Best effort, for background readers (update checks, telemetry, completion).
@@ -447,6 +477,33 @@ or set ANYROUTER_API_KEY",
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_base_url_needs_a_host_after_two_slashes() {
+        for good in [
+            "http://127.0.0.1:1/api",
+            "HTTPS://anyrouter.dev",
+            "http://u:p@[::1]:2/api",
+        ] {
+            assert!(super::has_host(good), "{good}");
+        }
+        for bad in [
+            "http:///api",
+            "http:/api",
+            "http:api",
+            "http:\\\\api",
+            "http://\\api",
+            "http://\tapi/x",
+            "http://:80/api",
+            "http://user@/api",
+            "http://",
+            "api",
+            "localhost:3000/api",
+            "file://x/api",
+        ] {
+            assert!(!super::has_host(bad), "{bad}");
+        }
+    }
+
     #[test]
     fn dash_key_reads_stdin_so_the_secret_never_hits_argv() {
         let mut flags = HashMap::from([("key".to_string(), FlagValue::Value("-".into()))]);

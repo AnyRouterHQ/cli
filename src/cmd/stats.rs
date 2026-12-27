@@ -125,7 +125,7 @@ pub(crate) fn run_stats(
             ))
         })?;
     check_flags(parsed, report)?;
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let names: Vec<&str> = report.flags.iter().map(|(f, _)| *f).collect();
     let path = format!("/v1/{}{}", report.path, query(parsed, &names));
     let body = if report.private {

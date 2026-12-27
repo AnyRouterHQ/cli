@@ -130,7 +130,7 @@ pub(crate) fn tools(
     let query = query.join(" ");
     let max = if query.is_empty() { 1000 } else { SEARCH_MAX };
     let limit = parse_limit(get_string_flag(&parsed.flags, "limit").as_deref(), max)?;
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let tools = if query.is_empty() {
         let mut all = listed(&ctx)?;
         all.truncate(limit.map_or(all.len(), |n| n as usize));
@@ -208,7 +208,7 @@ pub(crate) fn call(
         ));
     }
     let arguments = arguments(name, raw)?;
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let mut direct = true;
     let mut tool = listed(&ctx)?.into_iter().find(|t| t.name == name);
     if tool.is_none() {

@@ -96,7 +96,7 @@ fn usage(msg: &str) -> String {
 
 /// BYOK routes take a management key (`ak_…`), not an inference key.
 fn mgmt_ctx(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<Ctx, String> {
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let Some(mk) = ctx.management_key.clone() else {
         return Err(crate::api::management_key_missing(
             "byok needs",
@@ -373,7 +373,7 @@ pub(crate) fn provider_rows(providers: &[Value], keys: Option<&[Value]>) -> Vec<
 }
 
 fn run_providers(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32, String> {
-    let plain = context(parsed, env);
+    let plain = context(parsed, env)?;
     let body = get(&plain, "/v1/byok/providers", false)?;
     if plain.json {
         crate::cmd::view::print_json(&body);

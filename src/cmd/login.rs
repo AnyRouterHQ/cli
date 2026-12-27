@@ -67,7 +67,7 @@ pub(crate) fn save_login_unless(
     let active = existing
         .as_ref()
         .and_then(|c| c.profiles.get(&c.active_profile));
-    let base = resolve_base_url(&parsed.flags, stored.or(active));
+    let base = resolve_base_url(&parsed.flags, stored.or(active))?;
     validate_key(&base, key)?;
     if cancelled() {
         return Err("Cancelled.".into());
@@ -242,7 +242,9 @@ fn offer_revoke_after_relogin(
     // DELETE /keys/{hash} refuses the sk-ar login key, so the revoke offer can
     // only be accepted here with an ak_ management key. Without one, fall back
     // to printing the command (the user can run it after exporting one).
-    let management_key = crate::api::context(parsed, env).management_key;
+    let management_key = crate::api::context(parsed, env)
+        .ok()
+        .and_then(|ctx| ctx.management_key);
     let interactive =
         management_key.is_some() && term::is_interactive() && !term::machine_output(parsed, env);
     let result = offer_revoke_previous(
@@ -302,7 +304,7 @@ pub(crate) fn run_login(
     let active = existing
         .as_ref()
         .and_then(|c| c.profiles.get(&c.active_profile));
-    let base = resolve_base_url(&parsed.flags, stored.or(active));
+    let base = resolve_base_url(&parsed.flags, stored.or(active))?;
     let acquired = acquire_api_key(&parsed.flags, env, &base, Some("cli"))?;
     persist_login(parsed, env, &acquired.api_key, &acquired.source)
 }

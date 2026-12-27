@@ -297,12 +297,12 @@ impl LauncherHost<'_> {
         crate::help::invoked_bin()
     }
 
-    fn key_and_base(&self, cfg: &Config) -> (Option<String>, String) {
+    fn key_and_base(&self, cfg: &Config) -> Result<(Option<String>, String), String> {
         let profile = cfg.profiles.get(&cfg.active_profile);
-        (
+        Ok((
             resolve_api_key(&self.parsed.flags, self.env, profile),
-            resolve_base_url(&self.parsed.flags, profile),
-        )
+            resolve_base_url(&self.parsed.flags, profile)?,
+        ))
     }
 
     fn gather(&self) -> Facts {
@@ -313,7 +313,10 @@ impl LauncherHost<'_> {
                 Some(format!("{}: {}", tilde(&self.path, self.env), e.detail)),
             ),
         };
-        let (key, base_url) = self.key_and_base(&cfg);
+        let (key, base_url, broken) = match self.key_and_base(&cfg) {
+            Ok((key, base)) => (key, base, broken),
+            Err(e) => (None, String::new(), Some(crate::exit::classify(&e).1)),
+        };
         // WHY: an agent launches with its own account's key, so the active
         // account's key says nothing about whether it can start.
         let ready = crate::agents::IDS
@@ -360,7 +363,9 @@ impl LauncherHost<'_> {
         {
             // A broken config names no gateway, so ask none.
             let Ok(cfg) = self.config() else { return };
-            let (key, base) = self.key_and_base(&cfg);
+            let Ok((key, base)) = self.key_and_base(&cfg) else {
+                return;
+            };
             crate::cmd::models::warm_picker_catalog(self.path.parent(), base, key, self.env);
             self.kick();
         }
@@ -381,7 +386,9 @@ impl LauncherHost<'_> {
         #[cfg(feature = "native")]
         {
             let Ok(cfg) = self.config() else { return };
-            let (key, base) = self.key_and_base(&cfg);
+            let Ok((key, base)) = self.key_and_base(&cfg) else {
+                return;
+            };
             if forget {
                 self.told = None;
             }
@@ -425,7 +432,7 @@ impl LauncherHost<'_> {
 
     fn pick_model(&mut self, setting: Option<Setting>) -> Result<Vec<Msg>, String> {
         let cfg = self.config()?;
-        let (key, base) = self.key_and_base(&cfg);
+        let (key, base) = self.key_and_base(&cfg)?;
         let models = models_for_picker(self.path.parent(), &base, key.as_deref(), self.env);
         let shared = cfg
             .profiles
@@ -452,7 +459,7 @@ impl LauncherHost<'_> {
     /// Ask the gateway on a worker, so the screen stays live meanwhile. A
     /// driver that no worker can wake (typed lines) waits for the answer.
     fn suggest_team(&mut self, agent: &'static Agent) -> Result<Vec<Msg>, String> {
-        let (key, base) = self.key_and_base(&self.config()?);
+        let (key, base) = self.key_and_base(&self.config()?)?;
         let ask = move || match crate::team::suggest(agent.id, &base, key.as_deref()) {
             Ok(team) => Msg::Suggested(agent, team),
             Err(why) => Msg::Notice(why),
@@ -643,7 +650,10 @@ impl LauncherHost<'_> {
             Ok(cfg) => cfg,
             Err(e) => return Ok(vec![Msg::DeviceDone(Err(e.to_string()))]),
         };
-        let base = self.key_and_base(&cfg).1;
+        let base = match self.key_and_base(&cfg) {
+            Ok((_, base)) => base,
+            Err(e) => return Ok(vec![Msg::DeviceDone(Err(crate::exit::classify(&e).1))]),
+        };
         let browser = crate::auth::browser_likely_available(self.env);
         self.login_worker(LoginJob::Device { base, browser }, account, agent);
         Ok(Vec::new())
@@ -1033,8 +1043,7 @@ impl LauncherHost<'_> {
             Some(why) if self.told.as_deref() == Some(&why) => {}
             Some(why) => {
                 // An unreadable file already shows its own notice on every screen.
-                if let Ok(cfg) = self.config() {
-                    let base = self.key_and_base(&cfg).1;
+                if let Some(Ok((_, base))) = self.config().ok().map(|cfg| self.key_and_base(&cfg)) {
                     msgs.push(Msg::Notice(account_notice(&why, &base)));
                     self.told = Some(why);
                 }

@@ -348,7 +348,7 @@ fn publish_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<
         Some(_) => None,
         None => Some(read_document(args.get(1))?),
     };
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
 
     let schema_path = format!("/v1/apps/{app}/schema");
     let spec = match call(&ctx, "GET", &schema_path, None, &[], false)? {
@@ -493,7 +493,7 @@ fn apps_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32
         )));
     }
     let app = app_arg(args.get(1), &format!("{bin} apps {verb} <app>"))?;
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let id = |i: usize| -> Result<&str, String> {
         args.get(i)
             .copied()

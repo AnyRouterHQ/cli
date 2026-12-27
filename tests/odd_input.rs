@@ -1,0 +1,104 @@
+//! Odd input a real shell, proxy or server can hand anyr. Everything runs
+//! against fakes on loopback; nothing leaves the machine.
+#![cfg(feature = "native")]
+
+mod common;
+
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use common::KEY;
+
+/// `anyr` with a home of its own and none of the caller's gateway or proxy
+/// variables.
+fn command(home: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
+    for var in [
+        "ANYROUTER_API_KEY",
+        "ANYROUTER_BASE_URL",
+        "ANYR_OUTPUT",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.env("HOME", home)
+        .env("ANYROUTER_HOME", home)
+        .env("ANYR_NO_UPDATE", "1")
+        .env("ANYR_TELEMETRY", "0")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null());
+    cmd
+}
+
+fn anyr(home: &Path, args: &[&str]) -> Output {
+    command(home).args(args).output().unwrap()
+}
+
+fn home() -> common::TempDir {
+    common::unique_temp_dir("anyr-odd")
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// A URL parser reads `http:///api` as the host `api`, so a mistyped base URL
+/// would send the API key to another machine.
+#[test]
+fn a_base_url_without_a_host_is_refused_before_anything_is_sent() {
+    let (base, seen) = common::serve(vec![(200, "{}".into()); 8]);
+    // Extra slashes: the parser skips them, so before the refusal this reached
+    // the local server.
+    let bad = base.replacen("http://", "http:///", 1);
+    let short = base.replacen("http://", "http:/", 1);
+    let h = home();
+    let check = |what: &str, out: Output| {
+        assert_eq!(out.status.code(), Some(2), "{what}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("base URL"),
+            "{what}: {}",
+            stderr(&out)
+        );
+        assert!(seen.try_recv().is_err(), "{what} sent a request");
+    };
+    for url in [bad.as_str(), short.as_str(), "http://:1/api"] {
+        let out = anyr(&h, &["api", "/credits", "--key", KEY, "--base-url", url]);
+        check(url, out);
+    }
+    let out = command(&h)
+        .env("ANYROUTER_BASE_URL", &bad)
+        .args(["api", "/credits", "--key", KEY])
+        .output()
+        .unwrap();
+    check("ANYROUTER_BASE_URL", out);
+    let out = anyr(&h, &["login", "--key", KEY, "--base-url", &bad]);
+    check("login", out);
+    // An agent would be handed the URL and the key.
+    let out = anyr(
+        &h,
+        &[
+            "codex",
+            "--dry-run",
+            "--yes",
+            "--key",
+            KEY,
+            "--base-url",
+            &bad,
+        ],
+    );
+    check("launch", out);
+    std::fs::write(
+        h.join("config.yaml"),
+        format!("active_profile: default\nprofiles:\n  default:\n    api_key: {KEY}\n    base_url: {bad}\n"),
+    )
+    .unwrap();
+    check("config", anyr(&h, &["api", "/credits"]));
+    check("config chat", anyr(&h, &["chat", "hi"]));
+}

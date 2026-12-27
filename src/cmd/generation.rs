@@ -18,7 +18,7 @@ pub(crate) fn run_generation(
             "Usage: {bin} generation <id> [--json]",
         ));
     };
-    let ctx = context(parsed, env);
+    let ctx = context(parsed, env)?;
     let body = get(
         &ctx,
         &format!("/v1/generation/{}", crate::api::encode(id)),

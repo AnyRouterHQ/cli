@@ -35,7 +35,7 @@ pub(crate) fn run_prompt(
     env: &BTreeMap<String, String>,
 ) -> Result<i32, String> {
     let words: Vec<&str> = parsed.passthrough.iter().map(String::as_str).collect();
-    let ctx = writer(context(parsed, env));
+    let ctx = writer(context(parsed, env)?);
     match words.as_slice() {
         [] => {
             print!("{}", crate::help::command_help("prompt").unwrap_or_default());

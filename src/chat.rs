@@ -1142,7 +1142,7 @@ pub(crate) fn run_chat(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
         .as_ref()
         .and_then(|c| c.profiles.get(&c.active_profile));
     let profile_name = existing.as_ref().map(|c| c.active_profile.clone());
-    let base = resolve_base_url(&parsed.flags, profile);
+    let base = resolve_base_url(&parsed.flags, profile)?;
     // `anyr chat` without a key still opens the REPL: `/login` is one command
     // away. A non-interactive run has nowhere to type it, so it stays an error.
     let key = resolve_api_key(&parsed.flags, env, profile);
