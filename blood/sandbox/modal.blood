@@ -99,7 +99,7 @@ fn ensure_helper() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
     let helper: str = anyr.assets.doc("sandbox/modal_helper") ?? ""
     let on_disk: str = anyr.lu.read_text(path) ?? ""
     if on_disk != helper {
-        try { std.sys.write_text(path, helper)? } catch {
+        try { anyr.lu.write_file(path, std.bytes.of_str(helper))? } catch {
             std.sys.IoError { kind, .. } => {
                 let why = anyr.config.io_text(kind)
                 fail anyr.exit.err("$path: $why")

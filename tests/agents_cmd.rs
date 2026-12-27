@@ -100,6 +100,25 @@ fn list_has_one_row_per_launcher_and_no_key() {
     assert!(!out.contains("sk-ar-v1"), "no key in any form:\n{out}");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_agent_installed_as_a_link_is_found_and_starts() {
+    // WHY: npm, Homebrew and snap put a link on PATH, not the program itself.
+    use std::os::unix::fs::PermissionsExt;
+    let h = home("link");
+    login(&h);
+    let real = h.join("claude-real");
+    std::fs::write(&real, "#!/bin/sh\necho AGENT-STARTED\n").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(&real, h.join("bin").join("claude")).unwrap();
+    let (code, out, err) = anyr(&h, &["agents", "list", "--json"], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(common::data(&out)[0]["installed"], true, "{out}");
+    let (code, out, err) = anyr(&h, &["claude"], None);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("AGENT-STARTED"), "{out}{err}");
+}
+
 #[test]
 fn set_get_unset_round_trip_and_set_is_idempotent() {
     let h = home("set");

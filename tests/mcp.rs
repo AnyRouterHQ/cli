@@ -110,6 +110,26 @@ fn opencode_write_is_valid_keeps_user_content_and_is_idempotent() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_linked_agent_config_stays_a_link() {
+    // WHY: people keep these files in a dotfiles repo and link them in place.
+    use std::os::unix::fs::PermissionsExt;
+    let home = temp_home("opencode-link");
+    let path = home.join(".config/opencode/opencode.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let real = home.join("dotfiles-opencode.json");
+    std::fs::write(&real, r#"{"theme":"dark"}"#).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(&real, &path).unwrap();
+    let (code, _, err) = anyr(&home, &["mcp", "add", "opencode"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(path.is_symlink(), "the link was replaced by a file");
+    assert!(std::fs::read_to_string(&real).unwrap().contains(URL));
+    let mode = std::fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644);
+}
+
 #[test]
 fn opencode_refuses_to_rewrite_a_commented_config() {
     let home = temp_home("opencode-jsonc");

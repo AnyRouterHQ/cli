@@ -1249,6 +1249,35 @@ fn a_tool_that_writes_runs_under_yolo_and_the_file_is_there() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_edited_file_stays_the_same_file_with_its_mode_and_links() {
+    // WHY: a script the agent edits must still run, and a linked file must
+    // still be the user's own file behind the link.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = common::unique_temp_dir("anyr-chat-edit");
+    std::fs::create_dir_all(&dir).unwrap();
+    let real = dir.join("run.sh");
+    std::fs::write(&real, "#!/bin/sh\necho old\n").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let link = dir.join("link.sh");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let args = serde_json::json!({"path": link, "target": "old", "replacement": "new"}).to_string();
+    let (base, _rx) = serve(vec![
+        (200, tool_call_stream("e1", "edit_file", &args)),
+        (200, FINAL.into()),
+    ]);
+    let (code, _, err) = run(&base, &["chat", "edit it", "--yolo"], None);
+    assert_eq!(code, 0, "{err}");
+    assert!(link.is_symlink(), "the link was replaced by a file");
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        "#!/bin/sh\necho new\n"
+    );
+    let mode = std::fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o755);
+}
+
 /// A gateway may ignore `stream: true` and answer one JSON object. That used to
 /// print an empty reply and exit 0.
 #[test]

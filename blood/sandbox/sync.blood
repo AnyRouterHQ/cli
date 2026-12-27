@@ -70,7 +70,7 @@ pub fn pack(dir: str, include_env: bool) -> Vec<u8> needs { anyr.Cli } fails { a
     let scratch = anyr.sandbox.modal.scratch_dir()?
     defer anyr.lu.remove_tree(scratch)
     let list = anyr.lu.join(scratch, "files")
-    try { std.sys.Fs.write(list, paths.view_of().to_vec())? } catch {
+    try { anyr.lu.write_file(list, paths.view_of().to_vec())? } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)
             fail anyr.exit.err("tar: $why")
@@ -129,7 +129,7 @@ pub fn write_patch(path: str, patch: Vec<u8>) needs { anyr.Cli } fails { anyr.ex
         if (try std.path.parent_in(std.path.host_flavor(), path)).ok() is .Some(parent) {
             if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
         }
-        std.sys.Fs.write(path, patch)?
+        anyr.lu.write_file(path, patch)?
     } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)

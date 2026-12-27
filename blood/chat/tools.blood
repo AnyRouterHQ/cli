@@ -281,7 +281,7 @@ fn write_file(path: str, content: str) -> std.Result<str, str> needs { anyr.Cli 
             }
         }
     }
-    try { std.sys.Fs.write(path, std.bytes.of_str(content))? } catch {
+    try { anyr.lu.write_file(path, std.bytes.of_str(content))? } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)
             return .Err("Could not write $path: $why")
@@ -304,7 +304,7 @@ fn edit_file(path: str, target: str, replacement: str) -> std.Result<str, str> n
     if n == 0 { return .Err("target was not found in $path.") }
     if n > 1 { return .Err("target appears $n times in $path; add context so it is unique.") }
     let next = text.replace(target, replacement)
-    try { std.sys.Fs.write(path, std.bytes.of_str(next))? } catch {
+    try { anyr.lu.write_file(path, std.bytes.of_str(next))? } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)
             return .Err("Could not write $path: $why")

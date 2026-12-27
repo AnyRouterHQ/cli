@@ -50,7 +50,7 @@ pub fn write_atomic(path: str, contents: str) needs { anyr.Cli } fails { anyr.ex
     }
     let pid = std.sys.Process.pid()
     let tmp = replace_extension(path, "tmp$pid")
-    try { std.sys.write_text(tmp, contents)? } catch {
+    try { anyr.lu.write_file(tmp, std.bytes.of_str(contents))? } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)
             fail anyr.exit.err("could not write $tmp: $why")

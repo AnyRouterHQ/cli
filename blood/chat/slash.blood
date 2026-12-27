@@ -382,7 +382,7 @@ fn save(session: anyr.chat.Session, arg: Option<str>) needs { anyr.Cli } fails {
         .None => default_save_name(anyr.civil.now_secs())
     }
     let body = if path.ends_with(".json") { transcript_json(session) } else { transcript_markdown(session) }
-    try { std.sys.Fs.write(path, std.bytes.of_str(body))? } catch {
+    try { anyr.lu.write_file(path, std.bytes.of_str(body))? } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)
             fail anyr.exit.err("Could not write $path: $why")

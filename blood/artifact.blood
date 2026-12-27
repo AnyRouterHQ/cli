@@ -834,7 +834,7 @@ fn walk(dir: str, prefix: str, mut out: Vec<Entry>) needs { anyr.Cli } fails { a
         if item.kind is .Dir {
             walk(abs, "$prefix$name/", mut out)?
         } else if item.kind is .File {
-            let size: u64 = try { std.sys.Fs.stat(abs)?.len } catch {
+            let size: u64 = try { anyr.lu.metadata(abs)?.len } catch {
                 std.sys.IoError { kind, .. } => {
                     let why = anyr.config.io_text(kind)
                     fail usage("Cannot stat $name: $why")

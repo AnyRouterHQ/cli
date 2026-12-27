@@ -238,19 +238,12 @@ pub fn sibling(dest: str, kind: str) -> str {
 
 fn parent_dir(path: str) -> str { (try std.path.parent_in(std.path.host_flavor(), path)).ok() ?? "." }
 
-pub fn is_file(path: str) -> bool needs { anyr.Cli } {
-    match (try std.sys.Fs.stat(path)).ok() {
-        .Some(st) => st.kind is .File
-        .None => false
-    }
-}
-
 fn exists(path: str) -> bool needs { anyr.Cli } { (try std.sys.Fs.lstat(path)).ok().is_some() }
 
 pub fn dir_writable(dest: str) -> bool needs { anyr.Cli } {
     let probe = sibling(dest, "blood-probe")
     try {
-        std.sys.write_text(probe, "")?
+        anyr.lu.write_file(probe, std.bytes.of_str(""))?
         remove(probe)
         true
     } catch { std.sys.IoError { .. } => false }
@@ -343,7 +336,7 @@ pub fn swap_in(new: str, dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } 
 
 pub fn rollback(dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
     let prev = sibling(dest, "blood-prev")
-    if !is_file(prev) { fail anyr.exit.err("no previous version beside $dest to roll back to") }
+    if !anyr.lu.is_file(prev) { fail anyr.exit.err("no previous version beside $dest to roll back to") }
     let staged = sibling(dest, "blood-rollback")
     clear_slot(staged)
     try { std.sys.Fs.rename(prev, staged)? } catch {
@@ -425,7 +418,7 @@ pub fn keep_if_healthy(dest: str, version: str, mut state: State) needs { anyr.C
     state.mark_bad(version)
     let prev = sibling(dest, "blood-prev")
     let old = sibling(dest, "blood-old")
-    if is_file(old) {
+    if anyr.lu.is_file(old) {
         clear_slot(prev)
         try { std.sys.Fs.rename(old, prev)? } catch {
             std.sys.IoError { kind, .. } => {
@@ -448,7 +441,7 @@ fn installable(state: State, dest: str, channel: anyr.channel.Channel, path: str
     }
     let staged_on: str = state.channel.clone() ?? ""
     path == sibling(dest, "blood-pending")
-        && is_file(path)
+        && anyr.lu.is_file(path)
         && anyr.upgrade.needs_upgrade(anyr.VERSION, version)
         && staged_on == channel.name()
         && !(prerelease && channel is .Stable)
@@ -466,7 +459,7 @@ fn apply_pending(dest: str, mut state: State, channel: anyr.channel.Channel) -> 
     let sha: str = state.pending_sha256.clone() ?? ""
     if path.is_empty() || version.is_empty() || sha.is_empty() { return .None }
     // Another install's staged build: keep its record so it can apply it.
-    if path != sibling(dest, "blood-pending") && is_file(path) { return .None }
+    if path != sibling(dest, "blood-pending") && anyr.lu.is_file(path) { return .None }
     if !installable(state, dest, channel, path, version) {
         discard(mut state, dest, path)
         return .None

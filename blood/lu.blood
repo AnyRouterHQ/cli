@@ -227,15 +227,20 @@ pub fn exists(path: str) -> bool needs { anyr.Cli } {
     (try std.sys.Fs.exists(path)) .ok() ?? false
 }
 
+/// `fs::metadata`: what a link points to. `std.sys.Fs.stat` describes the link itself.
+pub fn metadata(path: str) -> std.sys.Stat needs { anyr.Cli } fails { std.sys.IoError } {
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+}
+
 pub fn is_dir(path: str) -> bool needs { anyr.Cli } {
-    match (try std.sys.Fs.stat(path)).ok() {
+    match (try metadata(path)).ok() {
         .Some(st) => st.kind == .Dir
         .None => false
     }
 }
 
 pub fn is_file(path: str) -> bool needs { anyr.Cli } {
-    match (try std.sys.Fs.stat(path)).ok() {
+    match (try metadata(path)).ok() {
         .Some(st) => st.kind == .File
         .None => false
     }
@@ -293,9 +298,17 @@ pub fn create_dir_all(dir: str, what: str) needs { anyr.Cli } fails { anyr.exit.
     }
 }
 
-/// `std::fs::write`.
+/// `std::fs::write`: into the file that is there, so its mode and links stay.
+/// `std.sys.Fs.write` and `std.sys.write_text` put a new file in its place and
+/// wait for the disk twice, which takes seconds each on a busy one.
+pub fn write_file(path: str, bytes: [u8]) needs { anyr.Cli } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o666)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
 pub fn write_text(path: str, text: str, what: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    try { std.sys.write_text(path, text)? } catch {
+    try { write_file(path, std.bytes.of_str(text))? } catch {
         std.sys.IoError { kind, .. } => fail anyr.exit.err("$what: ${anyr.config.io_text(kind)}")
     }
 }

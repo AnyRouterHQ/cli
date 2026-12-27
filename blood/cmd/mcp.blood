@@ -153,7 +153,7 @@ fn write_if_changed(path: str, existing: Option<str>, content: str) -> bool need
     try { std.sys.Fs.make_dir_all(dir)? } catch {
         std.sys.IoError { kind, .. } => fail anyr.exit.err("cannot create $dir: ${anyr.config.io_text(kind)}")
     }
-    try { std.sys.Fs.write(path, std.bytes.of_str(content))? } catch {
+    try { anyr.lu.write_file(path, std.bytes.of_str(content))? } catch {
         std.sys.IoError { kind, .. } => fail anyr.exit.err("cannot write $path: ${anyr.config.io_text(kind)}")
     }
     true

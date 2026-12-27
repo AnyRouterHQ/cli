@@ -450,7 +450,7 @@ pub fn write_file(path: str, content: str) -> Option<str> needs { anyr.Cli } {
             std.sys.IoError { kind, .. } => return .Some("cannot replace link $path: ${anyr.config.io_text(kind)}")
         }
     }
-    try { std.sys.write_text(path, content)? } catch {
+    try { anyr.lu.write_file(path, std.bytes.of_str(content))? } catch {
         std.sys.IoError { kind, .. } => return .Some("cannot write $path: ${anyr.config.io_text(kind)}")
     }
     .None

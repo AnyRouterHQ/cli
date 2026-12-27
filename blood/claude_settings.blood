@@ -178,7 +178,7 @@ pub fn replace(path: str, body: str) -> Option<str> needs { anyr.Cli } {
     let mode: u32 = 0o600
     try {
         target = std.sys.Fs.resolve(path)?
-        mode = std.sys.Fs.stat(target)?.mode.to_u32()
+        mode = anyr.lu.metadata(target)?.mode.to_u32()
     } catch {
         std.sys.IoError { kind, .. } => return .Some(anyr.config.io_text(kind))
     }

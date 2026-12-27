@@ -48,7 +48,7 @@ pub fn should_persist_command(resolved: str, builtin: str) -> bool {
 }
 
 fn is_runnable(path: str) -> bool needs { anyr.Cli } {
-    match (try std.sys.Fs.stat(path)).ok() {
+    match (try anyr.lu.metadata(path)).ok() {
         .Some(st) => st.kind == .File && (anyr.lu.windows() || (st.mode.to_u32() & 0o111) != 0)
         .None => false
     }

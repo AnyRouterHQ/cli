@@ -278,7 +278,7 @@ fn opencode_major_version(command: str) -> Option<u64> needs { anyr.Cli } {
 
 /// `opencode --version` major, cached by binary path, size and mtime.
 pub fn opencode_major(dir: str, command: str) -> Option<u64> needs { anyr.Cli } {
-    let st = (try std.sys.Fs.stat(command)).ok()?
+    let st = (try anyr.lu.metadata(command)).ok()?
     let len = st.len
     let mtime = st.modified.ns
     let stamp = "$len:$mtime"

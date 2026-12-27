@@ -363,7 +363,7 @@ pub fn newest(folder: str) -> Option<std.json.Value> needs { anyr.Cli } {
     let when: i64 = 0
     for file in files(folder) {
         if read(file) is .Some(v) {
-            let at: i64 = try { std.sys.Fs.stat(file)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+            let at: i64 = try { anyr.lu.metadata(file)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
             if !found || at >= when {
                 found = true
                 when = at

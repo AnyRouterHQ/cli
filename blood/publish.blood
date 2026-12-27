@@ -282,12 +282,6 @@ fn read_page(path: str, max: u64) -> str needs { anyr.Cli } fails { anyr.exit.Fa
     }
 }
 
-fn is_file(path: str) -> bool needs { anyr.Cli } {
-    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .File } catch {
-        std.sys.IoError { .. } => false
-    }
-}
-
 struct Page { payload: std.json.Value, schema: std.json.Value }
 
 /// Wrap a page file as the app's upload payload, checked against the schema's
@@ -330,7 +324,7 @@ fn page_payload(spec: std.json.Value, app: str, path: str, ext: str, light: Opti
         .Some(l) => .Some(l.clone())
         .None => {
             let sibling = light_sibling(path)
-            if is_file(sibling) { .Some(sibling) } else { .None }
+            if anyr.lu.is_file(sibling) { .Some(sibling) } else { .None }
         }
     }
     if light_path is .Some(lp) {

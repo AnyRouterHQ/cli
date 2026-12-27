@@ -115,6 +115,8 @@ integration tests faster, build them once and reuse them:
 - `std.bytes.of_str` already returns `Vec<u8>`; `std.bytes.Bytes.into_vec(move b)` for a buffer.
 - `std.sys.IoChild.detach` returns a `Result` holding the linear child: abort it in the `.Err` arm.
 - A telemetry-capable build in `target/blood/` must count as a dev run, or test runs ping PostHog.
+- `std.sys.Fs.write` and `std.sys.write_text` put a new file in place of the old one (its mode and links are lost) and wait for the disk twice. Use `anyr.lu.write_file` where Rust calls `fs::write`.
+- `std.sys.Fs.stat` describes a link itself, not what it points to: use `anyr.lu.metadata`, `is_file` and `is_dir` where Rust calls `fs::metadata`.
 - `std.sys.Fs.remove` also removes an empty directory. Where Rust calls `remove_file`, use `std.os.unlink_quiet`.
 - `"$x"` of an f64 prints `3.0` and `1e-7` where Rust prints `3` and `0.0000001`: use `anyr.cmd.catalog.float_text`.
 - `std.os.Fd` is linear: do the fallible work before opening it, or `defer { std.sys.Fs.close_quiet(fd) }` right after.

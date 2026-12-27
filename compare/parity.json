@@ -1,4 +1,4 @@
 {
-  "rust": { "linux": 755 },
-  "blood": { "linux": 755, "darwin": 748, "win32": 576 }
+  "rust": { "linux": 758 },
+  "blood": { "linux": 758, "darwin": 751, "win32": 576 }
 }

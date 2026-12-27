@@ -671,7 +671,7 @@ pub fn save_get(c: Call, dest: str) -> Saved needs { anyr.Cli } fails { NoAnswer
     match move body {
         .Read(bytes) => {
             if wanted {
-                try { std.sys.Fs.write(dest, bytes.clone())? } catch {
+                try { anyr.lu.write_file(dest, bytes.clone())? } catch {
                     std.sys.IoError { kind, .. } => failed = .Some(anyr.config.io_text(kind))
                 }
             }

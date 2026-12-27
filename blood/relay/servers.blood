@@ -134,10 +134,6 @@ pub fn macos_major_version() -> Option<u64> needs { anyr.Cli } {
     (try std.num.parse_u64(major)).ok()
 }
 
-fn is_dir(path: str) -> bool needs { anyr.Cli } {
-    try { std.sys.Fs.stat(path)?.kind is .Dir } catch { _ => false }
-}
-
 fn on_path(program: str) -> bool needs { anyr.Cli } {
     let path = anyr.env("PATH") ?? ""
     for dir in anyr.lu.path_dirs(path) {
@@ -153,9 +149,9 @@ pub fn installed(s: ServerSpec) -> bool needs { anyr.Cli } {
     if !is_mac() { return false }
     if s.app.is_empty() { return on_path(s.program) }
     let bundle = "${s.app}.app"
-    if is_dir(anyr.lu.join("/Applications", bundle)) { return true }
+    if anyr.lu.is_dir(anyr.lu.join("/Applications", bundle)) { return true }
     let home = anyr.env("HOME") ?? ""
-    !home.is_empty() && is_dir(anyr.lu.join(anyr.lu.join(home, "Applications"), bundle))
+    !home.is_empty() && anyr.lu.is_dir(anyr.lu.join(anyr.lu.join(home, "Applications"), bundle))
 }
 
 fn succeeds(program: str, args: Vec<str>) -> bool needs { anyr.Cli } {

@@ -74,7 +74,7 @@ pub fn Plugin.unpack(p: Plugin) needs { anyr.Cli } fails { anyr.exit.Fail } {
     for f in files {
         try {
             std.sys.Fs.make_dir_all(anyr.lu.parent(f.0))?
-            std.sys.write_text(f.0, f.1)?
+            anyr.lu.write_file(f.0, std.bytes.of_str(f.1))?
         } catch {
             std.sys.IoError { kind, .. } => fail anyr.exit.err(anyr.config.io_text(kind))
         }
@@ -149,7 +149,7 @@ pub fn Plugin.copy_to(p: Plugin, agent: str, run_dir: str) needs { anyr.Cli } fa
     let manifest = anyr.lu.join(to, MANIFEST)
     if anyr.lu.read_text(manifest) is .Some(text) {
         if anyr.lu.parse(text) is .Some(plugin) {
-            std.sys.write_text(manifest, anyr.json.compact(anyr.lu.jdel(plugin, "mcpServers")))?
+            anyr.lu.write_file(manifest, std.bytes.of_str(anyr.json.compact(anyr.lu.jdel(plugin, "mcpServers"))))?
         }
     }
 }
