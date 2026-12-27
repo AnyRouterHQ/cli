@@ -481,10 +481,10 @@ fn response_text(resp: ureq::Response) -> std::io::Result<String> {
     let mut reader = resp.into_reader().take(RESPONSE_BYTE_LIMIT as u64 + 1);
     reader.read_to_end(&mut raw)?;
     if raw.len() > RESPONSE_BYTE_LIMIT {
-        return Ok(String::new());
+        return Err(std::io::Error::other("it is larger than 10 MB"));
     }
     let bytes = inflate_gzip_layers(&raw, RESPONSE_BYTE_LIMIT);
-    Ok(String::from_utf8(bytes).unwrap_or_default())
+    String::from_utf8(bytes).map_err(|_| std::io::Error::other("it is not UTF-8 text"))
 }
 
 /// Status and body. A success whose body stops short is an error, or half a

@@ -379,6 +379,26 @@ fn a_reply_cut_off_in_the_middle_is_an_error() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
 
+/// It printed nothing and exited 0.
+#[test]
+fn a_reply_too_big_to_take_is_an_error() {
+    let big = "x".repeat(10 * 1024 * 1024 + 1);
+    let base = sends(format!(
+        "{OK_HEAD}Content-Length: {}\r\n\r\n{big}",
+        big.len()
+    ));
+    let out = command(&home())
+        .args(["api", "/credits", "--key", KEY, "--base-url", &base])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("larger than 10 MB"),
+        "{}",
+        stderr(&out)
+    );
+}
+
 /// A plain HTTP proxy on `host` that sends `reply` to each request and reports
 /// the heads it was sent. None when this machine has no such address.
 fn proxy_on(host: &str, reply: String) -> Option<(String, std::sync::mpsc::Receiver<String>)> {
