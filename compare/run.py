@@ -498,13 +498,17 @@ def cmd_build(args: argparse.Namespace) -> None:
 
 
 def cmd_matrix(args: argparse.Namespace) -> None:
-    """GitHub Actions outputs: every build target, and every language with a binary."""
+    """GitHub Actions outputs: every build target, and every language with a binary.
+
+    A pull request builds nothing for macOS here: its macOS tests build both
+    languages already, and those machines are scarce. A release copies the files
+    of the shipping language, which release-binaries has just built."""
     langs = [lang for lang in load_langs().values()
-             if lang["build"] and not (args.released and lang["status"] == "partial")]
+             if lang["build"] and not (args.released and lang["status"] in ("partial", "shipping"))]
     build = [{"lang": lang["id"], "experimental": lang["status"] != "shipping",
               **{k: t[k] for k in ("target", "triple", "runner", "asset", "blocking", "run")}}
              for lang in langs for t in lang["targets"]
-             if not (args.pull_request and lang["id"] == "rust" and "darwin" in t["triple"])]
+             if not (args.pull_request and "darwin" in t["triple"])]
     print(f"build={json.dumps(build)}")
     print(f"langs={json.dumps([lang['id'] for lang in langs])}")
 
@@ -919,9 +923,9 @@ def parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_build)
 
     p = sub.add_parser("matrix", help="CI matrix from langs.json")
-    p.add_argument("--released", action="store_true", help="leave out partial languages")
+    p.add_argument("--released", action="store_true", help="only the languages a release still has to build")
     p.add_argument("--pull-request", action="store_true",
-                   help="leave out the Rust builds for macOS: ci.yml makes them, and Macs are scarce")
+                   help="leave out the macOS builds: the macOS tests make them, and Macs are scarce")
     p.set_defaults(func=cmd_matrix)
 
     p = sub.add_parser("bench", help="interleaved startup and latency of two binaries")

@@ -123,6 +123,22 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # The Rust files are the ones users install, under their second name.
+      - name: copy the shipped Rust binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D shipped -p checksums.txt \
+            -p 'anyr-linux-*' -p 'anyr-darwin-*' -p 'anyr-windows-*'
+          (cd shipped && sha256sum --check --ignore-missing checksums.txt)
+          mkdir -p dist
+          for file in shipped/anyr-*; do
+            name="${file##*/}"
+            cp "$file" "dist/anyr-rust-${name#anyr-}"
+          done
+
       - name: checksums
         run: |
           set -euo pipefail
