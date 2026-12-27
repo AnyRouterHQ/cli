@@ -69,3 +69,18 @@ together, so the gateway can see either one first. A different method, path,
 header or body still counts. File modes are compared on Unix only (Windows
 has no matching bits). Line endings are not stripped. `extract` is given a
 real file. `sandbox` is only `up --dry-run`, which does not use the network.
+
+## Relay traffic
+
+`compare/relay.py` sends the same generated relay traffic through both
+builds. One case is a fake cloud, a fake local model server, and one
+`anyr relay start`, all on 127.0.0.1.
+
+```
+python3 compare/relay.py --seed 1 --count 100 --jobs 2
+```
+
+`--jobs` is 1 or 2. The other flags match this tool: `--seed`, `--count`,
+`--only`, `--no-fail`, `--no-shorten`, `--self-check`. It reuses the gateway
+and the normaliser. How a body is cut into frames is not compared, only the
+bytes.
