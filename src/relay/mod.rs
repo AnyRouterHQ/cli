@@ -69,10 +69,7 @@ const DEFAULT_API_BASE: &str = "https://anyrouter.dev/api/v1";
 const RELAY_DEVICE_NAME_FIELD: &str = "relay_device_name";
 /// How long one non-blocking poll of the socket waits before we check the
 /// outbound queue again. Bounds cancel latency and reconnect responsiveness.
-/// Short enough that q is seen before a screen tool treats the process as
-/// settled (80ms of quiet). The key thread sets the flag; this read is what
-/// waits before the loop looks at it.
-const SOCKET_POLL_MS: u64 = 40;
+const SOCKET_POLL_MS: u64 = 250;
 /// Read wait while the outbound queue still holds frames: just long enough
 /// to collect what the cloud already sent.
 const BUSY_POLL: Duration = Duration::from_millis(1);
@@ -2535,9 +2532,6 @@ fn set_socket_timeouts(ws: &Ws, read: Duration, write: Duration) {
         _ => None,
     };
     if let Some(sock) = sock {
-        // The handshake left the socket non-blocking. The serve loop wants
-        // a short timeout instead, so a quiet socket is WouldBlock, not a spin.
-        let _ = sock.set_nonblocking(false);
         let _ = sock.set_read_timeout(Some(read));
         let _ = sock.set_write_timeout(Some(write));
         #[cfg(unix)]
@@ -4054,13 +4048,6 @@ mod tests {
             1,
             "a failed handshake must not open a second connection"
         );
-    }
-
-    #[test]
-    fn reconnect_keys_are_noticed_inside_one_screen_settle() {
-        // 80ms of quiet is "settled". A 100ms sleep or a 200ms key poll is not.
-        assert!(live::SLEEP_STEP <= Duration::from_millis(40));
-        assert!(live::KEY_POLL <= Duration::from_millis(40));
     }
 
     #[test]

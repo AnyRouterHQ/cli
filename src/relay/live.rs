@@ -123,16 +123,9 @@ pub(super) fn install_signal_handlers(detached: bool) {
     let _ = detached;
 }
 
-/// How often a reconnect sleep looks at the stop flag. screens.py treats a
-/// quiet process as settled after 80ms, so a longer step swallows `q`.
-pub(super) const SLEEP_STEP: Duration = Duration::from_millis(20);
-
-/// How long the key thread blocks before it looks at the stop flag again.
-pub(super) const KEY_POLL: Duration = Duration::from_millis(20);
-
 /// Sleep up to `total`, waking early for a stop or rescan request.
 pub(super) fn interruptible_sleep(total: Duration) {
-    let step = SLEEP_STEP;
+    let step = Duration::from_millis(100);
     let mut left = total;
     while !left.is_zero() {
         if stop_requested() != 0 || RESCAN.load(Ordering::SeqCst) {
@@ -512,7 +505,7 @@ fn draw(s: &Snapshot) {
 fn read_keys(stats: &Stats, done: &AtomicBool, on_pool: &PoolToggle) {
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     while !done.load(Ordering::SeqCst) {
-        if !event::poll(KEY_POLL).unwrap_or(false) {
+        if !event::poll(Duration::from_millis(200)).unwrap_or(false) {
             continue;
         }
         let Ok(Event::Key(k)) = event::read() else {

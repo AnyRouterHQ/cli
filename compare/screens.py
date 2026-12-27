@@ -1685,6 +1685,10 @@ def play(runner: diff.Runner, binary: Path, case: dict, run: str) -> dict:
                 session.send(kind)
                 cap = RESIZE_CAP_S if kind[0] == "resize" else STEP_CAP_S
                 hold = 1.2 if kind[0] == "resize" else 0.0
+                # The relay sleeps up to 250 ms between looks at the stop flag,
+                # to spare the battery: a quiet moment is not the end there.
+                if case["name"] == "relay":
+                    hold = max(hold, 0.6)
                 if case["name"] == "relay" and "connecting" in session.term.plain():
                     cap = max(cap, 8.0)
                 session.settle(cap, need_output=False, hold=hold)

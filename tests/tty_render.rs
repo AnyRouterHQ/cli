@@ -1417,7 +1417,8 @@ fn the_model_picker_asks_for_models_and_benchmarks() {
         hits_of(&hits, scores) >= 1,
         "picker sent no benchmarks request"
     );
-    pty.wait_for(&["type to search"]);
+    // The question before it is a picker too: Esc must reach the second one.
+    pty.wait_for(&["Default model"]);
     pty.send(b"\x1b");
     pty.finish();
 }
@@ -1431,7 +1432,16 @@ fn no_full_screen(env: &[(&str, &str)], cols: u16, rows: u16) {
         cols,
         rows,
     );
-    std::thread::sleep(Duration::from_millis(500));
+    // The plain log says how to stop. The live screen never prints this line.
+    let start = Instant::now();
+    while !String::from_utf8_lossy(&pty.raw()).contains("Stop with Ctrl-C") {
+        assert!(
+            start.elapsed() < DEADLINE,
+            "no plain log ({cols}x{rows} {env:?}):\n{}",
+            dump(&pty.screen())
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let raw = pty.raw();
     assert!(
         !raw.windows(8).any(|w| w == b"\x1b[?1049h"),

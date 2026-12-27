@@ -72,8 +72,9 @@ KEY_RE = re.compile(r"sk-ar-v1-[A-Za-z0-9_-]+")
 AK_RE = re.compile(r"\bak_[A-Za-z0-9_-]+")
 RK_RE = re.compile(r"\brk_[A-Za-z0-9_-]+")
 RUN_RE = re.compile(r"/api/r/([0-9a-f]{6,})")
-# One separator, or two backslashes when the path sits in TOML or JSON.
-LAUNCH_DIR_RE = re.compile(r"(?:\\\\|[\\/])run(?:\\\\|[\\/])\d+(?:\\\\|[\\/])")
+# One separator, two backslashes when the path sits in TOML or JSON, four when
+# that TOML sits in JSON.
+LAUNCH_DIR_RE = re.compile(r"(?:\\+|/)run(?:\\+|/)\d+(?:\\+|/)")
 # The words between ": " and " (os error N)", plus the number. Windows only.
 OS_ERROR_RE = re.compile(r": [^:\n]* \(os error \d+\)")
 
@@ -1677,6 +1678,8 @@ def normalise(text: str, homes: list[str], bins: list[str], ports: list[int], ve
     # it maps 193 and 216 (not a program) to 5. The words and the number are
     # not a difference. Anything before the last ": " stays.
     if WINDOWS:
+        # Rust's own words for a bare name that is not on PATH carry no number.
+        text = text.replace(": program not found\n", ": OS (os error N)\n")
         text = OS_ERROR_RE.sub(": OS (os error N)", text)
     # The client times the reply. The mock's body is fixed; this field is not.
     text = re.sub(r'("total_ms"\s*:\s*)\d+', r"\1TIME", text)
@@ -2174,6 +2177,10 @@ def self_check() -> None:
     plain = normalise(r"cfg=C:\Temp\home\.anyrouter\run\2120\anyr-code.toml", [], [], [], [])
     if "/run/PID/" not in plain or "2120" in plain:
         die(f"plain launch dir: {plain}")
+    nested = [normalise(r'"config_file=\"C:\\\\home\\\\.anyrouter\\\\run\\\\' + pid + r'\\\\anyr-fast.toml\""', [], [], [], [])
+              for pid in ("5188", "5600")]
+    if nested[0] != nested[1] or "/run/PID/" not in nested[0]:
+        die(f"launch dir in TOML in JSON: {nested}")
     # Windows' own sentence and Blood's, including a code Blood remaps to 5.
     rust_err = 'Could not start "../x": The system cannot find the file specified. (os error 2)\n'
     blood_err = 'Could not start "../x": No such file or directory (os error 2)\n'
