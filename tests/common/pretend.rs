@@ -6,7 +6,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 /// `dir/<name>` on Unix, `dir/<name>.exe` on Windows, plus `<that>.spec`.
 pub fn install_agent(dir: &Path, name: &str, spec: &str) -> PathBuf {
@@ -87,32 +86,8 @@ fn pretend_bin() -> PathBuf {
     if up_to_date(&source, &out) {
         return out;
     }
-    let lock = out_dir.join("anyr-pretend.lock");
-    let started = Instant::now();
-    loop {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-        {
-            Ok(_file) => {
-                if !up_to_date(&source, &out) {
-                    compile(&source, &out);
-                }
-                let _ = std::fs::remove_file(&lock);
-                return out;
-            }
-            Err(_) => {
-                if started.elapsed() > Duration::from_secs(120) {
-                    let _ = std::fs::remove_file(&lock);
-                }
-                if up_to_date(&source, &out) {
-                    return out;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    }
+    compile(&source, &out);
+    out
 }
 
 fn up_to_date(source: &Path, out: &Path) -> bool {
@@ -126,7 +101,8 @@ fn up_to_date(source: &Path, out: &Path) -> bool {
 }
 
 /// Compiled beside `out` and renamed: another test process may be looking, and
-/// must never copy a half-written program.
+/// must never copy a half-written program. Two at once cost a second of work,
+/// where a lock would outlive a test that is killed.
 fn compile(source: &Path, out: &Path) {
     let part = out.with_file_name(format!("anyr-pretend-{}.part", std::process::id()));
     let status = Command::new("rustc")
@@ -150,5 +126,9 @@ fn compile(source: &Path, out: &Path) {
             String::from_utf8_lossy(&status.stderr)
         );
     }
-    std::fs::rename(&part, out).unwrap();
+    if let Err(e) = std::fs::rename(&part, out) {
+        // Windows refuses while another test copies the same program.
+        let _ = std::fs::remove_file(&part);
+        assert!(up_to_date(source, out), "place the stand-in agent: {e}");
+    }
 }

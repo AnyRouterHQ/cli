@@ -301,6 +301,14 @@ def check_parity(lang: dict, record: dict) -> None:
         print(f"parity rose: raise {lang['id']} on {sys.platform} in compare/parity.json to {record['passed']}")
 
 
+def pretend_agent() -> None:
+    """Build the stand-in agent the tests copy (tests/common/pretend.rs). A test
+    cannot: its PATH and home hold no rustc."""
+    out = ROOT / "target" / ("anyr-pretend" + EXE)
+    subprocess.run(["rustc", "--edition=2021", "-O", "-Cstrip=symbols", "-o", str(out),
+                    str(ROOT / "tests" / "common" / "pretend_agent.rs")], check=True)
+
+
 def cmd_test(args: argparse.Namespace) -> None:
     lang = None if args.control else get_lang(args.lang or die("test needs a language"))
     label = "control" if args.control else lang["id"]
@@ -325,6 +333,7 @@ def cmd_test(args: argparse.Namespace) -> None:
         die(f"{exes} has no manifest.json; make it with `run.py prepare --out {exes}`")
     # The updater tests serve each build its own release file names.
     os.environ["ANYR_TEST_IMPL"] = label
+    pretend_agent()
     try:
         results = run_suite(binary.resolve(), exes, work, only, args.jobs, args.timeout)
     finally:
