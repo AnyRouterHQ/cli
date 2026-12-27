@@ -477,6 +477,35 @@ mod stream {
         assert!(repl.finish().success());
     }
 
+    /// Esc is its own key when nothing follows it in that read. The next letter
+    /// is typed, and a later Left still moves. Swallowing the next byte would
+    /// drop the letter or paint the arrow as text.
+    #[cfg(unix)]
+    #[test]
+    fn esc_then_a_letter_is_typed_and_left_still_moves() {
+        let (base, rx) = serve(vec![(200, COMPLETION.into())]);
+        let mut repl = repl_answering(&base);
+        repl.send("hi");
+        let at = repl.wait_for("> hi", 0);
+        // A second write, after the first Esc has been read on its own. One
+        // write of Esc plus "!" is Alt-!, which both builds ignore.
+        repl.send("\x1b");
+        std::thread::sleep(Duration::from_millis(200));
+        repl.send("!");
+        let at = repl.wait_for("> hi!", at);
+        repl.send("\x1b[D");
+        // The redraw after Left writes the same letters again. The next
+        // character must land before the bang, not after it and not as "[D".
+        let at = repl.wait_for("> hi!", at);
+        repl.send("X");
+        repl.wait_for("> hiX!", at);
+        repl.send("\n");
+        let body: Value = serde_json::from_str(&rx.recv().unwrap().body).unwrap();
+        assert_eq!(body["messages"][0]["content"], "hiX!", "{body}");
+        repl.send("/exit\n");
+        assert!(repl.finish().success());
+    }
+
     #[cfg(unix)]
     #[test]
     fn ctrl_a_ctrl_e_and_word_chords_edit_the_prompt() {
