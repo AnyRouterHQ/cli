@@ -132,7 +132,7 @@ fn copy_dir(from: str, to: str, skip: str) needs { anyr.Cli } fails { std.sys.Io
         if entry.kind == .Dir {
             copy_dir(path, anyr.lu.join(to, entry.name), skip)?
         } else if entry.kind == .File {
-            let _n = std.sys.Fs.copy_file(path, anyr.lu.join(to, entry.name))?
+            anyr.lu.copy_file(path, anyr.lu.join(to, entry.name))?
         }
     }
 }

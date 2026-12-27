@@ -57,7 +57,7 @@ pub fn profiles_json(cfg: anyr.config.Config) -> std.json.Value needs { anyr.Cli
 /// config file exists and cannot be read.
 fn run_auth_status_local(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     let path = anyr.config.path_for(parsed)
-    let cfg = if std.sys.Fs.exists(path) ?? false { anyr.config.read_config(path)? } else { anyr.config.Config.empty() }
+    let cfg = if anyr.lu.exists(path) { anyr.config.read_config(path)? } else { anyr.config.Config.empty() }
     let profiles = profiles_json(cfg)
     if parsed.flag_true("json") {
         let o = anyr.json.object()

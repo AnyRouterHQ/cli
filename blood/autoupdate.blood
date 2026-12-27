@@ -286,7 +286,7 @@ fn keep_old(dest: str, old: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
         std.sys.Fs.link_os(std.path.OsPath.from_str(dest), std.path.OsPath.from_str(old))?
     } catch {
         std.sys.IoError { .. } => {
-            try { let _ = std.sys.Fs.copy_file(dest, old)? } catch {
+            try { anyr.lu.copy_file(dest, old)? } catch {
                 std.sys.IoError { kind, .. } => {
                     let why = anyr.config.io_text(kind)
                     fail anyr.exit.err("could not keep the previous build: $why")

@@ -151,7 +151,7 @@ fn link_grok_entries(src: str, dir: str) needs { anyr.Cli } {
 fn copy_grok_config(src: str, dir: str) needs { anyr.Cli } {
     let to = anyr.lu.join(dir, "config.toml")
     anyr.lu.remove_file(to)
-    let _copied = (try std.sys.Fs.copy_file(anyr.lu.join(src, "config.toml"), to)).is_ok()
+    let _copied = (try anyr.lu.copy_file(anyr.lu.join(src, "config.toml"), to)).is_ok()
 }
 
 pub fn prepare_grok_home(mut env: std.BTreeMap<str, str>, config_path: str, api_key: str, user_home: Option<str>, model: str, skills: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
@@ -294,7 +294,7 @@ fn write_crush_files(dir: str, config: std.json.Value, user_dir: Option<str>) ne
     if user_dir is .Some(d) {
         let src = anyr.lu.join(d, "crushrc")
         if anyr.lu.is_file(src) {
-            try { let _n = std.sys.Fs.copy_file(src, rc)? } catch {
+            try { anyr.lu.copy_file(src, rc)? } catch {
                 std.sys.IoError { kind, .. } => fail anyr.exit.err("Could not copy $src: ${anyr.config.io_text(kind)}")
             }
         }

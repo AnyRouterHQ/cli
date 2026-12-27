@@ -93,7 +93,7 @@ fn set(on: bool) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
         try { std.sys.Fs.remove_tree(anyr.crash.dir(dir))? } catch { std.sys.IoError { .. } => {} }
         anyr.counters.remove_quiet(anyr.report.last_error_path(dir))
         let usage = anyr.counters.path(dir)
-        let there: bool = try { std.sys.Fs.exists(usage)? } catch { std.sys.IoError { .. } => false }
+        let there = anyr.lu.exists(usage)
         if there {
             try {
                 let lock = anyr.counters.lock(dir)?

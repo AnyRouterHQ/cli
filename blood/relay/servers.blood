@@ -139,7 +139,7 @@ fn on_path(program: str) -> bool needs { anyr.Cli } {
     for dir in anyr.lu.path_dirs(path) {
         if dir.is_empty() { continue }
         let full = anyr.lu.join("${dir}", program)
-        if try { std.sys.Fs.exists(full)? } catch { _ => false } { return true }
+        if anyr.lu.exists(full) { return true }
     }
     false
 }

@@ -165,7 +165,7 @@ pub fn tail(path: str, n: u64) -> str needs { anyr.Cli } {
 
 /// `relay logs [--follow] [--lines N]`.
 pub fn logs(paths: anyr.relay.state.Paths, follow: bool, lines: u64, bin: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let present = try { std.sys.Fs.exists(paths.log)? } catch { _ => false }
+    let present = anyr.lu.exists(paths.log)
     if !present {
         fail anyr.relay.view.fail_of("no relay log yet", "only background runs write a log file", "`$bin relay start --detach`")
     }

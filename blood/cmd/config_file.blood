@@ -110,7 +110,7 @@ pub fn run(verb: str, parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fa
 }
 
 fn open_file(path: str, json: bool) -> u8 needs { anyr.Cli } {
-    let opened = (std.sys.Fs.exists(path) ?? false) && anyr.auth.open_url(path)
+    let opened = anyr.lu.exists(path) && anyr.auth.open_url(path)
     if json {
         let o = anyr.json.object()
         o.push("path", anyr.json.s(path))

@@ -223,8 +223,9 @@ pub fn read_text(path: str) -> Option<str> needs { anyr.Cli } {
     }
 }
 
+/// `Path::exists`: follows links, so a dangling link does not exist.
 pub fn exists(path: str) -> bool needs { anyr.Cli } {
-    (try std.sys.Fs.exists(path)) .ok() ?? false
+    (try metadata(path)).is_ok()
 }
 
 /// `fs::metadata`: what a link points to. `std.sys.Fs.stat` describes the link itself.
@@ -243,6 +244,19 @@ pub fn is_file(path: str) -> bool needs { anyr.Cli } {
     match (try metadata(path)).ok() {
         .Some(st) => st.kind == .File
         .None => false
+    }
+}
+
+/// `std::fs::copy`: follows a link at either end, writes into the file that is
+/// there, and gives it the source's mode. `std.sys.Fs.copy_file` refuses a link.
+pub fn copy_file(from: str, to: str) needs { anyr.Cli } fails { std.sys.IoError } {
+    let mode = metadata(from)?.mode.to_u32() & 0o7777
+    let bytes = std.sys.Fs.read(from)?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .Truncate, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+    try { set_mode(fd.borrow().raw_fd(), mode)? } catch {
+        std.os.Errno { .. } => fail std.sys.IoError { kind: std.sys.IoKind.Denied, path: to.clone() }
     }
 }
 

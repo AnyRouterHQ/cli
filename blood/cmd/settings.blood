@@ -308,7 +308,7 @@ pub fn skill_count(dir: str) -> u64 needs { anyr.Cli } {
     }
     let n: u64 = 0
     for e in entries {
-        if std.sys.Fs.exists(anyr.lu.join(anyr.lu.join(skills, e.name), "SKILL.md")) ?? false { n += 1 }
+        if anyr.lu.exists(anyr.lu.join(anyr.lu.join(skills, e.name), "SKILL.md")) { n += 1 }
     }
     n
 }

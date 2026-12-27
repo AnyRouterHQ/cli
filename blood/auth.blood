@@ -141,7 +141,7 @@ pub fn open_url(url: str) -> bool needs { anyr.Cli } {
 fn on_path(program: str) -> bool needs { anyr.Cli } {
     for dir in anyr.lu.path_dirs(std.sys.Env.var("PATH") ?? "") {
         if dir.is_empty() { continue }
-        if std.sys.Fs.exists(anyr.lu.join(dir, program)) ?? false { return true }
+        if anyr.lu.exists(anyr.lu.join(dir, program)) { return true }
     }
     false
 }
