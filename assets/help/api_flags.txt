@@ -2,7 +2,7 @@
 Flags
   --json            Print server JSON (default when piped for get)
   --yes             Skip confirmation on revoke/delete
-  --limit <n>       Page size for list verbs
+  --limit <n>       Rows to show in a list
   --data <json>     JSON body: inline, @file, or - for stdin (raw / presets)
   -H key:value      Extra request header on raw calls (repeatable)
   --idempotency-key <k>  Send an Idempotency-Key header on raw calls

@@ -224,23 +224,22 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
                 ],
             )
         }
-        ("keys", "list") => list(
-            &ctx,
-            get(
+        ("keys", "list") => {
+            let n = shown_limit(parsed)?;
+            list(
                 &ctx,
-                &format!("/v1/keys{}", query(parsed, &["limit"])),
-                true,
-            )?,
-            &[
-                "hash",
-                "name",
-                "label",
-                "disabled",
-                "usage",
-                "limit",
-                "created_at",
-            ],
-        ),
+                take_rows(get(&ctx, "/v1/keys", true)?, n),
+                &[
+                    "hash",
+                    "name",
+                    "label",
+                    "disabled",
+                    "usage",
+                    "limit",
+                    "created_at",
+                ],
+            )
+        }
         ("keys", "get") => show(
             &ctx,
             get(&ctx, &format!("/v1/keys/{}", arg("hash")?), true)?,
@@ -331,29 +330,27 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
         }
         ("presets", _) => presets(&ctx, parsed, verb, rest),
         ("aliases", _) => aliases(parsed, env, verb, rest),
-        ("models", "list") => list(
-            &ctx,
-            get(
+        ("models", "list") => {
+            let n = shown_limit(parsed)?;
+            list(
                 &ctx,
-                &format!("/v1/models{}", query(parsed, &["limit"])),
-                false,
-            )?,
-            &["id", "name", "context_length"],
-        ),
+                take_rows(get(&ctx, "/v1/models", false)?, n),
+                &["id", "name", "context_length"],
+            )
+        }
         ("models", "get") => show(
             &ctx,
             get(&ctx, &format!("/v1/models/{}", arg("model-id")?), false)?,
             &[],
         ),
-        ("providers", "list") => list(
-            &ctx,
-            get(
+        ("providers", "list") => {
+            let n = shown_limit(parsed)?;
+            list(
                 &ctx,
-                &format!("/v1/providers{}", query(parsed, &["limit"])),
-                false,
-            )?,
-            &["id", "name", "status", "model_count"],
-        ),
+                take_rows(get(&ctx, "/v1/providers", false)?, n),
+                &["id", "name", "status", "model_count"],
+            )
+        }
         ("providers", "get") => {
             let id = arg("provider-id")?;
             let all = get(&ctx, "/v1/providers", false)?;
@@ -367,29 +364,27 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
             )
         }
         ("dashboard", _) => show(&ctx, get(&ctx, "/v1/dashboard/overview", true)?, &[]),
-        ("hubs", "list") => list(
-            &ctx,
-            get(
+        ("hubs", "list") => {
+            let n = shown_limit(parsed)?;
+            list(
                 &ctx,
-                &format!("/v1/hubs{}", query(parsed, &["limit"])),
-                true,
-            )?,
-            &["slug", "name", "visibility", "updated_at"],
-        ),
+                take_rows(get(&ctx, "/v1/hubs", true)?, n),
+                &["slug", "name", "visibility", "updated_at"],
+            )
+        }
         ("hubs", "get") => show(
             &ctx,
             get(&ctx, &format!("/v1/hubs/{}", arg("slug")?), true)?,
             &[],
         ),
-        ("connections", "list") => list(
-            &ctx,
-            get(
+        ("connections", "list") => {
+            let n = shown_limit(parsed)?;
+            list(
                 &ctx,
-                &format!("/v1/connections{}", query(parsed, &["limit"])),
-                true,
-            )?,
-            &["id", "name", "server_url", "status", "calls"],
-        ),
+                take_rows(get(&ctx, "/v1/connections", true)?, n),
+                &["id", "name", "server_url", "status", "calls"],
+            )
+        }
         ("connections", "get") => show(
             &ctx,
             get(&ctx, &format!("/v1/connections/{}", arg("id")?), true)?,
@@ -438,15 +433,14 @@ fn presets(ctx: &Ctx, parsed: &ParsedArgs, verb: &str, rest: &[&str]) -> Result<
         })
     };
     match verb {
-        "list" => list(
-            &mctx,
-            get(
+        "list" => {
+            let n = shown_limit(parsed)?;
+            list(
                 &mctx,
-                &format!("/v1/presets{}", query(parsed, &["limit"])),
-                true,
-            )?,
-            &["slug", "name", "description", "updated_at"],
-        ),
+                take_rows(get(&mctx, "/v1/presets", true)?, n),
+                &["slug", "name", "description", "updated_at"],
+            )
+        }
         "get" => show(
             &mctx,
             get(&mctx, &format!("/v1/presets/{}", slug()?), true)?,
@@ -741,12 +735,10 @@ pub(crate) fn exit_for(status: u16) -> i32 {
     crate::exit::for_status(status)
 }
 
-/// `--data '<json>'`, `--data @file` or `--data -` (stdin) wins; otherwise
-/// `k=v` words become a JSON object.
 /// Flags named in `anyr api --help` that only some routes read. The rest
-/// (profile, key, config, base-url, json) apply to every route.
+/// (profile, key, config, base-url, json, yes) apply to every route. `--yes`
+/// is not refused: scripts add it everywhere, and it only skips a question.
 const ROUTE_FLAGS: &[&str] = &[
-    "yes",
     "limit",
     "model",
     "status",
@@ -760,15 +752,12 @@ const ROUTE_FLAGS: &[&str] = &[
 fn flags_for(resource: &str, verb: &str) -> &'static [&'static str] {
     match (resource, verb) {
         ("credits", "transactions") => &["limit", "type"],
-        ("keys", "list") => &["limit"],
+        ("keys", "list") | ("presets", "list") => &["limit"],
         ("keys", "create") => &["name"],
         ("keys", "update") => &["name", "data"],
-        ("keys", "revoke") => &["yes"],
         ("logs", "list") => &["limit", "model", "status"],
         ("logs", "sessions") => &["limit"],
-        ("presets", "list") => &["limit"],
         ("presets", "create" | "update") => &["name", "data"],
-        ("presets", "delete") => &["yes"],
         ("models" | "providers" | "hubs" | "connections", "list") => &["limit"],
         _ => &[],
     }
@@ -806,6 +795,8 @@ fn update_body(parsed: &ParsedArgs, words: &[&str]) -> Result<String, String> {
     body.ok_or_else(|| "nothing to update: pass field=value".into())
 }
 
+/// `--data '<json>'`, `--data @file` or `--data -` (stdin) wins; otherwise
+/// `k=v` words become a JSON object.
 fn body_from(parsed: &ParsedArgs, words: &[&str]) -> Result<Option<String>, String> {
     if let Some(data) = data_flag(parsed)? {
         return Ok(Some(data.to_string()));
@@ -974,6 +965,31 @@ fn unknown<'a>(what: &str, got: &str, options: impl Iterator<Item = &'a str>) ->
         term::dim("hint:"),
         opts.join(", ")
     )
+}
+
+/// `--limit` on a list the gateway does not page. Same refusal as the routes
+/// that do send it: a whole number from 1 up.
+fn shown_limit(parsed: &ParsedArgs) -> Result<Option<u32>, String> {
+    crate::cmd::view::parse_limit(get_string_flag(&parsed.flags, "limit").as_deref(), u32::MAX)
+}
+
+/// Keep the first `n` rows. A bare array, or the `data` array, is the list.
+/// Every other field stays.
+fn take_rows(mut value: Value, n: Option<u32>) -> Value {
+    let Some(n) = n else {
+        return value;
+    };
+    let n = n as usize;
+    match &mut value {
+        Value::Array(items) => items.truncate(n),
+        Value::Object(map) => {
+            if let Some(Value::Array(items)) = map.get_mut("data") {
+                items.truncate(n);
+            }
+        }
+        _ => {}
+    }
+    value
 }
 
 pub(crate) fn rows(v: &Value) -> Vec<Value> {
