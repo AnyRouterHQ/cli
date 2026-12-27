@@ -3,7 +3,69 @@ namespace anyr
 
 pub fn main() -> u8 {
     provide { anyr.Cli } {
+        // anyr reads its arguments as text. `std.os.args` would not say which
+        // one it cannot (src/main.rs).
+        for raw in std.os.args_bytes() {
+            if (try raw.to_str()) is .Err(_) {
+                let shown = debug_bytes(raw)
+                std.sys.Stdio.eprintln("error: the argument $shown is not valid UTF-8")
+                return anyr.exit.USAGE
+            }
+        }
         anyr.crash.install()
         anyr.commands.run(std.os.args())
     }
+}
+
+/// `raw` as Rust's `{:?}` prints an `OsString`: `"a\xFFz"`.
+fn debug_bytes(raw: std.bytes.Bytes) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = "\""
+    let i: u64 = 0
+    while i < raw.len() {
+        // The character that starts here, if the bytes hold one.
+        let char = ""
+        for n in 1..5 {
+            if i + n > raw.len() { break }
+            let got: std.Result<str, std.Malformed> = try raw.to_str_range(i, i + n)
+            if got is .Ok(c) {
+                char = c.clone()
+                break
+            }
+        }
+        let first = raw.view_of()[i]
+        if char.is_empty() {
+            out.push("\\x")
+            out.push("${hex[(first >> 4).to_u64()..(first >> 4).to_u64() + 1]}")
+            out.push("${hex[(first & 15).to_u64()..(first & 15).to_u64() + 1]}")
+            i += 1
+            continue
+        }
+        i += char.len()
+        // C0 and DEL are one byte; C1 is `C2 80` to `C2 9F`.
+        let c1 = first == 0xC2 && char.byte(1) < 0xA0
+        let code = if c1 { char.byte(1) } else { first }
+        if char == "\"" || char == "\\" {
+            out.push("\\")
+            out.push(char)
+        } else if char == "\t" {
+            out.push("\\t")
+        } else if char == "\r" {
+            out.push("\\r")
+        } else if char == "\n" {
+            out.push("\\n")
+        } else if code == 0 {
+            out.push("\\0")
+        } else if code < 32 || code == 127 || c1 {
+            out.push("\\u{")
+            let digits = "0123456789abcdef"
+            if code >= 16 { out.push("${digits[(code >> 4).to_u64()..(code >> 4).to_u64() + 1]}") }
+            out.push("${digits[(code & 15).to_u64()..(code & 15).to_u64() + 1]}")
+            out.push("}")
+        } else {
+            out.push(char)
+        }
+    }
+    out.push("\"")
+    out
 }
