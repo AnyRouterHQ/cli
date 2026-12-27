@@ -1,0 +1,19 @@
+namespace anyr.assets
+
+/// The pages Rust deflates in build.rs must be gzip here too: the bytes in the
+/// binary are the compressed blob, and doc() inflates the one name a caller asks for.
+test "embedded pages are gzip and round-trip" {
+    assert packed_len() > 1000
+    assert packed_len() < 40000
+    let agents = doc("agents") ?? ""
+    assert agents.starts_with("anyr for agents and scripts\n")
+    let outputs = doc("outputs") ?? ""
+    assert outputs.contains("\"$$defs\"")
+    let helper = doc("sandbox/modal_helper") ?? ""
+    assert helper.contains("anyr sandbox helper")
+    let skill = doc("skill/anyrouter") ?? ""
+    assert skill.contains("name: anyrouter")
+    let schema = doc("schema") ?? ""
+    assert schema.contains("{bin} schema")
+    assert doc("no-such-page").is_none()
+}
