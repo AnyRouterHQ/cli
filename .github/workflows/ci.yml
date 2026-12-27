@@ -210,7 +210,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Pinned: a newer Ubuntu builds against a newer glibc than
+          # setup.sh GLIBC_BASELINE, and the file then starts on few systems.
+          - os: ubuntu-24.04
             asset: anyr-linux-x86_64
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
