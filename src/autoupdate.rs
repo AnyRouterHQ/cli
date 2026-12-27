@@ -412,6 +412,85 @@ pub fn dir_writable(dest: &Path) -> bool {
     }
 }
 
+/// Windows os errors that mean a scanner or a dying process still holds the file.
+#[cfg(any(windows, test))]
+const SHARING_CODES: [i32; 3] = [5, 32, 33];
+#[cfg(any(windows, test))]
+const SHARING_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(any(windows, test))]
+const SHARING_STEP: std::time::Duration = std::time::Duration::from_millis(50);
+
+#[cfg(any(windows, test))]
+fn is_sharing_os(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(code) if SHARING_CODES.contains(&code))
+}
+
+/// Try `op` again while it fails with os error 5, 32, or 33 and `pause`
+/// returns true. `retry` is false off Windows, so those builds try once.
+/// Any other error is returned at once, and `pause` is not called for it.
+#[cfg(any(windows, test))]
+fn retry_sharing<T>(
+    retry: bool,
+    mut op: impl FnMut() -> std::io::Result<T>,
+    mut pause: impl FnMut() -> bool,
+) -> std::io::Result<T> {
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(err) if retry && is_sharing_os(&err) && pause() => {}
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// One rename or removal. On Windows a sharing error waits 50ms and tries
+/// again for up to 2s. Elsewhere this is the single call it always was.
+#[inline]
+pub(crate) fn io_sharing<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    #[cfg(not(windows))]
+    {
+        op()
+    }
+    #[cfg(windows)]
+    {
+        let started = std::time::Instant::now();
+        retry_sharing(true, op, || {
+            if started.elapsed() >= SHARING_LIMIT {
+                return false;
+            }
+            std::thread::sleep(SHARING_STEP);
+            true
+        })
+    }
+}
+
+fn is_sharing_text(err: &str) -> bool {
+    SHARING_TEXT.iter().any(|code| err.contains(code))
+}
+
+const SHARING_TEXT: [&str; 3] = ["(os error 5)", "(os error 32)", "(os error 33)"];
+
+/// A swap that failed because Windows still holds the file keeps the staged
+/// build for the next run. Anything else drops it and points at sudo.
+#[inline]
+fn note_swap_failure(
+    windows: bool,
+    state: &mut UpdateState,
+    pending: &Path,
+    own: bool,
+    err: String,
+) -> Result<Option<String>, String> {
+    if windows && is_sharing_text(&err) {
+        return Err(err);
+    }
+    if own {
+        let _ = fs::remove_file(pending);
+    }
+    state.clear_pending();
+    state.hint = Some(format!("sudo {} update", crate::help::invoked_bin()));
+    Err(err)
+}
+
 /// Move `new` over `dest`, keeping the old binary at `.anyr.prev`.
 /// The old build is first kept at `.anyr.old`, and `.anyr.prev` is replaced
 /// only after the swap worked, so a failed swap keeps the previous rollback.
@@ -419,7 +498,8 @@ pub fn dir_writable(dest: &Path) -> bool {
 /// at every instant. Windows cannot replace a running exe, only rename it, so
 /// the old exe moves to `.anyr.old` first and `new` takes its name. A crash
 /// between those two renames leaves no `anyr`, with the complete old build
-/// at `.anyr.old`; renaming it back recovers.
+/// at `.anyr.old`; renaming it back recovers. On Windows a rename or removal
+/// that fails with os error 5, 32, or 33 waits 50ms and tries again for 2s.
 pub fn swap_in(new: &Path, dest: &Path) -> Result<(), String> {
     // Sweep Windows `.trash-*` slots left by clear_slot: a file still
     // running fails to delete and stays for the next run.
@@ -428,10 +508,10 @@ pub fn swap_in(new: &Path, dest: &Path) -> Result<(), String> {
     clear_slot(&old);
     #[cfg(windows)]
     {
-        fs::rename(dest, &old)
+        io_sharing(|| fs::rename(dest, &old))
             .map_err(|e| format!("could not move {} aside: {e}", dest.display()))?;
-        if let Err(e) = fs::rename(new, dest) {
-            let _ = fs::rename(&old, dest);
+        if let Err(e) = io_sharing(|| fs::rename(new, dest)) {
+            let _ = io_sharing(|| fs::rename(&old, dest));
             return Err(format!("could not replace {}: {e}", dest.display()));
         }
     }
@@ -450,17 +530,17 @@ pub fn swap_in(new: &Path, dest: &Path) -> Result<(), String> {
     clear_slot(&prev);
     // Best effort: the new build is in place either way, and `.anyr.old`
     // still holds the old one if this rename fails.
-    let _ = fs::rename(&old, &prev);
+    let _ = io_sharing(|| fs::rename(&old, &prev));
     Ok(())
 }
 
 /// Free a slot. A Windows exe that is still running cannot be deleted, but
 /// it can be renamed out of the way.
 fn clear_slot(path: &Path) {
-    if fs::remove_file(path).is_ok() || !path.exists() {
+    if io_sharing(|| fs::remove_file(path)).is_ok() || !path.exists() {
         return;
     }
-    let _ = fs::rename(path, sibling(path, &format!("trash-{}", now_secs())));
+    let _ = io_sharing(|| fs::rename(path, sibling(path, &format!("trash-{}", now_secs()))));
 }
 
 /// Delete `.trash-*` files left by `clear_slot` (Windows renames a running
@@ -521,9 +601,10 @@ pub fn rollback(dest: &Path) -> Result<(), String> {
     }
     let staged = sibling(dest, "rollback");
     clear_slot(&staged);
-    fs::rename(&prev, &staged).map_err(|e| format!("could not stage the rollback: {e}"))?;
+    io_sharing(|| fs::rename(&prev, &staged))
+        .map_err(|e| format!("could not stage the rollback: {e}"))?;
     swap_in(&staged, dest).inspect_err(|_| {
-        let _ = fs::rename(&staged, &prev);
+        let _ = io_sharing(|| fs::rename(&staged, &prev));
     })
 }
 
@@ -582,7 +663,7 @@ pub fn keep_if_healthy(dest: &Path, version: &str, state: &mut UpdateState) -> R
     let old = sibling(dest, "old");
     if old.is_file() {
         clear_slot(&prev);
-        if let Err(e) = fs::rename(&old, &prev) {
+        if let Err(e) = io_sharing(|| fs::rename(&old, &prev)) {
             return Err(format!(
                 "anyr {version} did not start, and the previous build could not be restored ({e}); \
 rename {} to {} to get it back",
@@ -639,9 +720,11 @@ pub fn staged_version(state: &UpdateState, dest: &Path, channel: Channel) -> Opt
 /// The staged file is re-hashed, and a build not newer than this one, from
 /// another channel, or a prerelease on stable is discarded, so a stale or
 /// tampered pending file can never land. A failed swap discards the build
-/// too, so the next command does not re-hash and retry it. `starts` runs the
-/// verified build once before the swap (`starts_ok`); one that does not start
-/// is discarded and marked bad.
+/// too, so the next command does not re-hash and retry it, unless Windows
+/// still holds the file (os error 5, 32, or 33): that one stays pending and
+/// the next run tries again, with no sudo hint. `starts` runs the verified
+/// build once before the swap (`starts_ok`); one that does not start is
+/// discarded and marked bad.
 pub fn apply_pending(
     dest: &Path,
     state: &mut UpdateState,
@@ -688,9 +771,7 @@ pub fn apply_pending(
         ));
     }
     if let Err(err) = swap_in(&path, dest) {
-        discard(state, &path);
-        state.hint = Some(format!("sudo {} update", crate::help::invoked_bin()));
-        return Err(err);
+        return note_swap_failure(cfg!(windows), state, &path, path == own_pending, err);
     }
     crate::crash::crumb("update.apply");
     state.clear_pending();
@@ -1446,6 +1527,168 @@ mod tests {
         assert_eq!(state.pending_sha256, None);
         assert!(!sibling(&dest, "pending").exists());
         assert!(state.hint.as_deref().unwrap_or_default().contains("update"));
+    }
+
+    #[test]
+    fn retry_sharing_repeats_a_locked_file_then_uses_it() {
+        let mut tries = 0;
+        let mut pauses = 0;
+        let got = retry_sharing(
+            true,
+            || {
+                tries += 1;
+                if tries <= 3 {
+                    Err(std::io::Error::from_raw_os_error(32))
+                } else {
+                    Ok(9)
+                }
+            },
+            || {
+                pauses += 1;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(got, 9);
+        assert_eq!(tries, 4);
+        assert_eq!(pauses, 3);
+    }
+
+    #[test]
+    fn retry_sharing_returns_any_other_error_at_once() {
+        let mut tries = 0;
+        let err = retry_sharing(
+            true,
+            || {
+                tries += 1;
+                Err::<u8, _>(std::io::Error::other("no"))
+            },
+            || panic!("a non-sharing error must not wait"),
+        )
+        .unwrap_err();
+        assert_eq!(tries, 1);
+        assert!(err.raw_os_error().is_none(), "{err}");
+    }
+
+    #[test]
+    fn retry_sharing_stops_when_the_wait_is_over_and_tries_once_off_windows() {
+        let mut tries = 0;
+        let err = retry_sharing(
+            true,
+            || {
+                tries += 1;
+                Err::<u8, _>(std::io::Error::from_raw_os_error(5))
+            },
+            || false,
+        )
+        .unwrap_err();
+        assert_eq!(tries, 1);
+        assert_eq!(err.raw_os_error(), Some(5));
+
+        tries = 0;
+        let err = retry_sharing(
+            false,
+            || {
+                tries += 1;
+                Err::<u8, _>(std::io::Error::from_raw_os_error(33))
+            },
+            || panic!("unix tries the rename once"),
+        )
+        .unwrap_err();
+        assert_eq!(tries, 1);
+        assert_eq!(err.raw_os_error(), Some(33));
+        assert_eq!(SHARING_LIMIT, std::time::Duration::from_secs(2));
+        assert_eq!(SHARING_STEP, std::time::Duration::from_millis(50));
+    }
+
+    #[test]
+    fn retry_sharing_retries_only_codes_5_32_and_33() {
+        for code in SHARING_CODES {
+            let tries = std::cell::Cell::new(0);
+            let err = retry_sharing(
+                true,
+                || {
+                    tries.set(tries.get() + 1);
+                    Err::<(), _>(std::io::Error::from_raw_os_error(code))
+                },
+                || tries.get() == 1,
+            )
+            .unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(code));
+            assert_eq!(tries.get(), 2, "code {code}");
+        }
+    }
+
+    #[test]
+    fn a_windows_file_lock_keeps_the_staged_build_for_the_next_run() {
+        let dir = tmp_dir("hold");
+        let pending = dir.join("pending");
+        fs::write(&pending, "next").unwrap();
+        let mut state = UpdateState {
+            pending_path: Some("keep".into()),
+            pending_version: Some("999.0.0".into()),
+            pending_sha256: Some("ab".into()),
+            ..UpdateState::default()
+        };
+        let err = note_swap_failure(
+            true,
+            &mut state,
+            &pending,
+            true,
+            "could not replace bin: The process cannot access the file because it is being used by another process. (os error 32)".into(),
+        )
+        .unwrap_err();
+        assert!(err.contains("(os error 32)"), "{err}");
+        assert_eq!(fs::read_to_string(&pending).unwrap(), "next");
+        assert_eq!(state.pending_path.as_deref(), Some("keep"));
+        assert_eq!(state.pending_version.as_deref(), Some("999.0.0"));
+        assert_eq!(state.pending_sha256.as_deref(), Some("ab"));
+        assert!(state.hint.is_none());
+
+        for code in ["(os error 5)", "(os error 33)"] {
+            let mut held = state.clone();
+            let _ = note_swap_failure(
+                true,
+                &mut held,
+                &pending,
+                true,
+                format!("could not replace bin: busy {code}"),
+            )
+            .unwrap_err();
+            assert!(pending.is_file(), "{code}");
+            assert_eq!(held.pending_sha256.as_deref(), Some("ab"), "{code}");
+            assert!(held.hint.is_none(), "{code}");
+        }
+
+        let mut dropped = state.clone();
+        let _ = note_swap_failure(
+            true,
+            &mut dropped,
+            &pending,
+            true,
+            "could not replace bin: No such file or directory (os error 2)".into(),
+        );
+        assert!(dropped.pending_path.is_none());
+        assert!(!pending.exists());
+        assert!(dropped.hint.unwrap().contains("update"));
+
+        fs::write(&pending, "next").unwrap();
+        let mut unix = UpdateState {
+            pending_path: Some("keep".into()),
+            pending_version: Some("999.0.0".into()),
+            pending_sha256: Some("ab".into()),
+            ..UpdateState::default()
+        };
+        let _ = note_swap_failure(
+            false,
+            &mut unix,
+            &pending,
+            true,
+            "could not replace bin: busy (os error 32)".into(),
+        );
+        assert!(unix.pending_path.is_none());
+        assert!(!pending.exists());
+        assert!(unix.hint.unwrap().contains("update"));
     }
 
     #[test]
