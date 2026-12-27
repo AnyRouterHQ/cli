@@ -39,7 +39,7 @@ stdout and stderr, same exit codes, same files on disk. When the two differ, Blo
 | Rust | Blood |
 |---|---|
 | `http::*` | `anyr.http.http_get(url, key)`, `http_post`, `http_delete`, … all return `Reply { status, headers, body, request_id }`; any status is a reply. `r.is_success()`, `r.fail(code, msg)`, `r.status_error()` |
-| `http_post_stream_headers` | returns `Streamed`; destructure it and `match move body { .Live(stream) => …  .Read(bytes) => … }` |
+| `http_post_stream_headers` | returns `Streamed`; take it with `anyr.http.split_streamed`, read `next_chunk()` until `.None`, and close the stream on every path |
 | `api::{context, get, send, rows, list, show, query, encode, confirm, require_yes_off_tty, absent_ok, management_ctx, read_stdin, read_file_capped}` | same names in `anyr.api` (`Ctx.need_key()` is `ctx.key()`); compile-checked, few callers yet |
 | `cmd::view::{print_json, print_table, parse_limit, text, local_time}` | `anyr.cmd.view` |
 | `config::*`, `key::*` | `anyr.config` (`path_for(parsed)`, `load_config`, `write_config`), `anyr.key` (`resolve_api_key`, `resolve_base_url`, `resolve_launch_key`, `config_for_credential`, `mask_api_key`) |
@@ -122,6 +122,8 @@ integration tests faster, build them once and reuse them:
 - `std.os.Fd` is linear: do the fallible work before opening it, or `defer { std.sys.Fs.close_quiet(fd) }` right after.
 - `std.tasks.run_workers` refuses `http.Tls` (not Shareable): `fork` inside `scope` takes it, and a worker cannot use `anyr.Cli`.
 - `blood check` can pass while `blood build` fails (`bad_callback` on a recursive function that forks): build before trusting it.
+- Requests go over `anyr.wire` (our HTTP/1.1 over std sockets and `http.Tls`), not `http.send`: std's client refuses a status line without a reason and bare LF lines, and hides a reply that was cut. `anyr.url` reads base URLs. The relay still uses std's client.
+- Never print a base URL as it came: `anyr.url.redact` drops its password.
 - A linear value cannot be a `BTreeMap` value or an enum payload you drop: to cancel a worker, share a set of live ids and let the worker cancel its own `std.tasks.scope_token()`.
 - A forked worker cannot `need { std.sys.Host }` (not shareable): list `std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup, std.tasks.Tasks`.
 - `anyr update` installs only `anyr-blood-<os>-<arch>` files, never the Rust names; the shared tests ask `tests/common` for the right name. Blood stages beside the binary as `.anyr.blood-*`, so a Rust `anyr` never installs a Blood build.
