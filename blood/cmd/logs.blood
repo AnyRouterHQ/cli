@@ -19,6 +19,10 @@ pub fn run_logs(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { 
                 }
                 return sessions(ctx, limit)?
             }
+            // One request is fetched by id; these choose rows of the list.
+            for flag in ["limit", "status", "model"] {
+                if parsed.flags.contains(flag) { fail anyr.exit.usage("Unknown flag --$flag for \"logs <id>\".") }
+            }
             let id = anyr.api.encode(word)
             let body = anyr.api.get(ctx, "/v1/logs/$id", true)?
             anyr.api.show(ctx, body)

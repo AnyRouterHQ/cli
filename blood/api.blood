@@ -479,6 +479,13 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
     let known: Vec<str> = []
     for v in table { known.push(v.0.clone()) }
     if !known.contains(verb) { fail unknown("verb for `api $resource`", verb, known) }
+    if resource == "logs" && verb != "list" {
+        // Flags these two routes do not take; `get` takes no limit either.
+        for flag in ["limit", "model", "status", "type", "name", "data", "method", "idempotency-key"] {
+            if flag == "limit" && verb == "sessions" { continue }
+            if parsed.flags.contains(flag) { fail anyr.exit.usage("Unknown flag --$flag for \"api logs $verb\".") }
+        }
+    }
     let rest: Vec<str> = []
     for i in 2..args.len() { rest.push(args[i].clone()) }
     let ask = Ask { resource: resource.clone(), verb: verb.clone(), rest: rest.clone() }

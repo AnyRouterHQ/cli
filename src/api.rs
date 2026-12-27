@@ -194,6 +194,28 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
             verbs(resource).iter().map(|(v, _)| *v),
         ));
     }
+    if resource == "logs" && verb != "list" {
+        // Flags these two routes do not take; `get` takes no limit either.
+        let unused = [
+            "limit",
+            "model",
+            "status",
+            "type",
+            "name",
+            "data",
+            "method",
+            "idempotency-key",
+        ];
+        let skip = usize::from(verb == "sessions");
+        if let Some(flag) = unused[skip..]
+            .iter()
+            .find(|f| parsed.flags.contains_key(**f))
+        {
+            return Err(format!(
+                "{USAGE}Unknown flag --{flag} for \"api logs {verb}\"."
+            ));
+        }
+    }
     let rest = if args.len() > 2 { &args[2..] } else { &[][..] };
     let arg = |what: &str| -> Result<&str, String> {
         rest.first().copied().ok_or_else(|| {
