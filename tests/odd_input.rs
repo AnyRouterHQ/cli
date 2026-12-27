@@ -355,6 +355,14 @@ fn a_reply_cut_off_in_the_middle_is_an_error() {
             format!("{OK_HEAD}Transfer-Encoding: chunked\r\n\r\nfff\r\n{DELTA}"),
         ),
         ("no length", format!("{OK_HEAD}\r\n{DELTA}")),
+        // Some servers put an empty one on every delta.
+        (
+            "empty finish reason",
+            format!(
+                "{OK_HEAD}\r\n{}",
+                DELTA.replace("}}]}", "},\"finish_reason\":\"\"}]}")
+            ),
+        ),
     ] {
         let out = run(&["chat", "hi"], reply);
         failed(what, &out);

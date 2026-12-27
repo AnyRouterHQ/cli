@@ -161,7 +161,7 @@ pub(crate) fn parse_sse_line(line: &str) -> Sse {
         reasoning,
         tool_calls,
         meta: ChunkMeta {
-            finished: text("/choices/0/finish_reason").is_some(),
+            finished: text("/choices/0/finish_reason").is_some_and(|r| !r.is_empty()),
             model: text("/model"),
             request_id: text("/anyrouter_metadata/requestId"),
             chunk_id: text("/id"),
