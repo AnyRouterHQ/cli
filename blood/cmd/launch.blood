@@ -529,9 +529,11 @@ pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Hea
     let spot = CacheSpot { dir: anyr.lu.parent(path), dry_run }
     let no_preflight: str = env.get_cloned("ANYR_NO_PREFLIGHT") ?? ""
     let probe = !dry_run && preset_slug.is_none() && catalog_lookup_enabled(env) && (no_preflight.is_empty() || no_preflight == "0") && !anyr.spawn.is_auto_model(requested_id)
-    if probe { anyr.preflight.probe(base, key, tool_name, requested_id)? }
-    // Rust asks for the MCP setting at the same time as the preset check, so a
-    // refused preset still leaves the cache.
+    // Rust starts the probe, the preset check, the model lookup and the MCP
+    // read together. A refused probe still leaves the other replies on disk.
+    let probe_err: Option<anyr.exit.Fail> = if probe {
+        try { anyr.preflight.probe(base, key, tool_name, requested_id)?; .None } catch { e => .Some(e) }
+    } else { .None }
     let mcp_auto: Option<bool> = match existing {
         .Some(c) => c.mcp_auto
         .None => .None
@@ -545,8 +547,13 @@ pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Hea
         cache_dir: .Some(spot.dir.clone())
         dry_run
     })
-    if preset_slug is .Some(slug) { anyr.cmd.presets.verify_for_launch(parsed, base, key, slug)? }
+    let preset_err: Option<anyr.exit.Fail> = match preset_slug {
+        .Some(slug) => try { anyr.cmd.presets.verify_for_launch(parsed, base, key, slug)?; .None } catch { e => .Some(e) }
+        .None => .None
+    }
     let resolved = resolve_session_model(requested_id, base, key, env, spot, lists_models(tool_name))
+    if probe_err is .Some(e) { fail e }
+    if preset_err is .Some(e) { fail e }
     let model = resolved.id.clone()
     if !quiet {
         // Agents that list models wait longer and say so themselves.
