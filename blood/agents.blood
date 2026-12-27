@@ -59,7 +59,7 @@ pub const AGENTS: [Agent; 12] = [
         path_env: "ANYROUTER_CLAUDE_PATH",
         install: "npm install -g @anthropic-ai/claude-code",
         docs: "https://docs.claude.com/en/docs/claude-code",
-        wire: Wire { base_url_env: "ANTHROPIC_BASE_URL", auth_env: "ANTHROPIC_AUTH_TOKEN", model_env: .Some("ANTHROPIC_MODEL"), base_suffix: "", shadow_env: .Some("ANTHROPIC_API_KEY"), gateway_discovery: false },
+        wire: Wire { base_url_env: "ANTHROPIC_BASE_URL", auth_env: "ANTHROPIC_AUTH_TOKEN", model_env: .Some("ANTHROPIC_MODEL"), base_suffix: "", shadow_env: .Some("ANTHROPIC_API_KEY"), gateway_discovery: true },
         mcp: .ClaudeInline,
         help_example: "--verbose",
         tint: .Orange,
