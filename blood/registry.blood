@@ -171,8 +171,8 @@ fn exit_codes() -> std.json.Value {
     for c in anyr.exit.codes() {
         let o = anyr.json.object()
         o.push("code", anyr.json.n(c.code.to_u64()))
-        o.push("name", anyr.json.s(c.name))
         o.push("meaning", anyr.json.s(c.meaning))
+        o.push("name", anyr.json.s(c.name))
         out.push((move o).finish())
     }
     anyr.json.array(move out)
@@ -421,10 +421,8 @@ fn typed_flag(command: str, path: str, flag: str, summary: Option<str>) -> std.j
         else if choices.is_some() { "enum" }
         else if is_int_flag(flag) { "int" }
         else { "string" }
+    // Members in key order, so printing needs no sorted copy.
     let o = anyr.json.object()
-    o.push("name", anyr.json.s(flag))
-    o.push("type", anyr.json.s(kind))
-    o.push("required", anyr.json.b(false))
     match choices {
         .Some(c) => o.push("enum", strings(c))
         .None => {}
@@ -433,10 +431,13 @@ fn typed_flag(command: str, path: str, flag: str, summary: Option<str>) -> std.j
         .Some(env) => { if kind != "bool" || flag != "key" { o.push("env", anyr.json.s(env)) } }
         .None => {}
     }
+    o.push("name", anyr.json.s(flag))
+    o.push("required", anyr.json.b(false))
     match summary {
         .Some(s) => o.push("summary", anyr.json.s(s))
         .None => {}
     }
+    o.push("type", anyr.json.s(kind))
     (move o).finish()
 }
 
@@ -533,7 +534,7 @@ fn with_defs(schema: std.json.Value, outputs: std.json.Value) -> std.json.Value 
         for i in 0..keys.len() { out.push(keys[i].clone(), values[i].clone()) }
     }
     out.push("$$defs", (move used).finish())
-    (move out).finish()
+    anyr.json.canonical((move out).finish())
 }
 
 /// One `anyr schema` entry: a command (`keys`) or a subcommand (`keys create`).
@@ -555,18 +556,18 @@ fn schema_entry(command: str, sub: Option<str>, out: std.json.Value, rows: Vec<S
     }
     let flag_rows: Vec<std.json.Value> = []
     for f in flags(command) { flag_rows.push(typed_flag(command, path, f, .None)) }
+    // Members in key order, so printing needs no sorted copy.
     let o = anyr.json.object()
-    o.push("name", anyr.json.s(path))
-    o.push("summary", anyr.json.s(text))
     o.push("aliases", strings(if sub.is_none() { aliases(command) } else { [] }))
-    o.push("subcommands", strings(if sub.is_none() { subcommands(command) } else { [] }))
-    anyr.json.put(mut o, "flags", anyr.json.array(move flag_rows))
     o.push("args", strings(s.args))
     o.push("auth", anyr.json.s(auth_name(s.auth)))
-    o.push("mutating", anyr.json.b(s.mutating))
+    o.push("exits", exits(command, s))
+    anyr.json.put(mut o, "flags", anyr.json.array(move flag_rows))
     o.push("idempotent", anyr.json.b(!s.mutating || idempotent().contains(path)))
     o.push("json", anyr.json.b(has_json_output(command)))
-    o.push("exits", exits(command, s))
+    o.push("mutating", anyr.json.b(s.mutating))
+    o.push("name", anyr.json.s(path))
+    let passthrough = false
     match anyr.json.at_view(out, "/commands") {
         .Some(all) => match all.get_view(path) {
             .Some(schema) => anyr.json.put(mut o, "output", with_defs(schema, out))
@@ -574,7 +575,7 @@ fn schema_entry(command: str, sub: Option<str>, out: std.json.Value, rows: Vec<S
                 .Some(list) => {
                     if list is .List(items) {
                         for i in 0..items.len() {
-                            if items[i].as_str() == .Some(path.clone()) { o.push("output_passthrough", anyr.json.b(true)) }
+                            if items[i].as_str() == .Some(path.clone()) { passthrough = true }
                         }
                     }
                 }
@@ -583,16 +584,19 @@ fn schema_entry(command: str, sub: Option<str>, out: std.json.Value, rows: Vec<S
         }
         .None => {}
     }
+    if passthrough { o.push("output_passthrough", anyr.json.b(true)) }
     match version {
         .Some(v) => o.push("schema", anyr.json.s(v))
         .None => {}
     }
+    o.push("subcommands", strings(if sub.is_none() { subcommands(command) } else { [] }))
+    o.push("summary", anyr.json.s(text))
     (move o).finish()
 }
 
 /// `anyr schema [command [subcommand]]`: the whole map, or one entry.
 pub fn schema(path: Vec<str>) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let outputs = anyr.json.parse(anyr.help.doc("outputs")) ?? .Null
+    let outputs = anyr.json.canonical(anyr.json.parse(anyr.help.doc("outputs")) ?? .Null)
     let rows = specs()
     if path.is_empty() {
         let global: Vec<std.json.Value> = []
@@ -605,12 +609,12 @@ pub fn schema(path: Vec<str>) -> std.json.Value needs { anyr.Cli } fails { anyr.
             }
         }
         let top = anyr.json.object()
+        top.push("bin", anyr.json.s(anyr.help.invoked_bin()))
+        anyr.json.put(mut top, "commands", anyr.json.array(move entries))
+        top.push("exit_codes", exit_codes())
+        anyr.json.put(mut top, "global_flags", anyr.json.array(move global))
         top.push("schema", anyr.json.s("anyr.schema/v2"))
         top.push("version", anyr.json.s(anyr.VERSION))
-        top.push("bin", anyr.json.s(anyr.help.invoked_bin()))
-        anyr.json.put(mut top, "global_flags", anyr.json.array(move global))
-        top.push("exit_codes", exit_codes())
-        anyr.json.put(mut top, "commands", anyr.json.array(move entries))
         return (move top).finish()
     }
     let words = std.text.join(path, " ")

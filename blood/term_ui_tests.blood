@@ -1,0 +1,8 @@
+/// The picker's ranking must score as the Rust build does (src/term.rs).
+namespace anyr.term.tests
+
+test "fuzzy scores count characters, not bytes" {
+    assert anyr.term.fuzzy_score("glm", "é/glm") == 105
+    assert anyr.term.fuzzy_score("é", "é") == 106
+    assert anyr.term.fuzzy_score("é", "èĩ") == -1
+}

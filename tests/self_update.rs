@@ -485,6 +485,53 @@ fn pending_update_applies_on_the_next_run_and_rollback_restores() {
     );
 }
 
+/// Two installs can share one home, and so one state file. A run of the other
+/// install must not forget the build staged for this one.
+#[test]
+fn another_install_leaves_a_staged_build_for_its_owner() {
+    let mock = serve(vec![Release::good("v999.0.0", false)], Duration::ZERO);
+    let (a, b) = (Install::new(), Install::new());
+    let home = a.home();
+    let shared = [("ANYROUTER_HOME", home.to_str().unwrap())];
+    a.run(&mock, &["config"], &[]);
+    let staged = a.wait_checked()["pending_path"].clone();
+    assert!(staged.is_string(), "{}", a.state());
+
+    b.run(&mock, &["config"], &shared);
+    assert_eq!(a.state()["pending_path"], staged, "{}", a.state());
+    assert_eq!(fs::read(&b.bin).unwrap(), b.original);
+
+    a.run(&mock, &["config"], &[]);
+    assert_eq!(fs::read(&a.bin).unwrap(), new_build());
+}
+
+/// A staging file left beside this install is not its pending build when the
+/// record names the other install's file: the check must stage its own again.
+#[test]
+fn a_leftover_staging_file_does_not_stop_the_check_from_staging() {
+    let mock = serve(vec![Release::good("v999.0.0", false)], Duration::ZERO);
+    let (a, b) = (Install::new(), Install::new());
+    let home = a.home();
+    let shared = [("ANYROUTER_HOME", home.to_str().unwrap())];
+    a.run(&mock, &["config"], &[]);
+    let mut state = a.wait_checked();
+    let first = state["pending_path"].clone();
+    state["last_check"] = 0.into();
+    fs::write(
+        home.join(common::update_state_file()),
+        serde_json::to_string(&state).unwrap(),
+    )
+    .unwrap();
+    fs::write(b.sibling("pending"), "left over").unwrap();
+
+    b.run(&mock, &["config"], &shared);
+    // The record moves off A's file. The path is not compared to B's text:
+    // the program may resolve links in its own path.
+    let state = a.wait_checked();
+    assert_ne!(state["pending_path"], first, "{state}");
+    assert_eq!(fs::read(b.sibling("pending")).unwrap(), new_build());
+}
+
 #[test]
 fn checksum_mismatch_is_rejected_and_recorded() {
     let mut bad = Release::good("v999.0.0", false);

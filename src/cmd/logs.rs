@@ -38,7 +38,16 @@ pub(crate) fn run_logs(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
             }
             sessions(&ctx, limit)
         }
-        Some(id) => detail(&ctx, id),
+        Some(id) => {
+            // One request is fetched by id; these choose rows of the list.
+            if let Some(flag) = ["limit", "status", "model"]
+                .into_iter()
+                .find(|f| parsed.flags.contains_key(*f))
+            {
+                return Err(format!("{USAGE}Unknown flag --{flag} for \"logs <id>\"."));
+            }
+            detail(&ctx, id)
+        }
         None => {
             let status = status_param(get_string_flag(&parsed.flags, "status").as_deref())?;
             let path = format!(

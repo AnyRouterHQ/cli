@@ -116,9 +116,32 @@ pub fn canonical(v: std.json.Value) -> std.json.Value {
     }
 }
 
+/// Is `v` already what `canonical` would make of it?
+fn is_canonical(v: std.json.Value) -> bool {
+    match v {
+        .Number(x) => number_text(x.text) == x.text
+        .List(items) => {
+            for i in 0..items.len() {
+                if !is_canonical(items[i]) { return false }
+            }
+            true
+        }
+        .Object { keys, values } => {
+            if keys.len() != values.len() { return false }
+            for i in 0..keys.len() {
+                if i > 0 && !(keys[i - 1] < keys[i]) { return false }
+                if !is_canonical(values[i]) { return false }
+            }
+            true
+        }
+        _ => true
+    }
+}
+
 /// `serde_json::to_string`.
 pub fn compact(v: std.json.Value) -> str {
-    std.json.encode(canonical(v))
+    // A value built in order needs no sorted deep copy: `schema` is 160 KB.
+    if is_canonical(v) { std.json.encode(v) } else { std.json.encode(canonical(v)) }
 }
 
 /// `serde_json::to_string_pretty`.

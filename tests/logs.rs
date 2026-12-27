@@ -76,6 +76,46 @@ fn scope_error_exits_3_with_error_prefix() {
     assert!(err.starts_with("error:"), "{err}");
 }
 
+/// One request is fetched by id; a filter or a limit there changes nothing, so
+/// accepting it would mislead.
+#[test]
+fn one_request_rejects_the_list_flags() {
+    for flag in [["--limit", "5"], ["--model", "a/b"], ["--status", "error"]] {
+        let (base, rx) = serve(vec![(200, r#"{"data":{}}"#.into())]);
+        let (code, _, err) = run(&base, &["logs", "req_1", flag[0], flag[1]], None);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains(flag[0]), "{err}");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+}
+
+#[test]
+fn api_logs_rejects_the_flags_its_route_does_not_take() {
+    let sessions: &[&str] = &["api", "logs", "sessions"];
+    let get: &[&str] = &["api", "logs", "get", "req_1"];
+    let cases = [
+        (sessions, "--status", "error"),
+        (sessions, "--model", "a/b"),
+        (sessions, "--type", "usage"),
+        (sessions, "--name", "n"),
+        (sessions, "--data", "{}"),
+        (sessions, "--method", "POST"),
+        (sessions, "--idempotency-key", "k"),
+        (get, "--limit", "5"),
+        (get, "--model", "a/b"),
+        (get, "--status", "error"),
+    ];
+    for (command, flag, value) in cases {
+        let (base, rx) = serve(vec![(200, r#"{"data":[]}"#.into())]);
+        let mut args = command.to_vec();
+        args.extend([flag, value]);
+        let (code, _, err) = run(&base, &args, None);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(err.contains(flag), "{args:?}: {err}");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+}
+
 /// The sessions route filters by date only; a dropped filter would read as
 /// "these are the failing sessions".
 #[test]
