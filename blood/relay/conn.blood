@@ -700,8 +700,8 @@ pub fn run(parsed: anyr.parse.ParsedArgs, f: Foreground) -> u8 needs { anyr.Cli,
     let paths = anyr.relay.state.paths()
     let started = anyr.relay.state.now_secs()
     let meta = anyr.relay.live.Meta { pid: std.sys.Process.pid().to_u64(), started_at: started, detached: f.detached, device: f.device.clone() }
-    anyr.relay.state.write_pid(paths, meta.pid)?
     let api = anyr.relay.config.api_base(parsed)?
+    anyr.relay.state.write_pid(paths, meta.pid)?
     // Opened before any thread starts, so every thread inherits the mask.
     let signals = try { std.sys.Signals.open([.Int, .Term, .Hup])? } catch {
         std.sys.IoError { kind, .. } => fail anyr.exit.err("could not watch for signals: ${anyr.config.io_text(kind)}")
