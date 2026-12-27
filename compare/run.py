@@ -113,9 +113,12 @@ def prepare(out: Path) -> None:
         codesign(exe)
         uses = bool(USES_BINARY.search(source.read_text()))
         baked = binary.encode() in exe.read_bytes()
-        if uses and not baked:
+        # Whole files of tests are compiled out on Windows.
+        if uses and not baked and not WINDOWS:
             die(f"{name} uses the anyr binary but its executable does not hold {binary}")
         entries.append({"name": name, "source": str(source.relative_to(ROOT)), "patch": baked})
+    if not any(entry["patch"] for entry in entries):
+        die(f"no test executable holds {binary}")
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, stdout=subprocess.PIPE,
                             text=True).stdout.strip()
     write_json(out / "manifest.json",
