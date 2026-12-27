@@ -794,13 +794,9 @@ pub(crate) fn launch(
     // Only a dry run with no preset keeps to one thread. Anything that may ask
     // the gateway stays where it was: the last failed request id is per thread.
     let apart = !spot.dry_run || preset_slug.is_some();
-    let (list, (probed, (verified, (mut resolved, mcp_decision)))) = both_if(
+    // The list takes the new thread, so every check stays on the one it was on.
+    let ((probed, (verified, (mut resolved, mcp_decision))), list) = both_if(
         prefetch,
-        || {
-            prefetch.then(|| {
-                crate::launch_cache::catalog_for_list(spot.dir, &base, Some(&key), false, &|| {})
-            })
-        },
         || {
             both_if(
                 apart,
@@ -852,6 +848,11 @@ pub(crate) fn launch(
                     )
                 },
             )
+        },
+        || {
+            prefetch.then(|| {
+                crate::launch_cache::catalog_for_list(spot.dir, &base, Some(&key), false, &|| {})
+            })
         },
     );
     probed?;
