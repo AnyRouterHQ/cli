@@ -199,11 +199,15 @@ fn file_with_gh(bin: str, fp: str, title: str, body: str) -> (str, str) needs { 
     // `--title=<t>`: a title can never be read as another flag.
     let flag = "--title=$title"
     let labelled: Vec<str> = ["issue", "create", "-R", REPO.clone(), flag.clone(), "--body-file", "-", "--label", "captured"]
-    let url: str = try { gh(bin, labelled, body)? } catch { anyr.exit.Fail { .. } => "" }
-    // A repo without the label still gets the issue.
-    if url.is_empty() {
-        let plain: Vec<str> = ["issue", "create", "-R", REPO.clone(), flag, "--body-file", "-"]
-        url = gh(bin, plain, body)?
+    // An empty stdout is still success: `gh issue create` may print nothing.
+    let filed: Option<str> = try { .Some(gh(bin, labelled, body)?) } catch { anyr.exit.Fail { .. } => .None }
+    // A repo without the label still gets the issue. Empty stdout is not that.
+    let url = match filed {
+        .Some(printed) => printed
+        .None => {
+            let plain: Vec<str> = ["issue", "create", "-R", REPO.clone(), flag, "--body-file", "-"]
+            gh(bin, plain, body)?
+        }
     }
     ("issue", url)
 }

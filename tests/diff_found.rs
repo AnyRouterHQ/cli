@@ -278,3 +278,99 @@ fn a_cut_stream_says_the_server_closed_the_connection() {
     assert_eq!(code, 1, "{err}");
     assert!(err.contains(closed), "{err}");
 }
+
+/// `gh issue create` can succeed and print nothing. That is not "the label was
+/// refused": the issue stays labelled `captured`, and `gh` is not run again.
+#[cfg(unix)]
+#[test]
+fn report_keeps_the_label_when_gh_prints_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = common::unique_temp_dir("anyr-diff-found");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let log = home.join("gh-args");
+    std::fs::write(
+        bin.join("gh"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\necho --- >> {}\nexit 0\n",
+            log.display(),
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
+    cmd.env("HOME", &home)
+        .env("ANYROUTER_HOME", &home)
+        .env("ANYR_NO_UPDATE", "1")
+        .env("ANYR_TELEMETRY", "0")
+        .env("NO_COLOR", "1")
+        .env("PATH", &bin)
+        .env_remove("ANYROUTER_API_KEY")
+        .args(["report", "--file", "--yes", "--title", "hello"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = cmd.output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(text.matches("create").count(), 1, "{text}");
+    assert!(text.contains("--label\ncaptured\n"), "{text}");
+}
+
+/// A credits refusal does not cancel the lookups that started with it. The MCP
+/// cache and the model request still happen, and the command still says the
+/// agent was not started.
+#[cfg(unix)]
+#[test]
+fn a_refused_probe_still_reads_mcp_and_the_model() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = common::unique_temp_dir("anyr-diff-found");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("grok"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(bin.join("grok"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (base, hits) = common::serve_scripted(vec![
+        (
+            "/api/v1/chat/completions",
+            vec![(402, r#"{"error":{"message":"nope"}}"#.into())],
+        ),
+        (
+            "/api/v1/mcp/config",
+            vec![(402, "<html>nope</html>".into())],
+        ),
+        (
+            "/api/v1/models/z-ai/glm-4.7",
+            vec![(402, r#"{"error":{"message":"nope"}}"#.into())],
+        ),
+    ]);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
+    cmd.env("HOME", &home)
+        .env("ANYROUTER_HOME", &home)
+        .env("ANYR_NO_UPDATE", "1")
+        .env("ANYR_TELEMETRY", "0")
+        .env("NO_COLOR", "1")
+        .env("PATH", &bin)
+        .env("ANYROUTER_API_KEY", common::KEY)
+        .env_remove("ANYROUTER_BASE_URL")
+        .args(["grok", "--model", "z-ai/glm-4.7", "--base-url", &base])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = cmd.output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert!(err.contains("was not started"), "{err}");
+    assert!(
+        home.join("mcp-config-cache.json").is_file(),
+        "mcp cache missing\n{err}"
+    );
+    let got = hits.lock().unwrap().clone();
+    assert!(got.keys().any(|k| k.contains("mcp/config")), "{got:?}");
+    assert!(got.keys().any(|k| k.contains("/models/")), "{got:?}");
+    assert!(
+        got.keys().any(|k| k.contains("chat/completions")),
+        "{got:?}"
+    );
+}

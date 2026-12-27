@@ -37,17 +37,20 @@ a chunk that stops halfway, a 307 back onto the same gateway, or gzip when
 the client asks for it.
 
 Nine out of ten commands are valid: the right verb, subcommand and flags.
-Chat, task, a launcher with `--dry-run`, and an interactive command with
-its answer on stdin each come up often. The last tenth is missing, repeated
-or misspelt. The summary at the end counts Rust's exit codes, how many
+Chat, task, a real launch (the fake agent records its argv, stdin and the
+files it was shown), and an interactive command with its answer on stdin
+each come up often. The last tenth is missing, repeated or misspelt.
+`--sequences N` runs N chains of 3 to 6 commands in one home, then runs the
+last command again on the other build's home. The summary at the end counts
+Rust's exit codes, how many
 commands sent a request or wrote a file, the `METHOD path` pairs, and any
 verb that never got past a usage error. Fewer than half doing real work is
 a failure.
 
 Paths of the throwaway home, the gateway port, the proxy port, timestamps,
 and the build version (including `(built …)`) are normalised. So are three
-values that cannot match: `total_ms` (how long that process waited), the
-milliseconds column of an eval row, a launch
+values that cannot match: `total_ms` and `latency_ms` (how long that
+process waited), the milliseconds column of an eval row, a launch
 directory `/run/<pid>/`, and the random name `relay pair` picks when none is
 saved (`Picked the device name` and `relay_device_name`). Request order is
 not compared. `status` and a launch start some calls together, so the
