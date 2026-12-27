@@ -297,23 +297,19 @@ fn send_all(conn: Conn, data: [u8], deadline: u64, cancel: Option<std.tasks.Canc
     match conn {
         .Plain(fd) => {
             try {
-                if cancel.is_none() {
-                    std.sys.Net.send(fd, data)?
-                } else {
-                    // A server that does not read must not hold a cancelled request.
-                    let tx = std.bytes.Bytes.new()
-                    tx.push_bytes(data)
-                    std.sys.Net.set_nonblocking(fd, true)?
-                    let from: u64 = 0
-                    while from < tx.len() {
-                        wait_ready(fd, .Writable, deadline, cancel)?
-                        match try std.sys.Net.send_from(fd, tx, from) {
-                            .Ok(n) => from += n
-                            .Err(e) => if !(e.kind is .WouldBlock) { fail io_broken(e.kind) }
-                        }
+                // A server that does not read must not hold the request for ever.
+                let tx = std.bytes.Bytes.new()
+                tx.push_bytes(data)
+                std.sys.Net.set_nonblocking(fd, true)?
+                let from: u64 = 0
+                while from < tx.len() {
+                    wait_ready(fd, .Writable, deadline, cancel)?
+                    match try std.sys.Net.send_from(fd, tx, from) {
+                        .Ok(n) => from += n
+                        .Err(e) => if !(e.kind is .WouldBlock) { fail io_broken(e.kind) }
                     }
-                    std.sys.Net.set_nonblocking(fd, false)?
                 }
+                std.sys.Net.set_nonblocking(fd, false)?
             } catch {
                 std.sys.IoError { kind, .. } => fail io_broken(kind)
                 Broken { why, reset, tunnel, unreached } => fail Broken { why, reset, tunnel, unreached }

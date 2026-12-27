@@ -342,7 +342,7 @@ fn with_auth(mut req: ureq::Request, api_key: Option<&str>) -> ureq::Request {
 /// repeats itself ("Network Error: Network Error: …"); name the cause once.
 #[cfg(feature = "native")]
 fn unreachable(service: &str, err: &ureq::Error) -> String {
-    unreachable_with(service, err, &|k| std::env::var(k).ok())
+    hide_url_password(&unreachable_with(service, err, &|k| std::env::var(k).ok()))
 }
 
 /// `unreachable` reading proxy variables through `var`.
@@ -383,28 +383,37 @@ fn unreachable_with(
         );
     }
     let full = err.to_string();
-    // Windows reports a read timeout as WSAETIMEDOUT (10060) with its own wording.
-    let reason =
-        if full.to_ascii_lowercase().contains("timed out") || full.contains("os error 10060") {
-            "timed out".to_string()
-        } else {
-            match t.kind() {
-                ureq::ErrorKind::Dns => "DNS lookup failed".to_string(),
-                ureq::ErrorKind::ConnectionFailed => "could not connect".to_string(),
-                _ => {
-                    let deepest = std::error::Error::source(err)
-                        .map(|e| e.to_string())
-                        .or_else(|| t.message().map(str::to_string))
-                        .unwrap_or_else(|| t.kind().to_string());
-                    let kind = format!("{}: ", t.kind());
-                    let mut d = deepest.as_str();
-                    while let Some(rest) = d.strip_prefix(&kind) {
-                        d = rest;
-                    }
-                    d.to_string()
+    // A write that times out is a plain I/O error: EAGAIN on Unix, and
+    // WSAETIMEDOUT with its own wording on Windows.
+    let io_timeout = std::error::Error::source(err)
+        .and_then(|e| e.downcast_ref::<std::io::Error>())
+        .is_some_and(|e| {
+            use std::io::ErrorKind::{TimedOut, WouldBlock};
+            matches!(e.kind(), TimedOut | WouldBlock)
+        });
+    let reason = if io_timeout
+        || full.to_ascii_lowercase().contains("timed out")
+        || full.contains("os error 10060")
+    {
+        "timed out".to_string()
+    } else {
+        match t.kind() {
+            ureq::ErrorKind::Dns => "DNS lookup failed".to_string(),
+            ureq::ErrorKind::ConnectionFailed => "could not connect".to_string(),
+            _ => {
+                let deepest = std::error::Error::source(err)
+                    .map(|e| e.to_string())
+                    .or_else(|| t.message().map(str::to_string))
+                    .unwrap_or_else(|| t.kind().to_string());
+                let kind = format!("{}: ", t.kind());
+                let mut d = deepest.as_str();
+                while let Some(rest) = d.strip_prefix(&kind) {
+                    d = rest;
                 }
+                d.to_string()
             }
-        };
+        }
+    };
     // A request that went direct because its proxy is not one anyr can use
     // fails like any other; name the proxy, or the user never learns why.
     let note = t
@@ -413,10 +422,7 @@ fn unreachable_with(
         .map(|n| format!(" ({n})"))
         .unwrap_or_default();
     match t.url() {
-        Some(url) => {
-            let url = hide_url_password(url.as_str());
-            format!("Could not reach {service}: {url}: {reason}{note}")
-        }
+        Some(url) => format!("Could not reach {service}: {url}: {reason}{note}"),
         None => format!("Could not reach {service}: {reason}{note}"),
     }
 }
@@ -803,6 +809,8 @@ fn model_agent(url: &str) -> ureq::Agent {
     builder_for(url)
         .timeout_connect(std::time::Duration::from_secs(15))
         .timeout_read(std::time::Duration::from_secs(300))
+        // ureq waits this long twice: for the write, and again when it closes.
+        .timeout_write(std::time::Duration::from_secs(150))
         .build()
 }
 
@@ -2221,6 +2229,16 @@ mod tests {
         };
         let timed_out = unreachable_with("AnyRouter", &silent, &vars);
         assert!(timed_out.contains("timed out"), "{timed_out}");
+        // A server that never reads a large body.
+        let full = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let unread = ureq::AgentBuilder::new()
+            .timeout_write(std::time::Duration::from_millis(200))
+            .build()
+            .post(&format!("http://{}", full.local_addr().unwrap()))
+            .send_string(&"p".repeat(16 << 20))
+            .unwrap_err();
+        let unread = unreachable_with("AnyRouter", &unread, &|_| None);
+        assert!(unread.ends_with(": timed out"), "{unread}");
         assert_eq!(ignored_proxy_in(&timed_out), Some(named), "{timed_out}");
         let refused = unreachable_with("AnyRouter", &closed, &vars);
         assert!(refused.contains("could not connect"), "{refused}");
