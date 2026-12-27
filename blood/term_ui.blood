@@ -246,7 +246,7 @@ fn is_sep(c: u8) -> bool {
 }
 
 /// Contiguous substring and subsequence bonuses; -1 when `query` is not a
-/// subsequence. Model and agent ids are ASCII, so this walks bytes.
+/// subsequence. A character scores once, however many bytes it takes.
 pub fn fuzzy_score(query: str, target: str) -> i64 {
     let q = std.text.ascii_lower_str(query)
     let t = std.text.ascii_lower_str(target)
@@ -263,17 +263,21 @@ pub fn fuzzy_score(query: str, target: str) -> i64 {
     }
     let qi: u64 = 0
     let run: i64 = 0
-    for ti in 0..t.len() {
-        if qi >= q.len() { break }
-        if t.byte(ti) == q.byte(qi) {
+    let ti: u64 = 0
+    while ti < t.len() && qi < q.len() {
+        // The character at `ti`: its first byte and the continuation bytes.
+        let end = ti + 1
+        while end < t.len() && t.byte(end) >= 0x80 && t.byte(end) < 0xC0 { end += 1 }
+        if q[qi..q.len()].starts_with(t[ti..end]) {
             score += if run > 0 { 8 + run } else { 1 }
             run += 1
             if ti == 0 { score += 30 }
             if ti > 0 && is_sep(t.byte(ti - 1)) { score += 15 }
-            qi += 1
+            qi += end - ti
         } else {
             run = 0
         }
+        ti = end
     }
     if qi < q.len() { return -1 }
     score

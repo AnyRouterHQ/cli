@@ -1417,12 +1417,8 @@ pub fn fuzzy_score(query: &str, target: &str) -> i32 {
         score += 50;
         if sub_idx == 0 {
             score += 25;
-        } else if is_sep(
-            t_chars
-                .get(sub_idx.saturating_sub(1))
-                .copied()
-                .unwrap_or('\0'),
-        ) {
+        } else if t[..sub_idx].chars().next_back().is_some_and(is_sep) {
+            // `sub_idx` counts bytes, so the character before is read from the text.
             score += 20;
         }
     }
@@ -1564,6 +1560,14 @@ mod tests {
     #[test]
     fn fuzzy_miss_is_negative() {
         assert_eq!(fuzzy_score("zzzz", "anthropic/claude-sonnet-4.6"), -1);
+    }
+
+    /// Text before a match must not move where the separator is looked for.
+    #[test]
+    fn fuzzy_scores_count_characters_not_bytes() {
+        assert_eq!(fuzzy_score("glm", "é/glm"), 105);
+        assert_eq!(fuzzy_score("é", "é"), 106);
+        assert_eq!(fuzzy_score("é", "èĩ"), -1);
     }
 
     #[test]
