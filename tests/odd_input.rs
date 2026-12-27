@@ -3,6 +3,9 @@
 #![cfg(feature = "native")]
 
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "common/pty.rs"]
+mod pty;
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -152,4 +155,49 @@ fn bytes_that_are_not_utf8_do_not_crash_a_launch_and_reach_the_agent() {
     let out = command(&h).arg("chat").arg(odd).output().unwrap();
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stderr(&out).contains("not valid UTF-8"), "{}", stderr(&out));
+}
+
+/// Text for a person must hold no markers: errors carry an exit code in
+/// control bytes that `commands::run` strips, and nothing else does.
+#[test]
+fn empty_lists_print_no_control_bytes() {
+    let h = home();
+    let clean = |what: &str, out: &Output| {
+        assert_eq!(out.status.code(), Some(0), "{what}: {}", stderr(out));
+        assert!(
+            out.stdout.iter().all(|b| *b >= 0x20 || *b == b'\n'),
+            "{what}: {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    };
+    let (base, _requests) = common::serve(vec![(200, r#"{"data":[]}"#.into())]);
+    let out = anyr(&h, &["keys", "list", "--key", KEY, "--base-url", &base]);
+    clean("keys list", &out);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("keys create"));
+
+    std::fs::write(h.join("config.yaml"), "active_profile: default\n").unwrap();
+    let out = anyr(&h, &["auth", "list"]);
+    clean("auth list", &out);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("login"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_turn_in_the_chat_prompt_prints_no_control_bytes() {
+    let h = home();
+    let (base, _requests) = common::serve(vec![(500, "{}".into())]);
+    let mut cmd = command(&h);
+    cmd.args(["chat", "--key", KEY, "--base-url", &base])
+        .env("TERM", "xterm");
+    let mut pty = pty::Pty::spawn(cmd, 100, 30);
+    pty.wait_for(&["type /help"]);
+    pty.send(b"hi\r");
+    pty.wait_for(&["HTTP 500"]);
+    assert!(
+        !pty.raw().contains(&1),
+        "{:?}",
+        String::from_utf8_lossy(&pty.raw())
+    );
+    pty.send(b"/exit\r");
+    pty.finish();
 }

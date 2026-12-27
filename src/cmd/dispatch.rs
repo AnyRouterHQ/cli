@@ -671,10 +671,13 @@ pub(crate) fn shift_passthrough(parsed: &ParsedArgs) -> ParsedArgs {
 
 /// Every caller passes a `Usage: ...` line, so it is a usage error (exit 2).
 pub(crate) fn hint(template: &str) -> String {
-    format!(
-        "{USAGE}{}",
-        template.replace("{bin}", &crate::help::invoked_bin())
-    )
+    format!("{USAGE}{}", with_bin(template))
+}
+
+/// `{bin}` filled in, for text that is printed. `hint` also marks an `Err` as
+/// bad usage, in bytes that must not reach a terminal.
+pub(crate) fn with_bin(template: &str) -> String {
+    template.replace("{bin}", &crate::help::invoked_bin())
 }
 
 pub(crate) fn stub(command: &str) -> Result<i32, String> {

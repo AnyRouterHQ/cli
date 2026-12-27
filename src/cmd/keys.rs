@@ -12,7 +12,7 @@ use crate::parse::{get_string_flag, ParsedArgs};
 use crate::term;
 
 use crate::api::{get, send, send_key_mutation, Ctx};
-use crate::cmd::dispatch::{config_path, hint};
+use crate::cmd::dispatch::{config_path, hint, with_bin};
 use crate::cmd::key_audit::{last4, revoke_ref, short_ref, suggest_removals};
 use crate::cmd::key_scope::{render_show, scope_fields};
 use crate::cmd::models::{flag_agent, known_agent};
@@ -252,7 +252,7 @@ pub(crate) fn run_keys(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> R
             if rows.is_empty() {
                 println!(
                     "{}",
-                    term::dim(&hint("No API keys. Create one: {bin} keys create"))
+                    term::dim(&with_bin("No API keys. Create one: {bin} keys create"))
                 );
                 return Ok(0);
             }

@@ -8,7 +8,7 @@ use crate::parse::{get_string_flag, FlagValue, ParsedArgs};
 use crate::spawn::session_model_label;
 use crate::term;
 
-use crate::cmd::dispatch::{config_path, hint};
+use crate::cmd::dispatch::{config_path, hint, with_bin};
 use crate::cmd::login::run_login;
 use crate::cmd::models::{clear_agent_account, flag_agent, save_agent_account};
 
@@ -144,7 +144,7 @@ pub(crate) fn run_account(
                 );
             }
             if cfg.profiles.is_empty() {
-                println!("{}", term::dim(&hint("No accounts. Run: {bin} login")));
+                println!("{}", term::dim(&with_bin("No accounts. Run: {bin} login")));
             }
             Ok(0)
         }

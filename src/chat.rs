@@ -1335,7 +1335,7 @@ fn run_repl(
                         Ok(slash::Outcome::Exit) => return Ok(0),
                         Ok(slash::Outcome::Continue | slash::Outcome::NotACommand) => {}
                         Err(e) => {
-                            eprintln!("{} {}", term::err("error:"), term::dim(&mask_secrets(&e)))
+                            eprintln!("{} {}", term::err("error:"), term::dim(&shown(&e)))
                         }
                     }
                 }
@@ -1350,9 +1350,14 @@ fn run_repl(
         // A failed turn must not end the session.
         match session.turn(line) {
             Ok(mark) => footer_up = mark,
-            Err(e) => eprintln!("{} {}", term::err("error:"), term::dim(&mask_secrets(&e))),
+            Err(e) => eprintln!("{} {}", term::err("error:"), term::dim(&shown(&e))),
         }
     }
+}
+
+/// An error as the REPL prints it: no exit-code tag, no secrets.
+fn shown(error: &str) -> String {
+    mask_secrets(&crate::exit::classify(error).1)
 }
 
 #[cfg(test)]
