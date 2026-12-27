@@ -437,6 +437,9 @@ def check_glibc(binary: Path) -> None:
         die(f"{binary.name} needs glibc {newest[0]}.{newest[1]}, setup.sh promises {'.'.join(baseline.groups())}")
 
 
+HELP_LINE = b"point any coding agent at AnyRouter"
+
+
 def cmd_build(args: argparse.Namespace) -> None:
     lang = get_lang(args.lang)
     if not lang["build"]:
@@ -464,10 +467,14 @@ def cmd_build(args: argparse.Namespace) -> None:
             fetch = lang["fetch"].replace("{python}", f'"{sys.executable}"')
             subprocess.run(fetch, shell=True, cwd=cwd, env=env, check=True)
         clean = measured_run(command, cwd, env)
+        # A real edit: Blood skips the work when only a comment changed.
         probed = src / lang["touch"]
         original = probed.read_bytes()
-        probed.write_bytes(original + b"\n// rebuild probe\n")
-        warm = measured_run(command, cwd, env)
+        changed = original.replace(HELP_LINE, HELP_LINE + b"!", 1)
+        if changed == original:
+            die(f"{lang['touch']} does not hold the help line to edit")
+        probed.write_bytes(changed)
+        edit = measured_run(command, cwd, env)
         # The probe must not stay in the published binary. A plain write gives a
         # new mtime, so cargo sees the change back.
         probed.write_bytes(original)
@@ -487,7 +494,7 @@ def cmd_build(args: argparse.Namespace) -> None:
         dist.mkdir(parents=True, exist_ok=True)
         shutil.copy2(dest, dist / target["asset"])
     record = {"kind": "build", "lang": lang["id"], "target": args.target or "local",
-              "clean": clean, "warm": warm, "bytes": dest.stat().st_size,
+              "clean": clean, "edit": edit, "bytes": dest.stat().st_size,
               "compiler": command_line(lang["version_cmd"].split(), ROOT), "command": command,
               **machine()}
     write_json(Path(args.out) if args.out else
@@ -757,7 +764,7 @@ def markdown(record: dict) -> str:
                         lang["notes"]])
         for target, b in sorted(lang["builds"].items()):
             builds.append([lang["name"], target, mib(b["bytes"]), seconds(b["clean"]["wall_ms"]),
-                           seconds(b["clean"]["cpu_ms"]), seconds(b["warm"]["wall_ms"]),
+                           seconds(b["clean"]["cpu_ms"]), seconds(b.get("edit", {}).get("wall_ms")),
                            mib(b["clean"]["peak_rss_bytes"]), b["compiler"]])
     lines = ["## anyr by language", "", f"Commit {record['commit'][:9]}, {record['date']}.", "",
              "Size is next to parity on purpose: a smaller binary that does less is not a win.",
@@ -766,9 +773,9 @@ def markdown(record: dict) -> str:
     lines += table(["Language", "Status", "Size", "Tests passed", "LOC", "Notes"], summary)
     if builds:
         lines += ["", "### Build", ""]
-        lines += table(["Language", "Target", "Size", "Clean", "Clean CPU", "Warm", "Peak RSS",
+        lines += table(["Language", "Target", "Size", "Clean", "Clean CPU", "One edit", "Peak RSS",
                         "Compiler"], builds)
-        lines += ["", "Warm is a rebuild after appending a comment to one source file. Peak RSS "
+        lines += ["", "One edit is a rebuild after changing a line of the help text. Peak RSS "
                       "is the largest single process."]
     if record["bench"]:
         lines += ["", "### Startup and latency", ""] + bench_table(record["bench"])
@@ -915,7 +922,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--check-parity", action="store_true")
     p.set_defaults(func=cmd_test)
 
-    p = sub.add_parser("build", help="clean and warm build with timings")
+    p = sub.add_parser("build", help="clean build and a rebuild after one edit, with timings")
     p.add_argument("lang")
     p.add_argument("--target", help="a target from langs.json (default: this host)")
     p.add_argument("--out")
