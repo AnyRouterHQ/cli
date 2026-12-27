@@ -407,9 +407,9 @@ pub fn resolve_config_path(flag: Option<str>) -> str needs { anyr.Cli } {
         .None => {}
     }
     let home = anyr.env("ANYROUTER_HOME") ?? ""
-    if !home.trim().is_empty() { return std.path.join("${home.trim()}", "config.yaml") }
-    let user = anyr.env("HOME") ?? "."
-    std.path.join(std.path.join(user, ".anyrouter"), "config.yaml")
+    if !home.trim().is_empty() { return anyr.lu.join("${home.trim()}", "config.yaml") }
+    let user = anyr.home_dir() ?? "."
+    anyr.lu.join(anyr.lu.join(user, ".anyrouter"), "config.yaml")
 }
 
 /// The config path for this command (`--config` flag).
@@ -1120,10 +1120,15 @@ pub fn read_config(path: str) -> Config needs { anyr.Cli } fails { anyr.exit.Fai
 /// Create `dir` (and parents) and make it owner-only (0700).
 pub fn ensure_private_dir(dir: str) needs { anyr.Cli } fails { std.os.Errno, std.sys.IoError } {
     if dir.is_empty() { fail std.os.Errno { code: 2 } }
+    // Windows cannot open a directory as a file, and has no mode to set.
+    if anyr.lu.windows() {
+        std.sys.Fs.make_dir_all(dir)?
+        return
+    }
     std.os.mkdir_all(dir)?
     let fd = std.sys.Fs.open(dir, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
-    std.os.fchmod(fd.borrow().raw_fd(), 0o700)?
+    anyr.lu.set_mode(fd.borrow().raw_fd(), 0o700)?
 }
 
 /// Write `body` to a new owner-only file.
@@ -1137,7 +1142,7 @@ fn write_new(path: str, body: str) needs { anyr.Cli } fails { std.sys.IoError } 
 pub fn write_private(path: str, body: str) needs { anyr.Cli } fails { std.os.Errno, std.sys.IoError } {
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o600)?
     defer std.sys.Fs.close_quiet(move fd)
-    std.os.fchmod(fd.borrow().raw_fd(), 0o600)?
+    anyr.lu.set_mode(fd.borrow().raw_fd(), 0o600)?
     std.sys.Fs.write_all(fd, std.bytes.of_str(body))?
 }
 
@@ -1149,7 +1154,7 @@ fn has_comments(src: str) -> bool {
 }
 
 fn file_name_of(path: str) -> str {
-    (try std.path.file_name(path)).ok() ?? "config.yaml"
+    (try std.path.file_name_in(std.path.host_flavor(), path)).ok() ?? "config.yaml"
 }
 
 /// `path` with its extension replaced by `yaml.tmp`.
@@ -1166,6 +1171,7 @@ fn tmp_path(path: str) -> str {
 
 /// The parent directory as Rust's `Path::parent` reads it ("" for a bare name).
 fn parent_of(path: str) -> str {
+    if anyr.lu.windows() { return (try std.path.parent_in(std.path.host_flavor(), path)).ok() ?? "" }
     let name = file_name_of(path)
     let head = "${path[..path.len() - name.len()]}"
     while head.len() > 1 && head.ends_with("/") { head = "${head[..head.len() - 1]}" }

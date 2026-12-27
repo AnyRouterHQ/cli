@@ -255,7 +255,8 @@ fn rewrite_source(name: str, text: str, connection_id: Option<str>, tool: Option
 }
 
 /// The last path component, when it names a file.
-fn base_name(path: str) -> Option<str> {
+fn base_name(given: str) -> Option<str> {
+    let path = anyr.lu.slashed(given)
     let end = path.len()
     while end > 0 && path[..end].ends_with("/") { end -= 1 }
     let start = end

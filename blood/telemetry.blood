@@ -32,7 +32,7 @@ fn now_nanos() -> u64 needs { anyr.Cli } {
 }
 
 pub fn state_dir() -> str needs { anyr.Cli } {
-    std.path.parent(anyr.config.resolve_config_path(.None)) ?? "."
+    std.path.parent_in(std.path.host_flavor(), anyr.config.resolve_config_path(.None)) ?? "."
 }
 
 pub fn os_name() -> str {
@@ -42,7 +42,8 @@ pub fn os_name() -> str {
 pub fn arch_name() -> str needs { std.sys.Env } {
     match std.os.uname_arch() {
         .Some(a) => if a is .X86_64 { "x86_64" } else { "aarch64" }
-        .None => "unknown"
+        // Windows has no uname, and Blood builds only x86_64 for it.
+        .None => if anyr.lu.windows() { "x86_64" } else { "unknown" }
     }
 }
 
@@ -362,7 +363,7 @@ pub fn new_install_id() -> str needs { anyr.Cli } {
     out.to_str() ?? ""
 }
 
-pub fn state_path() -> str needs { anyr.Cli } { std.path.join(state_dir(), STATE_FILE) }
+pub fn state_path() -> str needs { anyr.Cli } { anyr.lu.join(state_dir(), STATE_FILE) }
 
 pub fn save(state: State) needs { anyr.Cli } {
     let text = anyr.json.compact(state.to_json())
@@ -384,7 +385,7 @@ pub fn is_dev_run() -> bool needs { anyr.Cli } {
         .Some(p) => p.clone()
         .None => return false
     }
-    let parts = exe.split("/")
+    let parts = anyr.lu.slashed(exe).split("/")
     for i in 0..parts.len() {
         if parts[i] != "target" { continue }
         for j in i + 1..std.num.min(i + 3, parts.len()) {
@@ -621,7 +622,14 @@ fn spawn_daily_sender(body: std.json.Value, url: str) needs { anyr.Cli } {
     }
     let cmd = std.sys.command(exe)
     cmd.args = ["__telemetry-daily"]
-    cmd.env = .Some(["ANYR_TELEMETRY_URL=$url"])
+    let env: Vec<str> = ["ANYR_TELEMETRY_URL=$url"]
+    if anyr.lu.windows() {
+        // A program finds its shared libraries through these.
+        for name in ["SYSTEMROOT", "WINDIR", "PATH"] {
+            if anyr.env(name) is .Some(value) { env.push("$name=$value") }
+        }
+    }
+    cmd.env = .Some(env)
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
     try {
         let child = std.sys.spawn_io(cmd, options)?

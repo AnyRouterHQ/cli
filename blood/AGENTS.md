@@ -122,7 +122,7 @@ integration tests faster, build them once and reuse them:
 - `blood check` can pass while `blood build` fails (`bad_callback` on a recursive function that forks): build before trusting it.
 - A linear value cannot be a `BTreeMap` value or an enum payload you drop: to cancel a worker, share a set of live ids and let the worker cancel its own `std.tasks.scope_token()`.
 - A forked worker cannot `need { std.sys.Host }` (not shareable): list `std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup, std.tasks.Tasks`.
-- `anyr update` installs only `anyr-blood-<os>-<arch>` assets, never the Rust names, so most `tests/self_update.rs` download cases fail by design (`last_error` says "no binary assets"; anything else is a real bug; the four download cases in `tests/launcher_update.rs` fail the same way): check installs with a mock that serves the Blood name (`ANYR_UPDATE_BASE_URL`). Blood stages beside the binary as `.anyr.blood-*`, so a Rust `anyr` never installs a Blood build.
+- `anyr update` installs only `anyr-blood-<os>-<arch>` files, never the Rust names; the shared tests ask `tests/common` for the right name. Blood stages beside the binary as `.anyr.blood-*`, so a Rust `anyr` never installs a Blood build.
 - `std.sys.Fs.lock_path` / `try_lock_path` lock a sibling `.<name>.lock`, not the file: to share a lock with the Rust build, open the file and `std.sys.Fs.lock` the fd.
 - `run_capture_batch` cuts output at 128 MB: check `truncated`, or have the child write a file.
 
@@ -142,6 +142,15 @@ integration tests faster, build them once and reuse them:
 - A trap writes its message before `std.os.term_exit_*` restores the terminal (`push_trap_body` in the compiler's
   `llvm_rt_prelude.blood`), so `crash_shim.c` holds the line until `_exit`, after the restore.
 - The Rust HTTP client is ureq 2, not reqwest: it follows a 307 or 308 only for a request with no body, drops `Authorization` on every redirect, and fails on the fifth 3xx.
+
+### Windows
+
+- Build paths with `anyr.lu.join` and `anyr.lu.parent`, or the `_in(std.path.host_flavor(), …)` functions: plain `std.path.join`, `parent` and `file_name` use Unix rules on every system. Change a file's mode with `anyr.lu.set_mode`.
+- PowerShell and cmd set `USERPROFILE`, not `HOME`: use `anyr.state.home_dir()`.
+- npm installs agents as `.cmd` files, which Blood refuses to start (CVE-2024-24576). `anyr.proc.command` runs them through cmd.exe with every argument quoted: never build that line by hand.
+- Blood starts only files that end in `.exe`, so a staged update does too. A running `.exe` cannot be replaced, only renamed (`autoupdate.swap_in_windows`).
+- There is no `exec`: run the child, wait, and exit with its code.
+- A trap writes with `WriteFile` there: `crash_shim.c` takes that over in place of `dprintf`.
 
 ## Rules
 

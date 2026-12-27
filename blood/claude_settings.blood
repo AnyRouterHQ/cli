@@ -190,7 +190,7 @@ pub fn replace(path: str, body: str) -> Option<str> needs { anyr.Cli } {
         anyr.config.write_private(tmp, body)?
         let fd = std.sys.Fs.open(tmp, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
-        std.os.fchmod(fd.borrow().raw_fd(), mode & 0o7777)?
+        anyr.lu.set_mode(fd.borrow().raw_fd(), mode & 0o7777)?
         std.sys.Fs.rename(tmp, target)?
     } catch {
         std.os.Errno { code } => { failed = .Some("${std.os.Errno.message(std.os.Errno { code })} (os error $code)") }

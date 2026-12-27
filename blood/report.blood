@@ -50,7 +50,7 @@ pub fn scrub() -> Vec<Literal> needs { anyr.Cli } {
     for pair in [("HOME", "~"), ("USERPROFILE", "~"), ("TMPDIR", "<tmp>"), ("TEMP", "<tmp>"), ("TMP", "<tmp>"), ("USER", "<user>"), ("USERNAME", "<user>"), ("LOGNAME", "<user>"), ("HOSTNAME", "<host>"), ("COMPUTERNAME", "<host>")] {
         if anyr.env(pair.0) is .Some(v) { add(mut out, v, pair.1) }
     }
-    add(mut out, anyr.env("TMPDIR") ?? "/tmp", "<tmp>")
+    add(mut out, anyr.lu.temp_dir(), "<tmp>")
     let host: str = try { std.sys.Env.hostname()? } catch { std.sys.IoError { .. } => "" }
     // `alice-mbp.local` also appears as `alice-mbp`.
     let dot = try { host.find(".")? } catch { std.NotFound => host.len() }
@@ -390,7 +390,7 @@ pub fn clean_version(s: str) -> bool {
     true
 }
 
-pub fn last_error_path(dir: str) -> str { std.path.join(dir, "last-error.json") }
+pub fn last_error_path(dir: str) -> str { anyr.lu.join(dir, "last-error.json") }
 
 pub fn save_last_error(dir: str, run: anyr.counters.Run, code: i64, message: str) needs { anyr.Cli } {
     let rec = last_error(run.command, code, message, anyr.VERSION, anyr.telemetry.now_secs())
@@ -418,7 +418,7 @@ fn version_or_null(v: std.json.Value, key: str) -> std.json.Value {
 }
 
 fn update_block(dir: str) -> std.json.Value needs { anyr.Cli } {
-    let state: std.json.Value = read(std.path.join(dir, anyr.autoupdate.STATE_FILE)) ?? .Null
+    let state: std.json.Value = read(anyr.lu.join(dir, anyr.autoupdate.STATE_FILE)) ?? .Null
     let o = anyr.json.object()
     let channel: str = str_of(state, "channel") ?? ""
     o.push("channel", if channel == "stable" || channel == "beta" { anyr.json.s(channel) } else { .Null })
@@ -439,7 +439,7 @@ fn update_block(dir: str) -> std.json.Value needs { anyr.Cli } {
 
 fn agents_block(dir: str) -> std.json.Value needs { anyr.Cli } {
     let o = anyr.json.object()
-    let rows: std.json.Value = read(std.path.join(dir, "tool-versions.json")) ?? .Null
+    let rows: std.json.Value = read(anyr.lu.join(dir, "tool-versions.json")) ?? .Null
     if rows is .Object { keys, values } {
         for i in 0..std.buf.len(keys) {
             let base = last_segment(std.buf.view_of(keys)[i].replace("\\", "/"))

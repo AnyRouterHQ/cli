@@ -9,12 +9,12 @@ pub struct Paths { dir: str, pid: str, state: str, log: str, prefs: str }
 
 pub fn paths() -> Paths needs { anyr.Cli } {
     let config = anyr.config.resolve_config_path(.None)
-    let dir = std.path.join(std.path.parent(config) ?? ".", "relay")
+    let dir = anyr.lu.join(std.path.parent_in(std.path.host_flavor(), config) ?? ".", "relay")
     Paths {
-        pid: std.path.join(dir, "relay.pid")
-        state: std.path.join(dir, "state.json")
-        log: std.path.join(dir, "relay.log")
-        prefs: std.path.join(dir, "prefs.json")
+        pid: anyr.lu.join(dir, "relay.pid")
+        state: anyr.lu.join(dir, "state.json")
+        log: anyr.lu.join(dir, "relay.log")
+        prefs: anyr.lu.join(dir, "prefs.json")
         dir
     }
 }
@@ -41,7 +41,7 @@ fn replace_extension(path: str, ext: str) -> str {
 
 /// Write via a temp file and rename, so a reader never sees half a file.
 pub fn write_atomic(path: str, contents: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let dir = std.path.parent(path) ?? "."
+    let dir = std.path.parent_in(std.path.host_flavor(), path) ?? "."
     try { std.sys.Fs.make_dir_all(dir)? } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)

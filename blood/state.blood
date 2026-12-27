@@ -77,6 +77,12 @@ pub fn env(name: str) -> Option<str> needs { std.sys.Env } {
     (try std.os.env(name)).ok()
 }
 
+/// The user's home. Only some Windows shells set HOME.
+pub fn home_dir() -> Option<str> needs { std.sys.Env } {
+    if env("HOME") is .Some(h) { return .Some(h) }
+    if std.os.target() is .Windows { env("USERPROFILE") } else { .None }
+}
+
 /// A flag-like variable: `1`/`true`/`yes` or `0`/`false`/`no`, else `default`
 /// (`bool_env` in src/tui/mod.rs).
 pub fn bool_env(name: str, default: bool) -> bool needs { std.sys.Env } {

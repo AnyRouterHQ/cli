@@ -41,8 +41,8 @@ fn merged(old: Identity, newer: Identity) -> Identity {
 }
 
 fn cache_path(config_path: str) -> str {
-    let dir = std.path.parent(config_path) ?? "."
-    std.path.join(dir, FILE)
+    let dir = std.path.parent_in(std.path.host_flavor(), config_path) ?? "."
+    anyr.lu.join(dir, FILE)
 }
 
 /// The profile name and the first four bytes of the key's SHA-256, so no key is

@@ -341,8 +341,8 @@ pub fn install_dest() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
         fail anyr.exit.err("refusing to self-update a cargo build at $exe; rebuild with cargo instead")
     }
     match (try std.sys.Fs.read_link(exe)).ok() {
-        .Some(target) => if target.starts_with("/") { target.clone() } else {
-            std.path.join((try std.path.parent(exe)).ok() ?? ".", target)
+        .Some(target) => if anyr.lu.is_absolute(target) { target.clone() } else {
+            anyr.lu.join((try std.path.parent_in(std.path.host_flavor(), exe)).ok() ?? ".", target)
         }
         .None => exe.clone()
     }
@@ -435,7 +435,7 @@ fn try_lock() -> std.os.Fd needs { anyr.Cli } fails { anyr.exit.Fail } {
     }
     // flock on the file itself, as the Rust build takes it: std's path lock
     // uses a sibling sentinel, which the two builds would not share.
-    let path = std.path.join(dir, "update.lock")
+    let path = anyr.lu.join(dir, "update.lock")
     try {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
         std.sys.Fs.close_quiet(move fd)
@@ -487,7 +487,7 @@ fn download_verified(url: str, dest: str, allow_downgrade: bool) -> (str, str) n
         try {
             let fd = std.sys.Fs.open(tmp, .Read)?
             defer std.sys.Fs.close_quiet(move fd)
-            std.os.fchmod(fd.borrow().raw_fd(), 0o755)?
+            anyr.lu.set_mode(fd.borrow().raw_fd(), 0o755)?
         } catch {
             std.os.Errno { code } => fail anyr.exit.err("chmod $tmp: os error $code")
             std.sys.IoError { kind, .. } => {
@@ -628,8 +628,8 @@ fn run_auto(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } {
     state.last_check = anyr.autoupdate.now_secs()
     state.save()
     let dir = anyr.autoupdate.state_dir()
-    anyr.autoupdate.remove(std.path.join(dir, "update.stamp"))
-    anyr.autoupdate.remove(std.path.join(dir, "update.notice"))
+    anyr.autoupdate.remove(anyr.lu.join(dir, "update.stamp"))
+    anyr.autoupdate.remove(anyr.lu.join(dir, "update.notice"))
     if install_dest_quietly() is .Some(dest) { anyr.autoupdate.clean_trash(dest) }
     try {
         auto_stage(parsed, mut state)?

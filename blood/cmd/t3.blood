@@ -232,7 +232,7 @@ fn write_wrapper(path: str, text: str) needs { anyr.Cli } fails { anyr.exit.Fail
         anyr.config.write_private(tmp, text)?
         let fd = std.sys.Fs.open(tmp, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
-        std.os.fchmod(fd.borrow().raw_fd(), 0o700)?
+        anyr.lu.set_mode(fd.borrow().raw_fd(), 0o700)?
         std.sys.Fs.rename(tmp, path)?
     } catch {
         std.os.Errno { code } => fail anyr.exit.err("Could not write $path: ${std.os.Errno.message(std.os.Errno { code })} (os error $code)")
@@ -325,6 +325,9 @@ fn absolute(path: str) -> str needs { anyr.Cli } {
 }
 
 pub fn run_t3(given: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if anyr.lu.windows() {
+        fail anyr.exit.err("anyr t3 works on macOS and Linux. On Windows, add an ACP provider in T3 Code with the command `anyr acp claude`.")
+    }
     let env = anyr.cmd.launch.process_env()
     let raw_from: u64 = given.raw_from ?? given.passthrough.len()
     let t3_args: Vec<str> = []

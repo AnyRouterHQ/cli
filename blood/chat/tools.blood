@@ -272,7 +272,7 @@ fn read_file(path: str, start: Option<u64>, count: Option<u64>) -> std.Result<st
 }
 
 fn write_file(path: str, content: str) -> std.Result<str, str> needs { anyr.Cli } {
-    let parent: str = std.path.parent(path) ?? ""
+    let parent: str = std.path.parent_in(std.path.host_flavor(), path) ?? ""
     if !parent.is_empty() {
         try { std.sys.Fs.make_dir_all(parent)? } catch {
             std.sys.IoError { kind, .. } => {
@@ -330,7 +330,7 @@ fn walk(dir: str, level: u64, depth: u64, mut out: Vec<str>) -> Option<str> need
         let slash = if is_dir { "/" } else { "" }
         out.push("$pad$name$slash")
         if is_dir && level + 1 < depth {
-            if walk(std.path.join(dir, name), level + 1, depth, mut out) is .Some(why) { return .Some(why.clone()) }
+            if walk(anyr.lu.join(dir, name), level + 1, depth, mut out) is .Some(why) { return .Some(why.clone()) }
         }
     }
     .None

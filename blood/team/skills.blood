@@ -88,7 +88,7 @@ fn copied(p: Plugin, agent: str) -> bool { !p.bundled && anyr.one_of(agent, ["cl
 /// The plugin directory `agent` reads.
 fn root_of(p: Plugin, agent: str, run_dir: str) -> str {
     if !copied(p, agent) { return p.dir.clone() }
-    let name: str = (try std.path.file_name(p.dir)).ok() ?? "skills"
+    let name: str = (try std.path.file_name_in(std.path.host_flavor(), p.dir)).ok() ?? "skills"
     anyr.lu.join(anyr.lu.join(run_dir, "plugin"), name)
 }
 

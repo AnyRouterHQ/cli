@@ -276,8 +276,7 @@ fn run_agent(tool_name: str, resolved: str, args: Vec<str>, env: std.BTreeMap<st
 /// The agent's `--help` (stdout and stderr), or None if it does not finish
 /// within 3 s.
 fn help_text(command: str) -> Option<str> needs { anyr.Cli } {
-    let cmd = std.sys.command(command)
-    std.sys.arg(mut cmd, "--help")
+    let cmd = anyr.proc.command(command, ["--help"])
     std.sys.timeout(mut cmd, 3_000_000_000)
     match (try std.sys.Process.run_status(cmd)).ok() {
         .Some(out) => {

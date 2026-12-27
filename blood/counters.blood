@@ -286,7 +286,7 @@ pub fn before(days: std.BTreeMap<str, Day>, today: u64) -> Option<Day> {
     if any { .Some(move all) } else { .None }
 }
 
-pub fn path(dir: str) -> str { std.path.join(dir, FILE) }
+pub fn path(dir: str) -> str { anyr.lu.join(dir, FILE) }
 
 /// Called right after argument parsing; nothing is counted before it.
 pub fn start(command: str) needs { anyr.Cli } {
@@ -347,7 +347,7 @@ pub fn store(dir: str, days: std.BTreeMap<str, Day>) needs { anyr.Cli } {
         return
     }
     let pid = std.sys.Process.pid()
-    let tmp = std.path.join(dir, ".$FILE.$pid")
+    let tmp = anyr.lu.join(dir, ".$FILE.$pid")
     let doc = anyr.json.object()
     for k in days.keys_cloned() {
         if days.get_cloned(k) is .Some(d) { doc.push(k, d.to_json()) }
@@ -381,7 +381,7 @@ pub fn lock(dir: str) -> std.os.Fd needs { anyr.Cli } fails { std.sys.IoError } 
         std.os.Errno { .. } => {}
         std.sys.IoError { .. } => {}
     }
-    let file = std.path.join(dir, "usage.lock")
+    let file = anyr.lu.join(dir, "usage.lock")
     anyr.lu.lock_file(file, .Exclusive)?
 }
 

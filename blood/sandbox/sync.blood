@@ -69,7 +69,7 @@ pub fn pack(dir: str, include_env: bool) -> Vec<u8> needs { anyr.Cli } fails { a
     if paths.len() == 0 { fail anyr.exit.err("no files to upload") }
     let scratch = anyr.sandbox.modal.scratch_dir()?
     defer anyr.lu.remove_tree(scratch)
-    let list = std.path.join(scratch, "files")
+    let list = anyr.lu.join(scratch, "files")
     try { std.sys.Fs.write(list, paths.view_of().to_vec())? } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)
@@ -77,7 +77,7 @@ pub fn pack(dir: str, include_env: bool) -> Vec<u8> needs { anyr.Cli } fails { a
         }
     }
     // Through a file: a captured pipe stops at std.sys.MAX_CAPTURE_BYTES.
-    let tar = std.path.join(scratch, "workspace.tar")
+    let tar = anyr.lu.join(scratch, "workspace.tar")
     let done = anyr.sandbox.modal.output("tar", ["-C", dir.clone(), "--null", "-T", list.clone(), "-cf", tar.clone()], "tar")?
     if done.code != 0 {
         let why = std.text.from_utf8_lossy(done.stderr.view_of())
@@ -121,12 +121,12 @@ pub fn default_patch_path(dir: str, id: str) -> str needs { anyr.Cli } fails { a
         if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' { safe.push_byte(c) }
     }
     let name = (move safe).into_str_lossy()
-    std.path.join(std.path.join("${text.trim()}", "anyr"), "$name.patch")
+    anyr.lu.join(anyr.lu.join("${text.trim()}", "anyr"), "$name.patch")
 }
 
 pub fn write_patch(path: str, patch: Vec<u8>) needs { anyr.Cli } fails { anyr.exit.Fail } {
     try {
-        if (try std.path.parent(path)).ok() is .Some(parent) {
+        if (try std.path.parent_in(std.path.host_flavor(), path)).ok() is .Some(parent) {
             if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
         }
         std.sys.Fs.write(path, patch)?

@@ -82,6 +82,16 @@ fn replace_env(extra: std.BTreeMap<str, str>) -> std.sys.EnvMap needs { anyr.Cli
 
 /// Become `command`: the app's signals and pipes then reach the agent itself.
 pub fn exec(command: str, args: Vec<str>, extra: std.BTreeMap<str, str>) -> u8 needs { anyr.Cli } {
+    // Windows cannot replace a process: run it to the end and pass its code on.
+    if anyr.lu.windows() {
+        return match anyr.proc.run_inherit(command, args, extra, [SCREEN_ENV.clone()], "") {
+            .Ok(code) => code
+            .Err(why) => {
+                std.sys.Stdio.eprintln("Could not start \"$command\": $why")
+                1
+            }
+        }
+    }
     let argv: Vec<str> = [command.clone()]
     for a in args { argv.push(a.clone()) }
     let why = "a variable holds a NUL byte"

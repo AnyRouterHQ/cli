@@ -170,7 +170,7 @@ fn switch_model(mut session: anyr.chat.Session, arg: Option<str>) needs { anyr.C
 /// `/models`: the catalog picker on a terminal (a pick switches the model),
 /// the plain table where `--dump-tui` or the environment asks for text.
 fn browse_models(mut session: anyr.chat.Session, ctx: Context) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let dir = std.path.parent(ctx.config_path) ?? "."
+    let dir = std.path.parent_in(std.path.host_flavor(), ctx.config_path) ?? "."
     let catalog = anyr.cmd.models.models_for_picker(dir, ctx.base, session.key.clone())
     let current: Option<str> = .Some(session.model.clone())
     if anyr.tui.wants_dump(ctx.parsed) || !anyr.term.is_interactive() {

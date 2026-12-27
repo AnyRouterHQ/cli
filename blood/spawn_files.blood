@@ -22,20 +22,16 @@ fn grok_auth_provider_command() -> str {
     out
 }
 
+/// The user's home. PowerShell and cmd set USERPROFILE, not HOME.
+fn user_home(env: std.BTreeMap<str, str>) -> Option<str> {
+    if set_of(env, "HOME") is .Some(h) { return .Some(h) }
+    set_of(env, "USERPROFILE")
+}
+
 /// The Grok home the user would get without anyr: `$GROK_HOME`, else `~/.grok`.
 pub fn grok_user_home(env: std.BTreeMap<str, str>) -> Option<str> {
-    match env.get_cloned("GROK_HOME") {
-        .Some(h) => {
-            if !h.is_empty() { return .Some(h) }
-        }
-        .None => {}
-    }
-    match env.get_cloned("HOME") {
-        .Some(h) => {
-            if !h.is_empty() { return .Some("$h/.grok") }
-        }
-        .None => {}
-    }
+    if set_of(env, "GROK_HOME") is .Some(h) { return .Some(h) }
+    if user_home(env) is .Some(h) { return .Some(anyr.lu.join(h, ".grok")) }
     .None
 }
 
@@ -199,7 +195,7 @@ fn set_of(env: std.BTreeMap<str, str>, key: str) -> Option<str> {
 pub fn crush_user_dir(env: std.BTreeMap<str, str>) -> Option<str> {
     if set_of(env, "CRUSH_GLOBAL_CONFIG") is .Some(d) { return .Some(d) }
     if set_of(env, "XDG_CONFIG_HOME") is .Some(x) { return .Some(anyr.lu.join(x, "crush")) }
-    if set_of(env, "HOME") is .Some(h) { return .Some(anyr.lu.join(anyr.lu.join(h, ".config"), "crush")) }
+    if user_home(env) is .Some(h) { return .Some(anyr.lu.join(anyr.lu.join(h, ".config"), "crush")) }
     .None
 }
 
@@ -368,8 +364,7 @@ pub fn parse_fx_version(output: str) -> Option<(u64, u64, u64)> {
 }
 
 pub fn fx_version(command: str) -> Option<str> needs { anyr.Cli } {
-    let cmd = std.sys.command(command)
-    std.sys.arg(mut cmd, "--version")
+    let cmd = anyr.proc.command(command, ["--version"])
     match (try std.sys.Process.run_status(cmd)).ok() {
         .Some(out) => .Some(out.stdout.clone())
         .None => .None

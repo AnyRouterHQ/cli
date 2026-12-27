@@ -58,7 +58,7 @@ fn launch_editor(candidates: Vec<Vec<str>>, path: str) needs { anyr.Cli } fails 
 }
 
 fn create_if_missing(path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let dir = std.path.parent(path) ?? ""
+    let dir = std.path.parent_in(std.path.host_flavor(), path) ?? ""
     if !dir.is_empty() {
         try {
             anyr.config.ensure_private_dir(dir)?

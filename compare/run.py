@@ -29,12 +29,17 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPARE = ROOT / "compare"
 NOT_BINARY = COMPARE / "not-binary-tests.json"
 PARITY = COMPARE / "parity.json"
+WINDOWS = os.name == "nt"
+EXE = ".exe" if WINDOWS else ""
 # On macOS /tmp is a link, and Blood reports the path behind it.
-TMP = os.path.realpath("/tmp")
+TMP = os.path.realpath(tempfile.gettempdir() if WINDOWS else "/tmp")
 # Variables a test run inherits. Everything else (keys, tokens, ANYR*, agent
 # settings) is dropped, so a run does not depend on the shell that started it.
 KEEP_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL",
-            "CI", "ANYR_PTY_REQUIRE_SHELLS", "ANYR_TEST_IMPL")
+            "CI", "ANYR_PTY_REQUIRE_SHELLS", "ANYR_TEST_IMPL",
+            # Windows programs do not start, or find no shell, without these.
+            "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMFILES",
+            "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS")
 
 
 def die(message: str) -> None:
@@ -58,6 +63,8 @@ def write_json(path: Path, data: object) -> None:
 
 
 def strip_debug(path: Path) -> None:
+    if WINDOWS:
+        return  # the debug info is in a .pdb beside the program
     flag = "-S" if sys.platform == "darwin" else "--strip-debug"
     subprocess.run(["strip", flag, str(path)], check=True)
 
@@ -99,16 +106,19 @@ def prepare(out: Path) -> None:
     entries = []
     for msg in sorted(tests, key=lambda m: m["target"]["name"]):
         name, source = msg["target"]["name"], Path(msg["target"]["src_path"])
-        exe = out / name
+        exe = out / (name + EXE)
         shutil.copyfile(msg["executable"], exe)
         exe.chmod(0o755)
         strip_debug(exe)
         codesign(exe)
         uses = bool(USES_BINARY.search(source.read_text()))
         baked = binary.encode() in exe.read_bytes()
-        if uses and not baked:
+        # Whole files of tests are compiled out on Windows.
+        if uses and not baked and not WINDOWS:
             die(f"{name} uses the anyr binary but its executable does not hold {binary}")
         entries.append({"name": name, "source": str(source.relative_to(ROOT)), "patch": baked})
+    if not any(entry["patch"] for entry in entries):
+        die(f"no test executable holds {binary}")
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, stdout=subprocess.PIPE,
                             text=True).stdout.strip()
     write_json(out / "manifest.json",
@@ -121,6 +131,8 @@ def prepare(out: Path) -> None:
 def same_length_path(baked: str) -> Path:
     """A new /tmp/anyr-<random>/anyr exactly as long as `baked`."""
     head, tail = "/tmp/anyr-", "/anyr"
+    if WINDOWS:
+        head, tail = Path(baked).drive + "\\anyr-", "\\anyr.exe"
     size = len(baked) - len(head) - len(tail)
     if size < 6:
         die(f"baked path {baked} is too short to replace")
@@ -145,6 +157,10 @@ def test_env(home: Path, manifest_dir: str) -> dict:
                                   if not p.startswith(real_home))
     env.update(HOME=str(home), USERPROFILE=str(home), ANYROUTER_HOME=str(home / ".anyrouter"),
                TMPDIR=str(home.parent), ANYR_NO_UPDATE="1", CARGO_MANIFEST_DIR=manifest_dir)
+    if WINDOWS:
+        env.update(TEMP=str(home.parent), TMP=str(home.parent),
+                   APPDATA=str(home / "AppData" / "Roaming"),
+                   LOCALAPPDATA=str(home / "AppData" / "Local"))
     return env
 
 
@@ -158,10 +174,14 @@ def run_process(argv: list[str], env: dict, cwd: str, log: Path, timeout: float)
         except subprocess.TimeoutExpired:
             return None
         finally:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+            if WINDOWS:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
             proc.wait()
 
 
@@ -216,10 +236,10 @@ def run_suite(binary: Path, exes: Path, work: Path, only: set, jobs: int,
         codesign(target)
         queue, results = [], []
         for test in wanted:
-            exe = exes / test["name"]
+            exe = exes / (test["name"] + EXE)
             if test["patch"]:
-                exe = work / test["name"]
-                patch_copy(exes / test["name"], exe, baked, str(target))
+                exe = work / exe.name
+                patch_copy(exes / exe.name, exe, baked, str(target))
             with tempfile.TemporaryDirectory(prefix="anyr-t-", dir=TMP) as tmp:
                 listed = list_tests(exe, test_env(Path(tmp) / "home", manifest_dir), manifest_dir)
             for name, ignored in listed:
@@ -232,7 +252,7 @@ def run_suite(binary: Path, exes: Path, work: Path, only: set, jobs: int,
     finally:
         shutil.rmtree(target.parent, ignore_errors=True)
         for test in wanted:
-            (work / test["name"]).unlink(missing_ok=True)
+            (work / (test["name"] + EXE)).unlink(missing_ok=True)
     return sorted(results, key=lambda r: r["id"])
 
 
@@ -255,6 +275,11 @@ def score(lang_id: str, results: list[dict], not_binary: set) -> dict:
 def stub_binary(dest: Path) -> Path:
     """The control: prints nothing, exits 97."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if WINDOWS:
+        source = dest.with_suffix(".rs")
+        source.write_text("fn main() { std::process::exit(97) }\n")
+        subprocess.run(["rustc", "-o", str(dest), str(source)], check=True)
+        return dest
     dest.write_text("#!/bin/sh\nexit 97\n")
     dest.chmod(0o755)
     return dest
@@ -283,11 +308,11 @@ def cmd_test(args: argparse.Namespace) -> None:
     work = ROOT / "target" / "conformance" / name
     only = {n for n in (args.only or "").split(",") if n}
     if args.control:
-        binary = stub_binary(work / "stub")
+        binary = stub_binary(work / ("stub" + EXE))
     else:
         if not (args.bin or lang["test_bin"]):
             die(f"{lang['id']} has no binary")
-        binary = Path(args.bin) if args.bin else ROOT / lang["test_bin"]
+        binary = Path(args.bin) if args.bin else ROOT / (lang["test_bin"] + EXE)
     if not binary.is_file():
         die(f"no binary at {binary}; build it first or pass --bin")
     exes = args.exes or os.environ.get("ANYR_TEST_EXES")
