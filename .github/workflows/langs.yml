@@ -212,6 +212,14 @@ jobs:
       - name: bench rust against blood
         run: python compare/run.py bench rust blood --out results/bench.json
 
+      # The same commands on each change, new ones every day: a change must not
+      # fail for a difference that was there before it.
+      - name: run generated commands through both builds
+        env:
+          SEED: ${{ github.event_name == 'schedule' && github.run_number || 1 }}
+          COUNT: ${{ github.event_name == 'schedule' && 10000 || 2000 }}
+        run: python compare/diff.py --seed "$SEED" --count "$COUNT"
+
       - uses: actions/upload-artifact@v4
         with:
           name: results-bench
