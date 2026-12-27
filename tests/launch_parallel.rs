@@ -55,6 +55,8 @@ fn body_for(path: &str) -> String {
         r#"{"enabled":false}"#.into()
     } else if path.contains("/presets/") {
         format!(r#"{{"slug":"{PRESET}"}}"#)
+    } else if path.contains("/models?") || path.ends_with("/models") {
+        format!(r#"{{"data":[{{"id":"{MODEL}","context_length":4096}}]}}"#)
     } else {
         format!(r#"{{"id":"{MODEL}","context_length":4096}}"#)
     }
@@ -115,10 +117,12 @@ fn gate(expected: &[&str]) -> Gate {
     }
 }
 
-fn launch(home: &Path, base: &str, args: &[&str]) -> (i32, String, String) {
+const LIST: &str = "/api/v1/models?privacy=0&sort=usage";
+
+fn launch(home: &Path, base: &str, agent: &str, args: &[&str]) -> (i32, String, String) {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    common::install_agent(&bin, "claude", "stdout AGENT-STARTED\n");
+    common::install_agent(&bin, agent, "stdout AGENT-STARTED\n");
     let config = home.join(".anyrouter");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
@@ -140,7 +144,7 @@ fn launch(home: &Path, base: &str, args: &[&str]) -> (i32, String, String) {
         .env("ANYR_TELEMETRY", "0")
         .env("NO_COLOR", "1")
         .env("TERM", "dumb")
-        .arg("claude")
+        .arg(agent)
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -152,8 +156,8 @@ fn launch(home: &Path, base: &str, args: &[&str]) -> (i32, String, String) {
     )
 }
 
-fn assert_overlapped(gate: &Gate, home: &Path, args: &[&str]) {
-    let (code, out, err) = launch(home, &gate.base, args);
+fn assert_overlapped(gate: &Gate, home: &Path, agent: &str, args: &[&str]) {
+    let (code, out, err) = launch(home, &gate.base, agent, args);
     let saw = gate.saw.lock().unwrap().clone();
     assert!(
         *gate.overlapped.lock().unwrap(),
@@ -171,12 +175,35 @@ fn a_model_launch_sends_the_probe_the_model_and_mcp_together() {
         "/api/v1/mcp/config",
     ]);
     let home = common::unique_temp_dir("anyr-parallel-model");
-    assert_overlapped(&gate, &home, &["--model", MODEL]);
+    assert_overlapped(&gate, &home, "claude", &["--model", MODEL]);
 }
 
 #[test]
 fn a_preset_launch_sends_the_preset_check_and_mcp_together() {
     let gate = gate(&[&format!("/api/v1/presets/{PRESET}"), "/api/v1/mcp/config"]);
     let home = common::unique_temp_dir("anyr-parallel-preset");
-    assert_overlapped(&gate, &home, &["--preset", PRESET]);
+    assert_overlapped(&gate, &home, "claude", &["--preset", PRESET]);
+}
+
+/// Default model is `anyrouter/auto`, so the model lookup does not ask for the
+/// catalog. These agents still write the list into their own config, and that
+/// read does not need the MCP reply.
+#[test]
+fn a_list_agent_sends_mcp_and_the_model_list_together() {
+    for agent in ["opencode", "kilo", "pi", "crush"] {
+        let gate = gate(&["/api/v1/mcp/config", LIST]);
+        let home = common::unique_temp_dir(&format!("anyr-parallel-list-{agent}"));
+        assert_overlapped(&gate, &home, agent, &[]);
+    }
+}
+
+#[test]
+fn an_opencode_preset_sends_the_preset_mcp_and_the_list_together() {
+    let gate = gate(&[
+        &format!("/api/v1/presets/{PRESET}"),
+        "/api/v1/mcp/config",
+        LIST,
+    ]);
+    let home = common::unique_temp_dir("anyr-parallel-opencode-preset");
+    assert_overlapped(&gate, &home, "opencode", &["--preset", PRESET]);
 }
