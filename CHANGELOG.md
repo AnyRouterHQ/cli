@@ -10,6 +10,17 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.64](https://github.com/AnyRouterHQ/cli/compare/v0.1.63...v0.1.64) (2026-12-27)
+
+
+### Bug Fixes
+
+* **blood:** redraw a resized menu and keep a split arrow as one key ([15e388c](https://github.com/AnyRouterHQ/cli/commit/15e388ca8c54c5d371a714a782816731a9ab7f4a))
+* keep the relay's quiet timers, make two screen tests prove something ([b323a9f](https://github.com/AnyRouterHQ/cli/commit/b323a9ff907e7bdbdb2cf2bd14fbe02861cea38c))
+* **relay:** retry a handshake a window resize interrupts ([1421bda](https://github.com/AnyRouterHQ/cli/commit/1421bdafdf58f69fc572a19e7f0b442c79e374e8))
+* **relay:** retry a timed handshake read that a signal interrupts ([b7b74a3](https://github.com/AnyRouterHQ/cli/commit/b7b74a32195f346595978482c233ab31433c4e73))
+* show typing again after Ctrl-C at the hidden key prompt ([2d6082a](https://github.com/AnyRouterHQ/cli/commit/2d6082ab2dc4f9da7ca118d3cf3ecf1a35fd4432))
+
 ## [0.1.63](https://github.com/AnyRouterHQ/cli/compare/v0.1.62...v0.1.63) (2026-12-27)
 
 
