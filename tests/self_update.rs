@@ -356,6 +356,21 @@ impl Drop for Install {
     }
 }
 
+/// A swapped binary that is not the new build prints the update state, so the
+/// next failure names last_error, the pending fields, and hint.
+fn assert_swapped(install: &Install) {
+    let got = fs::read(&install.bin).expect("read installed binary");
+    if got == new_build() {
+        return;
+    }
+    let state = install.state();
+    panic!(
+        "staged build was not swapped in\nlast_error: {}\npending_path: {}\npending_version: {}\npending_sha256: {}\nhint: {}\n{state}",
+        state["last_error"], state["pending_path"], state["pending_version"], state["pending_sha256"],
+        state["hint"],
+    );
+}
+
 #[test]
 fn check_never_blocks_the_command() {
     // WHY: a slow GitHub must never slow `anyr`; the listing here takes 3s.
@@ -452,7 +467,7 @@ fn pending_update_applies_on_the_next_run_and_rollback_restores() {
 
     // Next run: the staged build replaces the binary, the old one is kept.
     let out = install.run(&mock, &["config"], &[]);
-    assert_eq!(fs::read(&install.bin).unwrap(), new_build());
+    assert_swapped(&install);
     assert_eq!(fs::read(install.sibling("prev")).unwrap(), install.original);
     assert!(!install.sibling("pending").exists());
     assert!(install.state()["pending_path"].is_null());
@@ -476,7 +491,7 @@ fn pending_update_applies_on_the_next_run_and_rollback_restores() {
         "rollback failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(fs::read(&install.bin).unwrap(), new_build());
+    assert_swapped(&install);
     assert_eq!(fs::read(&prev).unwrap(), install.original);
     assert_eq!(
         install.state()["skip_version"],
@@ -502,7 +517,7 @@ fn another_install_leaves_a_staged_build_for_its_owner() {
     assert_eq!(fs::read(&b.bin).unwrap(), b.original);
 
     a.run(&mock, &["config"], &[]);
-    assert_eq!(fs::read(&a.bin).unwrap(), new_build());
+    assert_swapped(&a);
 }
 
 /// A staging file left beside this install is not its pending build when the
@@ -707,7 +722,7 @@ fn manual_update_installs_and_uses_a_per_process_staging_file() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(fs::read(&install.bin).unwrap(), new_build());
+    assert_swapped(&install);
     assert_eq!(fs::read(install.sibling("prev")).unwrap(), install.original);
     assert_no_download_files(&install);
     assert!(!install.lock_held(), "lock released");
@@ -856,7 +871,7 @@ fn launcher_start_spawns_a_background_check() {
     );
     // Next launcher start applies the staged build.
     install.run(&mock, &[], &[("ANYR_TUI_DUMP", "1")]);
-    assert_eq!(fs::read(&install.bin).unwrap(), new_build());
+    assert_swapped(&install);
     assert!(install.state()["pending_path"].is_null());
 }
 
@@ -872,7 +887,7 @@ fn agent_launch_stages_on_first_run_and_applies_on_the_next() {
     assert_eq!(state["pending_version"], "999.0.0", "{state}");
     assert_eq!(fs::read(&install.bin).unwrap(), install.original);
     let out = install.run(&mock, &["claude", "--dry-run"], &[]);
-    assert_eq!(fs::read(&install.bin).unwrap(), new_build());
+    assert_swapped(&install);
     assert!(install.state()["pending_path"].is_null());
     // Off a TTY the notice stays out of the output.
     assert!(
@@ -907,7 +922,7 @@ fn running_process_is_never_disturbed_while_a_build_stages() {
         "the staged build must not swap while the process runs"
     );
     install.run(&mock, &["config"], &[]);
-    assert_eq!(fs::read(&install.bin).unwrap(), new_build());
+    assert_swapped(&install);
 }
 
 #[cfg(unix)]
@@ -959,7 +974,7 @@ fn staged_build_applies_on_the_next_tty_start_and_prints_notice() {
     );
     assert!(combined.contains("anyr updated"), "{combined}");
     assert!(combined.contains("999.0.0"), "{combined}");
-    assert_eq!(fs::read(&install.bin).unwrap(), new_build());
+    assert_swapped(&install);
 }
 
 #[test]
@@ -996,7 +1011,7 @@ fn a_killed_stager_does_not_block_the_next_update() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(fs::read(&install.bin).unwrap(), new_build());
+    assert_swapped(&install);
 }
 
 #[test]
@@ -1108,5 +1123,5 @@ fn background_check_waits_for_a_beta_to_age_but_update_takes_it_now() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(fs::read(&install.bin).unwrap(), new_build());
+    assert_swapped(&install);
 }
