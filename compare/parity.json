@@ -1,4 +1,4 @@
 {
-  "rust": { "linux": 802 },
-  "blood": { "linux": 802, "darwin": 791, "win32": 601 }
+  "rust": { "linux": 804 },
+  "blood": { "linux": 804, "darwin": 793, "win32": 603 }
 }

@@ -1406,13 +1406,17 @@ fn bridge(listener: std::net::TcpListener, mut outer: std::net::TcpStream, cance
                 if std::time::Instant::now() >= deadline {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                // ureq dials as soon as it has the address.
+                std::thread::sleep(Duration::from_millis(1));
             }
             Err(_) => return,
         }
     };
     drop(listener);
     let _ = local.set_nonblocking(false);
+    // As ureq does on its own sockets: small writes must not wait for an ack.
+    let _ = local.set_nodelay(true);
+    let _ = outer.set_nodelay(true);
     let mut from_ureq = match local.try_clone() {
         Ok(stream) => stream,
         Err(_) => return,
@@ -1425,7 +1429,9 @@ fn bridge(listener: std::net::TcpListener, mut outer: std::net::TcpStream, cance
         .name("relay-bridge-out".into())
         .spawn(move || {
             let _ = std::io::copy(&mut from_ureq, &mut to_model);
-            let _ = to_model.shutdown(std::net::Shutdown::Write);
+            // ureq never half closes: the end of its side means it is done, so
+            // hang up on a server that would keep the connection open.
+            let _ = to_model.shutdown(std::net::Shutdown::Both);
         });
     let Ok(outward) = outward else {
         return;
@@ -1460,6 +1466,8 @@ fn handle_request(
     let agent = crate::http::builder_for(&url)
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(300))
+        // ureq waits this long twice: for the write, and again when it closes.
+        .timeout_write(Duration::from_secs(150))
         .resolver(move |netloc: &str| dial_for_cancel(netloc, &hooked))
         .build();
 
@@ -1550,7 +1558,12 @@ fn handle_request(
             }
         }
     }
-    if !pending.is_empty() && !cancel.tripped() {
+    // A cancel closes the socket, which reads as the end of a reply that has
+    // no length: it is not one.
+    if cancel.tripped() {
+        return;
+    }
+    if !pending.is_empty() {
         let data = String::from_utf8_lossy(&pending).into_owned();
         let _ = tx.send(ClientFrame::Chunk {
             id: frame.id.clone(),
@@ -4600,6 +4613,31 @@ profiles:
             !extra,
             "cancel before handle_request must not send Chunk or Done (got {} frames)",
             frames.len()
+        );
+    }
+
+    /// WHY: a server that keeps the connection open and says nothing after its
+    /// reply must not hold two threads and two sockets of ours: they would add
+    /// up with every request.
+    #[test]
+    fn a_bridge_ends_with_ureq_even_if_the_server_stays_silent() {
+        use std::net::{TcpListener, TcpStream};
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let outer = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let (_held_open, _) = server.accept().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ureq_side = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let bridge = std::thread::spawn(move || bridge(listener, outer, &Cancel::fresh()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!bridge.is_finished(), "the bridge ended too early");
+        drop(ureq_side);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !bridge.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            bridge.is_finished(),
+            "the bridge still waits for the server"
         );
     }
 
