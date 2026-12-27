@@ -249,12 +249,79 @@ pub fn dir_writable(dest: str) -> bool needs { anyr.Cli } {
     } catch { std.sys.IoError { .. } => false }
 }
 
+const BUSY_LIMIT_NS: u64 = 2_000_000_000
+
+priv fn sharing_code(code: i32) -> bool { code == 5 || code == 32 || code == 33 }
+
+priv fn kind_code(kind: std.sys.IoKind) -> i32 {
+    match kind {
+        .Other { code } => code
+        _ => 0
+    }
+}
+
+/// Try `op` again while it fails with code 5, 32, or 33 and `pause` is true.
+/// `retry` is false off Windows, so those builds try once. Any other code
+/// comes back at once, and `pause` is not called for it.
+priv fn retry_sharing<T>(retry: bool, op: () -> Result<T, i32> from { op }, pause: () -> bool from { pause }) -> Result<T, i32> {
+    loop {
+        match op() {
+            .Ok(v) => return .Ok(v)
+            .Err(code) => {
+                if !(retry && sharing_code(code) && pause()) { return .Err(code) }
+            }
+        }
+    }
+}
+
+priv fn sharing_text(message: str) -> bool {
+    message.contains("(os error 5)") || message.contains("(os error 32)") || message.contains("(os error 33)")
+}
+
+/// A Windows file lock keeps the staged build. Anything else drops it.
+priv fn keep_staged(windows: bool, message: str) -> bool { windows && sharing_text(message) }
+
+/// One rename or removal. On Windows a sharing error waits 50ms, for up to 2s.
+/// Elsewhere this is the single call it always was.
+pub fn io_sharing(op: () -> Result<(), std.sys.IoError> from { op }) needs { anyr.Cli } fails { std.sys.IoError } {
+    if !anyr.lu.windows() {
+        match op() {
+            .Ok(()) => return
+            .Err(e) => fail e
+        }
+    }
+    let started = std.sys.Clock.now()
+    let last = std.cell.Cell.new(std.sys.IoKind.Invalid)
+    let out = retry_sharing(true, { =>
+        match op() {
+            .Ok(()) => .Ok(())
+            .Err(e) => {
+                last.set(e.kind)
+                .Err(kind_code(e.kind))
+            }
+        }
+    }, { =>
+        let now = std.sys.Clock.now()
+        let elapsed = if now > started { now - started } else { 0 }
+        if elapsed >= BUSY_LIMIT_NS { false }
+        else {
+            std.sys.Clock.sleep(std.time.millis(50))
+            true
+        }
+    })
+    match out {
+        .Ok(()) => {}
+        .Err(_) => fail std.sys.IoError { kind: last.get(), path: "" }
+    }
+}
+
 /// Empty a name that is about to be reused; a busy file is moved aside.
 fn clear_slot(path: str) needs { anyr.Cli } {
-    remove(path)
+    try { io_sharing({ => try std.sys.Fs.remove(path) })? } catch { std.sys.IoError { .. } => {} }
     if !exists(path) { return }
     let now = now_secs()
-    try { std.sys.Fs.rename(path, sibling(path, "blood-trash-$now"))? } catch { std.sys.IoError { .. } => {} }
+    let aside = sibling(path, "blood-trash-$now")
+    try { io_sharing({ => try std.sys.Fs.rename(path, aside) })? } catch { std.sys.IoError { .. } => {} }
 }
 
 fn remove_prefixed(dest: str, prefix: str, holding: str) needs { anyr.Cli } {
@@ -299,22 +366,22 @@ fn keep_old(dest: str, old: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
 /// Windows cannot replace a program that runs, only rename it, so the old one
 /// moves aside first. A crash in between leaves the old build at `old`.
 fn swap_in_windows(new: str, dest: str, old: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
-    try { std.sys.Fs.rename(dest, old)? } catch {
+    try { io_sharing({ => try std.sys.Fs.rename(dest, old) })? } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)
             fail anyr.exit.err("could not move $dest aside: $why")
         }
     }
-    try { std.sys.Fs.rename(new, dest)? } catch {
+    try { io_sharing({ => try std.sys.Fs.rename(new, dest) })? } catch {
         std.sys.IoError { kind, .. } => {
-            try { std.sys.Fs.rename(old, dest)? } catch { std.sys.IoError { .. } => {} }
+            try { io_sharing({ => try std.sys.Fs.rename(old, dest) })? } catch { std.sys.IoError { .. } => {} }
             let why = anyr.config.io_text(kind)
             fail anyr.exit.err("could not replace $dest: $why")
         }
     }
     let prev = sibling(dest, "blood-prev")
     clear_slot(prev)
-    try { std.sys.Fs.rename(old, prev)? } catch { std.sys.IoError { .. } => {} }
+    try { io_sharing({ => try std.sys.Fs.rename(old, prev) })? } catch { std.sys.IoError { .. } => {} }
 }
 
 /// Put `new` at `dest`, keeping what was there as `.prev`.
@@ -324,14 +391,15 @@ pub fn swap_in(new: str, dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } 
     clear_slot(old)
     if anyr.lu.windows() { return swap_in_windows(new, dest, old)? }
     keep_old(dest, old)?
-    try { std.sys.Fs.rename(new, dest)? } catch {
+    try { io_sharing({ => try std.sys.Fs.rename(new, dest) })? } catch {
         std.sys.IoError { kind, .. } => {
-            remove(old)
+            try { io_sharing({ => try std.sys.Fs.remove(old) })? } catch { std.sys.IoError { .. } => {} }
             let why = anyr.config.io_text(kind)
             fail anyr.exit.err("could not replace $dest: $why")
         }
     }
-    try { std.sys.Fs.rename(old, sibling(dest, "blood-prev"))? } catch { std.sys.IoError { .. } => {} }
+    let prev = sibling(dest, "blood-prev")
+    try { io_sharing({ => try std.sys.Fs.rename(old, prev) })? } catch { std.sys.IoError { .. } => {} }
 }
 
 pub fn rollback(dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
@@ -339,7 +407,7 @@ pub fn rollback(dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
     if !anyr.lu.is_file(prev) { fail anyr.exit.err("no previous version beside $dest to roll back to") }
     let staged = sibling(dest, "blood-rollback")
     clear_slot(staged)
-    try { std.sys.Fs.rename(prev, staged)? } catch {
+    try { io_sharing({ => try std.sys.Fs.rename(prev, staged) })? } catch {
         std.sys.IoError { kind, .. } => {
             let why = anyr.config.io_text(kind)
             fail anyr.exit.err("could not stage the rollback: $why")
@@ -347,7 +415,7 @@ pub fn rollback(dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
     }
     try { swap_in(staged, dest)? } catch {
         anyr.exit.Fail { code, message, .. } => {
-            try { std.sys.Fs.rename(staged, prev)? } catch { std.sys.IoError { .. } => {} }
+            try { io_sharing({ => try std.sys.Fs.rename(staged, prev) })? } catch { std.sys.IoError { .. } => {} }
             fail anyr.exit.tag(code, message)
         }
     }
@@ -420,7 +488,7 @@ pub fn keep_if_healthy(dest: str, version: str, mut state: State) needs { anyr.C
     let old = sibling(dest, "blood-old")
     if anyr.lu.is_file(old) {
         clear_slot(prev)
-        try { std.sys.Fs.rename(old, prev)? } catch {
+        try { io_sharing({ => try std.sys.Fs.rename(old, prev) })? } catch {
             std.sys.IoError { kind, .. } => {
                 let why = anyr.config.io_text(kind)
                 fail anyr.exit.err("anyr $version did not start, and the previous build could not be restored ($why); rename $old to $dest to get it back")
@@ -476,6 +544,8 @@ fn apply_pending(dest: str, mut state: State, channel: anyr.channel.Channel) -> 
     }
     try { swap_in(path, dest)? } catch {
         anyr.exit.Fail { code, message, .. } => {
+            // A file lock is momentary: keep the staged build and try next run.
+            if keep_staged(anyr.lu.windows(), message) { fail anyr.exit.tag(code, message) }
             discard(mut state, dest, path)
             let bin = anyr.help.invoked_bin()
             state.hint = .Some("sudo $bin update")
