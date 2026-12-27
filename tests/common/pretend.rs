@@ -125,7 +125,10 @@ fn up_to_date(source: &Path, out: &Path) -> bool {
     out_meta.modified().ok() >= src_meta.modified().ok() && out_meta.len() > 0
 }
 
+/// Compiled beside `out` and renamed: another test process may be looking, and
+/// must never copy a half-written program.
 fn compile(source: &Path, out: &Path) {
+    let part = out.with_file_name(format!("anyr-pretend-{}.part", std::process::id()));
     let status = Command::new("rustc")
         .args([
             "--edition=2021",
@@ -137,7 +140,7 @@ fn compile(source: &Path, out: &Path) {
             "strip=symbols",
             "-o",
         ])
-        .arg(out)
+        .arg(&part)
         .arg(source)
         .output()
         .unwrap_or_else(|e| panic!("run rustc for the stand-in agent: {e}"));
@@ -147,4 +150,5 @@ fn compile(source: &Path, out: &Path) {
             String::from_utf8_lossy(&status.stderr)
         );
     }
+    std::fs::rename(&part, out).unwrap();
 }
