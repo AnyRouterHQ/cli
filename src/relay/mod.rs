@@ -69,7 +69,10 @@ const DEFAULT_API_BASE: &str = "https://anyrouter.dev/api/v1";
 const RELAY_DEVICE_NAME_FIELD: &str = "relay_device_name";
 /// How long one non-blocking poll of the socket waits before we check the
 /// outbound queue again. Bounds cancel latency and reconnect responsiveness.
-const SOCKET_POLL_MS: u64 = 250;
+/// Short enough that q is seen before a screen tool treats the process as
+/// settled (80ms of quiet). The key thread sets the flag; this read is what
+/// waits before the loop looks at it.
+const SOCKET_POLL_MS: u64 = 40;
 /// Read wait while the outbound queue still holds frames: just long enough
 /// to collect what the cloud already sent.
 const BUSY_POLL: Duration = Duration::from_millis(1);
@@ -1827,7 +1830,7 @@ fn resolve_sk_ar_key(
 // Transport — outbound WebSocket with reconnect + exponential backoff
 // ---------------------------------------------------------------------------
 
-type Ws = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
+type Ws = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<HandshakeIo>>;
 
 /// Why a connect attempt failed. `Refused` (401/403) will not heal on retry —
 /// the credential is wrong or out of scope — so the loop stops instead of
@@ -1874,6 +1877,149 @@ fn relay_url_with_name(url: &str, name: &str, device_id: Option<&str>) -> String
     format!("{url}?name={}&{bind}", encode(name))
 }
 
+/// The TCP socket for the handshake only. A timed-out socket read returns
+/// EINTR when a signal arrives, even if the handler set SA_RESTART, so a
+/// window resize became "Interrupted system call" and a second dial. This
+/// waits with poll, retries the signal, and keeps the same connection.
+#[derive(Debug)]
+struct HandshakeIo {
+    tcp: std::net::TcpStream,
+    deadline: std::time::Instant,
+}
+
+impl HandshakeIo {
+    fn new(tcp: std::net::TcpStream, timeout: Duration) -> Self {
+        let _ = tcp.set_read_timeout(None);
+        let _ = tcp.set_write_timeout(None);
+        #[cfg(unix)]
+        let _ = tcp.set_nonblocking(true);
+        Self {
+            tcp,
+            deadline: std::time::Instant::now() + timeout,
+        }
+    }
+
+    fn tcp(&self) -> &std::net::TcpStream {
+        &self.tcp
+    }
+
+    fn timed_out(&self) -> std::io::Result<()> {
+        if std::time::Instant::now() >= self.deadline {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "relay handshake timed out",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Block until the socket can read or write, or the deadline passes.
+    /// A signal (EINTR) is tried again.
+    fn wait(&self, write: bool) -> std::io::Result<()> {
+        // q or Ctrl-C during the dial. The handshake would otherwise block
+        // until the 15s deadline, so the key looks dead.
+        if live::stop_requested() != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "relay stop requested",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            loop {
+                self.timed_out()?;
+                let left = self
+                    .deadline
+                    .saturating_duration_since(std::time::Instant::now());
+                let mut pfd = libc::pollfd {
+                    fd: std::os::fd::AsRawFd::as_raw_fd(&self.tcp),
+                    events: if write { libc::POLLOUT } else { libc::POLLIN },
+                    revents: 0,
+                };
+                // A slice, not the whole deadline: q must be noticed during the dial.
+                let slice = left.min(Duration::from_millis(40));
+                let ms = i32::try_from(slice.as_millis()).unwrap_or(40);
+                let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
+                if rc == 0 {
+                    if live::stop_requested() != 0 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::Interrupted,
+                            "relay stop requested",
+                        ));
+                    }
+                    continue;
+                }
+                if rc < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(err);
+                }
+                return Ok(());
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = write;
+            self.timed_out()
+        }
+    }
+}
+
+impl std::io::Read for HandshakeIo {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            self.timed_out()?;
+            #[cfg(not(unix))]
+            {
+                let left = self
+                    .deadline
+                    .saturating_duration_since(std::time::Instant::now());
+                let _ = self.tcp.set_read_timeout(Some(left));
+            }
+            match std::io::Read::read(&mut self.tcp, buf) {
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::Interrupted
+                        || e.kind() == std::io::ErrorKind::WouldBlock =>
+                {
+                    self.wait(false)?;
+                }
+                other => return other,
+            }
+        }
+    }
+}
+
+impl std::io::Write for HandshakeIo {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        loop {
+            self.timed_out()?;
+            #[cfg(not(unix))]
+            {
+                let left = self
+                    .deadline
+                    .saturating_duration_since(std::time::Instant::now());
+                let _ = self.tcp.set_write_timeout(Some(left));
+            }
+            match std::io::Write::write(&mut self.tcp, buf) {
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::Interrupted
+                        || e.kind() == std::io::ErrorKind::WouldBlock =>
+                {
+                    self.wait(true)?;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.tcp)
+    }
+}
+
 fn connect_ws(url: &str, token: &str) -> Result<Ws, ConnectError> {
     use tungstenite::client::IntoClientRequest;
     use tungstenite::http::header::AUTHORIZATION;
@@ -1899,9 +2045,9 @@ fn connect_ws(url: &str, token: &str) -> Result<Ws, ConnectError> {
     let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
     let stream = dial_with_timeout(&host, port, WS_CONNECT_TIMEOUT)?;
     // Same cap for TLS and the upgrade: a host that accepts TCP and never
-    // answers would otherwise block this handshake forever.
-    let _ = stream.set_read_timeout(Some(WS_CONNECT_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(WS_CONNECT_TIMEOUT));
+    // answers would otherwise block this handshake forever. The cap lives in
+    // HandshakeIo, not SO_RCVTIMEO, so a signal is not a failed connect.
+    let stream = HandshakeIo::new(stream, WS_CONNECT_TIMEOUT);
     let connector = tungstenite::Connector::Rustls(crate::tls::client_config());
     match tungstenite::client_tls_with_config(request, stream, None, Some(connector)) {
         Ok((ws, _resp)) => Ok(ws),
@@ -2401,11 +2547,14 @@ const SOCKET_SEND_BUFFER: usize = 256 * 1024;
 fn set_socket_timeouts(ws: &Ws, read: Duration, write: Duration) {
     use tungstenite::stream::MaybeTlsStream;
     let sock: Option<&std::net::TcpStream> = match ws.get_ref() {
-        MaybeTlsStream::Plain(s) => Some(s),
-        MaybeTlsStream::Rustls(tls) => Some(&tls.sock),
+        MaybeTlsStream::Plain(s) => Some(s.tcp()),
+        MaybeTlsStream::Rustls(tls) => Some(tls.sock.tcp()),
         _ => None,
     };
     if let Some(sock) = sock {
+        // The handshake left the socket non-blocking. The serve loop wants
+        // a short timeout instead, so a quiet socket is WouldBlock, not a spin.
+        let _ = sock.set_nonblocking(false);
         let _ = sock.set_read_timeout(Some(read));
         let _ = sock.set_write_timeout(Some(write));
         #[cfg(unix)]
@@ -3867,6 +4016,70 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn an_interrupted_handshake_retries_instead_of_reporting_os_error_4() {
+        // A window resize delivers SIGWINCH to the thread blocked in the
+        // handshake. The default disposition is ignore, which does not
+        // interrupt a read, so the test installs a handler with no SA_RESTART.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&accepted);
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            count.fetch_add(1, Ordering::SeqCst);
+            // Hold the reply so the client's read is blocked while signals land.
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = tungstenite::accept(stream);
+        });
+        struct Guard(libc::sigaction);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::sigaction(libc::SIGWINCH, &self.0, std::ptr::null_mut());
+                }
+            }
+        }
+        extern "C" fn on_winch(_: libc::c_int) {}
+        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = on_winch as *const () as usize;
+        action.sa_flags = 0;
+        assert_eq!(
+            unsafe { libc::sigaction(libc::SIGWINCH, &action, &mut old) },
+            0
+        );
+        let _guard = Guard(old);
+        let me = unsafe { libc::pthread_self() };
+        let killer = std::thread::spawn(move || {
+            let end = std::time::Instant::now() + Duration::from_millis(400);
+            while std::time::Instant::now() < end {
+                unsafe {
+                    libc::pthread_kill(me, libc::SIGWINCH);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let url = format!("ws://{addr}/relay/connect");
+        let result = super::connect_ws(&url, "rk_test");
+        killer.join().unwrap();
+        let _ = server.join();
+        assert!(result.is_ok(), "handshake reported the signal: {result:?}");
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "a failed handshake must not open a second connection"
+        );
+    }
+
+    #[test]
+    fn reconnect_keys_are_noticed_inside_one_screen_settle() {
+        // 80ms of quiet is "settled". A 100ms sleep or a 200ms key poll is not.
+        assert!(live::SLEEP_STEP <= Duration::from_millis(40));
+        assert!(live::KEY_POLL <= Duration::from_millis(40));
+    }
+
     #[test]
     fn poll_timeout_covers_unix_and_windows_read_timeouts() {
         assert!(is_poll_timeout(std::io::ErrorKind::WouldBlock));
