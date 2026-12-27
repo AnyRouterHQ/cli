@@ -11,6 +11,7 @@ stale; a stale version only warns, because release-please bumps Cargo.toml
 alone.
 """
 
+import ast
 import gzip
 import pathlib
 import re
@@ -150,12 +151,21 @@ def version():
     )
 
 
+def unpacked(source):
+    """`source` with the blob as its text: zlib versions compress differently."""
+    found = re.search(r'^const PACKED: \[u8; \d+\] = (b".*")$', source, re.M)
+    if not found:
+        return source
+    text = gzip.decompress(ast.literal_eval(found.group(1))).decode()
+    return source[:found.start()] + text + source[found.end():]
+
+
 def main():
     check = "--check" in sys.argv[1:]
     stale = 0
     for name, text, strict in (("assets_gen.blood", assets(), True), ("version_gen.blood", version(), False)):
         path = HERE / name
-        if path.exists() and read(path) == text:
+        if path.exists() and unpacked(read(path)) == unpacked(text):
             continue
         if check:
             print("%s is stale: run blood/gen-assets.py" % name, file=sys.stderr)
