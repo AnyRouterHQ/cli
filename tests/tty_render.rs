@@ -293,6 +293,32 @@ impl Pty {
         self.parser.lock().unwrap().set_size(rows, cols);
     }
 
+    /// Wait until the child has exited and the pty reader has caught up.
+    fn wait_dead(&mut self) -> vt100::Screen {
+        let start = Instant::now();
+        let mut last = 0usize;
+        let mut stable = 0u8;
+        loop {
+            let gone = matches!(self.child.try_wait(), Ok(Some(_)));
+            let n = self.raw().len();
+            if gone && n == last {
+                stable += 1;
+                if stable > 3 {
+                    return self.screen();
+                }
+            } else {
+                stable = 0;
+                last = n;
+            }
+            if start.elapsed() > DEADLINE {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!("anyr did not exit; screen:\n{}", dump(&self.screen()));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn finish(mut self) {
         let start = Instant::now();
         loop {
@@ -1291,6 +1317,31 @@ fn ctrl_c_on_a_secret_line_ends_and_shows_typing_again() {
     pty.finish();
 }
 
+/// Ctrl-C at the hidden prompt dies where the cursor already is. A newline
+/// first would leave the cursor on the next row.
+#[test]
+fn ctrl_c_on_a_secret_line_leaves_the_cursor_on_the_prompt() {
+    let base = server();
+    let sandbox = Sandbox::signed_out(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut cmd = sandbox.command(&shell, &script("login"), &[("CI", "1")]);
+    cmd.env_remove("ANYROUTER_API_KEY");
+    let mut pty = Pty::spawn(cmd, 80, ROWS);
+    pty.wait_for(&["Paste your AnyRouter API key"]);
+    // The label is printed, then echo goes off. Read the cursor after that.
+    std::thread::sleep(Duration::from_millis(300));
+    let before = pty.screen().cursor_position();
+    pty.send(b"\x03");
+    let after = pty.wait_dead();
+    assert_eq!(
+        after.cursor_position(),
+        before,
+        "ctrl-c moved the cursor\nbefore {before:?}\nafter {:?}\n{}",
+        after.cursor_position(),
+        dump(&after)
+    );
+}
+
 /// A websocket that is not an upgrade. The screen names the code and the
 /// standard reason, `HTTP error: 404 Not Found`, not only the number.
 #[test]
@@ -1301,6 +1352,30 @@ fn a_relay_http_refusal_names_the_status_and_the_reason() {
     let cmd = sandbox.command(&shell, &script("relay start"), &[]);
     let mut pty = Pty::spawn(cmd, 80, ROWS);
     pty.wait_for(&["HTTP error: 404 Not Found"]);
+    pty.send(b"q");
+    pty.finish();
+}
+
+/// `p` on the live screen turns pool off even before the cloud has named the
+/// device. The lookup is a GET, and the screen says the device is not paired.
+#[test]
+fn turning_pool_off_looks_up_an_unpaired_device() {
+    let base = server();
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let cmd = sandbox.command(&shell, &script("relay start"), &[]);
+    let mut pty = Pty::spawn(cmd, 80, ROWS);
+    pty.wait_for(&["AnyRouter relay"]);
+    pty.send(b"p");
+    // The "not paired" line is an event. Newer reconnect lines push it off the
+    // five-line list. The line under it stays: where to check the device.
+    pty.wait_for(&["check this device at"]);
+    let prefs = std::fs::read_to_string(sandbox.home.join(".anyrouter/relay/prefs.json"))
+        .unwrap_or_default();
+    assert!(
+        prefs.contains("\"pool\":false"),
+        "pool pref was not saved: {prefs}"
+    );
     pty.send(b"q");
     pty.finish();
 }
