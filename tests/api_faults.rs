@@ -403,3 +403,17 @@ fn keys_update_name_flag_is_sent() {
     assert_eq!(seen.path, "/api/v1/keys/h1");
     assert!(seen.body.contains("\"name\":\"new\""), "{}", seen.body);
 }
+
+/// WHY: a script can pipe the key on the first line and the data after it.
+/// What was read ahead with the key must still reach `--data -`.
+#[test]
+fn a_key_line_and_the_data_after_it_come_from_one_pipe() {
+    let (base, rx) = common::serve(vec![(200, "{}".into())]);
+    let key = "sk-ar-v1-from-the-first-line-0001";
+    let args = ["api", "POST", "/x", "--key", "-", "--data", "-"];
+    let (code, _, err) = common::run(&base, &args, Some(&format!("{key}\n{{\"a\":1}}\n")));
+    assert_eq!(code, 0, "{err}");
+    let seen = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(seen.body.contains("\"a\""), "body: {:?}", seen.body);
+    assert!(seen.auth.ends_with(key), "wrong key was sent");
+}

@@ -2,7 +2,7 @@
 //! the release build aborts on a panic. The crate's own `print!` and `println!`
 //! below take its place, and code that wants a writer uses [`Stdout`].
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 
 /// Stdout that waits when a non-blocking pipe is full, and ends the run with
 /// one line when the output cannot be written. A reader that went away is
@@ -23,9 +23,7 @@ impl Write for Stdout {
 fn waiting<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     loop {
         match op() {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                wait_fd(libc::STDOUT_FILENO, libc::POLLOUT)
-            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => wait_for(1),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
                 let why = e.to_string();
@@ -38,23 +36,22 @@ fn waiting<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
 }
 
-/// Block until `fd` is ready. A poll error only means the caller tries again.
-fn wait_fd(fd: libc::c_int, events: libc::c_short) {
-    #[cfg(unix)]
-    {
-        let mut one = libc::pollfd {
-            fd,
-            events,
-            revents: 0,
-        };
-        // SAFETY: one valid pollfd we own.
-        unsafe { libc::poll(&mut one, 1, -1) };
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (fd, events);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+/// Block until stdin (0) can be read, or stdout (1) or stderr (2) written. An
+/// error here only means the caller tries again.
+#[cfg(unix)]
+fn wait_for(fd: i32) {
+    let mut one = libc::pollfd {
+        fd,
+        events: if fd == 0 { libc::POLLIN } else { libc::POLLOUT },
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd we own.
+    unsafe { libc::poll(&mut one, 1, -1) };
+}
+
+#[cfg(not(unix))]
+fn wait_for(_fd: i32) {
+    std::thread::sleep(std::time::Duration::from_millis(10));
 }
 
 /// Stdin that waits when a pipe was set non-blocking and nothing is there yet.
@@ -67,9 +64,7 @@ impl Read for WaitingStdin {
             // Drop the lock before waiting, or a later read on this thread deadlocks.
             let result = io::stdin().lock().read(buf);
             match result {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    wait_fd(libc::STDIN_FILENO, libc::POLLIN)
-                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => wait_for(0),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 other => return other,
             }
@@ -77,9 +72,40 @@ impl Read for WaitingStdin {
     }
 }
 
-/// A line reader over [`WaitingStdin`].
-pub fn stdin_lines() -> impl io::BufRead {
-    io::BufReader::new(WaitingStdin)
+/// The process's stdin, held, for reading by lines. It keeps std's own buffer:
+/// what is read ahead must still be there for the next reader.
+pub struct StdinLines(io::StdinLock<'static>);
+
+pub fn stdin_lines() -> StdinLines {
+    StdinLines(io::stdin().lock())
+}
+
+impl Read for StdinLines {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.fill_buf()?.read(buf)?;
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl BufRead for StdinLines {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        loop {
+            match self.0.fill_buf() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => wait_for(0),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+                // Not asked again: a terminal would want a second Ctrl-D.
+                Ok([]) => return Ok(&[]),
+                Ok(_) => break,
+            }
+        }
+        self.0.fill_buf()
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.0.consume(n);
+    }
 }
 
 /// Stderr that waits on a full non-blocking pipe and drops the rest on any
@@ -88,34 +114,20 @@ struct Stderr;
 
 impl Write for Stderr {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
         loop {
             match io::stderr().write(buf) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    wait_fd(libc::STDERR_FILENO, libc::POLLOUT)
-                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => wait_for(2),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                // Closed, full, or not a stream: keep the command's exit code.
-                Err(_) => return Ok(buf.len()),
-                Ok(0) => return Ok(buf.len()),
-                Ok(n) => return Ok(n),
+                Ok(n) if n > 0 => return Ok(n),
+                // Closed or full: keep the command's exit code.
+                _ => return Ok(buf.len()),
             }
         }
     }
 
+    // Stderr has no buffer.
     fn flush(&mut self) -> io::Result<()> {
-        loop {
-            match io::stderr().flush() {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    wait_fd(libc::STDERR_FILENO, libc::POLLOUT)
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return Ok(()),
-                Ok(()) => return Ok(()),
-            }
-        }
+        Ok(())
     }
 }
 

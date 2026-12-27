@@ -1390,6 +1390,7 @@ fn dial_one(addrs: &[std::net::SocketAddr]) -> Option<std::net::TcpStream> {
 /// One accepted ureq connection, bytes copied both ways. A peer that is not
 /// loopback is ignored. Accept gives up after 15s, or sooner if cancelled.
 fn bridge(listener: std::net::TcpListener, mut outer: std::net::TcpStream, cancel: &Cancel) {
+    use std::io::Write as _;
     let _ = listener.set_nonblocking(true);
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let mut local = loop {
@@ -1436,7 +1437,33 @@ fn bridge(listener: std::net::TcpListener, mut outer: std::net::TcpStream, cance
     let Ok(outward) = outward else {
         return;
     };
-    let _ = std::io::copy(&mut outer, &mut local);
+    // Windows does not wake a read when the socket is shut down from another
+    // thread, so look up now and then to see if anyone still wants the reply.
+    let _ = outer.set_read_timeout(Some(Duration::from_millis(250)));
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match outer.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if local.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                if cancel.tripped() || outward.is_finished() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
     let _ = local.shutdown(std::net::Shutdown::Write);
     let _ = outward.join();
 }

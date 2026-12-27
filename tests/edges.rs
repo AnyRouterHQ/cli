@@ -1,5 +1,6 @@
 //! Edges between a pipe and the two builds: non-blocking stdin, a full or
 //! closed stderr, and a large `models --json` on a non-blocking stdout.
+#![cfg(target_os = "linux")]
 
 mod common;
 
