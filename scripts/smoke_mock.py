@@ -9,9 +9,15 @@ Standard library only.
 from __future__ import annotations
 
 import json
+import os
 import socketserver
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# The bench's second table. Unset, this server answers at once, as before.
+DELAY_S = int(os.environ.get("SMOKE_DELAY_MS") or "0") / 1000
+LAUNCH = os.environ.get("SMOKE_LAUNCH") == "1"
 
 KEY_ROW = {
     "hash": "0123456789abcdef0123456789abcdef",
@@ -58,10 +64,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def handle_any(self) -> None:
+        if DELAY_S:
+            time.sleep(DELAY_S)
         length = int(self.headers.get("Content-Length") or 0)
         if length:
             self.rfile.read(length)
         path = self.path.split("?", 1)[0].rstrip("/")
+        if LAUNCH and self.launch_reply(path):
+            return
         if path.startswith("/api/v1/status/"):
             code = int(path.rsplit("/", 1)[1])
             self.reply(code, {"error": {"message": f"smoke status {code}"}})
@@ -72,6 +82,20 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, ROUTES[path])
         else:
             self.reply(404, {"error": {"message": f"no smoke fixture for {path}"}})
+
+    def launch_reply(self, path: str) -> bool:
+        """200 for a launch lookup the fixed routes do not cover."""
+        if path.endswith("/chat/completions"):
+            self.reply(200, {})
+        elif path.endswith("/mcp/config"):
+            self.reply(200, {"enabled": False})
+        elif "/presets/" in path:
+            self.reply(200, {"slug": path.rsplit("/", 1)[-1]})
+        elif "/models/" in path:
+            self.reply(200, {"id": path.rsplit("/", 1)[-1], "context_length": 4096})
+        else:
+            return False
+        return True
 
     do_GET = do_POST = do_PATCH = do_DELETE = do_PUT = handle_any
 
