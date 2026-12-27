@@ -983,7 +983,10 @@ pub fn key_management_auth_error(what: str) -> str needs { anyr.Cli } {
 
 fn parse_json(r: Reply, what: str) -> std.json.Value fails { anyr.exit.Fail } {
     try { anyr.json.parse(r.body)? } catch {
-        std.json.Bad { .. } => fail anyr.exit.err("Invalid $what response: not JSON")
+        std.json.Bad { .. } => {
+            let why = anyr.cmd.serde_error.message(r.body)
+            fail anyr.exit.err("Invalid $what response: $why")
+        }
     }
 }
 
@@ -1043,7 +1046,10 @@ fn text_field(v: std.json.Value, key: str) -> Option<str> {
 }
 
 pub fn parse_me(body: str) -> MeInfo fails { anyr.exit.Fail } {
-    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => fail anyr.exit.err("Invalid /me response: not JSON") }
+    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => {
+        let why = anyr.cmd.serde_error.message(body)
+        fail anyr.exit.err("Invalid /me response: $why")
+    } }
     let balance: Option<f64> = match v.get_view("balance") {
         .Some(b) => b.as_f64()
         .None => Option.None
@@ -1101,7 +1107,10 @@ fn text_list(v: std.json.Value, key: str) -> Option<Vec<str>> {
 }
 
 pub fn parse_key_info(body: str) -> KeyInfo fails { anyr.exit.Fail } {
-    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => fail anyr.exit.err("Invalid /key response: not JSON") }
+    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => {
+        let why = anyr.cmd.serde_error.message(body)
+        fail anyr.exit.err("Invalid /key response: $why")
+    } }
     let data = anyr.json.at(v, "/data") ?? v.clone()
     let free: Option<bool> = match data.get_view("is_free_tier") {
         .Some(b) => b.as_bool()
@@ -1201,7 +1210,10 @@ pub struct RemoteKey {
 }
 
 pub fn parse_key_list(body: str) -> Vec<RemoteKey> fails { anyr.exit.Fail } {
-    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => fail anyr.exit.err("Invalid keys response: not JSON") }
+    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => {
+        let why = anyr.cmd.serde_error.message(body)
+        fail anyr.exit.err("Invalid keys response: $why")
+    } }
     let list = match v {
         .List(_) => v.clone()
         _ => anyr.json.at(v, "/data") ?? .Null
@@ -1434,7 +1446,10 @@ fn model_rows(v: std.json.Value) -> Vec<std.json.Value> {
 }
 
 pub fn parse_models_body(body: str) -> Vec<CatalogModel> fails { anyr.exit.Fail } {
-    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => fail anyr.exit.err("Invalid models response: not JSON") }
+    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => {
+        let why = anyr.cmd.serde_error.message(body)
+        fail anyr.exit.err("Invalid models response: $why")
+    } }
     let out: Vec<CatalogModel> = []
     for item in model_rows(v) {
         let id = match text_field(item, "id") {
@@ -1530,7 +1545,10 @@ pub fn fetch_intelligence(base_url: str) -> std.BTreeMap<str, f64> needs { anyr.
 }
 
 pub fn parse_intelligence_body(body: str) -> std.BTreeMap<str, f64> fails { anyr.exit.Fail } {
-    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => fail anyr.exit.err("Invalid benchmarks response: not JSON") }
+    let v = try { anyr.json.parse(body)? } catch { std.json.Bad { .. } => {
+        let why = anyr.cmd.serde_error.message(body)
+        fail anyr.exit.err("Invalid benchmarks response: $why")
+    } }
     let out: std.BTreeMap<str, f64> = std.BTreeMap.new()
     for m in list_at(v, "/models") {
         let id = match text_field(m, "model_id") {

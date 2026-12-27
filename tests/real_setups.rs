@@ -513,6 +513,43 @@ fn a_proxy_password_is_percent_decoded() {
     assert!(seen.contains("Basic dXNAZXI6cDp3\r\n"), "{seen}");
 }
 
+/// An error names what is wrong in words, never the inside of the program.
+#[cfg(unix)]
+#[test]
+fn errors_are_said_in_plain_words() {
+    let (_, _, err) = against(ok("<html>"), &["models"]);
+    assert!(
+        err.contains("Invalid models response: expected value at line 1 column 1"),
+        "{err}"
+    );
+
+    let sandbox = Sandbox::new("plain-words");
+    let (base, _rx) = gateway();
+    sandbox.login(&base);
+    let settings = sandbox.home().join(".t3/userdata/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "<html>").unwrap();
+    let bin = sandbox.dir.join("bin");
+    for name in ["claude", "codex"] {
+        script(&bin.join(name), "exit 0");
+    }
+    let mut t3 = sandbox.anyr(&base, &["t3", "--no-launch"]);
+    t3.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    let (code, _, err) = finish(t3, b"");
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("expected value at line 1 column 1"), "{err}");
+
+    let agent = sandbox.dir.join("broken-agent");
+    script(&agent, "");
+    std::fs::write(&agent, b"\x7fELF not really").unwrap();
+    let agent = agent.to_str().unwrap();
+
+    let launch = ["crush", "--model", MODEL, "--yes", "--command-path", agent];
+    let (code, _, err) = finish(sandbox.anyr(&base, &launch), b"");
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("Exec format error"), "{err}");
+}
+
 /// A name that is not UTF-8 is still a file in the folder; a listing that
 /// leaves it out tells the model it is not there.
 #[cfg(target_os = "linux")]

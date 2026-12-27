@@ -101,7 +101,7 @@ pub fn exec(command: str, args: Vec<str>, extra: std.BTreeMap<str, str>) -> u8 n
         return 0
     } catch {
         std.Malformed { .. } => {}
-        std.os.Errno { code } => { why = "${std.os.Errno.message(std.os.Errno { code })} (os error $code)" }
+        std.os.Errno { code } => { why = anyr.config.errno_text(std.os.Errno { code }) }
     }
     std.sys.Stdio.eprintln("Could not start \"$command\": $why")
     1

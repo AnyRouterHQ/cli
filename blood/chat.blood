@@ -209,7 +209,10 @@ fn Session.ask(mut s: Session, user: str) -> std.json.Value needs { anyr.Cli } f
     let reply = anyr.http.http_post_json_headers(s.url, key, body)?
     if !reply.is_success() { fail reply.status_error() }
     let value: std.json.Value = try { anyr.json.parse(reply.body)? } catch {
-        std.json.Bad { .. } => fail anyr.exit.err("Invalid chat response: the body is not JSON")
+        std.json.Bad { .. } => {
+            let why = anyr.cmd.serde_error.message(reply.body)
+            fail anyr.exit.err("Invalid chat response: $why")
+        }
     }
     let total = (std.sys.Clock.now() - start) / 1_000_000
     let out = reply_json(reply.headers, value, s.model)

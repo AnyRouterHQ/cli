@@ -508,12 +508,7 @@ pub fn prepare_fx_settings(path: str, connection: std.json.Value, dry_run: bool)
 }
 
 /// serde_json's message for text that does not parse.
-pub fn json_error(text: str) -> str {
-    match try std.json.format_pretty(text) {
-        .Ok(_) => "invalid JSON"
-        .Err(e) => "$e"
-    }
-}
+pub fn json_error(text: str) -> str { anyr.cmd.serde_error.message(text) }
 
 fn write_fx_settings(path: str, settings: std.json.Value) needs { anyr.Cli } fails { anyr.exit.Fail } {
     let dir = anyr.lu.parent(path)

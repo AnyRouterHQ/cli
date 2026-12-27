@@ -37,7 +37,10 @@ pub fn parse_device_start(body: str) -> DeviceStart fails { anyr.exit.Fail } {
     let value = try {
         anyr.json.parse(body)?
     } catch {
-        std.json.Bad { .. } => fail anyr.exit.err("Invalid device-start response: not JSON")
+        std.json.Bad { .. } => {
+            let why = anyr.cmd.serde_error.message(body)
+            fail anyr.exit.err("Invalid device-start response: $why")
+        }
     }
     let device_code = match filled(value, "/device_code") {
         .Some(c) => c
