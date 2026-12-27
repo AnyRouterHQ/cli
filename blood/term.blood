@@ -368,6 +368,8 @@ fn chars_to_str(chars: Vec<std.text.Char>) -> str {
     out
 }
 
+const INTERRUPTED: u8 = 130
+
 /// A hidden line. Echo is already off. Ctrl-D matches a canonical read: the
 /// first one with text waiting does not finish the line, the next one does.
 /// Enter is `\r` or `\n`. Backspace and Ctrl-U edit, as the kernel would.
@@ -377,6 +379,8 @@ fn read_hidden_line() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
     loop {
         let b = read_one()?
         if b == 0 || b == '\n' || b == '\r' { return chars_to_str(chars) }
+        // Raw mode hands Ctrl-C over as a key.
+        if b == 0x03 { fail anyr.exit.tag(INTERRUPTED, "") }
         if b == 0x04 {
             if chars.len() == 0 || armed { return chars_to_str(chars) }
             armed = true
@@ -431,7 +435,14 @@ pub fn prompt_secret(label: str) -> str needs { anyr.Cli } fails { anyr.exit.Fai
         std.sys.IoError { kind, .. } => failed = .Some(anyr.exit.err("Could not read input: $kind"))
     }
     try { std.sys.Tty.restore(stdin, mode)? } catch { std.sys.IoError { .. } => {} }
-    if failed is .Some(e) { fail e.clone() }
+    if failed is .Some(e) {
+        // Ctrl-C ends the program here, as at any other prompt.
+        if e.code == INTERRUPTED {
+            std.sys.Stdio.eprintln("")
+            std.sys.Process.exit(INTERRUPTED)
+        }
+        fail e.clone()
+    }
     std.sys.Stdio.eprintln("")
     line.trim().clone()
 }

@@ -23,12 +23,15 @@ pub fn wanted(quiet: bool, detached: bool) -> bool needs { anyr.Cli } {
     anyr.launcher.detect_caps(true, cols, rows).driver == .Fullscreen
 }
 
+/// The top of `body` that fits. The last row stays empty: a frame ends in a
+/// line break.
 fn clip_to_rows(body: str, rows: u64) -> str {
-    if rows == 0 { return body.clone() }
+    if rows <= 1 { return body.clone() }
     let lines = std.text.split(body, "\n")
-    if lines.len() <= rows { return body.clone() }
+    if lines.len() > 0 && lines[lines.len() - 1].is_empty() { let _ = lines.pop() ?? "" }
+    if lines.len() < rows { return body.clone() }
     let out = ""
-    for i in 0..rows {
+    for i in 0..rows - 1 {
         if i > 0 { out.push("\n") }
         out.push(lines[i])
     }

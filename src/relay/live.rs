@@ -468,8 +468,10 @@ impl Ticker {
 }
 
 /// Keep the status block on a short window. Writing every line scrolls the
-/// header off the top, and the two builds then show different rows.
+/// header off the top, and the two builds then show different rows. The last
+/// row stays empty: a frame ends in a line break.
 fn clip_to_rows(body: &str, rows: usize) -> String {
+    let rows = rows.saturating_sub(1);
     if rows == 0 {
         return body.to_string();
     }

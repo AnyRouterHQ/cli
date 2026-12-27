@@ -1243,6 +1243,35 @@ fn ctrl_d_on_a_secret_line_does_not_end_input() {
     pty.finish();
 }
 
+/// Ctrl-C at the hidden prompt ends the program as anywhere else, and leaves
+/// a terminal that shows what is typed.
+#[test]
+fn ctrl_c_on_a_secret_line_ends_and_shows_typing_again() {
+    let base = server();
+    let sandbox = Sandbox::signed_out(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let run = script("login").replacen("exec ", "", 1);
+    // The shell stays: it reports the code and the state of the terminal.
+    let run = format!("trap : INT; {run}; echo \"code=$?\"; stty -a; echo done.");
+    let mut cmd = sandbox.command(&shell, &run, &[("CI", "1")]);
+    cmd.env_remove("ANYROUTER_API_KEY");
+    let mut pty = Pty::spawn(cmd, 80, ROWS);
+    pty.wait_for(&["Paste your AnyRouter API key"]);
+    // The label can be printed just before the terminal stops echoing.
+    std::thread::sleep(Duration::from_millis(200));
+    pty.send(b"sk-ar");
+    pty.send(b"\x03");
+    let screen = pty.wait_for(&["code=130", "done."]);
+    let raw = String::from_utf8_lossy(&pty.raw()).into_owned();
+    let flags: Vec<&str> = raw.split([' ', ';', '\r', '\n']).collect();
+    assert!(
+        flags.contains(&"echo") && !flags.contains(&"-echo"),
+        "typing stays hidden:\n{}",
+        dump(&screen)
+    );
+    pty.finish();
+}
+
 /// A websocket that is not an upgrade. The screen names the code and the
 /// standard reason, `HTTP error: 404 Not Found`, not only the number.
 #[test]
@@ -1352,6 +1381,8 @@ fn the_model_picker_asks_for_models_and_benchmarks() {
         80,
         24,
     );
+    pty.wait_for(&["Which Claude model?"]);
+    pty.send(b"\r");
     let models = "/api/v1/models?privacy=0&sort=usage";
     let scores = "/api/v1/analytics/model-benchmarks";
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1367,6 +1398,7 @@ fn the_model_picker_asks_for_models_and_benchmarks() {
         hits_of(&hits, scores) >= 1,
         "picker sent no benchmarks request"
     );
+    pty.wait_for(&["type to search"]);
     pty.send(b"\x1b");
     pty.finish();
 }
@@ -1410,7 +1442,7 @@ fn the_status_menu_keeps_the_selection_on_a_short_window() {
     let screen = pty.wait_for(&["Switch account"]);
     let text = dump(&screen);
     assert!(
-        text.contains('›') || text.contains('>'),
+        text.contains('›'),
         "the selected row is off the 20x6 screen:\n{text}"
     );
     pty.send(b"q");

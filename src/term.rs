@@ -909,10 +909,15 @@ pub fn prompt_secret(label: &str) -> Result<String, String> {
             return prompt(label);
         }
 
+        // Ctrl-C here must not leave a shell that hides what is typed.
+        #[cfg(feature = "native")]
+        crate::tui::restore::arm_hidden_prompt();
         let mut hidden = original;
         hidden.c_lflag &= !libc::ECHO;
         // SAFETY: `hidden` is a copy of the termios returned by tcgetattr.
         if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &hidden) } != 0 {
+            #[cfg(feature = "native")]
+            crate::tui::restore::disarm();
             return prompt(label);
         }
 
@@ -920,6 +925,8 @@ pub fn prompt_secret(label: &str) -> Result<String, String> {
         // Restore echo even if read_line failed — restore before return.
         // SAFETY: `original` came from tcgetattr on this same fd.
         let _ = unsafe { libc::tcsetattr(fd, libc::TCSANOW, &original) };
+        #[cfg(feature = "native")]
+        crate::tui::restore::disarm();
         let _ = io::stderr().write_all(b"\n");
         let _ = io::stderr().flush();
         result
@@ -1016,9 +1023,11 @@ fn write_raw_frame(out: &mut impl Write, frame: &str) -> Result<u16, String> {
 }
 
 /// The rows that fit in `rows`, with the selected line (`›`) kept on screen.
-/// A short window otherwise scrolls the selection off the top.
+/// A short window otherwise scrolls the selection off the top. The last row
+/// stays empty: a frame ends in a line break.
 fn window_around_selection(frame: &str, rows: usize) -> String {
     let lines: Vec<&str> = frame.lines().collect();
+    let rows = rows.saturating_sub(1);
     if rows == 0 || lines.len() <= rows {
         return frame.to_string();
     }

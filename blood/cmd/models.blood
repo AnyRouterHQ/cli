@@ -244,8 +244,6 @@ pub fn run_models_cli(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fa
     }
     let interactive = anyr.term.is_interactive()
     if parsed.flag_true("pick") && interactive {
-        // Same order as Rust: both catalog reads start before the slot question.
-        let _warm = models_for_picker(dir, base, key)
         if agent is .Some(a) { return pick_agent_model(path, existing, profile, a, base, key)? }
         let slot = match profile {
             .Some(p) => pick_claude_slot(p)?
