@@ -1015,6 +1015,21 @@ fn write_raw_frame(out: &mut impl Write, frame: &str) -> Result<u16, String> {
     Ok(frame.lines().count().max(1) as u16)
 }
 
+/// The rows that fit in `rows`, with the selected line (`›`) kept on screen.
+/// A short window otherwise scrolls the selection off the top.
+fn window_around_selection(frame: &str, rows: usize) -> String {
+    let lines: Vec<&str> = frame.lines().collect();
+    if rows == 0 || lines.len() <= rows {
+        return frame.to_string();
+    }
+    let at = lines.iter().position(|l| l.contains('›')).unwrap_or(0);
+    let mut start = at.saturating_sub(rows / 2);
+    if start + rows > lines.len() {
+        start = lines.len() - rows;
+    }
+    lines[start..start + rows].join("\n")
+}
+
 /// The bytes `write_raw_frame` sends: each line cut to `width`, then `\r\n`.
 pub fn raw_frame_bytes(frame: &str, width: Option<usize>) -> String {
     let mut out = String::with_capacity(frame.len() + 16);
@@ -1115,6 +1130,8 @@ fn pick_inline_raw(
     let mut last_lines: u16 = 0;
     loop {
         let frame = render_inline_menu(header, question, items, cursor_i, footer);
+        let rows = terminal::size().ok().map(|(_, r)| r as usize).unwrap_or(0);
+        let frame = window_around_selection(&frame, rows);
         if last_lines > 0 {
             queue!(
                 out,

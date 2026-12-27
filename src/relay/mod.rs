@@ -2683,8 +2683,7 @@ fn run_foreground(f: Foreground<'_>) -> Result<i32, String> {
     };
     state::write_pid(&f.paths, meta.pid)?;
     live::install_signal_handlers(f.detached);
-    let live_screen =
-        live::wants_live_screen(f.quiet, f.detached, f.env.get("TERM").map(String::as_str));
+    let live_screen = live::wants_live_screen(f.quiet, f.detached, f.env);
 
     let default_ws = relay_ws_url(&relay_api_base(f.parsed, f.env)?);
     let ws_base = f
