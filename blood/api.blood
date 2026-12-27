@@ -131,11 +131,19 @@ pub fn request(c: Ctx, method: str, path: str, body: Option<str>, key: Option<st
     request_with(c, method, path, body, key, [])?
 }
 
+/// Half of a 2xx reply is not an answer. A failed status keeps its own error.
+fn fail_if_cut(reply: anyr.http.Reply, method: str, path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if reply.is_success() && !reply.cut.is_empty() {
+        fail reply.fail(anyr.exit.ERROR, "Could not read the reply to $method $path: ${reply.cut}")
+    }
+}
+
 /// The parsed reply of a 2xx answer (a string value when it is not JSON), else
 /// the failure with its exit code and hint. `auth` requires a key.
 pub fn send(c: Ctx, method: str, path: str, body: Option<str>, auth: bool) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
     let key: Option<str> = if auth { .Some(c.need_key()?) } else { c.key.clone() }
     let reply = request(c, method, path, body, key)?
+    fail_if_cut(reply, method, path)?
     let value: std.json.Value = try { anyr.json.parse(reply.body)? } catch {
         std.json.Bad { .. } => anyr.json.s(reply.body)
     }
@@ -720,9 +728,7 @@ fn aliases(parsed: anyr.parse.ParsedArgs, ask: Ask) -> u8 needs { anyr.Cli } fai
 fn raw(ctx: Ctx, method: str, path: str, body: Option<str>, headers: Vec<(str, str)>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     let full: str = if path.starts_with("/v1/") || path == "/v1" { path.clone() } else { "/v1$path" }
     let reply = request_with(ctx, method, full, body, ctx.key.clone(), headers)?
-    if !reply.cut.is_empty() {
-        fail reply.fail(anyr.exit.ERROR, "Could not read the reply to $method $full: ${reply.cut}")
-    }
+    fail_if_cut(reply, method, full)?
     let text = reply.body.clone()
     if std.sys.Stdio.is_tty(1) {
         try {

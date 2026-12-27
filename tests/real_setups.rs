@@ -424,6 +424,10 @@ fn a_password_in_the_base_url_is_neither_printed_nor_cached() {
         (&base, &["models"][..]),
         (&base, &launch[..]),
         (&base, &dry[..]),
+        (&base, &["claude", "--dry-run", "--command-path", &agent]),
+        (&base, &["codex", "--dry-run", "--command-path", &agent]),
+        (&base, &["mcp", "url"]),
+        (&base, &["mcp", "add", "cursor", "--print"]),
         (&base, &["status"][..]),
         (&base, &["status", "--json"][..]),
         (&dead, &["models"][..]),
@@ -548,6 +552,63 @@ fn errors_are_said_in_plain_words() {
     let (code, _, err) = finish(sandbox.anyr(&base, &launch), b"");
     assert_ne!(code, 0, "{err}");
     assert!(err.contains("Exec format error"), "{err}");
+}
+
+/// The commands that parse a reply must not take half of one either.
+#[test]
+fn a_cut_reply_fails_a_command_that_reads_it_and_keeps_the_status_of_a_refusal() {
+    let cut = raw("HTTP/1.1 200 OK\r\nContent-Length: 100", b"{\"data\":");
+    let sandbox = Sandbox::new("cut-send");
+    let (port, _rx) = raw_server("127.0.0.1", move |_| cut.clone()).unwrap();
+    let base = format!("http://127.0.0.1:{port}/api");
+    let mut cmd = sandbox.anyr(&base, &["presets", "create", "x", "--model", MODEL]);
+    cmd.env("ANYROUTER_MANAGEMENT_KEY", "ak_test");
+    let (code, _, err) = finish(cmd, b"");
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("cut off"), "{err}");
+    let denied = raw("HTTP/1.1 401 Unauthorized\r\nContent-Length: 100", b"{");
+    let (code, _, err) = against(denied, &["api", "/credits"]);
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("401"), "{err}");
+}
+
+/// A certificate nobody trusts is named, not dumped. Needs openssl.
+#[cfg(unix)]
+#[test]
+fn an_untrusted_certificate_is_said_in_words() {
+    let sandbox = Sandbox::new("tls");
+    let dir = sandbox.dir.join("cert");
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = Command::new("openssl")
+        .current_dir(&dir)
+        .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"])
+        .args(["-keyout", "key.pem", "-out", "cert.pem", "-subj", "/CN=localhost"])
+        .args(["-addext", "subjectAltName=IP:127.0.0.1"])
+        .args(["-addext", "basicConstraints=CA:FALSE"])
+        .output()
+        .expect("openssl");
+    assert!(made.status.success(), "{made:?}");
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut server = Command::new("openssl")
+        .current_dir(&dir)
+        .args(["s_server", "-quiet", "-cert", "cert.pem", "-key", "key.pem"])
+        .args(["-accept", &format!("127.0.0.1:{port}")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(10), "no TLS server");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let base = format!("https://127.0.0.1:{port}/api");
+    let (code, _, err) = finish(sandbox.anyr(&base, &["models"]), b"");
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert_eq!(code, 8, "{err}");
+    assert!(err.contains("invalid peer certificate: UnknownIssuer"), "{err}");
 }
 
 /// A key that no header can carry would break every later command, so it is

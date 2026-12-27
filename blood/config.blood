@@ -1066,16 +1066,22 @@ pub fn io_text(kind: std.sys.IoKind) -> str {
         .NotDir => "Not a directory (os error 20)"
         .IsDir => "Is a directory (os error 21)"
         .Invalid => "Invalid argument (os error 22)"
-        _ => {
-            // std has no words for ENOEXEC, which is what a broken agent binary gives.
-            let text = std.sys.IoKind.message(kind)
-            if text == "Unknown error 8" { "Exec format error (os error 8)" } else { text }
-        }
+        .Other { code } => errno_text(std.os.Errno { code })
+        _ => std.sys.IoKind.message(kind)
     }
 }
 
 pub fn errno_text(e: std.os.Errno) -> str {
-    let text: str = if e.code == 8 { "Exec format error" } else { std.os.Errno.message(e) }
+    // std has no words for these, and a broken or busy agent binary gives them.
+    let text: str = match e.code {
+        6 => "No such device or address"
+        7 => "Argument list too long"
+        8 => "Exec format error"
+        19 => "No such device"
+        26 => "Text file busy"
+        122 => "Disk quota exceeded"
+        _ => std.os.Errno.message(e)
+    }
     "$text (os error ${e.code})"
 }
 

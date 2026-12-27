@@ -240,7 +240,7 @@ pub fn run_checks(parsed: anyr.parse.ParsedArgs, bin: str) -> Vec<Check> needs {
     out.push(if network.status.is_some() {
         check("Network", .Ok, "anyrouter.dev reachable", "")
     } else {
-        check("Network", .Fail, "cannot reach anyrouter.dev: ${network.why}", "check your connection, VPN or HTTPS_PROXY")
+        check("Network", .Fail, "cannot reach anyrouter.dev: ${anyr.url.redact_all(network.why)}", "check your connection, VPN or HTTPS_PROXY")
     })
 
     out.push(if key.is_none() {
@@ -258,7 +258,7 @@ pub fn run_checks(parsed: anyr.parse.ParsedArgs, bin: str) -> Vec<Check> needs {
             } else {
                 check("Auth", .Warn, "key stored but not verified: HTTP $s", "re-run `$bin relay doctor` once online")
             }
-            .None => check("Auth", .Warn, "key stored but not verified: ${auth.why}", "re-run `$bin relay doctor` once online")
+            .None => check("Auth", .Warn, "key stored but not verified: ${anyr.url.redact_all(auth.why)}", "re-run `$bin relay doctor` once online")
         }
     })
 

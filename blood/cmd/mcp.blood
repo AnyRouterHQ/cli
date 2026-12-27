@@ -15,9 +15,9 @@ pub fn run_mcp(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { a
         let ctx = anyr.api.context(parsed)
         let url = anyr.mcp_wiring.mcp_url(ctx.base)
         if parsed.flag_true("json") {
-            anyr.cmd.view.print_json(anyr.lu.jobj([("url", anyr.json.s(url))]))
+            anyr.cmd.view.print_json(anyr.lu.jobj([("url", anyr.json.s(anyr.url.redact(url)))]))
         } else {
-            anyr.out.line(url)
+            anyr.out.line(anyr.url.redact(url))
         }
         return 0
     }
@@ -227,12 +227,12 @@ fn add(parsed: anyr.parse.ParsedArgs, agent: str) -> u8 needs { anyr.Cli } fails
     }
 
     if print_only {
-        anyr.out.text(snippet)
+        anyr.out.text(anyr.url.redact_all(snippet))
         return 0
     }
     let changed = write_if_changed(path, existing, content)?
     if json {
-        anyr.cmd.view.print_json(anyr.lu.jobj([("agent", anyr.json.s(agent)), ("url", anyr.json.s(url)), ("path", anyr.json.s(path)), ("changed", anyr.json.b(changed))]))
+        anyr.cmd.view.print_json(anyr.lu.jobj([("agent", anyr.json.s(agent)), ("url", anyr.json.s(anyr.url.redact(url))), ("path", anyr.json.s(path)), ("changed", anyr.json.b(changed))]))
     } else if changed {
         anyr.out.line("Wrote the $SERVER MCP server to $path")
         if token.is_none() { anyr.out.line("The config reads the key from $$$KEY_ENV; keep it exported.") }
@@ -339,7 +339,7 @@ fn run_claude(url: str, key: str, json: bool) -> u8 needs { anyr.Cli } fails { a
         .Err(e) => fail anyr.exit.err("cannot run `$binary`: $e")
     }
     if json {
-        anyr.cmd.view.print_json(anyr.lu.jobj([("agent", anyr.json.s("claude")), ("url", anyr.json.s(url)), ("exit_code", anyr.json.n(code.to_u64()))]))
+        anyr.cmd.view.print_json(anyr.lu.jobj([("agent", anyr.json.s("claude")), ("url", anyr.json.s(anyr.url.redact(url))), ("exit_code", anyr.json.n(code.to_u64()))]))
     }
     code
 }

@@ -792,7 +792,7 @@ pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Hea
             anyr.cmd.view.print_json(plan_json(p))
             return settle(p)
         }
-        anyr.out.line(anyr.spawn.render_dry_run(command, args, env_map))
+        anyr.out.line(anyr.url.redact_all(anyr.spawn.render_dry_run(command, args, env_map)))
         anyr.out.line(mcp_summary)
         match fx_settings {
             .Some(f) => anyr.out.line(anyr.spawn.prepare_fx_settings(f.0, f.1, true)?)

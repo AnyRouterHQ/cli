@@ -217,7 +217,18 @@ fn tls_broken(e: http.ClientError) -> Broken {
         .Response { .. } => "TLS failed"
     }
     let low = std.text.ascii_lower_str(why)
-    Broken { why, reset: low.contains("reset") || low.contains("aborted") }
+    let reset = low.contains("reset") || low.contains("aborted")
+    Broken { why: plain_tls(why), reset }
+}
+
+/// The library words a TLS fault as the value it is: say the certificate's fault
+/// the way Rust does, and the rest as a sentence.
+fn plain_tls(why: str) -> str {
+    if !why.starts_with("Error.") { return why.clone() }
+    let at = try { std.text.find(why, "CertError.")? } catch { std.NotFound => return "the TLS handshake failed" }
+    let end = at + 10
+    while end < why.len() && ((why.byte(end) >= 'A' && why.byte(end) <= 'Z') || (why.byte(end) >= 'a' && why.byte(end) <= 'z')) { end += 1 }
+    "invalid peer certificate: ${why[at + 10..end]}"
 }
 
 /// Bytes added to `into`; 0 is the end of the stream.
