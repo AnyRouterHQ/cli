@@ -264,6 +264,46 @@ fn t3_writes_through_a_dangling_settings_link() {
         .is_symlink());
 }
 
+/// A service manager or an editor can start anyr with a stream closed; the
+/// agent it starts must still get all three.
+#[cfg(unix)]
+#[test]
+fn an_agent_gets_all_three_streams_when_anyr_is_started_without_them() {
+    let sandbox = Sandbox::new("closed-fds");
+    let agent = sandbox.dir.join("fake-crush");
+    let log = sandbox.dir.join("streams");
+    script(
+        &agent,
+        &format!(
+            "for fd in 0 1 2; do [ -e /dev/fd/$fd ] && echo $fd >> '{}'; done; exit 0",
+            log.display()
+        ),
+    );
+    let (base, _rx) = gateway();
+    for closed in ["0<&-", "1>&-", "2>&-", "0<&- 1>&- 2>&-"] {
+        let _ = std::fs::remove_file(&log);
+        let anyr = sandbox.anyr(&base, &["crush", "--model", MODEL, "--yes", "--no-mcp"]);
+        let mut shell = Command::new("sh");
+        shell
+            .arg("-c")
+            .arg(format!("exec \"$0\" \"$@\" {closed}"))
+            .arg(anyr.get_program())
+            .args(anyr.get_args())
+            .arg("--command-path")
+            .arg(&agent);
+        for (name, value) in anyr.get_envs() {
+            match value {
+                Some(value) => shell.env(name, value),
+                None => shell.env_remove(name),
+            };
+        }
+        let (code, _, err) = finish(shell, b"");
+        assert_eq!(code, 0, "{closed}: {err}");
+        let seen = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(seen, "0\n1\n2\n", "{closed}");
+    }
+}
+
 #[test]
 fn chat_takes_a_piped_prompt_of_any_size() {
     let sandbox = Sandbox::new("big-prompt");

@@ -70,6 +70,7 @@ void anyr_crash_arm(void (*h)(void)) { handler = h; }
 
 #ifndef _WIN32
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -137,6 +138,14 @@ void _exit(int status) {
     _Exit(status);
 }
 
+
+/* A parent can start anyr with 0, 1 or 2 closed. The next file opened would
+ * take that number, and a message or an agent's output would land in it. Rust's
+ * runtime puts /dev/null there before main, and so does this. */
+__attribute__((constructor)) static void open_standard_streams(void) {
+    for (int fd = 0; fd < 3; fd++)
+        if (fcntl(fd, F_GETFD) < 0 && errno == EBADF && open("/dev/null", O_RDWR) != fd) break;
+}
 
 #ifdef __APPLE__
 #include <signal.h>
