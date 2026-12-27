@@ -59,7 +59,20 @@ fn put(up: std.sync.Channel<Up>, serial: u64, move frame: anyr.relay.route.Clien
     up.send(Up.Frame { serial, frame }) is .Ok(_)
 }
 
+/// The words Rust's client uses for the same fault. Only the relay shows these.
+fn rust_why(why: str) -> str {
+    if why == "the reply was cut off" { return "response body closed before all bytes were read" }
+    if why == "the reply was not sent in valid chunks" { return "Error while decoding chunks" }
+    let tail = "Connect error: timed out"
+    if why.ends_with(tail) {
+        let head = "${why[..why.len() - tail.len()]}"
+        return "${head}Connect error: connection timed out"
+    }
+    why.clone()
+}
+
 fn fail_request(up: std.sync.Channel<Up>, serial: u64, id: str, why: str) {
+    let why = rust_why(why)
     let _ = up.send(Up.Verbose("request $id failed: $why"))
     let _sent = put(up, serial, .Error { id: id.clone(), message: "Local target unreachable: $why" })
 }
