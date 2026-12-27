@@ -398,15 +398,38 @@ fn note_request_id(resp: &ureq::Response) {
 const RESPONSE_BYTE_LIMIT: usize = 10 * 1024 * 1024;
 
 #[cfg(feature = "native")]
-fn response_text(resp: ureq::Response) -> String {
+fn response_text(resp: ureq::Response) -> std::io::Result<String> {
     use std::io::Read;
     let mut raw = Vec::new();
     let mut reader = resp.into_reader().take(RESPONSE_BYTE_LIMIT as u64 + 1);
-    if reader.read_to_end(&mut raw).is_err() || raw.len() > RESPONSE_BYTE_LIMIT {
-        return String::new();
+    reader.read_to_end(&mut raw)?;
+    if raw.len() > RESPONSE_BYTE_LIMIT {
+        return Ok(String::new());
     }
     let bytes = inflate_gzip_layers(&raw, RESPONSE_BYTE_LIMIT);
-    String::from_utf8(bytes).unwrap_or_default()
+    Ok(String::from_utf8(bytes).unwrap_or_default())
+}
+
+/// Status and body. A success whose body stops short is an error, or half a
+/// reply would pass for all of it; a failed status says enough without one.
+#[cfg(feature = "native")]
+fn read_reply(service: &str, resp: ureq::Response) -> Result<(u16, String), String> {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset, InvalidInput, UnexpectedEof};
+    let status = resp.status();
+    let url = resp.get_url().to_string();
+    match response_text(resp) {
+        Ok(body) => Ok((status, body)),
+        Err(e) if (200..300).contains(&status) => {
+            let why = match e.kind() {
+                ConnectionAborted | ConnectionReset | InvalidInput | UnexpectedEof => {
+                    "the connection closed before the whole reply arrived".to_string()
+                }
+                _ => e.to_string(),
+            };
+            Err(format!("Could not read the reply from {service}: {url}: {why}"))
+        }
+        Err(_) => Ok((status, String::new())),
+    }
 }
 
 /// Inflate a gzip member that is still sitting in the body, at most twice.
@@ -457,17 +480,12 @@ fn into_status_body(result: Result<ureq::Response, ureq::Error>) -> Result<(u16,
         note_request_id(resp);
     }
     match result {
-        Ok(resp) => {
-            let status = resp.status();
-            let body = response_text(resp);
-            Ok((status, body))
-        }
+        Ok(resp) => read_reply("AnyRouter", resp),
         Err(ureq::Error::Status(code, resp)) => {
             if let Some(why) = proxy_status("AnyRouter", code, &resp) {
                 return Err(why);
             }
-            let body = response_text(resp);
-            Ok((code, body))
+            read_reply("AnyRouter", resp)
         }
         Err(err) => Err(unreachable("AnyRouter", &err)),
     }
@@ -617,17 +635,12 @@ fn into_status_body_labeled(
         note_request_id(resp);
     }
     match result {
-        Ok(resp) => {
-            let status = resp.status();
-            let body = response_text(resp);
-            Ok((status, body))
-        }
+        Ok(resp) => read_reply(service, resp),
         Err(ureq::Error::Status(code, resp)) => {
             if let Some(why) = proxy_status(service, code, &resp) {
                 return Err(why);
             }
-            let body = response_text(resp);
-            Ok((code, body))
+            read_reply(service, resp)
         }
         Err(err) => Err(unreachable(service, &err)),
     }
@@ -836,7 +849,8 @@ fn post_json(
                 .map(|v| (n.to_ascii_lowercase(), v.to_string()))
         })
         .collect();
-    Ok((status, headers, response_text(resp)))
+    let (_, body) = read_reply("AnyRouter", resp)?;
+    Ok((status, headers, body))
 }
 
 /// Any method with extra request headers (`anyr api -H k:v`, Idempotency-Key).

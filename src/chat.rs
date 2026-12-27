@@ -51,6 +51,8 @@ pub(crate) struct ChunkMeta {
     /// `anyrouter_metadata.usage.reasoningTokens`.
     reasoning_tokens: Option<u64>,
     cost: Option<f64>,
+    /// The chunk carried a `finish_reason`: the reply is complete.
+    finished: bool,
 }
 
 impl ChunkMeta {
@@ -157,6 +159,7 @@ pub(crate) fn parse_sse_line(line: &str) -> Sse {
         reasoning,
         tool_calls,
         meta: ChunkMeta {
+            finished: text("/choices/0/finish_reason").is_some(),
             model: text("/model"),
             request_id: text("/anyrouter_metadata/requestId"),
             chunk_id: text("/id"),
@@ -194,6 +197,9 @@ fn read_events(reader: impl BufRead, mut on: impl FnMut(Event) -> bool) {
     // Kept until the first `data:` line: a gateway may ignore `stream: true`
     // and answer one JSON object.
     let mut plain = Some(String::new());
+    // Set by a `finish_reason`; `[DONE]` ends the loop by itself. A body that
+    // stops without either was cut off, which the reader cannot always tell.
+    let mut finished = false;
     for line in reader.lines() {
         let line = match line {
             Ok(l) => l,
@@ -213,7 +219,12 @@ fn read_events(reader: impl BufRead, mut on: impl FnMut(Event) -> bool) {
                 on(Event::End);
                 return;
             }
-            chunk => emit(chunk, &mut on),
+            chunk => {
+                if let Sse::Chunk { meta, .. } = &chunk {
+                    finished |= meta.finished;
+                }
+                emit(chunk, &mut on)
+            }
         };
         if !keep_going {
             return;
@@ -232,6 +243,11 @@ fn read_events(reader: impl BufRead, mut on: impl FnMut(Event) -> bool) {
                 return;
             }
         }
+    } else if !finished {
+        on(Event::Failed(
+            "Stream interrupted: the connection closed before the reply ended. Try again.".into(),
+        ));
+        return;
     }
     on(Event::End);
 }

@@ -274,3 +274,93 @@ fn a_non_blocking_pipe_gets_the_whole_output() {
         assert!(got == want.as_bytes(), "{args:?}");
     }
 }
+
+/// A gateway that sends `reply` as it is to one request, then hangs up.
+fn sends(reply: String) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/api", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut len = 0;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap_or(0);
+            }
+        }
+        let _ = reader.read_exact(&mut vec![0; len]);
+        let _ = stream.write_all(reply.as_bytes());
+    });
+    base
+}
+
+const OK_HEAD: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\n";
+const DELTA: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n";
+
+/// Half a reply must not pass for the whole one: a script would go on with it.
+#[test]
+fn a_reply_cut_off_in_the_middle_is_an_error() {
+    let h = home();
+    let run = |args: &[&str], reply: String| {
+        let base = sends(reply);
+        command(&h)
+            .args(args)
+            .args(["--key", KEY, "--base-url", &base])
+            .output()
+            .unwrap()
+    };
+    let failed = |what: &str, out: &Output| {
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{what}: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            stderr(out)
+        );
+    };
+    // Shorter than it said, and chunks with no last one.
+    let short = format!("{OK_HEAD}Content-Length: 100\r\n\r\n{{\"data\":");
+    let unended = format!("{OK_HEAD}Transfer-Encoding: chunked\r\n\r\n8\r\n{{\"data\":\r\n");
+    for (what, reply) in [("length", &short), ("chunked", &unended)] {
+        failed(what, &run(&["api", "/credits"], reply.clone()));
+        failed(what, &run(&["chat", "hi", "--no-stream"], reply.clone()));
+    }
+
+    // A stream keeps the text that did arrive.
+    let size = format!("{:x}", DELTA.len());
+    for (what, reply) in [
+        (
+            "length",
+            format!("{OK_HEAD}Content-Length: 500\r\n\r\n{DELTA}"),
+        ),
+        (
+            "between chunks",
+            format!("{OK_HEAD}Transfer-Encoding: chunked\r\n\r\n{size}\r\n{DELTA}\r\n"),
+        ),
+        (
+            "inside a chunk",
+            format!("{OK_HEAD}Transfer-Encoding: chunked\r\n\r\nfff\r\n{DELTA}"),
+        ),
+        ("no length", format!("{OK_HEAD}\r\n{DELTA}")),
+    ] {
+        let out = run(&["chat", "hi"], reply);
+        failed(what, &out);
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("hel"),
+            "{what}"
+        );
+    }
+
+    // A finish reason ends a reply too, with or without `[DONE]`.
+    let done = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n";
+    let out = run(&["chat", "hi"], format!("{OK_HEAD}\r\n{done}"));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
