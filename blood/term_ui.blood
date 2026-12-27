@@ -68,10 +68,32 @@ fn write_err(s: str) needs { anyr.Cli } {
     std.sys.Stdio.write_err_bytes(std.bytes.of_str(s)) catch { std.sys.IoError { .. } => () }
 }
 
+/// The rows that fit, with the selected line (`›`) kept on screen. The last
+/// row stays empty: a frame ends in a line break.
+fn window_around_selection(frame: str, screen_rows: u64) -> str {
+    let lines = frame_lines(frame)
+    if screen_rows <= 1 || lines.len() < screen_rows { return frame.clone() }
+    let rows = screen_rows - 1
+    let at: u64 = 0
+    for i in 0..lines.len() {
+        if lines[i].contains("›") { at = i; break }
+    }
+    let half = rows / 2
+    let from: u64 = if at > half { at - half } else { 0 }
+    if from + rows > lines.len() { from = lines.len() - rows }
+    let out = ""
+    for i in from..from + rows {
+        if !out.is_empty() { out.push("\n") }
+        out.push(lines[i])
+    }
+    out
+}
+
 /// Draw `frame` over the last one of `last` lines; the new line count.
 fn repaint(frame: str, last: u64) -> u64 needs { anyr.Cli } {
     if last > 0 { write_err("\x1b[1G\x1b[${last}A\x1b[J") }
-    let (cols, _) = anyr.tui.screen_size()
+    let (cols, rows) = anyr.tui.screen_size()
+    let frame = window_around_selection(frame, rows)
     write_err(raw_frame_bytes(frame, .Some(cols)))
     std.num.max(frame_lines(frame).len(), 1)
 }

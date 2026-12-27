@@ -175,22 +175,36 @@ pub fn confirm_required(question: &str) -> String {
     )
 }
 
-/// Split a possibly tagged error into its exit code and message. The tag may
-/// sit anywhere (a caller can wrap a tagged error in more text); it is removed.
+/// Split a possibly tagged error into its exit code and message. A tag or the
+/// usage marker may sit anywhere, and more than once (a caller can wrap a
+/// tagged error). Every marker is removed. The first code wins.
 pub fn classify(err: &str) -> (i32, String) {
-    if let Some(rest) = err.strip_prefix(crate::cmd::dispatch::USAGE) {
-        return (USAGE, rest.to_string());
-    }
-    if let Some(start) = err.find(TAG) {
-        let after = &err[start + 1..];
-        if let Some(end) = after.find(TAG) {
-            if let Ok(code) = after[..end].parse() {
-                let msg = format!("{}{}", &err[..start], &after[end + 1..]);
-                return (code, msg);
+    let mut code = None;
+    let mut msg = err.to_string();
+    loop {
+        if let Some(rest) = msg.strip_prefix(crate::cmd::dispatch::USAGE) {
+            code.get_or_insert(USAGE);
+            msg = rest.to_string();
+            continue;
+        }
+        if let Some(start) = msg.find(TAG) {
+            let after = &msg[start + TAG.len_utf8()..];
+            if let Some(end) = after.find(TAG) {
+                if let Ok(parsed) = after[..end].parse::<i32>() {
+                    code.get_or_insert(parsed);
+                    msg = format!("{}{}", &msg[..start], &after[end + TAG.len_utf8()..]);
+                    continue;
+                }
             }
         }
+        break;
     }
-    (ERROR, err.to_string())
+    (code.unwrap_or(ERROR), msg)
+}
+
+/// The message a person should see: every exit marker removed.
+pub fn visible(err: &str) -> String {
+    classify(err).1
 }
 
 fn name(code: i32) -> &'static str {
@@ -376,6 +390,14 @@ mod tests {
         assert_eq!(classify("boom"), (ERROR, "boom".into()));
         let usage = format!("{}Usage: anyr x", crate::cmd::dispatch::USAGE);
         assert_eq!(classify(&usage), (USAGE, "Usage: anyr x".into()));
+        // A usage line wrapped in another tag must not keep the marker. The
+        // outer code is the one the command exits with.
+        let nested = tag(
+            AUTH,
+            format!("{}Not signed in.", crate::cmd::dispatch::USAGE),
+        );
+        assert_eq!(classify(&nested), (AUTH, "Not signed in.".into()));
+        assert!(!classify(&nested).1.contains('\u{0}'));
         let wrapped = format!("Could not launch: {}", tag(NOT_FOUND, "no such model"));
         assert_eq!(
             classify(&wrapped),

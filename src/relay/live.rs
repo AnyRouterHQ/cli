@@ -154,7 +154,9 @@ pub(super) fn set_quiet(on: bool) {
 /// `eprintln` would tear the redraw, so it becomes an on-screen event.
 pub(super) fn log(msg: &str) {
     // One event per line (screen and log file alike): fold multi-line errors.
-    let msg = crate::key::mask_secrets(msg);
+    // A tagged command error must not show its marker in the log or on screen.
+    let msg = crate::exit::visible(msg);
+    let msg = crate::key::mask_secrets(&msg);
     let msg = msg.lines().map(str::trim).collect::<Vec<_>>().join(" ");
     if LIVE.load(Ordering::Relaxed) {
         let mut ev = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -322,13 +324,46 @@ pub(super) fn total_tokens(text: &str) -> Option<u64> {
 // Ticker + live screen
 // ---------------------------------------------------------------------------
 
+/// Whether the menu would draw a full screen here. A dumb terminal, `ANYR_TUI=0`,
+/// or a window under 28 by 8 gets the line driver and must not take the screen.
+pub(super) fn live_screen_fits(
+    env: &std::collections::BTreeMap<String, String>,
+    cols: usize,
+    rows: usize,
+) -> bool {
+    crate::term::Caps::detect(env, true, cols, rows).driver == crate::term::Driver::Fullscreen
+}
+
+fn window_size(env: &std::collections::BTreeMap<String, String>) -> (usize, usize) {
+    #[cfg(feature = "native")]
+    if let Ok((cols, rows)) = crossterm::terminal::size() {
+        if cols > 0 && rows > 0 {
+            return (cols as usize, rows as usize);
+        }
+    }
+    let n = |key: &str, default: usize| {
+        env.get(key)
+            .and_then(|s| s.trim().parse().ok())
+            .filter(|n: &usize| *n > 0)
+            .unwrap_or(default)
+    };
+    (n("COLUMNS", 80), n("LINES", 24))
+}
+
 /// Whether `start` should take over the terminal with the live screen.
-pub(super) fn wants_live_screen(quiet: bool, detached: bool, env_term: Option<&str>) -> bool {
-    !quiet
-        && !detached
-        && env_term != Some("dumb")
-        && std::io::stdin().is_terminal()
-        && std::io::stdout().is_terminal()
+pub(super) fn wants_live_screen(
+    quiet: bool,
+    detached: bool,
+    env: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    if quiet || detached {
+        return false;
+    }
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return false;
+    }
+    let (cols, rows) = window_size(env);
+    live_screen_fits(env, cols, rows)
 }
 
 const ENTER_SCREEN: &str = "\x1b[?1049h\x1b[?25l";
@@ -432,11 +467,32 @@ impl Ticker {
     }
 }
 
+/// Keep the status block on a short window. Writing every line scrolls the
+/// header off the top, and the two builds then show different rows. The last
+/// row stays empty: a frame ends in a line break.
+fn clip_to_rows(body: &str, rows: usize) -> String {
+    let rows = rows.saturating_sub(1);
+    if rows == 0 {
+        return body.to_string();
+    }
+    let lines: Vec<&str> = body.lines().collect();
+    if lines.len() <= rows {
+        return body.to_string();
+    }
+    lines[..rows].join("\n")
+}
+
 fn draw(s: &Snapshot) {
     use std::io::Write as _;
     let p = Paint(crate::term::color_enabled());
-    let body =
-        view::render_running(s, state::now_secs(), p) + &view::render_live_footer(&events(), p);
+    let rows = crossterm::terminal::size()
+        .ok()
+        .map(|(_, r)| r as usize)
+        .unwrap_or(0);
+    let body = clip_to_rows(
+        &(view::render_running(s, state::now_secs(), p) + &view::render_live_footer(&events(), p)),
+        rows,
+    );
     // Raw mode: the shared writer ends each line in `\r\n` and cuts it to
     // the width, so nothing wraps.
     let width = crossterm::terminal::size().ok().map(|(w, _)| w as usize);
@@ -522,8 +578,16 @@ mod tests {
 
     #[test]
     fn live_screen_never_runs_quiet_detached_or_on_a_dumb_terminal() {
-        assert!(!wants_live_screen(true, false, None));
-        assert!(!wants_live_screen(false, true, None));
-        assert!(!wants_live_screen(false, false, Some("dumb")));
+        let empty = std::collections::BTreeMap::new();
+        assert!(!wants_live_screen(true, false, &empty));
+        assert!(!wants_live_screen(false, true, &empty));
+        let mut dumb = std::collections::BTreeMap::new();
+        dumb.insert("TERM".into(), "dumb".into());
+        assert!(!live_screen_fits(&dumb, 80, 24));
+        let mut term = std::collections::BTreeMap::new();
+        term.insert("TERM".into(), "xterm-256color".into());
+        // The menu's line driver: under 28 columns or 8 rows.
+        assert!(!live_screen_fits(&term, 20, 6));
+        assert!(live_screen_fits(&term, 80, 24));
     }
 }

@@ -353,16 +353,98 @@ pub fn prompt(label: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
     }
 }
 
+/// One byte from stdin, or 0 at EOF.
+fn read_one() -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let one = std.bytes.Bytes.new()
+    let n = try { anyr.out.read_in_waiting(mut one, 1)? } catch {
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("Could not read input: $kind")
+    }
+    if n == 0 { 0 } else { one.view_of()[0] }
+}
+
+fn chars_to_str(chars: Vec<std.text.Char>) -> str {
+    let out = ""
+    for c in chars { out.push_char(c) }
+    out
+}
+
+const INTERRUPTED: u8 = 130
+
+/// A hidden line. Echo is already off. Ctrl-D matches a canonical read: the
+/// first one with text waiting does not finish the line, the next one does.
+/// Enter is `\r` or `\n`. Backspace and Ctrl-U edit, as the kernel would.
+fn read_hidden_line() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let chars: Vec<std.text.Char> = []
+    let armed = false
+    loop {
+        let b = read_one()?
+        if b == 0 || b == '\n' || b == '\r' { return chars_to_str(chars) }
+        // Raw mode hands Ctrl-C over as a key.
+        if b == 0x03 { fail anyr.exit.tag(INTERRUPTED, "") }
+        if b == 0x04 {
+            if chars.len() == 0 || armed { return chars_to_str(chars) }
+            armed = true
+            continue
+        }
+        armed = false
+        if b == 0x7f || b == 0x08 {
+            try { let _ = chars.pop()? } catch { std.NotFound => {} }
+            continue
+        }
+        if b == 0x15 {
+            chars.clear()
+            continue
+        }
+        if b < 0x20 {
+            // A canonical read keeps Esc and the other controls in the line.
+            chars.push(std.text.Char(b.to_u32()))
+            continue
+        }
+        let need: u64 = if b < 0xc0 { 1 } else if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else { 4 }
+        let raw = std.bytes.Bytes.new()
+        raw.push_byte(b)
+        let k: u64 = 1
+        while k < need {
+            let next = read_one()?
+            if next == 0 { return chars_to_str(chars) }
+            raw.push_byte(next)
+            k += 1
+        }
+        let text = raw.to_str() ?? ""
+        for c in std.text.chars(text) { chars.push(c) }
+    }
+}
+
 /// Read a line with terminal echo off (for API keys).
 pub fn prompt_secret(label: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
     if !std.sys.Stdio.is_tty(0) { return prompt(label)? }
-    try {
-        let bytes = std.sys.Tty.prompt_no_echo(label, 4096)?
-        std.sys.Stdio.eprintln("")
-        (bytes.to_str() ?? "").trim().clone()
-    } catch {
-        std.sys.IoError { kind, .. } => fail anyr.exit.err("Could not read input: $kind")
+    let stdin: std.os.Fd = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move stdin) }
+    let mode = try { std.sys.Tty.raw_mode(stdin)? } catch {
+        std.sys.IoError { .. } => return prompt(label)?
     }
+    let failed: Option<anyr.exit.Fail> = .None
+    let line = ""
+    try {
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str(label))?
+        line = read_hidden_line()?
+    } catch {
+        anyr.exit.Fail { code, message, request_id } => {
+            failed = .Some(anyr.exit.Fail { code, message, request_id })
+        }
+        std.sys.IoError { kind, .. } => failed = .Some(anyr.exit.err("Could not read input: $kind"))
+    }
+    try { std.sys.Tty.restore(stdin, mode)? } catch { std.sys.IoError { .. } => {} }
+    if failed is .Some(e) {
+        // Ctrl-C ends the program here, as at any other prompt.
+        if e.code == INTERRUPTED {
+            std.sys.Stdio.eprintln("")
+            std.sys.Process.exit(INTERRUPTED)
+        }
+        fail e.clone()
+    }
+    std.sys.Stdio.eprintln("")
+    line.trim().clone()
 }
 
 pub fn confirm(question: str) -> bool needs { anyr.Cli } {

@@ -334,6 +334,30 @@ fn ws_why(e: http.WsConnError) -> str {
     }
 }
 
+/// The reason a status code prints as, the same words Rust's HTTP library uses.
+/// The phrase on the wire is not it: `404 X` still reads `404 Not Found`.
+fn reason_phrase(status: u16) -> str {
+    if status == 200 { "OK" }
+    else if status == 400 { "Bad Request" }
+    else if status == 401 { "Unauthorized" }
+    else if status == 403 { "Forbidden" }
+    else if status == 404 { "Not Found" }
+    else if status == 408 { "Request Timeout" }
+    else if status == 409 { "Conflict" }
+    else if status == 429 { "Too Many Requests" }
+    else if status == 500 { "Internal Server Error" }
+    else if status == 502 { "Bad Gateway" }
+    else if status == 503 { "Service Unavailable" }
+    else { "" }
+}
+
+/// `HTTP error: 200 OK`.
+fn http_error(status: u16, why: str) -> str {
+    let phrase = reason_phrase(status)
+    if !phrase.is_empty() { return "HTTP error: $status $phrase" }
+    if why.is_empty() { "HTTP error: $status" } else { "HTTP error: $status $why" }
+}
+
 fn dial(url: str, token: str) -> Dialed from {} needs { anyr.Cli } {
     // The limits of Rust's library; the default of 1 MiB cuts off a prompt with a picture.
     let client = http.WsClientConfig { max_frame_bytes: 16 << 20, max_message_bytes: 64 << 20 }
@@ -342,12 +366,13 @@ fn dial(url: str, token: str) -> Dialed from {} needs { anyr.Cli } {
         .Up(http.WsConn.connect(url, [("Authorization", "Bearer $token")], .None, config)?)
     } catch {
         http.WsConnError.Protocol(err) => match err {
-            .BadUpgrade { status, .. } => if status == 401 || status == 403 {
+            .BadUpgrade { status, why } => if status == 401 || status == 403 {
                 .Failed(.Refused("the relay refused this credential ($status). Check the key is valid and allowed to use /api/v1/relay/connect, or pass --token."))
             } else if status == 409 {
                 .Failed(.DeviceLimit("this account has no free device slot. Remove one at ${anyr.relay.view.DEVICES_URL}"))
             } else {
-                .Failed(.Transient("HTTP error: $status"))
+                // Rust prints `HTTP error: 200 OK`: the code and the reason.
+                .Failed(.Transient(http_error(status, why)))
             }
             _ => .Failed(.Transient(ws_why(.Protocol(err.clone()))))
         }

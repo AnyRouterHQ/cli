@@ -142,6 +142,8 @@ impl Agent {
                 text
             }
             Err(e) => {
+                // The model reads it too: no exit marker in either.
+                let e = crate::exit::visible(&e);
                 let _ = writeln!(out, "   {} {}", term::err("error:"), term::dim(&e));
                 format!("Error: {e}")
             }

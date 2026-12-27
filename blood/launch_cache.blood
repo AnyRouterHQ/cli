@@ -235,6 +235,14 @@ pub fn catalog_for_picker(dir: str, base: str, key: Option<str>, ms: u64) -> Lau
     catalog_with(dir, base, key, false, ms)
 }
 
+/// Keep benchmark scores fetched on another thread.
+pub fn store_scores(dir: str, base: str, scores: std.BTreeMap<str, f64>) needs { anyr.Cli } {
+    let c = Cache { path: anyr.lu.join(dir, SCORES_FILE), row: base.clone() }
+    let data = anyr.json.object()
+    for id in scores.keys_cloned() { data.push(id, anyr.json.f(scores.get_cloned(id) ?? 0.0)) }
+    save_value(c, (move data).finish(), now_secs())
+}
+
 /// Benchmark scores by model id, with the catalog's freshness rules. Empty when
 /// there is no copy and the fetch fails.
 pub fn scores(dir: str, base: str) -> std.BTreeMap<str, f64> needs { anyr.Cli } {

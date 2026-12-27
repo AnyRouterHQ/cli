@@ -1706,8 +1706,17 @@ def norm_requests(records: list[dict], homes, bins, ports, versions) -> list[dic
     return out
 
 
+# The claude session file is named by the sha256 of its path. Two homes
+# hash differently and are still the same file.
+_CLAUDE_MODEL = re.compile(r"^(.*claude-model/)[0-9a-f]{64}(\.(?:json|lock))$")
+
+
 def norm_files(files: dict, homes, bins, ports, versions) -> dict:
-    return {name: normalise(text, homes, bins, ports, versions) for name, text in files.items()}
+    out = {}
+    for name, text in files.items():
+        name = _CLAUDE_MODEL.sub(r"\1HASH\2", name.replace("\\", "/"))
+        out[name] = normalise(text, homes, bins, ports, versions)
+    return out
 
 
 class Runner:
@@ -1726,6 +1735,48 @@ class Runner:
 
     def base_for(self, run: str) -> str:
         return f"http://127.0.0.1:{self.port}/api/r/{run}"
+
+    def command_env(self, home: Path, base: str, case: dict) -> dict:
+        """The environment one command runs in. `case["extra"]` overrides a key."""
+        parent = str(home.parent)
+        env = {
+            "PATH": str(self.path_for(case.get("agent") or {})),
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "ANYROUTER_HOME": str(home / ".anyrouter"),
+            "ANYR_NO_UPDATE": "1",
+            "ANYR_TELEMETRY": "0",
+            "ANYROUTER_BASE_URL": base,
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "TERM": "dumb",
+            "NO_PROXY": "127.0.0.1,localhost",
+            "no_proxy": "127.0.0.1,localhost",
+            "HTTP_PROXY": f"http://127.0.0.1:{self.proxy}",
+            "HTTPS_PROXY": f"http://127.0.0.1:{self.proxy}",
+            "http_proxy": f"http://127.0.0.1:{self.proxy}",
+            "https_proxy": f"http://127.0.0.1:{self.proxy}",
+            "ALL_PROXY": f"http://127.0.0.1:{self.proxy}",
+            "all_proxy": f"http://127.0.0.1:{self.proxy}",
+        }
+        env.update(spawn_env())
+        # Linux already has a temp dir. Windows and macOS need one named, or a
+        # program looks at the real user temp and the two builds can spell it
+        # differently (TMPDIR, /tmp, /private/tmp, /var/folders).
+        if WINDOWS or sys.platform == "darwin":
+            env["TMPDIR"] = parent
+            env["TMP"] = parent
+            env["TEMP"] = parent
+        if WINDOWS:
+            env["APPDATA"] = str(home / "AppData" / "Roaming")
+            env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
+            env.setdefault("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        for key, value in (case.get("extra") or {}).items():
+            env[key] = subst(value, base, home)
+        mode = (case.get("agent") or {}).get("mode") or ""
+        if mode.startswith(("exit:", "signal:")):
+            env["ANYR_FAKE_MODE"] = mode
+        return env
 
     def path_for(self, agent: dict) -> Path:
         """PATH for this case. `missing` drops the agent. `nox` leaves it, without the execute bit."""
@@ -1785,46 +1836,7 @@ class Runner:
         # that when the command accepts it; otherwise the env does, which is
         # the same channel as ANYROUTER_BASE_URL in the config resolver.
         argv = [subst(a, base, home) for a in case["argv"]]
-        if case["config"] == "missing" and case["base_via"] != "flag":
-            pass
-        parent = str(home.parent)
-        env = {
-            "PATH": str(self.path_for(case.get("agent") or {})),
-            "HOME": str(home),
-            "USERPROFILE": str(home),
-            "ANYROUTER_HOME": str(home / ".anyrouter"),
-            "ANYR_NO_UPDATE": "1",
-            "ANYR_TELEMETRY": "0",
-            "ANYROUTER_BASE_URL": base,
-            "LANG": "C.UTF-8",
-            "LC_ALL": "C.UTF-8",
-            "TERM": "dumb",
-            "NO_PROXY": "127.0.0.1,localhost",
-            "no_proxy": "127.0.0.1,localhost",
-            "HTTP_PROXY": f"http://127.0.0.1:{self.proxy}",
-            "HTTPS_PROXY": f"http://127.0.0.1:{self.proxy}",
-            "http_proxy": f"http://127.0.0.1:{self.proxy}",
-            "https_proxy": f"http://127.0.0.1:{self.proxy}",
-            "ALL_PROXY": f"http://127.0.0.1:{self.proxy}",
-            "all_proxy": f"http://127.0.0.1:{self.proxy}",
-        }
-        env.update(spawn_env())
-        # Linux already has a temp dir. Windows and macOS need one named, or a
-        # program looks at the real user temp and the two builds can spell it
-        # differently (TMPDIR, /tmp, /private/tmp, /var/folders).
-        if WINDOWS or sys.platform == "darwin":
-            env["TMPDIR"] = parent
-            env["TMP"] = parent
-            env["TEMP"] = parent
-        if WINDOWS:
-            env["APPDATA"] = str(home / "AppData" / "Roaming")
-            env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
-            env.setdefault("PATHEXT", ".COM;.EXE;.BAT;.CMD")
-        for key, value in case["extra"].items():
-            env[key] = subst(value, base, home)
-        mode = (case.get("agent") or {}).get("mode") or ""
-        if mode.startswith(("exit:", "signal:")):
-            env["ANYR_FAKE_MODE"] = mode
+        env = self.command_env(home, base, case)
         code, out, err = run_argv(binary, argv, case["stdin"].encode(), env, home, self.timeout)
         files = snapshot(home)
         reqs = take_records(self.gateway, run)

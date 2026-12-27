@@ -707,8 +707,35 @@ pub struct Loading {
 /// How long the picker waits before it says the gateway has not answered.
 const PICKER_WAIT_MS: u64 = 3_000
 
-fn load_models(loading: Option<Loading>, ch: std.sync.Channel<anyr.http.Fetched>) needs { anyr.http.Online } {
-    if loading is .Some(l) { let _ = ch.send(anyr.http.worker_get_via(l.url, l.key, PICKER_WAIT_MS, anyr.lu.copy_env(l.env))) }
+struct Loaded {
+    models: anyr.http.Fetched
+    scores: anyr.http.Fetched
+}
+
+fn load_models(loading: Option<Loading>, ch: std.sync.Channel<Loaded>) needs { anyr.http.Online } {
+    if loading is .Some(l) {
+        let models_url = l.url.clone()
+        let key = l.key.clone()
+        let env = anyr.lu.copy_env(l.env)
+        let scores_url = anyr.http.join_api(l.base, "/v1/analytics/model-benchmarks")
+        let scores_env = anyr.lu.copy_env(l.env)
+        scope {
+            let task = fork {
+                anyr.http.deliver(anyr.http.Job {
+                    call: anyr.http.Call {
+                        method: .Get
+                        url: scores_url.clone()
+                        key: .None
+                        limits: anyr.http.Limits.within(2_000)
+                    }
+                    retry: false
+                }, anyr.lu.copy_env(scores_env))
+            }
+            let models = anyr.http.worker_get_via(models_url, key, PICKER_WAIT_MS, env)
+            let scores = task.join_ok()
+            let _ = ch.send(Loaded { models, scores })
+        }
+    }
 }
 
 fn unreachable_line(gateway: str) -> str { "can't reach $gateway  ·  only anyrouter/auto is listed" }
@@ -726,7 +753,7 @@ pub fn run_picker(mut state: PickerState, loading: Option<Loading>, borrowed: bo
             fail anyr.exit.err("Could not use the terminal: raw mode was refused")
         }
     }
-    let ch: std.sync.Channel<anyr.http.Fetched> = std.sync.Channel.unbounded()
+    let ch: std.sync.Channel<Loaded> = std.sync.Channel.unbounded()
     let outcome: Outcome = .Cancelled
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
@@ -741,11 +768,11 @@ pub fn run_picker(mut state: PickerState, loading: Option<Loading>, borrowed: bo
         loop {
             if waiting {
                 if loading is .Some(l) {
-                    let got: std.Result<anyr.http.Fetched, std.sync.TryRecvError> = ch.try_recv()
+                    let got: std.Result<Loaded, std.sync.TryRecvError> = ch.try_recv()
                     match move got {
-                        .Ok(reply) => {
+                        .Ok(loaded) => {
                             waiting = false
-                            if !anyr.cmd.model_picker.fill(mut state, l, reply) {
+                            if !anyr.cmd.model_picker.fill(mut state, l, loaded.models, loaded.scores) {
                                 state.header = [unreachable_line(l.gateway)]
                                 state.header_warn = true
                             }

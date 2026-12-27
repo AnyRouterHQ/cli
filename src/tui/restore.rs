@@ -33,8 +33,11 @@ const LEAVE: &[u8] =
 
 /// The terminal's settings from before raw mode.
 static SAVED: OnceLock<libc::termios> = OnceLock::new();
-/// A screen owns the terminal.
+/// A screen, or a hidden prompt, owns the terminal.
 static LIVE: AtomicBool = AtomicBool::new(false);
+/// The owner is a screen. A hidden prompt changed only the settings: leaving
+/// an alternate screen it never entered would move the cursor.
+static SCREEN: AtomicBool = AtomicBool::new(false);
 /// The terminal was already given back since the screen took it, so a second
 /// caller (the hook, then the abort it ends in) leaves it alone: leaving the
 /// alternate screen twice moves the cursor back to where it was saved.
@@ -60,7 +63,9 @@ pub(crate) fn give_back() {
             if let Some(t) = SAVED.get() {
                 libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, t);
             }
-            libc::write(libc::STDOUT_FILENO, LEAVE.as_ptr().cast(), LEAVE.len());
+            if SCREEN.load(Ordering::SeqCst) {
+                libc::write(libc::STDOUT_FILENO, LEAVE.as_ptr().cast(), LEAVE.len());
+            }
         }
     }
 }
@@ -78,6 +83,18 @@ extern "C" fn on_signal(sig: libc::c_int) {
 
 /// Start restoring the terminal on a fatal signal.
 pub(super) fn arm() {
+    SCREEN.store(true, Ordering::SeqCst);
+    watch();
+}
+
+/// The same for a line read with echo off. Call before echo goes off.
+pub(crate) fn arm_hidden_prompt() {
+    save_terminal();
+    SCREEN.store(false, Ordering::SeqCst);
+    watch();
+}
+
+fn watch() {
     GIVEN_BACK.store(false, Ordering::SeqCst);
     LIVE.store(true, Ordering::SeqCst);
     let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
@@ -98,7 +115,7 @@ pub(super) fn arm() {
 }
 
 /// Stop, and put back the handlers that were there before.
-pub(super) fn disarm() {
+pub(crate) fn disarm() {
     if !LIVE.swap(false, Ordering::SeqCst) {
         return;
     }

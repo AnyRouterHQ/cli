@@ -76,8 +76,9 @@ pub fn models_for_picker(dir: str, base: str, key: Option<str>) -> PickerCatalog
         for m in models {
             if m.is_routable() { out.models.push(m.clone()) }
         }
-        out.smart = anyr.launch_cache.scores(dir, base)
     }
+    // Benchmarks are a second read, even when the model list did not parse.
+    out.smart = anyr.launch_cache.scores(dir, base)
     out
 }
 
