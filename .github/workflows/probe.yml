@@ -1,0 +1,31 @@
+name: probe
+on:
+  push:
+    branches: [probe-blood-win]
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-blood
+      - run: python compare/run.py prepare --out target/exes
+      - run: python compare/run.py test --control --exes target/exes --timeout 20
+      - run: python compare/run.py build blood
+      - run: |
+          echo "ROUND rust"; python compare/run.py test rust --exes target/exes --timeout 60 || true
+          echo "ROUND blood"; python compare/run.py test blood --exes target/exes --timeout 60 --out blood.json || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blood-win
+          path: blood.json
