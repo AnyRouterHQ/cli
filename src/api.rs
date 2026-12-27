@@ -194,28 +194,7 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
             verbs(resource).iter().map(|(v, _)| *v),
         ));
     }
-    if resource == "logs" && verb != "list" {
-        // Flags these two routes do not take; `get` takes no limit either.
-        let unused = [
-            "limit",
-            "model",
-            "status",
-            "type",
-            "name",
-            "data",
-            "method",
-            "idempotency-key",
-        ];
-        let skip = usize::from(verb == "sessions");
-        if let Some(flag) = unused[skip..]
-            .iter()
-            .find(|f| parsed.flags.contains_key(**f))
-        {
-            return Err(format!(
-                "{USAGE}Unknown flag --{flag} for \"api logs {verb}\"."
-            ));
-        }
-    }
+    refuse_unused(parsed, resource, verb)?;
     let rest = if args.len() > 2 { &args[2..] } else { &[][..] };
     let arg = |what: &str| -> Result<&str, String> {
         rest.first().copied().ok_or_else(|| {
@@ -247,7 +226,11 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
         }
         ("keys", "list") => list(
             &ctx,
-            get(&ctx, "/v1/keys", true)?,
+            get(
+                &ctx,
+                &format!("/v1/keys{}", query(parsed, &["limit"])),
+                true,
+            )?,
             &[
                 "hash",
                 "name",
@@ -290,8 +273,7 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
         }
         ("keys", "update") => {
             let hash = arg("hash")?;
-            let body =
-                body_from(parsed, &rest[1..])?.ok_or("nothing to update: pass field=value")?;
+            let body = update_body(parsed, &rest[1..])?;
             let mctx = management_ctx(&ctx, "key updates", "write:llm-keys")?;
             show(
                 &mctx,
@@ -351,7 +333,11 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
         ("aliases", _) => aliases(parsed, env, verb, rest),
         ("models", "list") => list(
             &ctx,
-            get(&ctx, "/v1/models", false)?,
+            get(
+                &ctx,
+                &format!("/v1/models{}", query(parsed, &["limit"])),
+                false,
+            )?,
             &["id", "name", "context_length"],
         ),
         ("models", "get") => show(
@@ -361,7 +347,11 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
         ),
         ("providers", "list") => list(
             &ctx,
-            get(&ctx, "/v1/providers", false)?,
+            get(
+                &ctx,
+                &format!("/v1/providers{}", query(parsed, &["limit"])),
+                false,
+            )?,
             &["id", "name", "status", "model_count"],
         ),
         ("providers", "get") => {
@@ -379,7 +369,11 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
         ("dashboard", _) => show(&ctx, get(&ctx, "/v1/dashboard/overview", true)?, &[]),
         ("hubs", "list") => list(
             &ctx,
-            get(&ctx, "/v1/hubs", true)?,
+            get(
+                &ctx,
+                &format!("/v1/hubs{}", query(parsed, &["limit"])),
+                true,
+            )?,
             &["slug", "name", "visibility", "updated_at"],
         ),
         ("hubs", "get") => show(
@@ -389,7 +383,11 @@ fn run_inner(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Result<i32,
         ),
         ("connections", "list") => list(
             &ctx,
-            get(&ctx, "/v1/connections", true)?,
+            get(
+                &ctx,
+                &format!("/v1/connections{}", query(parsed, &["limit"])),
+                true,
+            )?,
             &["id", "name", "server_url", "status", "calls"],
         ),
         ("connections", "get") => show(
@@ -442,7 +440,11 @@ fn presets(ctx: &Ctx, parsed: &ParsedArgs, verb: &str, rest: &[&str]) -> Result<
     match verb {
         "list" => list(
             &mctx,
-            get(&mctx, "/v1/presets", true)?,
+            get(
+                &mctx,
+                &format!("/v1/presets{}", query(parsed, &["limit"])),
+                true,
+            )?,
             &["slug", "name", "description", "updated_at"],
         ),
         "get" => show(
@@ -741,6 +743,69 @@ pub(crate) fn exit_for(status: u16) -> i32 {
 
 /// `--data '<json>'`, `--data @file` or `--data -` (stdin) wins; otherwise
 /// `k=v` words become a JSON object.
+/// Flags named in `anyr api --help` that only some routes read. The rest
+/// (profile, key, config, base-url, json) apply to every route.
+const ROUTE_FLAGS: &[&str] = &[
+    "yes",
+    "limit",
+    "model",
+    "status",
+    "type",
+    "name",
+    "data",
+    "method",
+    "idempotency-key",
+];
+
+fn flags_for(resource: &str, verb: &str) -> &'static [&'static str] {
+    match (resource, verb) {
+        ("credits", "transactions") => &["limit", "type"],
+        ("keys", "list") => &["limit"],
+        ("keys", "create") => &["name"],
+        ("keys", "update") => &["name", "data"],
+        ("keys", "revoke") => &["yes"],
+        ("logs", "list") => &["limit", "model", "status"],
+        ("logs", "sessions") => &["limit"],
+        ("presets", "list") => &["limit"],
+        ("presets", "create" | "update") => &["name", "data"],
+        ("presets", "delete") => &["yes"],
+        ("models" | "providers" | "hubs" | "connections", "list") => &["limit"],
+        _ => &[],
+    }
+}
+
+fn refuse_unused(parsed: &ParsedArgs, resource: &str, verb: &str) -> Result<(), String> {
+    let allowed = flags_for(resource, verb);
+    if let Some(flag) = ROUTE_FLAGS
+        .iter()
+        .find(|f| parsed.flags.contains_key(**f) && !allowed.contains(*f))
+    {
+        return Err(format!(
+            "{USAGE}Unknown flag --{flag} for \"api {resource} {verb}\"."
+        ));
+    }
+    Ok(())
+}
+
+/// `--data` or `field=value`, plus `--name` on a key update.
+fn update_body(parsed: &ParsedArgs, words: &[&str]) -> Result<String, String> {
+    let mut body = body_from(parsed, words)?;
+    if let Some(name) = get_string_flag(&parsed.flags, "name") {
+        let mut value = match body.as_deref() {
+            Some(s) => parse_json(s)?,
+            None => Value::Object(Map::new()),
+        };
+        match &mut value {
+            Value::Object(map) => {
+                map.insert("name".into(), Value::String(name));
+            }
+            _ => return Err("--name needs a JSON object".into()),
+        }
+        body = Some(value.to_string());
+    }
+    body.ok_or_else(|| "nothing to update: pass field=value".into())
+}
+
 fn body_from(parsed: &ParsedArgs, words: &[&str]) -> Result<Option<String>, String> {
     if let Some(data) = data_flag(parsed)? {
         return Ok(Some(data.to_string()));
