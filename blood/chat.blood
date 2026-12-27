@@ -837,7 +837,7 @@ fn read_prompt(words: Vec<str>) -> Option<str> needs { anyr.Cli } fails { anyr.e
     .Some(std.text.join(parts, " "))
 }
 
-const CHAT_USAGE: str = "Usage: {bin} chat [\"<prompt>\"|-] [--model <id>] [--system <text>] [--effort <level>] [--footer ephemeral|persistent|off] [--yolo|--auto-approve] [--no-tools] [--max-turns <n>] [--json|--no-stream]\n  With no prompt on a terminal, opens an editing REPL: arrows, Alt/Ctrl+word motion and deletion, Ctrl-A/E/U/K/L, Up/Down history, and /help for commands."
+const CHAT_USAGE: str = "Usage: {bin} chat [\"<prompt>\"|-] [--model <id>] [--system <text>] [--effort <level>] [--footer ephemeral|persistent|off] [--yolo|--auto-approve] [--no-tools] [--max-turns <n>] [--json|--no-stream]\nWith no prompt on a terminal, opens an editing REPL: arrows, Alt/Ctrl+word motion and deletion, Ctrl-A/E/U/K/L, Up/Down history, and /help for commands."
 
 fn flag(parsed: anyr.parse.ParsedArgs, name: str) -> Option<str> { anyr.parse.string_flag(parsed.flags, name) }
 

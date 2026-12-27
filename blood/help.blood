@@ -75,8 +75,11 @@ fn shell_quote(word: str) -> str {
     let control = false
     for i in 0..word.len() {
         let c = word.byte(i)
+        // A byte, not a one-byte slice: a non-ASCII word is still valid UTF-8,
+        // and slicing inside it traps (`utf8 boundary`).
         let safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-            || "-_./:=@,+%".contains(word[i..i + 1])
+            || c == '-' || c == '_' || c == '.' || c == '/' || c == ':' || c == '='
+            || c == '@' || c == ',' || c == '+' || c == '%'
         if !safe { plain = false }
         if c < 0x20 || c == 0x7f { control = true }
     }

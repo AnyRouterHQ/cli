@@ -422,7 +422,10 @@ fn open_with(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} needs { O
     let shown = url.href()
     let headers = wire_headers(c)
     for h in headers {
-        if !header_ok(h.0, h.1) { fail NoAnswer { message: "Could not reach ${c.service}: invalid header ${h.0}" } }
+        if !header_ok(h.0, h.1) {
+            // ureq names the header and its value. mask_secrets hides a real key.
+            fail NoAnswer { message: "Could not reach ${c.service}: invalid header '${h.0}: ${h.1}'" }
+        }
     }
     let pick = pick_proxy(shown, env)
     let via: Option<anyr.wire.Proxy> = .None
