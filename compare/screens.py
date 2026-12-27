@@ -68,6 +68,9 @@ NUMBER_RES = (
     diff.re.compile(r"\bin (\d+(?:\.\d+)?)s\b"),
     diff.re.compile(r"\b(\d+)ms\b"),
     diff.re.compile(r"\(attempt (\d+)\)"),
+    diff.re.compile(r"stopped after (\d+)"),
+    # A wrapped reconnect line keeps only the fraction: ".6s (attempt 2)".
+    diff.re.compile(r"\.(\d+)s \(attempt"),
 )
 VOLATILE = (CLOCK_RE, DEVICE_RE, PID_RE, UP_RE)
 
@@ -105,6 +108,11 @@ MASKS = (
     "A clock written HH:MM or HH:MM:SS: the time of day is not behaviour.",
     "A relay device name (word-word-number) and its pid and 'up Ns': the name is random and the rest is how long something took.",
     "The digits in 'first token Nms', 'connecting in N.Ns' and '(attempt N)': the number's width, not the words around it.",
+    "A chat footer cut inside the total time after 'first token': the clock, not a token count.",
+    "A device name the window cut, with or without an ellipsis. 'foreground' and 'background' stay: they are the mode.",
+    "A run id cut to one to five hex digits at the end of a line.",
+    "A prefetch of the model list and model-benchmarks when only one build sent that GET. Blood asks which model first, on purpose. The cache files and the directory mode written by that fetch go with it.",
+    "Repeat GETs of the relay connect when both sides dialled: how many retries finished before the snapshot is the clock.",
     "A relay log line that is only a time plus 'reconnecting' or 'connect failed': how many retries fit before the snapshot depends on the clock.",
     "The cell a hidden cursor sits on: a hidden cursor is not on the screen. Whether it is shown is still compared.",
 )
@@ -309,6 +317,10 @@ class Term:
         raise UnknownSequence("control", bytes([b]))
 
     def _esc(self, b: int) -> None:
+        if b == 0x1B:
+            # ESC ESC abandons the first escape and starts another.
+            self._state = "esc"
+            return
         if b == ord("["):
             self._state = "csi"
             self._csi = bytearray()
@@ -1310,6 +1322,109 @@ def _number_spans(raw: str) -> list[tuple[int, int]]:
     return _merge_spans(found)
 
 
+# Blood's `models --pick` asks which Claude model before these two GETs.
+# Rust sends them first. Leaving at the question is that order, not a miss.
+PREFETCH_GETS = (
+    "/api/r/RUN/v1/models?privacy=0&sort=usage",
+    "/api/r/RUN/v1/analytics/model-benchmarks",
+)
+
+
+def _is_prefetch(req: dict) -> bool:
+    return req.get("method") == "GET" and req.get("path") in PREFETCH_GETS
+
+
+def fold_prefetch(left: list, right: list) -> tuple:
+    """Drop a prefetch GET the other side never sent. One both sent still counts.
+
+    Returns (left, right, dropped).
+    """
+    def drop(side: list, other: list) -> list:
+        seen = {r.get("path") for r in other if _is_prefetch(r)}
+        return [r for r in side if not (_is_prefetch(r) and r.get("path") not in seen)]
+    a, b = drop(left, right), drop(right, left)
+    return a, b, len(a) != len(left) or len(b) != len(right)
+
+
+def collapse_repeat_connects(side: list, other: list) -> list:
+    """A reconnect is a clock. Keep one connect when both sides dialled at least once."""
+    def is_conn(req: dict) -> bool:
+        return req.get("method") == "GET" and "/v1/relay/connect?" in (req.get("path") or "")
+    if not any(is_conn(req) for req in other):
+        return side
+    seen = False
+    out = []
+    for req in side:
+        if is_conn(req):
+            if seen:
+                continue
+            seen = True
+        out.append(req)
+    return out
+
+
+def mask_device_names(reqs: list) -> list:
+    """The relay names itself at random. The connect query carries that name."""
+    out = []
+    for req in reqs:
+        path = diff.re.sub(r"name=[a-z]+-[a-z]+-\d+", "name=DEVICE", req.get("path") or "")
+        if path != req.get("path"):
+            req = dict(req)
+            req["path"] = path
+        out.append(req)
+    return out
+
+
+# Written when the model list is fetched. One-sided only because of the prefetch.
+PREFETCH_FILES = (
+    ".anyrouter/model-scores.json",
+    ".anyrouter/models-cache.json",
+)
+
+
+def _home_piece_spans(raw: str, homes: list) -> list:
+    """A wrapped path holds only part of the home, so the full-path span misses it."""
+    found = []
+    for home in homes:
+        if len(home) < 8:
+            continue
+        # Longest prefix and longest suffix of the home that this row shows.
+        for trim in (lambda s, n: s[:len(s) - n], lambda s, n: s[n:]):
+            piece = home
+            n = 0
+            while len(piece) >= 8:
+                at = raw.find(piece)
+                if at >= 0:
+                    found.append((at, at + len(piece)))
+                    break
+                n += 1
+                piece = trim(home, n)
+    return found
+
+
+def _mask_row(raw: str) -> str:
+    """Stand-ins for a cut device name, a cut run id, and a cut footer clock."""
+    def device(match: diff.re.Match) -> str:
+        word = match.group(1).rstrip(",.;")
+        if word.lower() in ("foreground", "background", "none", "pid"):
+            return match.group(0)
+        # The full name is masked later, so its width still lines up.
+        if diff.re.fullmatch(r"[a-z]+-[a-z]+-\d+", word):
+            return match.group(0)
+        if diff.re.fullmatch(r"[A-Za-z][A-Za-z.\-…]{0,16}", word):
+            return match.group(0)[:match.start(1) - match.start(0)] + "DEVICE" + match.group(0)[match.end(1) - match.start(0):]
+        return match.group(0)
+    raw = diff.re.sub(r"Device\s+(\S+)", device, raw)
+    raw = diff.re.sub(r"/api/r/[0-9a-f]{1,5}$", "/api/r/RUN", raw)
+    # The name is random and a long one is cut before the closing quote, so the
+    # usual stand-in never sees the end of the sentence.
+    if "Picked the device name" in raw:
+        return 'Picked the device name "DEVICE"'
+    if diff.re.fullmatch(r"\s*first token \d+(?:\.\d+)?ms(?: ·\s*\d*)?\s*", raw):
+        return "first token TIME"
+    return raw
+
+
 def _mask_numbers(raw: str, spans: list[tuple[int, int]]) -> str:
     if not spans:
         return raw
@@ -1346,10 +1461,20 @@ def picture(term: Term, homes, bins, ports, versions) -> tuple:
                 chars.append("*" if ch in SPINNERS else ch)
                 owners.append(index)
         raw = "".join(chars)
+        shown = _mask_row(raw)
+        # A stand-in replaced the whole row. Its old cells are the clock or the
+        # random name, so their colour is not a difference.
+        if shown != raw:
+            texts.append(diff.normalise(shown.rstrip(), homes, bins, ports, versions))
+            styles.append(tuple())
+            continue
+        raw = shown
         # Spans use the real text, so a clock's digits are not compared as colour.
         numbers = _number_spans(raw)
         masked = set()
         for a, b in _spans(raw, homes, bins, ports, versions):
+            masked.update(owners[a:b])
+        for a, b in _home_piece_spans(raw, homes):
             masked.update(owners[a:b])
         for a, b in numbers:
             masked.update(owners[a:b])
@@ -1383,9 +1508,11 @@ def picture(term: Term, homes, bins, ports, versions) -> tuple:
                     " " if cell["hidden"] else (cell["text"] or " "),
                 ))
         # A space's colour is padding. The words are what a person sees.
+        # Drop masked cells. A longer device name would otherwise leave more
+        # gaps, and the row would look like a colour change.
         style_row = [
             item for item in style_row
-            if item is None or (item[-1] != " " and item[-1] != "")
+            if item is not None and item[-1] != " " and item[-1] != ""
         ]
         texts.append(diff.normalise(raw, homes, bins, ports, versions))
         if device_line:
@@ -1628,6 +1755,9 @@ def compare_pair(rust: dict, blood: dict, homes, bins, ports, versions) -> dict 
     blood["files"] = _fold_cache_keys(blood["files"], blood.get("base", ""))
     rq = diff.norm_requests(rust["reqs"], homes, bins, ports, versions)
     bq = diff.norm_requests(blood["reqs"], homes, bins, ports, versions)
+    rq, bq, dropped_prefetch = fold_prefetch(rq, bq)
+    rq, bq = mask_device_names(rq), mask_device_names(bq)
+    rq, bq = collapse_repeat_connects(rq, bq), collapse_repeat_connects(bq, rq)
     if rq != bq:
         return {
             "kind": "requests", "step": None,
@@ -1636,6 +1766,14 @@ def compare_pair(rust: dict, blood: dict, homes, bins, ports, versions) -> dict 
         }
     rf = diff.norm_files(rust["files"], homes, bins, ports, versions)
     bf = diff.norm_files(blood["files"], homes, bins, ports, versions)
+    if dropped_prefetch:
+        for name in PREFETCH_FILES:
+            rf.pop(name, None)
+            bf.pop(name, None)
+        # Writing the cache chmods this directory to 0700. The side that did
+        # not fetch leaves the mode the test created.
+        rf.pop(".anyrouter/", None)
+        bf.pop(".anyrouter/", None)
     if rf != bf:
         names = sorted(set(rf) ^ set(bf) or {k for k in rf if rf[k] != bf.get(k)})
         return {
@@ -1787,6 +1925,55 @@ def self_check() -> None:
     hidden.feed(b"\x1b[?25l")
     if hidden.cursor_compare() != (False, None, None):
         die(f"hidden cursor: {hidden.cursor_compare()}")
+    twice = Term(4, 2)
+    twice.feed(b"\x1b\x1b[31mZ")
+    if twice.grid[0][0]["text"] != "Z" or twice.grid[0][0]["fg"] != ("ansi", 1):
+        die(f"esc esc: {twice.grid[0][0]}")
+    if _mask_row('Picked the device name "calm-lynx-17"') != 'Picked the device name "DEVICE"':
+        die("picked name")
+    if _mask_row('Picked the device name "calm-ly') != 'Picked the device name "DEVICE"':
+        die("cut picked name")
+    if _mask_row("Device swif") != "Device DEVICE":
+        die(f"cut device: {_mask_row('Device swif')!r}")
+    if _mask_row("Device bris…") != "Device DEVICE":
+        die(f"cut device ellipsis: {_mask_row('Device bris…')!r}")
+    if _mask_row("Device foreground") != "Device foreground":
+        die("foreground was masked")
+    if _mask_row("GET /api/r/a") != "GET /api/r/RUN":
+        die(f"cut run: {_mask_row('GET /api/r/a')!r}")
+    if _mask_row("GET /api/r/abcde/v1") != "GET /api/r/abcde/v1":
+        die("a short id in the middle of a path was masked")
+    if _mask_row("first token 5ms · 1") != "first token TIME":
+        die("cut footer")
+    if _mask_row("first token 15ms ·") != "first token TIME":
+        die("cut footer tail")
+    if _mask_row("first token 5ms · 800ms") == "first token TIME":
+        die("a full total time was thrown away")
+    one = [{"method": "GET", "path": PREFETCH_GETS[0]}, {"method": "GET", "path": PREFETCH_GETS[1]}]
+    post = [{"method": "POST", "path": "/api/r/RUN/v1/chat/completions"}]
+    folded, other, dropped = fold_prefetch(one + post, post)
+    if folded != post or other != post or not dropped:
+        die(f"prefetch: {folded} {other} {dropped}")
+    kept, also, dropped_both = fold_prefetch(one, one)
+    if kept != one or also != one or dropped_both:
+        die("a prefetch both sides sent was dropped")
+    extra = one + [{"method": "GET", "path": "/api/r/RUN/v1/relay/connect"}]
+    left, right, _dropped = fold_prefetch(extra, [])
+    if left == right:
+        die("a relay connect was treated as a prefetch")
+    one_conn = [{"method": "GET", "path": "/api/r/RUN/v1/relay/connect?name=DEVICE&fresh=1"}]
+    two = collapse_repeat_connects(one_conn + one_conn, one_conn)
+    if two != one_conn:
+        die(f"repeat connect: {two}")
+    kept_only = collapse_repeat_connects(one_conn, [])
+    if kept_only != one_conn:
+        die("a connect the other side never sent was dropped")
+    named = mask_device_names([{"method": "GET", "path": "/api/r/RUN/v1/relay/connect?name=calm-lynx-17&fresh=1"}])
+    if named[0]["path"] != "/api/r/RUN/v1/relay/connect?name=DEVICE&fresh=1":
+        die(f"device query: {named}")
+    piece = _home_piece_spans("/tmp/anyr-screen-abc/hom", ["/tmp/anyr-screen-abc/home"])
+    if not piece:
+        die("a wrapped home was not masked")
     print("self-check ok")
 
 
