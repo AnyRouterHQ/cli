@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
-#[cfg(feature = "native")]
 use crate::key::hide_url_password;
+
+#[cfg(feature = "native")]
 use crate::VERSION;
 
 /// A request target split into (is https, lowercase host, port).

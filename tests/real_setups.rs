@@ -563,7 +563,10 @@ fn errors_are_said_in_plain_words() {
     let launch = ["crush", "--model", MODEL, "--yes", "--command-path", agent];
     let (code, _, err) = finish(sandbox.anyr(&base, &launch), b"");
     assert_ne!(code, 0, "{err}");
-    assert!(err.contains("Exec format error"), "{err}");
+    // macOS hands such a file to sh, which complains in its own words.
+    if cfg!(target_os = "linux") {
+        assert!(err.contains("Exec format error"), "{err}");
+    }
 }
 
 /// The commands that parse a reply must not take half of one either.
