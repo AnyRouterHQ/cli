@@ -145,13 +145,8 @@ impl Record {
         let dir = crate::autoupdate::state_dir(env).join("claude-model");
         crate::config::ensure_private_dir(&dir).ok()?;
         let key = Sha256::digest(settings.as_os_str().as_encoded_bytes());
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join(format!("{key:x}.lock")))
-            .ok()?;
+        let lock = dir.join(format!("{key:x}.lock"));
+        let lock = crate::config::open_private(&lock, false).ok()?;
         lock.lock_shared().ok()?;
         let file = dir.join(format!("{key:x}.json"));
         Some(Self { lock, file })
