@@ -146,7 +146,15 @@ fn csi(final: u8, number: u64, modified: bool) -> anyr.chat.line.Action {
     .Ignore
 }
 
+/// The next byte is already buffered. A lone Esc must not wait for it:
+/// crossterm reports Esc when the read that got it had nothing after it.
+/// Waiting would take the next key (an arrow's Esc, or a letter typed after Esc).
+fn more_ready(e: anyr.chat.line.Editor) -> bool needs { anyr.Cli } {
+    e.queued_at < e.queued.len() || anyr.chat.stdin_has_pending()
+}
+
 fn escape(mut editor: anyr.chat.line.Editor) -> anyr.chat.line.Action needs { anyr.Cli } {
+    if !more_ready(editor) { return .Ignore }
     let first: u8 = match key_byte(mut editor) {
         .Some(b) => b
         .None => return .Ignore
