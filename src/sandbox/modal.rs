@@ -20,7 +20,9 @@ use serde_json::{json, Value};
 use super::cost;
 use super::{Caps, ExecOut, Info, Sandbox, Spec};
 
-const HELPER: &str = include_str!("modal_helper.mjs");
+fn helper_source() -> String {
+    crate::help::doc("modal-helper")
+}
 
 pub struct Modal {
     env: BTreeMap<String, String>,
@@ -60,8 +62,9 @@ impl Modal {
         let dir = self.helper_dir()?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = dir.join("helper.mjs");
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(HELPER) {
-            std::fs::write(&path, HELPER).map_err(|e| format!("{}: {e}", path.display()))?;
+        let helper = helper_source();
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(helper.as_str()) {
+            std::fs::write(&path, helper).map_err(|e| format!("{}: {e}", path.display()))?;
         }
         if !dir.join("node_modules").join("modal").exists() {
             eprintln!(

@@ -47,6 +47,8 @@ fn pack_help() {
     println!("cargo:rerun-if-changed=assets/help");
     println!("cargo:rerun-if-changed=assets/skills");
     println!("cargo:rerun-if-changed=docs/agents.md");
+    println!("cargo:rerun-if-changed=assets/schema/outputs.json");
+    println!("cargo:rerun-if-changed=src/sandbox/modal_helper.mjs");
     let mut pages: Vec<(String, String)> = std::fs::read_dir("assets/help")
         .expect("assets/help")
         .map(|entry| {
@@ -76,6 +78,15 @@ fn pack_help() {
     pages.push((
         "agents".into(),
         std::fs::read_to_string("docs/agents.md").expect("docs/agents.md"),
+    ));
+    // Raw copies of these were a few KB each and are only read on one command.
+    pages.push((
+        "outputs".into(),
+        std::fs::read_to_string("assets/schema/outputs.json").expect("outputs.json"),
+    ));
+    pages.push((
+        "modal-helper".into(),
+        std::fs::read_to_string("src/sandbox/modal_helper.mjs").expect("modal helper"),
     ));
     let mut raw = Vec::new();
     for (name, text) in &pages {

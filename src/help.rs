@@ -258,9 +258,9 @@ fn fill(bin: &str, template: &str) -> String {
 }
 
 /// A long text page from `assets/help/<name>.txt` (help pages, onboard
-/// prompts) or the agents guide. `build.rs` packs them deflated
-/// (`name\0text\0` pairs), which keeps about 33 KB out of the binary;
-/// inflating costs well under a millisecond and only the command that prints
+/// prompts), the agents guide, `outputs` (the JSON schema) or `modal-helper`.
+/// `build.rs` packs them deflated (`name\0text\0` pairs);
+/// inflating costs well under a millisecond and only the command that reads
 /// the page pays it.
 pub(crate) fn doc(name: &str) -> String {
     static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/help.bin"));
@@ -374,6 +374,15 @@ Print a key with `{bin} auth token` and the base URL with `{bin} onboard impl`.\
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_pages_hold_the_schema_and_the_modal_helper() {
+        let outputs = doc("outputs");
+        let schema: serde_json::Value =
+            serde_json::from_str(&outputs).expect("outputs page is json");
+        assert!(schema.get("commands").is_some(), "outputs page missing");
+        assert!(doc("modal-helper").contains("anyr sandbox helper for Modal"));
+    }
 
     #[test]
     fn display_bin_from_symlink_and_npx() {
