@@ -61,10 +61,11 @@ fn found(dir: &Path, agent: &str, args: &[&str], env: &[(&str, &str)]) -> Vec<St
         .collect()
 }
 
-/// Windows takes both separators, and a path may hold either.
+/// Windows takes both separators, and a path may hold either. In Grok's TOML
+/// each backslash is written twice.
 fn slashes(path: &str) -> String {
     if cfg!(windows) {
-        path.replace('\\', "/")
+        path.replace("\\\\", "/").replace('\\', "/")
     } else {
         path.to_string()
     }
