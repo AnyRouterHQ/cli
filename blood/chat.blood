@@ -451,18 +451,6 @@ fn Live.flush_line(mut l: Live, mut pending: std.bytes.Bytes) -> Option<str> nee
 }
 
 /// Why a live stream broke, without the client's enum around it.
-fn broken(e: http.ClientError) -> str {
-    match e {
-        .Request { kind, .. } => match kind {
-            .Timeout { .. } => "timed out"
-            .Transport { detail } => detail.clone()
-            .Tls { detail, .. } => detail.clone()
-            other => std.text.show(other)
-        }
-        .Response { status, .. } => "bad response (HTTP $status)"
-    }
-}
-
 /// While this is open, Ctrl-C stops the reply instead of ending the process.
 fn watch_interrupt(cancellable: bool) -> Option<std.sys.SignalWatcher> needs { anyr.Cli } {
     if !cancellable { return .None }
@@ -500,52 +488,41 @@ fn Session.round(s: Session, key: str, show_reasoning: bool, watcher: Option<std
     let failure: Option<str> = .None
     let cancelled = false
     let refused = std.bytes.Bytes.new()
-    match move wire {
-        .None => {
-            if ok {
-                match live.take_bytes(mut pending, std.bytes.of_str(head.body)) {
-                    .Ok(_) => {}
-                    .Err(why) => { failure = .Some(why.clone()) }
-                }
+    let stream = move wire
+    loop {
+        if watcher is .Some(w) {
+            if stopped(w) {
+                cancelled = true
+                break
             }
         }
-        .Some(stream) => {
-            loop {
-                if watcher is .Some(w) {
-                    if stopped(w) {
-                        cancelled = true
-                        break
+        let chunk: Option<Vec<u8>> = try { stream.next_chunk()? } catch {
+            e => {
+                let why = e.why.clone()
+                failure = .Some("Stream interrupted: ${why}")
+                break
+            }
+        }
+        match chunk {
+            .None => break
+            .Some(bytes) => {
+                if !ok {
+                    if refused.len() < 1_048_576 {
+                        for byte in bytes { refused.push_byte(byte) }
                     }
+                    continue
                 }
-                let chunk: Option<Vec<u8>> = try { stream.next_chunk()? } catch {
-                    e => {
-                        let why = broken(e)
-                        failure = .Some("Stream interrupted: ${why}")
+                match live.take_bytes(mut pending, bytes) {
+                    .Ok(more) => { if !more { break } }
+                    .Err(why) => {
+                        failure = .Some(why.clone())
                         break
-                    }
-                }
-                match chunk {
-                    .None => break
-                    .Some(bytes) => {
-                        if !ok {
-                            if refused.len() < 1_048_576 {
-                                for byte in bytes { refused.push_byte(byte) }
-                            }
-                            continue
-                        }
-                        match live.take_bytes(mut pending, bytes) {
-                            .Ok(more) => { if !more { break } }
-                            .Err(why) => {
-                                failure = .Some(why.clone())
-                                break
-                            }
-                        }
                     }
                 }
             }
-            stream.close()
         }
     }
+    stream.close()
     if !ok {
         if !refused.is_empty() { head.body = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move refused)) }
         fail head.status_error()

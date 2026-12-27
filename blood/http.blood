@@ -1,4 +1,4 @@
-/// HTTP (src/http.rs): the same helpers and error sentences, over `HttpStream`.
+/// HTTP (src/http.rs): the same helpers and error sentences, over `anyr.wire`.
 ///
 /// A request that got no HTTP answer fails with `Could not reach …` (exit 8
 /// after `exit.refine`). Any status is a `Reply`; turn a bad one into a failure
@@ -29,6 +29,8 @@ pub struct Reply {
     /// Names lowercased.
     headers: Vec<(str, str)> = []
     body: str = ""
+    /// Why the body could not be read to its end; empty when it was.
+    cut: str = ""
     /// The failed reply's `x-request-id` or `cf-ray`; empty on success.
     request_id: str = ""
 }
@@ -282,11 +284,9 @@ fn proxy_name(variable: str, value: str) -> str {
     "$PROXY_REFUSED$shown ($variable)"
 }
 
-struct ProxyAddr { host: str, port: u16, auth: str }
-
-/// Where to connect for `proxy`, and the `Proxy-Authorization` line if it
+/// Where to connect for `proxy`, and its `Proxy-Authorization` value if it
 /// carries a user.
-fn proxy_addr(proxy: str) -> Option<ProxyAddr> {
+fn proxy_addr(proxy: str) -> Option<anyr.wire.Proxy> {
     let t = match split_target(proxy) {
         .Some(t) => t
         .None => return .None
@@ -295,17 +295,21 @@ fn proxy_addr(proxy: str) -> Option<ProxyAddr> {
     let full = authority_with_user("${proxy[at + 3..]}")
     let auth = match try std.text.rfind(full, "@") {
         .Ok(end) => {
-            let user = std.bytes.of_str("${full[..end]}")
-            let need = std.enc.base64_encoded_len(user.len(), .Standard)
-            let out: Vec<u8> = []
-            for _ in 0..need { out.push(0) }
-            let _ = std.enc.base64_encode_into(user.view_of(), .Standard, mut out[0..need])
-            let text = std.text.from_utf8_lossy(out.view_of())
-            "Proxy-Authorization: Basic $text\r\n"
+            // Each part is percent-encoded on its own: split before reading them.
+            let user = "${full[..end]}"
+            let pair: str = match try std.text.find(user, ":") {
+                .Ok(colon) => {
+                    let name = anyr.url.decode("${user[..colon]}")
+                    let password = anyr.url.decode("${user[colon + 1..]}")
+                    "$name:$password"
+                }
+                .Err(_) => anyr.url.decode(user)
+            }
+            anyr.url.basic(pair)
         }
         .Err(_) => ""
     }
-    .Some(ProxyAddr { host: t.host.clone(), port: t.port, auth })
+    .Some(anyr.wire.Proxy { host: t.host.clone(), port: t.port, auth })
 }
 
 // --- one request -------------------------------------------------------------
@@ -332,7 +336,7 @@ pub struct Call {
     service: str = "AnyRouter"
 }
 
-fn user_agent() -> str {
+pub fn user_agent() -> str {
     let v = anyr.VERSION.clone()
     "anyr-cli/$v"
 }
@@ -374,109 +378,94 @@ fn unreachable(service: str, url: str, reason: str) -> NoAnswer {
     }
 }
 
-fn client_failure(service: str, url: str, err: http.ClientError) -> NoAnswer {
-    match err {
-        .Request { kind, .. } => match kind {
-            .Timeout { .. } => unreachable(service, url, "timed out")
-            .Dns { .. } => unreachable(service, url, "DNS lookup failed")
-            .Connect { .. } => unreachable(service, url, "could not connect")
-            .InvalidUrl { detail } => NoAnswer { message: "Could not call $service: $detail" }
-            .Transport { detail } => unreachable(service, url, detail)
-            .Tls { detail, .. } => unreachable(service, url, detail)
-            other => {
-                let why = std.text.show(other)
-                unreachable(service, url, why)
-            }
-        }
-        .Response { status, .. } => unreachable(service, url, "bad response (HTTP $status)")
-    }
-}
-
-fn stream_config() -> http.StreamConfig {
-    // http:// and loopback are allowed: gateways run on this machine.
-    http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .None }
-}
-
-/// A reply's body: still on the wire, or already read (the plain request an
-/// `http://` proxy carries). Take it with `let Streamed { body, .. } = move s`,
-/// then `match move body`; `read_body` shows both arms. A live stream must be
-/// closed.
-pub linear enum Body {
-    Live(http.HttpStream)
-    Read(Vec<u8>)
-}
-
+/// A reply's head, with its body still on the wire. Close the body.
 pub linear struct Streamed {
     status: u16
     headers: Vec<(str, str)>
     request_id: str
-    body: Body
+    body: anyr.wire.Stream
 }
 
 /// `s` taken apart for a caller outside this namespace: the head as a `Reply`,
-/// and the body still on the wire. A body already read (through an `http://`
-/// proxy) is in the reply instead. Close the stream.
-pub fn split_streamed(move s: Streamed) -> (Reply, Option<http.HttpStream>) {
+/// and the body. Close the stream.
+pub fn split_streamed(move s: Streamed) -> (Reply, anyr.wire.Stream) {
     let Streamed { status, headers, request_id, body } = move s
-    let head = Reply { status, headers: move headers, request_id: move request_id }
-    match move body {
-        .Live(stream) => (move head, .Some(move stream))
-        .Read(bytes) => {
-            head.body = std.sys.decode_utf8_lossy(bytes)
-            (move head, .None)
-        }
-    }
+    (Reply { status, headers: move headers, request_id: move request_id }, move body)
 }
 
-/// Send `c` and hand back the reply with its body unread. No redirects, no
-/// decompression. Close the body on every path.
+/// Send `c` and hand back the reply with its body unread. No redirects. Close
+/// the body on every path.
 pub fn open(c: Call) -> Streamed from {} needs { anyr.Cli } fails { NoAnswer } { open_with(c, proxy_env())? }
 
+/// A name that is a token and a value with no control byte: nothing a header
+/// could smuggle a second line in.
+fn header_ok(name: str, value: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b <= 32 || b >= 127 || b == ':' { return false }
+    }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if (b < 32 && b != 9) || b == 127 { return false }
+    }
+    true
+}
+
 fn open_with(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} needs { Online } fails { NoAnswer } {
-    let pick = pick_proxy(c.url, env)
-    match pick.used {
-        .None => {
-            try { open_direct(c)? } catch {
-                NoAnswer { message, reset } => {
-                    // Only a request that got nowhere says which proxy was skipped.
-                    let note: str = if message.starts_with(UNREACHABLE) { note_of(c.url, env) } else { "" }
-                    fail NoAnswer { message: "$message$note", reset }
+    let url = anyr.url.parse(c.url) ?? {
+        let shown = anyr.url.redact(c.url)
+        fail NoAnswer { message: "Could not call ${c.service}: bad url: $shown" }
+    }
+    let shown = url.href()
+    let headers = wire_headers(c)
+    for h in headers {
+        if !header_ok(h.0, h.1) { fail NoAnswer { message: "Could not call ${c.service}: invalid header ${h.0}" } }
+    }
+    let pick = pick_proxy(shown, env)
+    let via: Option<anyr.wire.Proxy> = .None
+    if pick.used is .Some(p) {
+        via = .Some(proxy_addr(p.1) ?? fail unreachable(c.service, shown, "bad proxy url"))
+    }
+    let l = c.limits
+    let request = anyr.wire.Request {
+        method: c.method
+        url: url.clone()
+        headers: move headers
+        body: c.body.clone()
+        proxy: move via
+        connect_ms: l.connect_ms
+        headers_ms: l.headers_ms
+        total_ms: l.total_ms
+        idle_ms: l.idle_ms
+    }
+    let stream: anyr.wire.Stream = try { anyr.wire.open(request)? } catch {
+        anyr.wire.Broken { why, reset, tunnel, unreached: _ } => {
+            if pick.used is .Some(p) {
+                if tunnel != 0 {
+                    let who = proxy_name(p.0, p.1)
+                    let refusal: str = if tunnel == 407 { "$who wants a user and password; put them in the proxy URL" }
+                        else { "$who would not open a tunnel to the gateway" }
+                    fail NoAnswer { message: "Could not reach ${c.service}: $shown: $refusal" }
                 }
             }
+            // Only a request that got nowhere says which proxy was skipped.
+            let note: str = note_of(shown, env)
+            fail NoAnswer { message: "Could not reach ${c.service}: $shown: $why$note", reset }
         }
-        .Some(p) => {
-            if c.url.starts_with("http://") { open_plain_proxy(c, p.0, p.1)? }
-            else { open_tunnel(c, p.0, p.1)? }
+    }
+    let status = stream.status()
+    let got = parse_headers(stream.raw_headers())
+    if pick.used is .Some(p) {
+        let from_gateway = header_in(got, "x-request-id").is_some() || header_in(got, "cf-ray").is_some()
+        if !url.https && (status == 407 || (status >= 502 && status <= 504 && !from_gateway)) {
+            (move stream).close()
+            let who = proxy_name(p.0, p.1)
+            fail NoAnswer { message: "Could not reach ${c.service}: $shown: $who answered $status, not the gateway" }
         }
     }
-}
-
-fn to_client(c: Call) -> http.ClientRequest fails { NoAnswer } {
-    let r = http.ClientRequest.new(c.method, c.url)
-    for h in wire_headers(c) {
-        r = try { (move r).with_header(h.0, h.1)? } catch { _ => fail NoAnswer { message: "Could not call ${c.service}: invalid header ${h.0}" } }
-    }
-    if c.body is .Some(b) { r.body = http.ClientBody.Bytes { data: b.clone() } }
-    let l = c.limits
-    (move r).with_timeout(http.ClientTimeout { connect_ms: l.connect_ms, headers_ms: l.headers_ms, total_ms: l.total_ms, idle_ms: l.idle_ms })
-}
-
-fn streamed(move s: http.HttpStream) -> Streamed from {} {
-    let status = s.status()
-    let headers = parse_headers(s.raw_headers())
-    let request_id = failed_request_id(status, headers)
-    Streamed { status, headers, request_id, body: Body.Live(move s) }
-}
-
-fn open_direct(c: Call) -> Streamed from {} needs { Online } fails { NoAnswer } {
-    let r = to_client(c)?
-    try {
-        streamed(http.HttpStream.open(r, stream_config())?)
-    } catch {
-        http.ClientError.Request { method, url, kind } =>
-            fail client_failure(c.service, c.url, http.ClientError.Request { method, url, kind })
-        http.ClientError.Response { status, .. } => fail unreachable(c.service, c.url, "bad response (HTTP $status)")
-    }
+    let request_id = failed_request_id(status, got)
+    Streamed { status, headers: move got, request_id: move request_id, body: move stream }
 }
 
 /// Parse a raw header block into lowercased names.
@@ -497,165 +486,6 @@ fn failed_request_id(status: u16, headers: Vec<(str, str)>) -> str {
     header_in(headers, "x-request-id") ?? header_in(headers, "cf-ray") ?? ""
 }
 
-// --- the proxy paths ---------------------------------------------------------
-
-/// A socket connected to the proxy.
-fn connect_proxy(c: Call, addr: ProxyAddr) -> std.os.Fd from {} needs { Online } fails { NoAnswer } {
-    let addrs = try { http.HostLookup.resolve(addr.host)? } catch { _ => fail unreachable(c.service, c.url, "DNS lookup failed") }
-    let wait = std.os.Timespec { sec: (c.limits.connect_ms / 1000).to_i64(), nsec: ((c.limits.connect_ms % 1000) * 1_000_000).to_i64() }
-    for ip in addrs {
-        let host = if ip.contains(":") { "[$ip]" } else { ip.clone() }
-        let text = "$host:${addr.port}"
-        let target = try { std.sys.SocketAddr.parse(text)? } catch { std.Malformed { .. } => continue }
-        match try std.sys.Net.connect(target, .Some(wait)) {
-            .Ok(fd) => return fd
-            .Err(_) => {}
-        }
-    }
-    fail unreachable(c.service, c.url, "could not connect")
-}
-
-/// One receive into `rx`, waiting until `deadline` (ns). 0 is end of stream.
-fn recv_within(fd: std.os.Fd, mut rx: std.bytes.Bytes, deadline: u64) -> u64 needs { Online } fails { std.sys.IoError } {
-    let now = std.sys.Clock.now()
-    let left = if deadline > now { deadline - now } else { 0 }
-    let p = std.sys.Poll.open()?
-    defer std.sys.Poll.close(mut p) ?? ()
-    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(std.sys.InterestFlag.Readable))?
-    let events: Vec<std.sys.PollEvent> = []
-    if std.sys.Poll.wait(mut p, mut events, .Some(left))? == 0 {
-        fail std.sys.IoError { kind: std.sys.IoKind.TimedOut, path: "" }
-    }
-    std.sys.Net.recv(fd, mut rx)?
-}
-
-fn deadline_after(ms: u64) -> u64 needs { Online } { std.sys.Clock.now() + ms * 1_000_000 }
-
-/// Read until the reply head is complete; bounded.
-fn read_head(c: Call, fd: std.os.Fd, mut rx: std.bytes.Bytes) -> http.ReplyHead from {} needs { Online } fails { NoAnswer } {
-    let deadline = deadline_after(c.limits.headers_ms)
-    while std.bytes.find(rx.view_of(), 0, rx.len(), "\r\n\r\n") == rx.len() {
-        if rx.len() > HEAD_LIMIT { fail unreachable(c.service, c.url, "the reply head is too large") }
-        let n = try { recv_within(fd, mut rx, deadline)? } catch {
-            std.sys.IoError { kind, .. } => fail unreachable(c.service, c.url, io_reason(kind))
-        }
-        if n == 0 { fail unreachable(c.service, c.url, "the connection closed before a reply") }
-    }
-    try { http.parse_reply_head(rx.view_of(), c.method is .Head)? } catch {
-        http.BadReply { .. } => fail unreachable(c.service, c.url, "bad response")
-    }
-}
-
-fn io_reason(kind: std.sys.IoKind) -> str {
-    if kind is .TimedOut { "timed out" } else { std.sys.IoKind.message(kind) }
-}
-
-/// TLS to the gateway inside a CONNECT tunnel.
-fn open_tunnel(c: Call, variable: str, proxy: str) -> Streamed from {} needs { Online } fails { NoAnswer } {
-    let u = try { http.parse_url(c.url)? } catch { http.BadUrl { .. } => fail NoAnswer { message: "Could not call ${c.service}: bad url ${c.url}" } }
-    let addr = match proxy_addr(proxy) {
-        .Some(a) => a
-        .None => fail unreachable(c.service, c.url, "bad proxy url")
-    }
-    let r = to_client(c)?
-    let fd = connect_proxy(c, addr)?
-    let authority = if u.host.contains(":") { "[${u.host}]:${u.port}" } else { "${u.host}:${u.port}" }
-    let agent = user_agent()
-    let connect = "CONNECT $authority HTTP/1.1\r\nHost: $authority\r\nUser-Agent: $agent\r\n${addr.auth}\r\n"
-    let status: u16 = 0
-    try {
-        std.sys.Net.send(fd, std.bytes.of_str(connect))?
-        let rx = std.bytes.Bytes.new()
-        status = read_head(c, fd, mut rx)?.status
-    } catch {
-        std.sys.IoError { kind, .. } => {
-            std.sys.Net.close_quiet(move fd)
-            fail unreachable(c.service, c.url, io_reason(kind))
-        }
-        NoAnswer { message, reset } => {
-            std.sys.Net.close_quiet(move fd)
-            fail NoAnswer { message, reset }
-        }
-    }
-    if status != 200 {
-        std.sys.Net.close_quiet(move fd)
-        let who = proxy_name(variable, proxy)
-        let why = if status == 407 { "$who wants a user and password; put them in the proxy URL" }
-            else { "$who would not open a tunnel to the gateway" }
-        fail NoAnswer { message: "Could not reach ${c.service}: ${c.url}: $why" }
-    }
-    let tls = try {
-        let opened = http.Tls.connect(std.os.into_raw(move fd).to_u64(), http.TlsConnectConfig { server_name: u.host.clone(), alpn_h2: false, timeout_ms: c.limits.connect_ms })?
-        let http.TlsOpened { stream, .. } = move opened
-        move stream
-    } catch { _ => fail unreachable(c.service, c.url, "TLS to the gateway failed") }
-    try {
-        streamed(http.HttpStream.open_tls(move tls, r, stream_config())?)
-    } catch {
-        http.ClientError.Request { method, url, kind } =>
-            fail client_failure(c.service, c.url, http.ClientError.Request { method, url, kind })
-        http.ClientError.Response { status, .. } => fail unreachable(c.service, c.url, "bad response (HTTP $status)")
-    }
-}
-
-/// A plain `http://` request through a proxy, in absolute form. The body is
-/// read whole.
-fn open_plain_proxy(c: Call, variable: str, proxy: str) -> Streamed from {} needs { Online } fails { NoAnswer } {
-    let u = try { http.parse_url(c.url)? } catch { http.BadUrl { .. } => fail NoAnswer { message: "Could not call ${c.service}: bad url ${c.url}" } }
-    let addr = match proxy_addr(proxy) {
-        .Some(a) => a
-        .None => fail unreachable(c.service, c.url, "bad proxy url")
-    }
-    let fd = connect_proxy(c, addr)?
-    defer std.sys.Net.close_quiet(move fd)
-    let host = if u.host.contains(":") { "[${u.host}]" } else { u.host.clone() }
-    if u.port != 80 { host = "$host:${u.port}" }
-    let method = http.method_name(c.method)
-    let head = "$method ${c.url} HTTP/1.1\r\nHost: $host\r\n${addr.auth}Connection: close\r\n"
-    for h in wire_headers(c) {
-        if h.1.contains("\n") || h.1.contains("\r") || h.0.contains("\n") {
-            fail NoAnswer { message: "Could not call ${c.service}: invalid header ${h.0}" }
-        }
-        head.push("${h.0}: ${h.1}\r\n")
-    }
-    let body: Vec<u8> = c.body ?? []
-    if c.body.is_some() { head.push("Content-Length: ${body.len()}\r\n") }
-    head.push("\r\n")
-    let rx = std.bytes.Bytes.new()
-    let reply_head: http.ReplyHead = try {
-        std.sys.Net.send(fd, std.bytes.of_str(head))?
-        if !body.is_empty() { std.sys.Net.send(fd, body)? }
-        read_head(c, fd, mut rx)?
-    } catch {
-        std.sys.IoError { kind, .. } => fail unreachable(c.service, c.url, io_reason(kind))
-        NoAnswer { message, reset } => fail NoAnswer { message, reset }
-    }
-    let headers = parse_headers(reply_head.headers)
-    let status = reply_head.status
-    let from_gateway = header_in(headers, "x-request-id").is_some() || header_in(headers, "cf-ray").is_some()
-    if status == 407 || (status >= 502 && status <= 504 && !from_gateway) {
-        let who = proxy_name(variable, proxy)
-        fail NoAnswer { message: "Could not reach ${c.service}: ${c.url}: $who answered $status, not the gateway" }
-    }
-    let want = match reply_head.framing {
-        .Sized { len } => reply_head.body_start + len
-        .Empty => reply_head.body_start
-        _ => std.u64.MAX
-    }
-    let deadline = deadline_after(if c.limits.total_ms == 0 { c.limits.idle_ms } else { c.limits.total_ms })
-    while rx.len() < want {
-        if rx.len() > RESPONSE_BYTE_LIMIT + HEAD_LIMIT { fail unreachable(c.service, c.url, "the reply is too large") }
-        let n = try { recv_within(fd, mut rx, deadline)? } catch {
-            std.sys.IoError { kind, .. } => fail unreachable(c.service, c.url, io_reason(kind))
-        }
-        if n == 0 { break }
-    }
-    let reply = try { http.parse_reply_bounded(rx.view_of(), c.method is .Head, RESPONSE_BYTE_LIMIT)? } catch {
-        _ => fail unreachable(c.service, c.url, "bad response")
-    }
-    Streamed { status, headers, request_id: failed_request_id(status, headers), body: Body.Read(reply.body.clone()) }
-}
-
 // --- replies saved to a file -------------------------------------------------
 
 /// What `save_get` got: `location` of a redirect, or why a 2xx body was lost.
@@ -668,91 +498,67 @@ pub fn save_get(c: Call, dest: str) -> Saved needs { anyr.Cli } fails { NoAnswer
     let location: Option<str> = header_in(headers, "location")
     let wanted = status >= 200 && status < 300
     let failed: Option<str> = .None
-    match move body {
-        .Read(bytes) => {
-            if wanted {
-                try { anyr.lu.write_file(dest, bytes.clone())? } catch {
-                    std.sys.IoError { kind, .. } => failed = .Some(anyr.config.io_text(kind))
+    let stream = move body
+    if wanted {
+        try {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(dest), .Truncate, 0o600)?
+            defer std.sys.Fs.close_quiet(move fd)
+            while failed.is_none() {
+                match try stream.next_chunk() {
+                    .Ok(.Some(chunk)) => std.sys.Fs.write_all(fd, chunk.view_of())?
+                    .Ok(.None) => break
+                    .Err(_) => failed = .Some("the connection broke")
                 }
             }
-        }
-        .Live(s) => {
-            let stream = move s
-            if wanted {
-                try {
-                    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(dest), .Truncate, 0o600)?
-                    defer std.sys.Fs.close_quiet(move fd)
-                    while failed.is_none() {
-                        match try stream.next_chunk() {
-                            .Ok(.Some(chunk)) => std.sys.Fs.write_all(fd, chunk.view_of())?
-                            .Ok(.None) => break
-                            .Err(_) => failed = .Some("the connection broke")
-                        }
-                    }
-                } catch { std.sys.IoError { kind, .. } => failed = .Some(anyr.config.io_text(kind)) }
-            }
-            (move stream).close()
-        }
+        } catch { std.sys.IoError { kind, .. } => failed = .Some(anyr.config.io_text(kind)) }
     }
+    (move stream).close()
     Saved { status, location, failed }
 }
 
 // --- whole replies -----------------------------------------------------------
 
-/// The body, whole: capped at 10 MiB and unzipped. An unreadable or oversized
-/// one is "".
-fn read_body(move body: Body) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls } {
-    let raw: Vec<u8> = match move body {
-        .Read(bytes) => bytes
-        .Live(s) => {
-            let got: Vec<u8> = []
-            let stream = move s
-            let ok = true
-            while ok {
-                match try stream.next_chunk() {
-                    .Ok(.Some(chunk)) => {
-                        got.append_copy(chunk)
-                        if got.len() > RESPONSE_BYTE_LIMIT { ok = false }
-                    }
-                    .Ok(.None) => break
-                    .Err(_) => ok = false
-                }
+/// The body, whole and capped at 10 MiB, and why it stopped early if it did.
+/// An unreadable or oversized one is "".
+fn read_body(move body: anyr.wire.Stream) -> (str, str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls } {
+    let raw: Vec<u8> = []
+    let stream = move body
+    let cut = ""
+    let large = false
+    while cut.is_empty() && !large {
+        match try stream.next_chunk() {
+            .Ok(.Some(chunk)) => {
+                raw.push_bytes(chunk.view_of())
+                large = raw.len() > RESPONSE_BYTE_LIMIT
             }
-            (move stream).close()
-            if !ok { return "" }
-            got
+            .Ok(.None) => break
+            .Err(e) => cut = e.why.clone()
         }
     }
-    if raw.len() > RESPONSE_BYTE_LIMIT { return "" }
-    // A gzip reply, and the models list is gzip again inside that.
-    for _ in 0..3 {
-        match gunzip_member(raw.view_of()) {
+    (move stream).close()
+    if !cut.is_empty() || large { return ("", cut) }
+    // The models list is gzip again inside the transfer's own.
+    for _ in 0..2 {
+        match gunzip(raw.view_of()) {
             .Some(next) => raw = next
             .None => break
         }
     }
-    std.text.from_utf8(raw) ?? ""
+    (std.text.from_utf8(raw) ?? "", cut)
 }
 
-fn gunzip_member(raw: [u8]) -> Option<Vec<u8>> {
-    if raw.len() < 18 || raw[0] != 0x1f || raw[1] != 0x8b || raw[2] != 8 { return .None }
-    let flags = raw[3]
-    let i: u64 = 10
-    if flags & 0x04 != 0 {
-        if i + 2 > raw.len() { return .None }
-        let xlen = raw[i].to_u64() + raw[i + 1].to_u64() * 256
-        i += 2 + xlen
+/// Every member of a gzip stream; None for anything else.
+fn gunzip(raw: [u8]) -> Option<Vec<u8>> {
+    if raw.len() < 18 || raw[0] != 0x1f || raw[1] != 0x8b { return .None }
+    let decoder = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: RESPONSE_BYTE_LIMIT })
+    let out: Vec<u8> = []
+    try {
+        let _ = decoder.push_bounded(raw, 0, mut out)?
+        let _ = decoder.finish(mut out)?
+    } catch {
+        _ => return .None
     }
-    for bit in [0x08u8, 0x10u8] {
-        if flags & bit != 0 {
-            while i < raw.len() && raw[i] != 0 { i += 1 }
-            if i >= raw.len() { return .None }
-            i += 1
-        }
-    }
-    if flags & 0x02 != 0 { i += 2 }
-    if i + 8 > raw.len() { return .None }
-    (try std.compress.deflate.inflate_raw(raw[i..raw.len() - 8], RESPONSE_BYTE_LIMIT)).ok()
+    .Some(move out)
 }
 
 fn redirect_of(status: u16, method: http.Method) -> bool {
@@ -839,12 +645,12 @@ fn open_following(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} need
         let Streamed { status, headers, request_id, body } = open_with(call, env)?
         if status >= 300 && status < 400 {
             if hop + 1 >= MAX_REDIRECTS {
-                let _ = read_body(move body)
+                (move body).close()
                 fail NoAnswer { message: "Could not call ${c.service}: ${c.url}: Too Many Redirects: reached max redirects ($MAX_REDIRECTS)", reset: false }
             }
             if redirect_of(status, call.method) {
                 if header_in(headers, "location") is .Some(to) {
-                    let _ = read_body(move body)
+                    (move body).close()
                     let keep: Vec<(str, str)> = []
                     for h in call.headers {
                         if !std.text.eq_ignore_ascii_case(h.0, "Authorization") { keep.push((h.0.clone(), h.1.clone())) }
@@ -866,7 +672,8 @@ pub fn send_once(c: Call) -> Reply needs { anyr.Cli } fails { NoAnswer } { send_
 /// `send_once` with the proxy variables in hand, on any thread.
 pub fn send_over(c: Call, env: std.BTreeMap<str, str>) -> Reply needs { Online } fails { NoAnswer } {
     let Streamed { status, headers, request_id, body } = open_following(c, env)?
-    Reply { status, headers, request_id, body: read_body(move body) }
+    let (text, cut) = read_body(move body)
+    Reply { status, headers, request_id, body: move text, cut: move cut }
 }
 
 /// Send `c`; a request with no HTTP answer is a command failure.
@@ -931,7 +738,11 @@ pub fn http_get_timeout(url: str, key: Option<str>, ms: u64) -> Reply needs { an
 /// What a lookup reads when its deadline passed before it started.
 pub fn lookup_expired(url: str) -> str needs { anyr.Cli } {
     let note = ignored_note(url)
-    "Could not reach AnyRouter: $url: timed out$note"
+    let shown: str = match anyr.url.parse(url) {
+        .Some(u) => u.href()
+        .None => anyr.url.redact(url)
+    }
+    "Could not reach AnyRouter: $shown: timed out$note"
 }
 
 fn github(url: str, key: Option<str>, headers: Vec<(str, str)>, service: str) -> Reply needs { anyr.Cli } fails { anyr.exit.Fail } {

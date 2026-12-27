@@ -317,9 +317,12 @@ fn is_hex(c: u8) -> bool {
     (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
-/// Mask every `sk-ar-v1-…` and `ak_…` token in free text. The short `ak_`
+/// Mask every `sk-ar-v1-…` and `ak_…` token in free text, and drop the user and
+/// password of any URL in it. The short `ak_`
 /// must not be glued to a word character before it, except after an escape.
-pub fn mask_secrets(text: str) -> str {
+pub fn mask_secrets(raw: str) -> str {
+    // A base URL can carry a password too.
+    let text = anyr.url.redact_all(raw)
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
     let prev_word = false

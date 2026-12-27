@@ -1,0 +1,317 @@
+/// The parts of a base URL the client needs, read as the `url` crate of the Rust
+/// build reads them: `127.1` is `127.0.0.1`, `/x/../api` is `/api`, a space in the
+/// path is `%20`. What it prints never holds a password.
+namespace anyr.url
+
+pub struct Url {
+    https: bool = false
+    /// Without brackets.
+    host: str = ""
+    port: u16 = 80
+    /// Path and query, as it goes on the request line.
+    target: str = "/"
+    /// `user:password` as written, percent-encoded; empty without one.
+    userinfo: str = ""
+}
+
+/// `host[:port]`, as in `Host:`: brackets around IPv6, no default port.
+pub fn Url.authority(u: Url) -> str {
+    let out: str = if u.host.contains(":") { "[${u.host}]" } else { u.host.clone() }
+    let usual: u16 = if u.https { 443 } else { 80 }
+    if u.port != usual {
+        out.push(":")
+        out.push_u64(u.port.to_u64())
+    }
+    out
+}
+
+/// The whole URL, without the user and password.
+pub fn Url.href(u: Url) -> str {
+    let scheme: str = if u.https { "https" } else { "http" }
+    let authority = u.authority()
+    "$scheme://$authority${u.target}"
+}
+
+/// `url` as text for a message or a file: the same, less `user:password@`.
+pub fn redact(url: str) -> str {
+    let at = try { std.text.find(url, "://")? } catch { std.NotFound => return url.clone() }
+    let start = at + 3
+    let end = authority_end(url, start)
+    let authority = "${url[start..end]}"
+    match try std.text.rfind(authority, "@") {
+        .Ok(found) => "${url[..start]}${authority[found + 1..]}${url[end..]}"
+        .Err(_) => url.clone()
+    }
+}
+
+/// `redact` for every URL inside a longer text.
+pub fn redact_all(text: str) -> str {
+    let out = ""
+    let done: u64 = 0
+    let at: u64 = 0
+    loop {
+        let found = try { std.text.find_from(text, "://", at)? } catch { std.NotFound => break }
+        let start = found + 3
+        let end = authority_end(text, start)
+        let last: u64 = start
+        for i in start..end {
+            let c = text.byte(i)
+            if c == ' ' || c == '"' || c == '\'' || c == '\n' {
+                end = i
+                break
+            }
+            if c == '@' { last = i + 1 }
+        }
+        if last > start {
+            out.push(text[done..start])
+            done = last
+        }
+        at = std.num.max(end, start)
+    }
+    out.push(text[done..])
+    out
+}
+
+fn authority_end(url: str, from: u64) -> u64 {
+    let end = from
+    while end < url.len() {
+        let c = url.byte(end)
+        if c == '/' || c == '?' || c == '#' || c == '\\' { break }
+        end += 1
+    }
+    end
+}
+
+/// None for anything that is not an `http` or `https` URL with a usable host.
+pub fn parse(text: str) -> Option<Url> {
+    // Outer blanks and control bytes are dropped, and so are tabs and line ends.
+    let clean = ""
+    let from: u64 = 0
+    let to = text.len()
+    while from < to && text.byte(from) <= 32 { from += 1 }
+    while to > from && text.byte(to - 1) <= 32 { to -= 1 }
+    let kept = std.bytes.Bytes.new()
+    for i in from..to {
+        let c = text.byte(i)
+        if c != '\t' && c != '\r' && c != '\n' { kept.push_byte(c) }
+    }
+    clean.push(kept.to_str() ?? return .None)
+
+    let colon = try { std.text.find(clean, ":")? } catch { std.NotFound => return .None }
+    let scheme = std.text.ascii_lower_str("${clean[..colon]}")
+    if scheme != "http" && scheme != "https" { return .None }
+    let u = Url { https: scheme == "https" }
+    let start = colon + 1
+    while start < clean.len() && (clean.byte(start) == '/' || clean.byte(start) == '\\') { start += 1 }
+    let end = authority_end(clean, start)
+    let authority = "${clean[start..end]}"
+    let found: std.Result<u64, std.NotFound> = try std.text.rfind(authority, "@")
+    if found is .Ok(at) {
+        u.userinfo = userinfo_of("${authority[..at]}")
+        authority = "${authority[at + 1..]}"
+    }
+
+    let port_text = ""
+    if authority.starts_with("[") {
+        let close = try { std.text.find(authority, "]")? } catch { std.NotFound => return .None }
+        u.host = ipv6("${authority[1..close]}") ?? return .None
+        let tail = "${authority[close + 1..]}"
+        if !tail.is_empty() && !tail.starts_with(":") { return .None }
+        if !tail.is_empty() { port_text = "${tail[1..]}" }
+    } else {
+        let name = authority.clone()
+        let split: std.Result<u64, std.NotFound> = try std.text.find(authority, ":")
+        if split is .Ok(at) {
+            name = "${authority[..at]}"
+            port_text = "${authority[at + 1..]}"
+        }
+        u.host = domain(name) ?? return .None
+    }
+    u.port = if u.https { 443 } else { 80 }
+    if !port_text.is_empty() {
+        let port = std.num.parse_u64(port_text) ?? return .None
+        if port > 65_535 { return .None }
+        u.port = port.to_u16()
+    }
+    u.target = target_of("${clean[end..]}")
+    .Some(u)
+}
+
+fn userinfo_of(raw: str) -> str {
+    let user = raw.clone()
+    let password = ""
+    let split: std.Result<u64, std.NotFound> = try std.text.find(raw, ":")
+    if split is .Ok(at) {
+        user = "${raw[..at]}"
+        password = "${raw[at + 1..]}"
+    }
+    if user.is_empty() && password.is_empty() { return "" }
+    let reserved = "\"#<>?`{}/:;=@[\\]^|"
+    let u = encode(user, reserved)
+    let p = encode(password, reserved)
+    "$u:$p"
+}
+
+fn ipv6(inner: str) -> Option<str> {
+    if !inner.contains(":") { return .None }
+    let address = try { std.sys.SocketAddr.parse_ip(inner, 1)? } catch { std.Malformed { .. } => return .None }
+    let text = std.text.show(address)
+    let close = try { std.text.find(text, "]")? } catch { std.NotFound => return .None }
+    .Some("${text[1..close]}")
+}
+
+/// A host name, lower case, or an IPv4 address written any of the usual ways.
+fn domain(raw: str) -> Option<str> {
+    let name = std.text.ascii_lower_str(decode(raw))
+    if name.is_empty() { return .None }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c <= 32 || c >= 127 || one_of_byte(c, "#/:<>?@[\\]^|%") { return .None }
+    }
+    let parts = std.text.split(name, ".")
+    let count = parts.len()
+    if count > 1 && parts[count - 1].is_empty() { count -= 1 }
+    if !is_number(parts[count - 1]) { return .Some(name) }
+    if count > 4 { return .None }
+    let address: u64 = 0
+    for i in 0..count {
+        let n = number(parts[i]) ?? return .None
+        if i + 1 < count {
+            if n > 255 { return .None }
+            address += n << (8 * (3 - i))
+        } else {
+            // The last part fills all the bytes that are left.
+            if n >= (1 << (8 * (4 - i))) { return .None }
+            address += n
+        }
+    }
+    let a = address >> 24
+    let b = (address >> 16) & 255
+    let c = (address >> 8) & 255
+    let d = address & 255
+    .Some("$a.$b.$c.$d")
+}
+
+fn is_number(part: str) -> bool {
+    if part.is_empty() { return false }
+    if part.starts_with("0x") { return number(part).is_some() }
+    for i in 0..part.len() {
+        if part.byte(i) < '0' || part.byte(i) > '9' { return false }
+    }
+    true
+}
+
+/// Decimal, `0x` hex or leading-zero octal.
+fn number(part: str) -> Option<u64> {
+    if part.is_empty() { return .None }
+    let base: u64 = 10
+    let from: u64 = 0
+    if part.starts_with("0x") {
+        base = 16
+        from = 2
+    } else if part.len() > 1 && part.byte(0) == '0' {
+        base = 8
+        from = 1
+    }
+    let n: u64 = 0
+    for i in from..part.len() {
+        let digit = hex_value(part.byte(i)) ?? return .None
+        if digit >= base || n > 0xffff_ffff { return .None }
+        n = n * base + digit
+    }
+    .Some(n)
+}
+
+fn hex_value(c: u8) -> Option<u64> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u64()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u64() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u64() + 10) }
+    .None
+}
+
+fn one_of_byte(c: u8, set: str) -> bool {
+    for i in 0..set.len() {
+        if set.byte(i) == c { return true }
+    }
+    false
+}
+
+/// Percent-encode control bytes, spaces, non-ASCII and the bytes in `also`. A
+/// `%` stays, so what is already encoded is not encoded twice.
+fn encode(s: str, also: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c <= 32 || c >= 127 || one_of_byte(c, also) {
+            out.push_byte('%')
+            out.push_byte(hex.byte((c >> 4).to_u64()))
+            out.push_byte(hex.byte((c & 15).to_u64()))
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// `%XX` read back into bytes; bytes that are not UTF-8 leave `s` as it was.
+pub fn decode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '%' && i + 2 < s.len() {
+            let high = hex_value(s.byte(i + 1))
+            let low = hex_value(s.byte(i + 2))
+            if high.is_some() && low.is_some() {
+                out.push_byte(((high ?? 0) * 16 + (low ?? 0)).to_u8())
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// The path with its dot segments applied, then the query. A fragment is never sent.
+fn target_of(rest: str) -> str {
+    let end: u64 = 0
+    while end < rest.len() && rest.byte(end) != '#' { end += 1 }
+    let sent = "${rest[..end]}"
+    let cut: u64 = 0
+    while cut < sent.len() && sent.byte(cut) != '?' { cut += 1 }
+    let path = std.text.replace("${sent[..cut]}", "\\", "/")
+    let parts = std.text.split(path, "/")
+    let kept: Vec<str> = []
+    for i in 1..parts.len() {
+        let dots = std.text.ascii_lower_str(parts[i]).replace("%2e", ".")
+        let last = i + 1 == parts.len()
+        if dots == "." || dots == ".." {
+            if dots == ".." { let _ = kept.pop() ?? "" }
+            if last { kept.push("") }
+        } else {
+            kept.push(encode(parts[i], "\"#<>?`{}"))
+        }
+    }
+    let joined = std.text.join(kept, "/")
+    let out = "/$joined"
+    if cut < sent.len() {
+        let query = encode("${sent[cut + 1..]}", "\"#<>'")
+        out.push("?")
+        out.push(query)
+    }
+    out
+}
+
+/// `Basic <base64 of text>`.
+pub fn basic(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let need = std.enc.base64_encoded_len(bytes.len(), .Standard)
+    let out: Vec<u8> = []
+    for _ in 0..need { out.push(0) }
+    let _ = std.enc.base64_encode_into(bytes.view_of(), .Standard, mut out[0..need])
+    let coded = std.text.from_utf8_lossy(out.view_of())
+    "Basic $coded"
+}

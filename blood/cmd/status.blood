@@ -132,7 +132,7 @@ pub fn StatusView.json(v: StatusView) -> std.json.Value {
     let o = anyr.json.object()
     o.push("account", anyr.json.s(v.account))
     o.push("agents", anyr.json.array(move agents))
-    o.push("base_url", anyr.json.s(v.base_url))
+    o.push("base_url", anyr.json.s(anyr.url.redact(v.base_url)))
     o.push("config_path", anyr.json.s(v.config_path))
     let credits = match v.balance {
         .Some(b) => anyr.json.f(b)
@@ -204,7 +204,7 @@ pub fn StatusView.render(v: StatusView) -> str needs { anyr.Cli } {
     keys.push(row("profile", v.account))
     keys.push(row("model", anyr.spawn.display_model_id(v.default_model)))
     if v.default_agent is .Some(agent) { keys.push(row("agent", agent)) }
-    keys.push(row("base url", v.base_url))
+    keys.push(row("base url", anyr.url.redact(v.base_url)))
     keys.push(row("config", v.config_path))
     let groups: Vec<Vec<anyr.term.Label>> = [account, keys]
     if !v.agents.is_empty() {

@@ -328,6 +328,191 @@ fn api_names_the_limit_when_stdin_is_too_large() {
     assert!(err.contains("stdin is larger than 256 KiB"), "{err}");
 }
 
+/// A gzip member holding `data` in one stored block.
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff, 1];
+    let len = data.len() as u16;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&(!len).to_le_bytes());
+    out.extend_from_slice(data);
+    let mut crc = !0u32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    out.extend_from_slice(&(!crc).to_le_bytes());
+    out.extend_from_slice(&u32::from(len).to_le_bytes());
+    out
+}
+
+/// `head` (status line and headers, without the empty line) and `body`.
+fn raw(head: &str, body: &[u8]) -> Vec<u8> {
+    let mut out = format!("{head}\r\n\r\n").into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+/// `anyr <args>` against a server that answers everything with `reply`.
+fn against(reply: Vec<u8>, args: &[&str]) -> (i32, String, String) {
+    let sandbox = Sandbox::new("reply");
+    let (port, _rx) = raw_server("127.0.0.1", move |_| reply.clone()).unwrap();
+    let base = format!("http://127.0.0.1:{port}/api");
+    finish(sandbox.anyr(&base, args), b"")
+}
+
+#[test]
+fn an_ipv6_base_url_connects() {
+    let sandbox = Sandbox::new("ipv6");
+    let (port, rx) = raw_server("::1", |_| ok(&models())).expect("this host has no ::1");
+    let base = format!("http://[::1]:{port}/api");
+    let (code, out, err) = finish(sandbox.anyr(&base, &["models"]), b"");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(MODEL), "{out}");
+    let seen = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(seen.contains(&format!("[::1]:{port}\r\n")), "{seen}");
+}
+
+/// The same requests as for the tidy spelling of each URL.
+#[test]
+fn an_untidy_base_url_is_read_like_a_browser_reads_it() {
+    for (host, path, line) in [
+        ("127.1", "/api", "GET /api/v1/models?"),
+        ("127.0.0.1", "/x/../api", "GET /api/v1/models?"),
+        ("127.0.0.1", "/a b/\u{e9}", "GET /a%20b/%C3%A9/v1/models?"),
+    ] {
+        let sandbox = Sandbox::new("untidy");
+        let (port, rx) = raw_server("127.0.0.1", |_| ok(&models())).unwrap();
+        let base = format!("http://{host}:{port}{path}");
+        let (code, _, err) = finish(sandbox.anyr(&base, &["models"]), b"");
+        assert_eq!(code, 0, "{base}: {err}");
+        let seen = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(seen.starts_with(line), "{base}: {seen}");
+        let named = format!("127.0.0.1:{port}\r\n");
+        assert!(seen.contains(&named), "{base}: {seen}");
+    }
+}
+
+/// A password in the base URL opens the door it was written for and is never
+/// shown or kept.
+#[cfg(unix)]
+#[test]
+fn a_password_in_the_base_url_is_neither_printed_nor_cached() {
+    const SECRET: &str = "s3cretpw";
+    let sandbox = Sandbox::new("userinfo");
+    let (port, rx) = raw_server("127.0.0.1", |line| {
+        if line.contains("/mcp/config") {
+            Vec::new()
+        } else {
+            ok(&models())
+        }
+    })
+    .unwrap();
+    let base = format!("http://user:{SECRET}@127.0.0.1:{port}/api");
+    let agent = sandbox.dir.join("fake-crush");
+    script(&agent, "exit 0");
+    let agent = agent.to_str().unwrap().to_string();
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let dead = format!("http://user:{SECRET}@{closed}/api");
+
+    let launch = ["crush", "--model", MODEL, "--yes", "--command-path", &agent];
+    let dry = [
+        "crush", "--model", MODEL, "--dry-run", "--json", "--command-path", &agent,
+    ];
+    for (url, args) in [
+        (&base, &["models"][..]),
+        (&base, &launch[..]),
+        (&base, &dry[..]),
+        (&base, &["status"][..]),
+        (&base, &["status", "--json"][..]),
+        (&dead, &["models"][..]),
+        (&dead, &["usage"][..]),
+    ] {
+        let (_, out, err) = finish(sandbox.anyr(url, args), b"");
+        assert!(!out.contains(SECRET), "{args:?}: {out}");
+        assert!(!err.contains(SECRET), "{args:?}: {err}");
+    }
+    let seen = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(seen.contains(&format!("Bearer {KEY}")), "{seen}");
+    let cache = std::fs::read_to_string(sandbox.anyr_home().join("mcp-config-cache.json")).unwrap();
+    assert!(!cache.contains(SECRET), "{cache}");
+}
+
+#[test]
+fn a_reply_that_bends_the_format_is_still_read() {
+    let body = models();
+    let len = body.len();
+    let no_reason = raw(
+        &format!("HTTP/1.1 200\r\nContent-Length: {len}"),
+        body.as_bytes(),
+    );
+    let bare_lf = format!("HTTP/1.1 200 OK\nContent-Length: {len}\n\n{body}").into_bytes();
+    let (first, rest) = body.split_at(len / 2);
+    let mut members = gzip(first.as_bytes());
+    members.extend(gzip(rest.as_bytes()));
+    let two_members = raw(
+        &format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}",
+            members.len()
+        ),
+        &members,
+    );
+    for (name, reply) in [
+        ("no reason", no_reason),
+        ("bare LF", bare_lf),
+        ("two gzip members", two_members),
+    ] {
+        let (code, out, err) = against(reply, &["models"]);
+        assert_eq!(code, 0, "{name}: {err}");
+        assert!(out.contains(MODEL), "{name}: {out}");
+    }
+}
+
+#[test]
+fn a_gzipped_event_stream_is_printed() {
+    let events = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    let packed = gzip(events.as_bytes());
+    let reply = raw(
+        &format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Encoding: gzip\r\nContent-Length: {}",
+            packed.len()
+        ),
+        &packed,
+    );
+    let (code, out, err) = against(reply, &["chat", "--model", MODEL, "hi"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("hello"), "{out}");
+}
+
+/// Half a reply is not an answer: a script reading `anyr api` must be told.
+#[test]
+fn api_fails_on_a_reply_that_is_cut_off() {
+    let short = raw("HTTP/1.1 200 OK\r\nContent-Length: 100", b"{\"data\":");
+    let chunked = raw(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked",
+        b"100\r\n{\"data\":",
+    );
+    for reply in [short, chunked] {
+        let (code, _, err) = against(reply, &["api", "/credits"]);
+        assert_eq!(code, 1, "{err}");
+        assert!(err.contains("error:"), "{err}");
+    }
+}
+
+#[test]
+fn a_proxy_password_is_percent_decoded() {
+    let sandbox = Sandbox::new("proxy-auth");
+    let (port, rx) = raw_server("127.0.0.1", |_| ok(&models())).unwrap();
+    let mut cmd = sandbox.anyr("http://gw.invalid/api", &["models"]);
+    cmd.env("HTTP_PROXY", format!("http://us%40er:p%3Aw@127.0.0.1:{port}"));
+    let (code, _, err) = finish(cmd, b"");
+    assert_eq!(code, 0, "{err}");
+    let seen = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    // base64 of `us@er:p:w`
+    assert!(seen.contains("Basic dXNAZXI6cDp3\r\n"), "{seen}");
+}
+
 /// A name that is not UTF-8 is still a file in the folder; a listing that
 /// leaves it out tells the model it is not there.
 #[cfg(target_os = "linux")]

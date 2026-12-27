@@ -1157,7 +1157,7 @@ fn account_page(m: Launcher, layout: Layout, g: Glyphs) -> Page {
         }
         pinned.push(info_line("credits", text, tone, label_w))
     }
-    if full { pinned.push(info_line("gateway", f.base_url, .Muted, label_w)) }
+    if full { pinned.push(info_line("gateway", anyr.url.redact(f.base_url), .Muted, label_w)) }
     pinned.push(blank())
     let body: Vec<Styled> = []
     for i in 0..f.accounts.len() {
