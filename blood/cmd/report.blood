@@ -148,9 +148,10 @@ fn markdown(b: std.json.Value) -> str {
 /// a cloned repo never runs.
 fn find_gh() -> Option<str> needs { anyr.Cli } {
     let path: str = anyr.env("PATH") ?? ""
-    for dir in path.split(":") {
-        if !dir.starts_with("/") { continue }
-        let candidate = std.path.join(dir, "gh")
+    let name = if anyr.lu.windows() { "gh.exe" } else { "gh" }
+    for dir in anyr.lu.path_dirs(path) {
+        if !anyr.lu.is_absolute(dir) { continue }
+        let candidate = anyr.lu.join(dir, name)
         let file: bool = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(candidate))?.kind is .File } catch {
             std.sys.IoError { .. } => false
         }

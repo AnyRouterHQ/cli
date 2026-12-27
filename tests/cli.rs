@@ -3757,6 +3757,28 @@ fn auth_status_json_reports_identity_error_when_the_server_never_answers() {
     drop(listener);
 }
 
+/// PowerShell and cmd set no HOME. The config holds the API key, so it must not
+/// land in whatever folder anyr was started from.
+#[cfg(windows)]
+#[test]
+fn without_home_the_config_is_in_the_user_profile() {
+    let profile = temp_home();
+    let project = temp_home();
+    let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
+        .args(["config", "path"])
+        .env_remove("HOME")
+        .env_remove("ANYROUTER_HOME")
+        .env("USERPROFILE", &profile)
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    let expected = profile.join(".anyrouter").join("config.yaml");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        expected.to_string_lossy()
+    );
+}
+
 #[test]
 fn config_path_prints_the_file_under_anyrouter_home_without_a_terminal() {
     let dir = temp_home();

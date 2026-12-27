@@ -131,7 +131,7 @@ fn pick_agent_model(path: str, existing: Option<anyr.config.Config>, profile: Op
         .None => .None
     }
     let current: Option<str> = if own.is_some() { own.clone() } else { shared.clone() }
-    let dir = std.path.parent(path) ?? "."
+    let dir = std.path.parent_in(std.path.host_flavor(), path) ?? "."
     let id = anyr.cmd.model_picker.pick_model(dir, base, key, current, "$agent model", false, false)?
     save_agent_model(path, agent, id)?
 }
@@ -227,7 +227,7 @@ pub fn run_models_cli(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fa
     for slot in slots {
         if anyr.parse.string_flag(parsed.flags, slot).is_some() { has_alias_flags = true }
     }
-    let dir = std.path.parent(path) ?? "."
+    let dir = std.path.parent_in(std.path.host_flavor(), path) ?? "."
     if anyr.tui.wants_dump(parsed) {
         let catalog = models_for_picker(dir, base, key)
         let current: Option<str> = match profile {

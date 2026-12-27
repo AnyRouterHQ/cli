@@ -49,7 +49,7 @@ pub fn should_persist_command(resolved: str, builtin: str) -> bool {
 
 fn is_runnable(path: str) -> bool needs { anyr.Cli } {
     match (try std.sys.Fs.stat(path)).ok() {
-        .Some(st) => st.kind == .File && (st.mode.to_u32() & 0o111) != 0
+        .Some(st) => st.kind == .File && (anyr.lu.windows() || (st.mode.to_u32() & 0o111) != 0)
         .None => false
     }
 }
@@ -57,9 +57,18 @@ fn is_runnable(path: str) -> bool needs { anyr.Cli } {
 /// Walk `PATH` in-process.
 pub fn find_on_path(command: str) -> Option<str> needs { anyr.Cli } {
     let path = anyr.env("PATH")?
-    for dir in path.split(":") {
-        let direct = if dir.is_empty() { command.clone() } else { std.path.join(dir, command) }
+    let endings: Vec<str> = []
+    if anyr.lu.windows() {
+        for e in (anyr.env("PATHEXT") ?? ".EXE;.CMD;.BAT;.COM").split(";") {
+            if !e.is_empty() && !command.upper().ends_with(e.upper()) { endings.push("${e}") }
+        }
+    }
+    for dir in anyr.lu.path_dirs(path) {
+        let direct = if dir.is_empty() { command.clone() } else { anyr.lu.join(dir, command) }
         if is_runnable(direct) { return .Some(direct.clone()) }
+        for e in endings {
+            if is_runnable("$direct$e") { return .Some("$direct$e") }
+        }
     }
     .None
 }
@@ -72,16 +81,17 @@ pub fn resolve_executable(command: str) -> Option<str> needs { anyr.Cli } {
 /// A new, empty, private directory under the temp dir. A planted directory or
 /// link is never reused.
 fn scratch_dir() -> Option<str> needs { anyr.Cli } {
-    let base: str = anyr.env("TMPDIR") ?? "/tmp"
+    let base: str = anyr.lu.temp_dir()
     let stamp = std.sys.Clock.wall().ns
     let pid = std.sys.Process.pid()
     for attempt in 0..8 {
-        let dir = std.path.join(base, "anyr-install-$pid-$stamp-$attempt")
+        let dir = anyr.lu.join(base, "anyr-install-$pid-$stamp-$attempt")
         try {
-            std.os.mkdir(dir, 0o700)?
+            if anyr.lu.windows() { std.sys.Fs.make_dir_all(dir)? } else { std.os.mkdir(dir, 0o700)? }
             return .Some(dir.clone())
         } catch {
             std.os.Errno { code } => { if code != 17 { return .None } }
+            std.sys.IoError { .. } => return .None
         }
     }
     .None

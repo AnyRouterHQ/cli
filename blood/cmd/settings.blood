@@ -300,7 +300,7 @@ fn absolute_dir(dir: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
 
 /// How many `skills/<name>/SKILL.md` a plugin directory holds.
 pub fn skill_count(dir: str) -> u64 needs { anyr.Cli } {
-    let skills = std.path.join(dir, "skills")
+    let skills = anyr.lu.join(dir, "skills")
     let entries = try {
         std.sys.Fs.list(skills)?
     } catch {
@@ -308,7 +308,7 @@ pub fn skill_count(dir: str) -> u64 needs { anyr.Cli } {
     }
     let n: u64 = 0
     for e in entries {
-        if std.sys.Fs.exists(std.path.join(std.path.join(skills, e.name), "SKILL.md")) ?? false { n += 1 }
+        if std.sys.Fs.exists(anyr.lu.join(anyr.lu.join(skills, e.name), "SKILL.md")) ?? false { n += 1 }
     }
     n
 }

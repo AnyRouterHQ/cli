@@ -9,6 +9,89 @@ fn child_env(set: std.BTreeMap<str, str>, unset: Vec<str>) -> std.sys.EnvMap nee
     env
 }
 
+// --- batch files (Windows) ----------------------------------------------------
+
+/// npm installs its commands as `.cmd` files. Blood refuses to start those, as
+/// cmd.exe can read an argument as a command (CVE-2024-24576). This quotes each
+/// argument the way Rust's standard library does since that fix. None when the
+/// file cannot be run safely.
+pub fn batch_args(script: str, args: Vec<str>) -> Option<str> {
+    if script.contains("\"") || script.ends_with("\\") { return .None }
+    let out = "/e:ON /v:OFF /d /c \"\"$script\""
+    for a in args {
+        for i in 0..a.len() {
+            let c = a.byte(i)
+            if c == 0 || c == '\n' || c == '\r' { return .None }
+        }
+        out.push(" ")
+        push_batch_arg(mut out, a)
+    }
+    out.push("\"")
+    .Some(out)
+}
+
+fn plain_in_batch(c: u8) -> bool {
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { return true }
+    // `#$*+-./:?@\_` mean nothing to cmd.exe.
+    c == '#' || c == '$' || c == '*' || c == '+' || c == '-' || c == '.' || c == '/' || c == ':' || c == '?' || c == '@' || c == '\\' || c == '_'
+}
+
+fn push_batch_arg(mut out: str, a: str) {
+    let quote = a.is_empty() || a.ends_with("\\")
+    for i in 0..a.len() {
+        if !plain_in_batch(a.byte(i)) { quote = true }
+    }
+    if quote { out.push("\"") }
+    let slashes: u64 = 0
+    let from: u64 = 0
+    for i in 0..a.len() {
+        let c = a.byte(i)
+        if c == '\\' {
+            slashes += 1
+            continue
+        }
+        if c == '"' || c == '%' {
+            out.push("${a[from..i]}")
+            from = i
+            if c == '"' {
+                for _ in 0..slashes { out.push("\\") }
+                out.push("\"")
+            } else {
+                // An empty substring of a variable: keeps cmd.exe from expanding %NAME%.
+                out.push("%%cd:~,")
+            }
+        }
+        slashes = 0
+    }
+    out.push("${a[from..]}")
+    if quote {
+        for _ in 0..slashes { out.push("\\") }
+        out.push("\"")
+    }
+}
+
+fn is_batch(program: str) -> bool { anyr.lu.windows() && std.sys.win_is_batch_extension(program) }
+
+/// The system's own cmd.exe, never one from PATH or the current folder.
+fn cmd_exe() -> str needs { anyr.Cli } {
+    let root = anyr.env("SYSTEMROOT") ?? "C:\\Windows"
+    anyr.lu.join(anyr.lu.join(root, "System32"), "cmd.exe")
+}
+
+/// `program` with `args`, for a run whose output is read.
+pub fn command(program: str, args: Vec<str>) -> std.sys.Command needs { anyr.Cli } {
+    if is_batch(program) {
+        if batch_args(program, args) is .Some(line) {
+            let cmd = std.sys.command(cmd_exe())
+            cmd.raw_win_args = .Some(line)
+            return cmd
+        }
+    }
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd
+}
+
 /// What to run.
 pub struct Spec {
     program: str
@@ -24,20 +107,27 @@ pub fn run(spec: Spec) -> std.Result<u8, str> needs { anyr.Cli } {
 }
 
 pub fn run_inherit(program: str, args: Vec<str>, set: std.BTreeMap<str, str>, unset: Vec<str>, cwd: str) -> std.Result<u8, str> needs { anyr.Cli } {
+    let raw: Option<str> = .None
+    if is_batch(program) {
+        raw = batch_args(program, args)
+        if raw is .None { return .Err("batch file arguments are invalid") }
+    }
     let argv: Vec<std.bytes.Bytes> = []
     let first = std.bytes.Bytes.new()
-    first.push_str(program)
+    first.push_str(if raw is .None { program } else { cmd_exe() })
     argv.push(move first)
-    for a in args {
-        let b = std.bytes.Bytes.new()
-        b.push_str(a)
-        argv.push(move b)
+    if raw is .None {
+        for a in args {
+            let b = std.bytes.Bytes.new()
+            b.push_str(a)
+            argv.push(move b)
+        }
     }
     let env: std.sys.EnvMap = std.sys.EnvMap.empty()
     try { env = child_env(set, unset)? } catch {
         std.Malformed { .. } => return .Err("a variable holds a NUL byte")
     }
-    let cmd = std.sys.RawCommand { argv: move argv, cwd: cwd.clone(), env: .Some(move env) }
+    let cmd = std.sys.RawCommand { argv: move argv, cwd: cwd.clone(), env: .Some(move env), raw_win_args: raw }
     let opts = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     try {
         let status = std.sys.run_raw_inherit(cmd, opts)?

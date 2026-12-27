@@ -27,7 +27,7 @@ pub struct State {
 
 pub fn state_dir() -> str needs { anyr.Cli } {
     let config = anyr.config.resolve_config_path(.None)
-    (try std.path.parent(config)).ok() ?? "."
+    (try std.path.parent_in(std.path.host_flavor(), config)).ok() ?? "."
 }
 
 fn opt(v: std.json.Value, path: str) -> Option<str> {
@@ -64,7 +64,7 @@ fn parse_state(raw: str) -> State {
 }
 
 pub fn load() -> State needs { anyr.Cli } {
-    let path = std.path.join(state_dir(), STATE_FILE)
+    let path = anyr.lu.join(state_dir(), STATE_FILE)
     match anyr.lu.read_text(path) {
         .Some(raw) => parse_state(raw)
         .None => State {}
@@ -104,11 +104,11 @@ pub fn State.save(s: State) needs { anyr.Cli } {
     }
     let text = anyr.json.pretty(s.to_json(.None, .None, .None))
     let pid = std.sys.Process.pid()
-    let tmp = std.path.join(dir, "$STATE_FILE.tmp.$pid")
+    let tmp = anyr.lu.join(dir, "$STATE_FILE.tmp.$pid")
     try { std.sys.Fs.remove(tmp)? } catch { std.sys.IoError { .. } => {} }
     try {
         anyr.config.write_private(tmp, "$text\n")?
-        std.sys.Fs.rename(tmp, std.path.join(dir, STATE_FILE))?
+        std.sys.Fs.rename(tmp, anyr.lu.join(dir, STATE_FILE))?
     } catch {
         std.os.Errno { .. } => remove(tmp)
         std.sys.IoError { .. } => remove(tmp)
@@ -188,7 +188,7 @@ pub fn enabled() -> bool needs { anyr.Cli } {
 /// A build tree's own output: never replaced by a release.
 pub fn is_dev_build(exe: str) -> bool {
     let parts: Vec<str> = []
-    for p in exe.split("/") { parts.push("${p}") }
+    for p in anyr.lu.slashed(exe).split("/") { parts.push("${p}") }
     for i in 0..parts.len() {
         if parts[i] != "target" { continue }
         for j in i + 1..std.num.min(i + 3, parts.len()) {
@@ -218,13 +218,14 @@ fn skip(command: str, parsed: anyr.parse.ParsedArgs) -> bool needs { anyr.Cli } 
     }
 }
 
-pub fn package_manager_hint(exe: str) -> Option<str> {
+pub fn package_manager_hint(path: str) -> Option<str> {
+    let exe = anyr.lu.slashed(path)
     if exe.contains("/Cellar/") || exe.contains("/homebrew/") || exe.contains("linuxbrew/") { return .Some("brew upgrade anyr") }
     if exe.contains("/node_modules/") || exe.contains("/.anyrouter/binaries/") { return .Some("npm install -g @anyr/cli@next") }
     .None
 }
 
-fn base_name(path: str) -> str { (try std.path.file_name(path)).ok() ?? "anyr" }
+fn base_name(path: str) -> str { (try std.path.file_name_in(std.path.host_flavor(), path)).ok() ?? "anyr" }
 
 /// `<dir>/.<name>.<kind>`, beside the binary.
 pub fn sibling(dest: str, kind: str) -> str {
@@ -233,7 +234,7 @@ pub fn sibling(dest: str, kind: str) -> str {
     "$dir.$name.$kind"
 }
 
-fn parent_dir(path: str) -> str { (try std.path.parent(path)).ok() ?? "." }
+fn parent_dir(path: str) -> str { (try std.path.parent_in(std.path.host_flavor(), path)).ok() ?? "." }
 
 pub fn is_file(path: str) -> bool needs { anyr.Cli } {
     match (try std.sys.Fs.stat(path)).ok() {
@@ -266,7 +267,7 @@ fn remove_prefixed(dest: str, prefix: str, holding: str) needs { anyr.Cli } {
     try {
         let entries = std.sys.Fs.list(dir)?
         for e in entries {
-            if e.name.starts_with(prefix) && e.name.contains(holding) { remove(std.path.join(dir, e.name)) }
+            if e.name.starts_with(prefix) && e.name.contains(holding) { remove(anyr.lu.join(dir, e.name)) }
         }
     } catch { std.sys.IoError { .. } => {} }
 }
@@ -300,11 +301,33 @@ fn keep_old(dest: str, old: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
     }
 }
 
+/// Windows cannot replace a program that runs, only rename it, so the old one
+/// moves aside first. A crash in between leaves the old build at `old`.
+fn swap_in_windows(new: str, dest: str, old: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    try { std.sys.Fs.rename(dest, old)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("could not move $dest aside: $why")
+        }
+    }
+    try { std.sys.Fs.rename(new, dest)? } catch {
+        std.sys.IoError { kind, .. } => {
+            try { std.sys.Fs.rename(old, dest)? } catch { std.sys.IoError { .. } => {} }
+            let why = anyr.config.io_text(kind)
+            fail anyr.exit.err("could not replace $dest: $why")
+        }
+    }
+    let prev = sibling(dest, "blood-prev")
+    clear_slot(prev)
+    try { std.sys.Fs.rename(old, prev)? } catch { std.sys.IoError { .. } => {} }
+}
+
 /// Put `new` at `dest`, keeping what was there as `.prev`.
 pub fn swap_in(new: str, dest: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
     clean_trash(dest)
     let old = sibling(dest, "blood-old")
     clear_slot(old)
+    if anyr.lu.windows() { return swap_in_windows(new, dest, old)? }
     keep_old(dest, old)?
     try { std.sys.Fs.rename(new, dest)? } catch {
         std.sys.IoError { kind, .. } => {

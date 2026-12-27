@@ -206,7 +206,7 @@ pub fn save(folder: str, rec: std.json.Value) -> bool needs { anyr.Cli } {
         std.sys.IoError { .. } => return false
     }
     let fp: str = anyr.json.str_at(rec, "/fingerprint") ?? ""
-    let file = std.path.join(folder, "$fp.json")
+    let file = anyr.lu.join(folder, "$fp.json")
     let now = anyr.telemetry.now_secs()
     let out: std.json.Value = rec.clone()
     let old: Option<std.json.Value> = raw_of(file)
@@ -252,7 +252,7 @@ pub fn save(folder: str, rec: std.json.Value) -> bool needs { anyr.Cli } {
     write(file, out)
 }
 
-pub fn dir(state_dir: str) -> str { std.path.join(state_dir, "crash") }
+pub fn dir(state_dir: str) -> str { anyr.lu.join(state_dir, "crash") }
 
 /// A crash record: what is uploaded.
 pub fn record(command: str, location: str, message: str, crumbs: Vec<str>, version: str) -> std.json.Value needs { anyr.Cli } {
@@ -336,7 +336,7 @@ pub fn files(folder: str) -> Vec<str> needs { anyr.Cli } {
     let out: Vec<str> = []
     let items: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return out }
     for item in items {
-        if item.name.len() > 5 && item.name.ends_with(".json") { out.push(std.path.join(folder, item.name)) }
+        if item.name.len() > 5 && item.name.ends_with(".json") { out.push(anyr.lu.join(folder, item.name)) }
     }
     out
 }

@@ -1,0 +1,28 @@
+namespace anyr.proc
+
+fn line(args: Vec<str>) -> str { batch_args("C:\\npm\\claude.cmd", args) ?? "refused" }
+
+test "plain arguments reach a batch file as they are" {
+    assert line(["--model", "a/b-1.5", "C:\\x"]) == "/e:ON /v:OFF /d /c \"\"C:\\npm\\claude.cmd\" --model a/b-1.5 C:\\x\""
+}
+
+test "an argument cannot start a second command" {
+    // Without the quotes cmd.exe would run calc.
+    assert line(["a&calc"]) == "/e:ON /v:OFF /d /c \"\"C:\\npm\\claude.cmd\" \"a&calc\"\""
+    // A quote is doubled, so it does not end the quoted text early.
+    assert line(["\"&calc"]) == "/e:ON /v:OFF /d /c \"\"C:\\npm\\claude.cmd\" \"\"\"&calc\"\""
+    assert line(["\\\"&calc"]) == "/e:ON /v:OFF /d /c \"\"C:\\npm\\claude.cmd\" \"\\\\\"\"&calc\"\""
+}
+
+test "a variable is not expanded into the command" {
+    assert line(["%PATH%"]) == "/e:ON /v:OFF /d /c \"\"C:\\npm\\claude.cmd\" \"%%cd:~,%PATH%%cd:~,%\"\""
+}
+
+test "an empty argument and a trailing backslash are kept" {
+    assert line(["", "a b\\"]) == "/e:ON /v:OFF /d /c \"\"C:\\npm\\claude.cmd\" \"\" \"a b\\\\\"\""
+}
+
+test "a line break is refused" {
+    assert line(["a\ncalc"]) == "refused"
+    assert line(["a\rcalc"]) == "refused"
+}

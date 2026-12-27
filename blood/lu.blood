@@ -251,11 +251,40 @@ pub fn remove_tree(path: str) needs { anyr.Cli } {
 
 /// `Path::parent`, "." for a bare name.
 pub fn parent(path: str) -> str {
-    let p = std.path.parent(path) ?? "."
+    let p = std.path.parent_in(std.path.host_flavor(), path) ?? "."
     if p.is_empty() { "." } else { p }
 }
 
-pub fn join(dir: str, name: str) -> str { std.path.join(dir, name) }
+// --- what differs on Windows -------------------------------------------------
+
+pub fn windows() -> bool { std.os.target() is .Windows }
+
+pub fn join(dir: str, name: str) -> str { std.path.join_in(std.path.host_flavor(), dir, name) }
+
+/// `path` with `/` between its parts, to look at them one by one.
+pub fn slashed(path: str) -> str { if windows() { std.text.replace(path, "\\", "/") } else { path.clone() } }
+
+pub fn is_absolute(path: str) -> bool { std.path.is_abs_in(std.path.host_flavor(), path) }
+
+/// The directories of a `PATH` value.
+pub fn path_dirs(path: str) -> Vec<str> {
+    if windows() { return std.path.split_paths(path) }
+    let out: Vec<str> = []
+    for dir in path.split(":") { out.push("${dir}") }
+    out
+}
+
+/// `std::env::temp_dir`.
+pub fn temp_dir() -> str needs { anyr.Cli } {
+    if windows() { return anyr.env("TMP") ?? anyr.env("TEMP") ?? anyr.env("USERPROFILE") ?? "." }
+    anyr.env("TMPDIR") ?? "/tmp"
+}
+
+/// `fchmod`. Windows files have no mode bits: a user's own folder is private there.
+pub fn set_mode(raw_fd: i32, mode: u32) needs { std.os.Libc } fails { std.os.Errno } {
+    if windows() { return }
+    std.os.fchmod(raw_fd, mode)?
+}
 
 /// `std::fs::create_dir_all`, naming the failure as Rust prints it.
 pub fn create_dir_all(dir: str, what: str) needs { anyr.Cli } fails { anyr.exit.Fail } {

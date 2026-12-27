@@ -814,7 +814,7 @@ fn Host.pick_model(mut h: Host, setting: Option<anyr.cmd.settings.Setting>) need
         .None => .None
     }
     let current: Option<str> = if own.is_some() { own.clone() } else { shared.clone() }
-    let dir = std.path.parent(h.path) ?? "."
+    let dir = std.path.parent_in(std.path.host_flavor(), h.path) ?? "."
     let id = anyr.cmd.model_picker.pick_model(dir, base, key, current, model_title(setting), false, h.borrowed)?
     match setting {
         .Some(s) => h.save(s.key(), s, .Some(id))?
@@ -1150,6 +1150,17 @@ fn Host.restart(mut h: Host, screen: anyr.launcher.Screen) -> Flow needs { anyr.
         }
         .Installed(version) => {
             h.staged = .None
+            // Windows cannot replace a process: the new build runs under this one.
+            if anyr.lu.windows() {
+                let args: Vec<str> = []
+                for a in std.os.args() { args.push(a.clone()) }
+                let set: std.BTreeMap<str, str> = std.BTreeMap.new()
+                set.insert(anyr.launcher.SCREEN_ENV.clone(), screen.name())
+                match anyr.proc.run_inherit(dest, args, set, [], "") {
+                    .Ok(code) => return .Exit(code)
+                    .Err(why) => return .Continue([failed_update("anyr $version is installed but did not start: $why. Run anyr again to use it.")])
+                }
+            }
             // args() leaves out the program's name; execve wants it first.
             let argv: Vec<str> = [dest.clone()]
             for a in std.os.args() { argv.push(a.clone()) }

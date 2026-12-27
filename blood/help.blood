@@ -116,7 +116,7 @@ fn hex2(n: u32) -> str {
 pub fn display_bin(argv0: str) -> str {
     let name = argv0.clone()
     if !argv0.starts_with("npx @anyr/cli") {
-        let parts = argv0.split("/")
+        let parts = anyr.lu.slashed(argv0).split("/")
         if parts.len() > 0 { name = parts[parts.len() - 1].clone() }
     }
     if name.ends_with(".exe") { name = name[..name.len() - 4].clone() }

@@ -55,10 +55,10 @@ fn spawn_text(e: std.sys.IoError) -> str needs { anyr.Cli } {
 
 /// A new owner-only directory under the temp dir.
 pub fn scratch_dir() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let base: str = anyr.env("TMPDIR") ?? "/tmp"
+    let base: str = anyr.lu.temp_dir()
     let stamp = std.sys.Clock.wall().ns
     let pid = std.sys.Process.pid()
-    let dir = std.path.join(base, "anyr-sandbox-$pid-$stamp")
+    let dir = anyr.lu.join(base, "anyr-sandbox-$pid-$stamp")
     try { std.os.mkdir(dir, 0o700)? } catch {
         std.os.Errno { code } => fail anyr.exit.err("$dir: os error $code")
     }
@@ -69,11 +69,11 @@ fn helper_dir() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
     let cache: str = anyr.env("XDG_CACHE_HOME") ?? ""
     let base: str = if !cache.is_empty() { cache.clone() } else {
         match anyr.env("HOME") {
-            .Some(h) => std.path.join(h, ".cache")
+            .Some(h) => anyr.lu.join(h, ".cache")
             .None => fail anyr.exit.err("HOME is not set")
         }
     }
-    std.path.join(std.path.join(base, "anyr"), "sandbox-modal")
+    anyr.lu.join(anyr.lu.join(base, "anyr"), "sandbox-modal")
 }
 
 fn credentials() -> (str, str) needs { anyr.Cli } fails { anyr.exit.Fail } {
@@ -93,7 +93,7 @@ fn ensure_helper() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
             fail anyr.exit.err("$dir: $why")
         }
     }
-    let path = std.path.join(dir, "helper.mjs")
+    let path = anyr.lu.join(dir, "helper.mjs")
     let helper: str = anyr.assets.doc("sandbox/modal_helper") ?? ""
     let on_disk: str = anyr.lu.read_text(path) ?? ""
     if on_disk != helper {
@@ -104,7 +104,7 @@ fn ensure_helper() -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
             }
         }
     }
-    if !anyr.lu.exists(std.path.join(std.path.join(dir, "node_modules"), "modal")) {
+    if !anyr.lu.exists(anyr.lu.join(anyr.lu.join(dir, "node_modules"), "modal")) {
         std.sys.Stdio.eprintln("installing the Modal JS SDK into $dir (first run)")
         let cmd = std.sys.command("npm")
         cmd.args = ["install", "--silent", "--no-audit", "--no-fund", "--prefix", dir.clone(), "modal"]
@@ -147,7 +147,7 @@ fn command(op: str, request: Option<str>) -> std.sys.Command needs { anyr.Cli } 
     let cmd = std.sys.command("node")
     cmd.args = [helper.clone(), op.clone()]
     cmd.env = .Some(env)
-    cmd.cwd = (try std.path.parent(helper)).ok() ?? "."
+    cmd.cwd = (try std.path.parent_in(std.path.host_flavor(), helper)).ok() ?? "."
     cmd
 }
 
@@ -163,7 +163,7 @@ fn call(op: str, request: std.json.Value) -> std.json.Value needs { anyr.Cli } f
     // stderr goes to a file, so a long one cannot stall the helper.
     let scratch = scratch_dir()?
     defer anyr.lu.remove_tree(scratch)
-    let errors = std.path.join(scratch, "stderr")
+    let errors = anyr.lu.join(scratch, "stderr")
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.File { path: errors.clone() }, own_group: false, reset_sigpipe: true }
     let reply = std.bytes.Bytes.new()
     let ok = false
