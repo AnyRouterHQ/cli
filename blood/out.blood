@@ -29,3 +29,30 @@ pub fn line(s: str) needs { anyr.Cli } {
     l.push("\n")
     text(l)
 }
+
+/// Read stdin. A non-blocking pipe that has nothing yet is waited on, not failed.
+pub fn read_in_waiting(mut into: std.bytes.Bytes, max: u64) -> u64 needs { anyr.Cli } fails { std.sys.IoError } {
+    loop {
+        let got: std.Result<u64, std.sys.IoError> = try std.sys.Stdio.read_in_max(mut into, max)
+        match got {
+            .Ok(n) => return n
+            .Err(e) => {
+                if e.kind is .WouldBlock {
+                    wait_stdin()?
+                    continue
+                }
+                if std.sys.IoKind.is_interrupted(e.kind) { continue }
+                fail e
+            }
+        }
+    }
+}
+
+fn wait_stdin() needs { anyr.Cli } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut p) ?? ()
+    let flag: std.sys.InterestFlag = .Readable
+    std.sys.Poll.register(mut p, 0, std.sys.Token { raw: 1 }, std.sys.Interest.of(flag))?
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut p, mut events, .None)?
+}

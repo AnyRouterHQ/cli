@@ -343,7 +343,7 @@ pub fn prompt(label: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
         // One byte at a time, so the next line stays in the pipe.
         loop {
             let one = std.bytes.Bytes.new()
-            if std.sys.Stdio.read_in_max(mut one, 1)? == 0 { break }
+            if anyr.out.read_in_waiting(mut one, 1)? == 0 { break }
             if one.len() > 0 && one.view_of()[0] == '\n' { break }
             line.push_bytes(one.view_of())
         }

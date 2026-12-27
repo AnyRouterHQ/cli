@@ -29,7 +29,7 @@ fn key_byte(mut e: anyr.chat.line.Editor) -> Option<u8> needs { anyr.Cli } {
 fn read_byte() -> Option<u8> needs { anyr.Cli } {
     let one = std.bytes.Bytes.new()
     try {
-        if std.sys.Stdio.read_in_max(mut one, 1)? == 0 { return .None }
+        if anyr.out.read_in_waiting(mut one, 1)? == 0 { return .None }
     } catch { std.sys.IoError { .. } => return .None }
     if one.len() == 0 { return .None }
     .Some(one.view_of()[0])
