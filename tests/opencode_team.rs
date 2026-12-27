@@ -1,11 +1,9 @@
 //! `anyr opencode` and `anyr kilo` list every model the account can use and
 //! give each team role its own subagent, through the environment alone.
-#![cfg(unix)]
 
 mod common;
 use common::{serve_routes, unique_temp_dir, KEY};
 use serde_json::{json, Value};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -17,10 +15,7 @@ const OWN: &str = r#"{"agent":{"mine":{"model":"own/m"}}}"#;
 
 /// The argv, and the config the agent reads from its environment.
 fn launch(dir: &Path, agent: &str, base: &str, config: &str, args: &[&str]) -> (String, Value) {
-    let bin = dir.join("agent");
-    let script = "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.19.6 && exit\necho \"$@\"\nprintf '%s\\n' \"$OPENCODE_CONFIG_CONTENT$KILO_CONFIG_CONTENT\"\n";
-    std::fs::write(&bin, script).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bin = common::install_agent(dir, "agent", "mode opencode-team\n");
     std::fs::create_dir_all(dir.join("anyr")).unwrap();
     std::fs::write(dir.join("anyr/config.yaml"), config).unwrap();
     for (_, own) in AGENTS {

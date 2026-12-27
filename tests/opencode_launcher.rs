@@ -4,49 +4,15 @@
 //! and the TUI to a background service started earlier with its own
 //! environment, so the injected `OPENCODE_CONFIG_CONTENT` is ignored unless
 //! `--standalone` is passed. 1.x has no service and rejects `--standalone`.
-#![cfg(unix)]
 
 mod common;
 use common::{serve, KEY};
-use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-const FAKE: &str = r#"#!/bin/sh
-case "$1" in --version) echo "$FAKE_OC_VERSION"; exit 0;; esac
-standalone=0
-model_pos=-1
-run_pos=-1
-i=0
-for a in "$@"; do
-  [ "$a" = "--standalone" ] && standalone=1
-  [ "$a" = "--model" ] && model_pos=$i
-  [ "$a" = "run" ] && run_pos=$i
-  i=$((i+1))
-done
-case "$FAKE_OC_VERSION" in
-  *v2.*)
-    if [ "$standalone" = 0 ]; then
-      echo "Error: This API key has expired. Create a new API key in OpenCode Console" >&2
-      exit 3
-    fi
-    # `--model` is a `run` flag: it must follow `run`, never precede it.
-    if [ $model_pos -ge 0 ] && [ $run_pos -ge 0 ] && [ $model_pos -le $run_pos ]; then
-      echo "ERROR: --model must come after run, found model=$model_pos run=$run_pos" >&2
-      exit 4
-    fi
-    # The TUI (no `run`) has no `--model` flag; 2.4 exits with this error.
-    if [ $model_pos -ge 0 ] && [ $run_pos -lt 0 ]; then
-      echo "Unrecognized flag: --model in command opencode" >&2
-      exit 5
-    fi ;;
-  *)
-    if [ "$standalone" = 1 ]; then echo "Unrecognized flag: --standalone" >&2; exit 2; fi ;;
-esac
-base=$(printf '%s' "$OPENCODE_CONFIG_CONTENT" | sed -n 's/.*"baseURL":"\([^"]*\)".*/\1/p')
-curl -s -o /dev/null -X POST "$base/chat/completions" \
-  -H "Authorization: Bearer $OPENAI_API_KEY" -H 'content-type: application/json' -d '{}'
-"#;
+fn fake_opencode(dir: &std::path::Path) -> std::path::PathBuf {
+    common::install_agent(dir, "fake-opencode", "mode opencode\n")
+}
 
 fn run_opencode(
     version: &str,
@@ -63,9 +29,7 @@ fn run_opencode_args(
     let (base, rx) = serve(vec![(200, "{}".into())]);
     let dir = common::unique_temp_dir(&format!("anyr-opencode-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let script = dir.join("fake-opencode.sh");
-    std::fs::write(&script, FAKE).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script = fake_opencode(&dir);
     let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
         .env("ANYR_NO_UPDATE", "1")
         .env("ANYR_NO_CATALOG", "1")
@@ -118,9 +82,7 @@ fn opencode_1_run_reaches_the_anyrouter_provider() {
 fn dry_run_args(version: &str, tag: &str) -> String {
     let dir = common::unique_temp_dir(&format!("anyr-opencode-dry-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let script = dir.join("fake-opencode.sh");
-    std::fs::write(&script, FAKE).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script = fake_opencode(&dir);
     let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
         .env("ANYR_NO_UPDATE", "1")
         .env("ANYR_NO_CATALOG", "1")
@@ -170,9 +132,7 @@ fn dry_run_shows_standalone_for_opencode_2_only() {
 fn dry_run_auto(tag: &str) -> String {
     let dir = common::unique_temp_dir(&format!("anyr-opencode-auto-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let script = dir.join("fake-opencode.sh");
-    std::fs::write(&script, FAKE).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script = fake_opencode(&dir);
     let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
         .env("ANYR_NO_UPDATE", "1")
         .env("ANYR_NO_CATALOG", "1")

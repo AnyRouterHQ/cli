@@ -487,7 +487,6 @@ fn every_way_to_pick_auto_stores_what_config_set_stores() {
     assert_eq!(config_get_model(&via_models, "claude"), want);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_launch_with_model_auto_pins_it_like_config_set() {
     let via_set = two_accounts("auto-set-2");
@@ -497,10 +496,7 @@ fn a_launch_with_model_auto_pins_it_like_config_set() {
     );
     let want = config_get_model(&via_set, "claude");
     let via_launch = two_accounts("auto-launch");
-    use std::os::unix::fs::PermissionsExt;
-    let agent = via_launch.join("agent.sh");
-    std::fs::write(&agent, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = common::install_agent(&via_launch, "agent", "");
     let launched = anyr(
         &via_launch,
         &[

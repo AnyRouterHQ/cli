@@ -107,19 +107,7 @@ impl Run {
 /// `anyr fx` against `base` with a fresh ANYROUTER_HOME (so no catalog cache),
 /// on `home`, with a fake fx that exits at once.
 fn launch_fx(dir: &Path, home: &Path, base: &str) -> Run {
-    #[cfg(windows)]
-    let fake = dir.join("fake-fx.cmd");
-    #[cfg(not(windows))]
-    let fake = dir.join("fake-fx");
-    #[cfg(windows)]
-    std::fs::write(&fake, "@echo off\r\necho 0.0.14\r\n").unwrap();
-    #[cfg(not(windows))]
-    std::fs::write(&fake, "#!/bin/sh\necho 0.0.14\n").unwrap();
-    #[cfg(not(windows))]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let fake = common::install_agent(dir, "fake-fx", "version 0.0.14\n");
     let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
         .env("ANYR_NO_UPDATE", "1")
         .env("NO_COLOR", "1")
@@ -152,7 +140,6 @@ fn sorted(mut ids: Vec<String>) -> Vec<String> {
     ids
 }
 
-#[cfg(unix)]
 #[test]
 fn a_cold_cache_waits_for_a_slow_catalog_and_writes_the_full_list() {
     let dir = temp_dir("cold");
@@ -173,7 +160,6 @@ fn a_cold_cache_waits_for_a_slow_catalog_and_writes_the_full_list() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_failed_fetch_keeps_the_list_an_earlier_launch_wrote() {
     let dir = temp_dir("keep");
@@ -197,7 +183,6 @@ fn a_failed_fetch_keeps_the_list_an_earlier_launch_wrote() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_model_the_gateway_says_is_not_routable_is_not_offered() {
     let dir = temp_dir("route");

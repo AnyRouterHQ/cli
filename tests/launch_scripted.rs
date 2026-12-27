@@ -1,11 +1,13 @@
 //! A launch driven by a script or agent never prompts, never installs, and
 //! never starts a login; a person at a TTY is asked before anything installs.
-#![cfg(unix)]
 
 mod common;
 use common::{serve, KEY};
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
@@ -25,8 +27,9 @@ fn home(tag: &str) -> common::TempDir {
 /// wrongly started installer fails instead of touching the machine.
 fn anyr(home: &std::path::Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
-    cmd.env_clear()
-        .env("ANYROUTER_HOME", home)
+    cmd.env_clear();
+    common::keep_spawn_env(&mut cmd);
+    cmd.env("ANYROUTER_HOME", home)
         .env("HOME", home)
         .env("PATH", home.join("empty-path"))
         .env("ANYR_NO_UPDATE", "1")
@@ -52,12 +55,14 @@ fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
 
 /// A pseudo-terminal: the child gets the slave on stdin/stdout/stderr, the
 /// test reads everything it prints from the master and can type into it.
+#[cfg(unix)]
 struct Pty {
     master: File,
     output: Arc<Mutex<String>>,
     drained: mpsc::Receiver<()>,
 }
 
+#[cfg(unix)]
 fn spawn_on_pty(mut cmd: Command) -> (Child, Pty) {
     let (mut master, mut slave) = (0, 0);
     let rc = unsafe {
@@ -109,6 +114,7 @@ fn spawn_on_pty(mut cmd: Command) -> (Child, Pty) {
     )
 }
 
+#[cfg(unix)]
 impl Pty {
     fn text(&self) -> String {
         self.output.lock().unwrap().clone()
@@ -135,6 +141,7 @@ impl Pty {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn json_mode_on_a_tty_fails_with_the_key_hint_instead_of_logging_in() {
     let home = home("json-login");
@@ -149,6 +156,7 @@ fn json_mode_on_a_tty_fails_with_the_key_hint_instead_of_logging_in() {
     assert!(!out.contains("Paste your AnyRouter API key"), "{out}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_person_is_asked_before_a_missing_agent_is_installed() {
     let home = home("tty-install");
@@ -204,13 +212,11 @@ fn a_scripted_launch_never_installs_and_names_the_install_command() {
     );
 }
 
-/// An agent that exits 0 at once (`/bin/true` is `/usr/bin/true` on macOS).
+/// An agent that exits 0 at once.
 fn ok_agent(home: &std::path::Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
-    let path = home.join("ok-agent");
-    std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path.to_string_lossy().into_owned()
+    common::install_agent(home, "ok-agent", "")
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `anyr pi` without the MCP lookup, so the server sees only catalog requests.

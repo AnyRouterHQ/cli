@@ -1,11 +1,9 @@
 //! A launch asks for the one model's context window, not the whole catalog,
 //! and remembers the answer. No answer means no window, never a guessed one.
-#![cfg(unix)]
 
 mod common;
-use common::{unique_temp_dir, KEY};
+use common::{keep_spawn_env, path_with, unique_temp_dir, KEY};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -89,13 +87,11 @@ fn gateway(model: Model, catalog_window: i64) -> Gateway {
 fn launch(home: &Path, base: &str, model: &str) -> (String, String) {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let agent = bin.join("claude");
-    std::fs::write(
-        &agent,
-        "#!/bin/sh\nenv | grep '^CLAUDE_CODE_' | sort\necho AGENT-STARTED\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::install_agent(
+        &bin,
+        "claude",
+        "env-prefix CLAUDE_CODE_\nstdout AGENT-STARTED\n",
+    );
     let config = home.join(".anyrouter");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
@@ -103,9 +99,11 @@ fn launch(home: &Path, base: &str, model: &str) -> (String, String) {
         format!("active_profile: default\nprofiles:\n  default:\n    api_key: {KEY}\n    base_url: {base}\n"),
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
-        .env_clear()
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
+    cmd.env_clear();
+    keep_spawn_env(&mut cmd);
+    let out = cmd
+        .env("PATH", path_with(&bin))
         .env("HOME", home)
         .env("ANYROUTER_HOME", &config)
         .env("ANYR_NO_UPDATE", "1")

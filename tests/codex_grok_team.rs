@@ -1,10 +1,8 @@
 //! `anyr codex`, `anyr grok` and `anyr crush` with a model team: what the agent
 //! can read while it runs, and that the user's own setup is as it was.
-#![cfg(unix)]
 
 mod common;
 use common::{unique_temp_dir, KEY};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -23,17 +21,7 @@ const OWN: [(&str, &str); 4] = [
 /// Runs a stand-in agent, which prints its argv, the role files it was given
 /// and its config, as they are while it runs. Returns its stdout and stderr.
 fn launch(dir: &Path, agent: &str, config: &str, args: &[&str]) -> (String, String) {
-    let bin = dir.join("agent");
-    let script = r#"#!/bin/sh
-[ "$1" = --version ] && echo 1.0.0 && exit
-printf '%s\n' "$@"
-for a in "$@"; do case "$a" in *.config_file=*) f="${a#*=\"}"; cat "${f%\"}";; esac; done
-[ -n "$GROK_HOME" ] && cat "$GROK_HOME/config.toml" "$GROK_HOME"/agents/*.md 2>/dev/null
-[ -n "$CRUSH_GLOBAL_CONFIG" ] && cat "$CRUSH_GLOBAL_CONFIG/crush.json"
-exit 0
-"#;
-    std::fs::write(&bin, script).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bin = common::install_agent(dir, "agent", "mode codex-team\n");
     for (name, text) in OWN.into_iter().chain([("anyr/config.yaml", config)]) {
         let path = dir.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

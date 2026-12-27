@@ -193,19 +193,15 @@ fn codex_write_preserves_config_and_is_idempotent() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
 }
 
-#[cfg(unix)]
 #[test]
 fn claude_runs_the_claude_binary_with_the_header() {
-    use std::os::unix::fs::PermissionsExt;
     let home = temp_home("claude-run");
     let log = home.join("args.txt");
-    let fake = home.join("fake-claude");
-    std::fs::write(
-        &fake,
-        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", log.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fake = common::install_agent(
+        &home,
+        "fake-claude",
+        &format!("write-args {}\n", log.display()),
+    );
     let (code, _, err) = anyr_env(
         &home,
         &["mcp", "add", "claude"],

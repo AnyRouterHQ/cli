@@ -1,10 +1,8 @@
 //! A launch against a gateway that does not answer starts the agent with what
 //! is known, says what it skipped, and never waits on a lookup's connect.
-#![cfg(unix)]
 
 mod common;
-use common::{hung_gateway, unique_temp_dir, KEY};
-use std::os::unix::fs::PermissionsExt;
+use common::{hung_gateway, keep_spawn_env, path_with, unique_temp_dir, KEY};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -24,9 +22,7 @@ fn claude(base: &str, args: &[&str]) -> Launch {
     let home = unique_temp_dir("anyr-offline");
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let agent = bin.join("claude");
-    std::fs::write(&agent, "#!/bin/sh\necho AGENT-STARTED\n").unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::install_agent(&bin, "claude", "stdout AGENT-STARTED\n");
     let config = home.join(".anyrouter");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
@@ -35,9 +31,11 @@ fn claude(base: &str, args: &[&str]) -> Launch {
     )
     .unwrap();
     let started = Instant::now();
-    let out = Command::new(env!("CARGO_BIN_EXE_anyr"))
-        .env_clear()
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
+    cmd.env_clear();
+    keep_spawn_env(&mut cmd);
+    let out = cmd
+        .env("PATH", path_with(&bin))
         .env("HOME", &home)
         .env("ANYROUTER_HOME", &config)
         .env("ANYR_NO_UPDATE", "1")

@@ -1,9 +1,8 @@
-//! Hermetic e2e for MCP auto-connect: the built `anyr` launches
-//! tests/fake-mcp-agent.py in place of each agent, against a local gateway
-//! that serves `/api/v1/mcp/config` and a tiny MCP server. The fake agent
-//! reads the MCP config the way the real agent does and lists the tools, so
-//! these tests assert what reaches the server, not what anyr prints.
-#![cfg(unix)]
+//! Hermetic e2e for MCP auto-connect: the built `anyr` launches a stand-in
+//! agent in place of each real one, against a local gateway that serves
+//! `/api/v1/mcp/config` and a tiny MCP server. The stand-in reads the MCP
+//! config the way the real agent does and lists the tools, so these tests
+//! assert what reaches the server, not what anyr prints.
 
 mod common;
 
@@ -221,7 +220,7 @@ fn login(home: &Path, base: &str) {
 
 /// `anyr <agent> [extra]` with the fake agent; returns its stdout.
 fn launch(gw: &Gateway, home: &Path, agent: &str, extra: &[&str]) -> String {
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-mcp-agent.py");
+    let fake = common::install_agent(home, "fake-mcp", "mode mcp\n");
     let (code, out, err) = run(anyr(home)
         .args([agent, "--yes", "--model", "z-ai/glm-4.7"])
         .args(extra)
@@ -493,7 +492,7 @@ fn qwen_keeps_the_machines_own_defaults_and_launches_when_they_cannot_be_read() 
     let home = temp_home("qwen-defaults");
     login(&home, &gw.base);
     let theirs = home.join("admin.json");
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-mcp-agent.py");
+    let fake = common::install_agent(&home, "fake-mcp", "mode mcp\n");
     let start = |text: &str| {
         std::fs::write(&theirs, text).unwrap();
         let out = run(anyr(&home)
@@ -529,7 +528,7 @@ fn a_scripted_launch_of_an_agent_without_mcp_prints_no_hint() {
     let gw = Gateway::start_mode(Mode::ArtifactsOnly);
     let home = temp_home("pi-hint");
     login(&home, &gw.base);
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-mcp-agent.py");
+    let fake = common::install_agent(&home, "fake-mcp", "mode mcp\n");
     let (code, out, err) = run(anyr(&home)
         .args(["aider", "--yes", "--model", "z-ai/glm-4.7"])
         .env("ANYROUTER_AIDER_PATH", &fake)
@@ -552,7 +551,7 @@ fn grok_artifacts_entry_stays_out_of_the_users_own_grok_config() {
     std::fs::create_dir_all(&user_grok).unwrap();
     let user = "[models]\ndefault = \"grok-4.5\"\n\n[mcp_servers.linear]\nurl = \"https://mcp.linear.app/mcp\"\n";
     std::fs::write(user_grok.join("config.toml"), user).unwrap();
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-mcp-agent.py");
+    let fake = common::install_agent(&home, "fake-mcp", "mode mcp\n");
     let (code, out, err) = run(anyr(&home)
         .args(["grok", "--yes", "--model", "z-ai/glm-4.7"])
         .env("GROK_HOME", &user_grok)

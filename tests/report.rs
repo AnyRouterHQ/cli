@@ -93,14 +93,10 @@ fn nothing_is_recorded_while_telemetry_is_off() {
     assert!(!last_error(&home).exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn an_agents_own_exit_code_is_not_an_anyr_error() {
-    use std::os::unix::fs::PermissionsExt;
     let home = common::unique_temp_dir("anyr-report-agent");
-    let agent = home.join("fake-claude");
-    std::fs::write(&agent, "#!/bin/sh\nexit 3\n").unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = common::install_agent(&home, "fake-claude", "exit 3\n");
     let out = anyr(
         &home,
         &[
