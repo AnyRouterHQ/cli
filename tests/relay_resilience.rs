@@ -118,7 +118,11 @@ struct Target {
 }
 
 fn target(answer: Answer) -> Target {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    target_at("127.0.0.1:0", answer)
+}
+
+fn target_at(bind: &str, answer: Answer) -> Target {
+    let listener = TcpListener::bind(bind).unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let hangups: Arc<Mutex<Vec<Option<Duration>>>> = Arc::default();
     let hangups_in = Arc::clone(&hangups);
@@ -447,6 +451,152 @@ fn b_half_open_socket_is_dropped_and_its_request_fails_on_the_next_socket() {
         types_for(&frames, "req-1"),
         ["error"],
         "the cloud must learn the request died: {frames:?}"
+    );
+    let hangups = local.hangups_within(Duration::from_secs(5));
+    assert!(
+        matches!(hangups.as_slice(), [Some(_)]),
+        "the local model call kept running: {hangups:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// (h) the local model server: IPv6, a cut reply, a cancel
+// ---------------------------------------------------------------------------
+
+/// The frames for `id` up to its `done` or `error`, or as far as `within` gets.
+fn reply_to(ws: &mut Ws, id: &str, within: Duration) -> Vec<Value> {
+    let _ = ws.get_ref().set_read_timeout(Some(within));
+    let mut out: Vec<Value> = Vec::new();
+    while let Ok(msg) = ws.read() {
+        let Ok(v) = serde_json::from_str::<Value>(msg.to_text().unwrap_or("")) else {
+            continue;
+        };
+        if v["id"] != id {
+            continue;
+        }
+        let last = v["type"] == "done" || v["type"] == "error";
+        out.push(v);
+        if last {
+            break;
+        }
+    }
+    out
+}
+
+/// A cloud that sends `req-1` on its first socket and hands the reply back.
+fn one_request() -> (Cloud, std::sync::mpsc::Receiver<Vec<Value>>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let cloud = Cloud::start(move |n, mut ws| {
+        greet(&mut ws);
+        if n == 0 {
+            send_request(&mut ws, "req-1", true);
+            let reply = reply_to(&mut ws, "req-1", Duration::from_secs(20));
+            let _ = tx.lock().unwrap().send(reply);
+        }
+        idle(ws);
+    });
+    (cloud, rx)
+}
+
+#[test]
+fn h_a_local_server_on_the_ipv6_loopback_is_served() {
+    let local = target_at("[::1]:0", QUICK);
+    let (cloud, reply) = one_request();
+    let relay = Relay::start(&bin(), &cloud.url(), &local.url, SCALE);
+    let frames = reply
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|e| panic!("no reply: {e}\n{}", relay.log()));
+    assert_eq!(
+        types_for(&frames, "req-1"),
+        ["head", "chunk", "done"],
+        "{frames:?}\n{}",
+        relay.log()
+    );
+    assert_eq!(frames[1]["data"], format!("data: {}\n\n", "a".repeat(16)));
+}
+
+/// WHY: half an answer must not reach the caller as a whole one.
+#[test]
+fn h_a_reply_cut_by_the_local_server_ends_in_an_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            std::thread::spawn(move || {
+                let mut seen = [0u8; 4096];
+                let n = stream.read(&mut seen).unwrap_or(0);
+                let models = r#"{"data":[{"id":"stub-model"}]}"#;
+                let (length, body) = if seen[..n].starts_with(b"GET") {
+                    (models.len(), models)
+                } else {
+                    (1000, "data: half")
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+                // Take the rest of the request, so the close is not a reset.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.read_to_end(&mut Vec::new());
+            });
+        }
+    });
+    let (cloud, reply) = one_request();
+    let relay = Relay::start(&bin(), &cloud.url(), &url, SCALE);
+    let frames = reply
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|e| panic!("no reply: {e}\n{}", relay.log()));
+    let types = types_for(&frames, "req-1");
+    assert_eq!(types.first(), Some(&"head"), "{frames:?}\n{}", relay.log());
+    assert_eq!(types.last(), Some(&"error"), "{frames:?}\n{}", relay.log());
+    let message = frames.last().unwrap()["message"].as_str().unwrap_or("");
+    assert!(
+        message.starts_with("Local target unreachable: "),
+        "{message}"
+    );
+}
+
+/// WHY: a caller who hangs up must free the model at once, and hear no more.
+#[test]
+fn h_a_cancel_in_mid_reply_hangs_up_on_the_local_server() {
+    let local = target(Answer {
+        head_after: Duration::ZERO,
+        chunks: 600,
+        chunk_bytes: 16,
+        chunk_every: Duration::from_millis(50),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let cloud = Cloud::start(move |n, mut ws| {
+        greet(&mut ws);
+        if n == 0 {
+            send_request(&mut ws, "req-1", true);
+            // The head and a first chunk are on their way.
+            let started = frames_for(&mut ws, Duration::from_secs(2));
+            ws.send(Message::text(r#"{"type":"cancel","id":"req-1"}"#))
+                .unwrap();
+            // What was queued before the cancel arrives first.
+            frames_for(&mut ws, Duration::from_secs(1));
+            let after = frames_for(&mut ws, Duration::from_secs(2));
+            let _ = tx.lock().unwrap().send((started, after));
+        }
+        idle(ws);
+    });
+    let relay = Relay::start(&bin(), &cloud.url(), &local.url, "1");
+    let (started, after) = rx
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|e| panic!("no reply: {e}\n{}", relay.log()));
+    assert!(
+        types_for(&started, "req-1").contains(&"chunk"),
+        "{started:?}\n{}",
+        relay.log()
+    );
+    assert_eq!(
+        types_for(&after, "req-1"),
+        Vec::<&str>::new(),
+        "frames after the cancel: {after:?}"
     );
     let hangups = local.hangups_within(Duration::from_secs(5));
     assert!(

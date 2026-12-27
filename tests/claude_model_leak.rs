@@ -111,6 +111,26 @@ fn a_model_saved_in_the_session_is_undone_and_other_edits_stay() {
     assert_eq!(mode & 0o777, 0o664);
 }
 
+/// A dotfiles link stays a link, and a private file stays private.
+#[test]
+fn a_linked_private_settings_file_keeps_its_link_and_mode() {
+    let dir = unique_temp_dir("anyr-claude-link");
+    std::fs::create_dir_all(dir.join("dots")).unwrap();
+    let target = dir.join("dots/settings.json");
+    std::fs::write(&target, r#"{"z":1,"model":"opus"}"#).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = dir.join("settings.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    run(&dir, r#"printf '{"z":2,"model":"owner/m"}' > "$S""#);
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        r#"{"z":2,"model":"opus"}"#
+    );
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 #[test]
 fn a_closed_terminal_still_restores_the_model() {
     let dir = unique_temp_dir("anyr-claude-hup");
