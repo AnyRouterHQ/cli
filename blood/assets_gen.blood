@@ -1855,7 +1855,7 @@ Output
                                 "exit":3,"message":"…","hint":"…",
                                 "retryable":false,"request_id":"…"}}
                                 on stdout too; people text goes to stderr.
-                                retryable is true for exits 6 and 8; request_id
+                                retryable is true for exits 6 and 8, and for a gateway 502, 503 or 504; request_id
                                 is there when the server's reply carried one.
                                 Not wrapped: api (the server's body), schema,
                                 commands, help and eval (their own documents)

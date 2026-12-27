@@ -189,12 +189,15 @@ pub fn json_line(code: u8, message: str, request_id: str) -> str {
     }
     let msg = std.text.join(text, "\n").trim().clone()
     if msg.starts_with("error:") { msg = msg[6..].trim_start().clone() }
+    let status = http_status(plain)
+    // A gateway 502/503/504 is worth another try. The exit stays 1. This
+    // envelope does not know a read from a write, so a write is retryable too.
+    let again = retryable(code) || status == .Some(502) || status == .Some(503) || status == .Some(504)
     let err = anyr.json.object()
     err.push("code", anyr.json.s(name(code)))
     err.push("exit", anyr.json.n(number(code).to_u64()))
     err.push("message", anyr.json.s(msg))
-    err.push("retryable", anyr.json.b(retryable(code)))
-    let status = http_status(plain)
+    err.push("retryable", anyr.json.b(again))
     if status is .Some(n) { err.push("status", anyr.json.n(n)) }
     if url is .Some(u) { err.push("url", anyr.json.s(u)) }
     if retry_after is .Some(n) { err.push("retry_after_s", anyr.json.n(n)) }
