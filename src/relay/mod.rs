@@ -1885,18 +1885,26 @@ fn relay_url_with_name(url: &str, name: &str, device_id: Option<&str>) -> String
 struct HandshakeIo {
     tcp: std::net::TcpStream,
     deadline: std::time::Instant,
+    /// Set until the upgrade returns. After that a timeout belongs to the
+    /// serve loop, which polls the socket between other work.
+    dial: std::sync::atomic::AtomicBool,
 }
 
 impl HandshakeIo {
     fn new(tcp: std::net::TcpStream, timeout: Duration) -> Self {
-        let _ = tcp.set_read_timeout(None);
-        let _ = tcp.set_write_timeout(None);
-        #[cfg(unix)]
-        let _ = tcp.set_nonblocking(true);
         Self {
             tcp,
             deadline: std::time::Instant::now() + timeout,
+            dial: std::sync::atomic::AtomicBool::new(true),
         }
+    }
+
+    fn finish(&self) {
+        self.dial.store(false, Ordering::Relaxed);
+    }
+
+    fn dialing(&self) -> bool {
+        self.dial.load(Ordering::Relaxed)
     }
 
     fn tcp(&self) -> &std::net::TcpStream {
@@ -1914,77 +1922,49 @@ impl HandshakeIo {
         }
     }
 
-    /// Block until the socket can read or write, or the deadline passes.
-    /// A signal (EINTR) is tried again.
-    fn wait(&self, write: bool) -> std::io::Result<()> {
-        // q or Ctrl-C during the dial. The handshake would otherwise block
-        // until the 15s deadline, so the key looks dead.
+    /// A window resize interrupts a timed read with EINTR, and Linux does not
+    /// restart it. Try the same socket again. The wait is sliced so `q` is
+    /// noticed during the dial instead of at the 15s deadline.
+    fn prepare(&self, write: bool) -> std::io::Result<()> {
+        if !self.dialing() {
+            return Ok(());
+        }
         if live::stop_requested() != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
                 "relay stop requested",
             ));
         }
-        #[cfg(unix)]
-        {
-            loop {
-                self.timed_out()?;
-                let left = self
-                    .deadline
-                    .saturating_duration_since(std::time::Instant::now());
-                let mut pfd = libc::pollfd {
-                    fd: std::os::fd::AsRawFd::as_raw_fd(&self.tcp),
-                    events: if write { libc::POLLOUT } else { libc::POLLIN },
-                    revents: 0,
-                };
-                // A slice, not the whole deadline: q must be noticed during the dial.
-                let slice = left.min(Duration::from_millis(40));
-                let ms = i32::try_from(slice.as_millis()).unwrap_or(40);
-                let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
-                if rc == 0 {
-                    if live::stop_requested() != 0 {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::Interrupted,
-                            "relay stop requested",
-                        ));
-                    }
-                    continue;
-                }
-                if rc < 0 {
-                    let err = std::io::Error::last_os_error();
-                    if err.kind() == std::io::ErrorKind::Interrupted {
-                        continue;
-                    }
-                    return Err(err);
-                }
-                return Ok(());
-            }
+        self.timed_out()?;
+        let left = self
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        let slice = left.min(Duration::from_millis(40));
+        if write {
+            let _ = self.tcp.set_write_timeout(Some(slice));
+        } else {
+            let _ = self.tcp.set_read_timeout(Some(slice));
         }
-        #[cfg(not(unix))]
-        {
-            let _ = write;
-            self.timed_out()
-        }
+        Ok(())
     }
 }
 
 impl std::io::Read for HandshakeIo {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
-            self.timed_out()?;
-            #[cfg(not(unix))]
-            {
-                let left = self
-                    .deadline
-                    .saturating_duration_since(std::time::Instant::now());
-                let _ = self.tcp.set_read_timeout(Some(left));
-            }
+            self.prepare(false)?;
             match std::io::Read::read(&mut self.tcp, buf) {
+                // A signal is not a failed connect. During the dial a short
+                // slice with no bytes is not the deadline either.
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e)
-                    if e.kind() == std::io::ErrorKind::Interrupted
-                        || e.kind() == std::io::ErrorKind::WouldBlock =>
+                    if self.dialing()
+                        && matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
                 {
-                    self.wait(false)?;
+                    continue;
                 }
                 other => return other,
             }
@@ -1995,20 +1975,17 @@ impl std::io::Read for HandshakeIo {
 impl std::io::Write for HandshakeIo {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         loop {
-            self.timed_out()?;
-            #[cfg(not(unix))]
-            {
-                let left = self
-                    .deadline
-                    .saturating_duration_since(std::time::Instant::now());
-                let _ = self.tcp.set_write_timeout(Some(left));
-            }
+            self.prepare(true)?;
             match std::io::Write::write(&mut self.tcp, buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e)
-                    if e.kind() == std::io::ErrorKind::Interrupted
-                        || e.kind() == std::io::ErrorKind::WouldBlock =>
+                    if self.dialing()
+                        && matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
                 {
-                    self.wait(true)?;
+                    continue;
                 }
                 other => return other,
             }
@@ -2547,8 +2524,14 @@ const SOCKET_SEND_BUFFER: usize = 256 * 1024;
 fn set_socket_timeouts(ws: &Ws, read: Duration, write: Duration) {
     use tungstenite::stream::MaybeTlsStream;
     let sock: Option<&std::net::TcpStream> = match ws.get_ref() {
-        MaybeTlsStream::Plain(s) => Some(s.tcp()),
-        MaybeTlsStream::Rustls(tls) => Some(tls.sock.tcp()),
+        MaybeTlsStream::Plain(s) => {
+            s.finish();
+            Some(s.tcp())
+        }
+        MaybeTlsStream::Rustls(tls) => {
+            tls.sock.finish();
+            Some(tls.sock.tcp())
+        }
         _ => None,
     };
     if let Some(sock) = sock {
