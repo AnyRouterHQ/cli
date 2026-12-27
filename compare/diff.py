@@ -4,6 +4,7 @@
 Standard library only. From one seed it builds command lines out of the verbs
 and flags `anyr schema` and `anyr commands` report, runs each line in both
 binaries, and prints the ones that do not match. Exit 1 when any differ.
+`--no-fail` prints the same report and exits 0.
 
     python3 compare/diff.py --seed 1 --count 2000
 
@@ -14,6 +15,8 @@ a closed local port, and PATH holds only fake agents.
 from __future__ import annotations
 
 import argparse
+import difflib
+import errno
 import gzip
 import hashlib
 import json
@@ -31,9 +34,12 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from run import COMPARE, ROOT, TMP, die, load_langs
+from run import COMPARE, EXE, ROOT, TMP, WINDOWS, die, load_langs, pretend_agent
 
 TIMEOUT = 20.0
+# A CI log has to be enough. Past this, only the count is printed.
+SHOW_LIMIT = 15
+DIFF_LINES = 40
 # Commands that change the machine or keep running. `relay start` is the
 # long-running form of "relay up".
 BANNED_VERBS = {"upgrade", "update", "uninstall", "service"}
@@ -216,15 +222,64 @@ def mask(text: str) -> str:
     return text
 
 
+def configure_stdio() -> None:
+    """A Windows console is cp1252 unless we say otherwise. Pipes stay bytes."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError):
+            pass
+
+
+def program(path: Path) -> Path:
+    """`anyr` on Windows is `anyr.exe`. Leave a path that already exists alone."""
+    if path.is_file():
+        return path
+    if EXE and path.suffix.lower() != ".exe":
+        alt = path.with_name(path.name + EXE)
+        if alt.is_file():
+            return alt
+    return path
+
+
+def spawn_env() -> dict:
+    """Variables Windows needs in order to load a program. Absent on Unix."""
+    keys = (
+        "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
+        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+    )
+    found = {}
+    for key in keys:
+        value = os.environ.get(key)
+        if value:
+            found[key] = value
+    if WINDOWS:
+        found.setdefault("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    return found
+
+
 def capture(binary: Path, argv: list[str], env: dict) -> tuple[int, str]:
-    proc = subprocess.run([str(binary), *argv], env=env, cwd=TMP, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+    proc = subprocess.run(
+        [str(binary), *argv], env=env, cwd=TMP, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        encoding="utf-8", errors="replace", text=True)
     return proc.returncode, proc.stdout
 
 
 def safe_probe_env(home: Path) -> dict:
-    return {
-        "PATH": "/usr/bin:/bin",
+    # Schema and version must not see an installed agent. Windows still needs
+    # its system directory on PATH or a child of the probe cannot start.
+    if WINDOWS:
+        system = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        path = os.pathsep.join((os.path.join(system, "System32"), system))
+    else:
+        path = "/usr/bin:/bin"
+    env = {
+        "PATH": path,
         "HOME": str(home),
         "USERPROFILE": str(home),
         "ANYROUTER_HOME": str(home / ".anyrouter"),
@@ -233,6 +288,13 @@ def safe_probe_env(home: Path) -> dict:
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
     }
+    env.update(spawn_env())
+    if WINDOWS:
+        env["TEMP"] = TMP
+        env["TMP"] = TMP
+        env["APPDATA"] = str(home / "AppData" / "Roaming")
+        env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
+    return env
 
 
 def load_surface(binary: Path) -> dict:
@@ -551,6 +613,30 @@ def prepared(verb: str, rng: Rng) -> tuple[list[str], str, dict]:
         if kind == 1:
             return ["eval", "--file", "@PROMPT@", "--model", "z-ai/glm-4.7", "--json"], "", {}
         return ["eval", "--prompts", "@JSONL@", "--model", "z-ai/glm-4.7", "--concurrency", "1"], "", {}
+    if verb == "extract":
+        # A bare `extract` is a usage error. It needs a file that exists, and
+        # either nothing, a field list, or a schema file.
+        kind = rng.rand(3)
+        if kind == 0:
+            return ["extract", "@FILE@", "--model", "z-ai/glm-4.7"], "", {}
+        if kind == 1:
+            return ["extract", "@FILE@", "--fields", "title,body", "--prompt", "names",
+                    "--model", "z-ai/glm-4.7"], "", {}
+        return ["extract", "@DOC@", "--schema", "@SCHEMA@", "--model", "z-ai/glm-4.7"], "", {}
+    if verb == "sandbox":
+        # `up --dry-run` prices the run and stops. No token, no node, no network.
+        # attach, pull, down and ls call the provider.
+        kind = rng.rand(4)
+        model = "Qwen/Qwen2.5-Coder-7B-Instruct"
+        if kind == 0:
+            return ["sandbox", "up", "--gpu", "L4", "--model", model, "--dry-run", "--json"], "", {}
+        if kind == 1:
+            return ["sandbox", "up", "--gpu", "T4", "--model", "org/name", "--agent", "opencode",
+                    "--max-hours", "1", "--idle-stop", "10m", "--dry-run"], "", {}
+        if kind == 2:
+            return ["sandbox", "up", "--gpu", "H100", "--model", model, "--dry-run", "--yes", "--json"], "", {}
+        return ["sandbox", "up", "--gpu", "A10", "--model", model, "--region", "us-east",
+                "--open-egress", "--dry-run"], "", {}
     return list(rng.choice(RELAY_RO)), "", {}
 
 
@@ -584,12 +670,20 @@ def valid_command(bucket: int, rng: Rng, surface: dict) -> tuple[list[str], str,
         return ["config", "set", "launcher.agent", "claude"], "", {}
     if bucket in (4, 5, 6, 7, 8):
         return prepared(("publish", "decision", "delegate", "eval", "relay")[bucket - 4], rng)
+    # A few of each, not a whole bucket: a full bucket of network calls made the
+    # Linux run slower than the 17s it took before.
+    if bucket == 11 and rng.chance(25):
+        return prepared("extract", rng)
+    if bucket == 12 and rng.chance(25):
+        return prepared("sandbox", rng)
     if rng.chance(45):
         return list(rng.choice(NETWORK)), "", {}
     commands = surface.get("commands") or ["models"]
     verb = rng.choice(commands)
     if verb in BANNED_VERBS:
         verb = "models"
+    if verb in ("extract", "sandbox"):
+        return prepared(verb, rng)
     if verb in ("publish", "decision", "delegate", "eval", "relay") and rng.chance(80):
         return prepared(verb, rng)
     argv = [verb]
@@ -853,6 +947,9 @@ def write_config(home: Path, kind: str, base: str) -> None:
     (home / "prompt.md").write_text("hello\n", encoding="utf-8")
     (home / "cases.jsonl").write_text('{"prompt":"p1"}\n{"prompt":"p2"}\n', encoding="utf-8")
     (home / "page.html").write_text("<p>hi</p>\n", encoding="utf-8")
+    (home / "schema.json").write_text(
+        '{"type":"object","properties":{"title":{"type":"string"}},"additionalProperties":true}\n',
+        encoding="utf-8")
     if kind == "missing":
         return
     if kind == "broken":
@@ -903,7 +1000,8 @@ def subst(text: str, base: str, home: Path) -> str:
             .replace("@DOC@", str(home / "doc.json"))
             .replace("@PROMPT@", str(home / "prompt.md"))
             .replace("@JSONL@", str(home / "cases.jsonl"))
-            .replace("@PAGE@", str(home / "page.html")))
+            .replace("@PAGE@", str(home / "page.html"))
+            .replace("@SCHEMA@", str(home / "schema.json")))
 
 
 class Recorder(BaseHTTPRequestHandler):
@@ -968,7 +1066,7 @@ class Recorder(BaseHTTPRequestHandler):
             if b'"stream":true' in body.replace(b" ", b"") or b'"stream": true' in body:
                 payload, kind = SSE, "sse"
             else:
-                payload = CHAT
+                payload = chat_body(body)
         elif path.endswith("/embeddings"):
             payload = EMBED
         elif path.rstrip("/") in ("/api/v1/models", "/v1/models"):
@@ -1014,12 +1112,22 @@ class Recorder(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.write_quiet(data)
 
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except OSError as exc:
+            if not is_reset(exc):
+                raise
+
     def write_quiet(self, data: bytes) -> None:
         try:
             self.wfile.write(data)
             self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            return
+        except OSError as exc:
+            # Windows resets the socket (10053, 10054) where Unix closes it.
+            if is_reset(exc):
+                return
+            raise
 
     def send_bytes(self, status: int, data: bytes, content_type: str, extra: list[tuple[str, str]] | None = None) -> None:
         self.send_response(status)
@@ -1094,7 +1202,7 @@ class Recorder(BaseHTTPRequestHandler):
             if b'"stream":true' in body.replace(b" ", b"") or b'"stream": true' in body:
                 payload = SSE
             else:
-                payload = CHAT
+                payload = chat_body(body)
         elif path.endswith("/embeddings"):
             payload = EMBED
         elif path.rstrip("/") in ("/api/v1/models", "/v1/models"):
@@ -1208,10 +1316,53 @@ def parse_status_mode(mode: str) -> tuple[int, str, bool]:
     return int(status_text), style, retry
 
 
+def chat_body(body: bytes) -> str:
+    """`extract` asks for one JSON object. A plain chat reply stays `ok`."""
+    if b"Extract structured data" in body:
+        content = json.dumps({"title": "Lock"})
+        return json.dumps({
+            "id": "chatcmpl-diff",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })
+    return CHAT
+
+
+def is_reset(exc: BaseException) -> bool:
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)):
+        return True
+    if not isinstance(exc, OSError):
+        return False
+    if getattr(exc, "winerror", None) in (10053, 10054, 10038, 10058):
+        return True
+    numbers = []
+    for name in ("EPIPE", "ECONNRESET", "ECONNABORTED", "ESHUTDOWN", "ECONNREFUSED", "ENOTCONN", "EPROTOTYPE"):
+        value = getattr(errno, name, None)
+        if value is not None:
+            numbers.append(value)
+    return exc.errno in numbers
+
+
 class Gateway(ThreadingHTTPServer):
+    # SO_REUSEADDR on Windows lets a second socket take the same port.
+    allow_reuse_address = False
+    daemon_threads = True
+
     def server_bind(self) -> None:
+        if WINDOWS and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
         super().server_bind()
         self.server_name = "127.0.0.1"
+
+    def handle_error(self, request, client_address) -> None:
+        # A client that went away is not a failed run.
+        err = sys.exception() if hasattr(sys, "exception") else None
+        if err is not None and is_reset(err):
+            return
+        super().handle_error(request, client_address)
 
 
 def start_gateway() -> tuple[Gateway, int]:
@@ -1230,63 +1381,118 @@ def take_records(server: Gateway, run: str) -> list[dict]:
         return list(store["by_run"].pop(run, []))
 
 
+TRACE_SPEC = "trace agent-trace.txt\n"
+
+
+def ensure_pretend() -> Path:
+    """The stand-in agent tests/common/pretend_agent.rs, built like run.py."""
+    source = ROOT / "tests" / "common" / "pretend_agent.rs"
+    out = ROOT / "target" / ("anyr-pretend" + EXE)
+    if out.is_file() and out.stat().st_size > 0 and out.stat().st_mtime >= source.stat().st_mtime:
+        return out
+    pretend_agent()
+    return out
+
+
+def place_agent(directory: Path, binary: Path, name: str, spec: str) -> None:
+    """`name` on Unix, `name.exe` on Windows, plus the sibling spec current_exe reads."""
+    dest = directory / (name + EXE)
+    if WINDOWS:
+        shutil.copy(binary, dest)
+    else:
+        if dest.exists() or dest.is_symlink():
+            dest.unlink()
+        os.symlink(binary.name if binary.parent == directory else binary, dest)
+    (directory / (dest.name + ".spec")).write_text(spec, encoding="utf-8")
+
+
+# The Unix stand-in is a shell script: it starts faster than the Rust one, and
+# the Linux run has to stay as quick as before. Windows has no /bin/sh in the
+# same place and will not run a shebang, so it uses the Rust stand-in.
+SHELL_AGENT = r"""#!/bin/sh
+trace="$HOME/agent-trace.txt"
+tmp="$HOME/agent-trace.tmp"
+dump() {
+  if [ -f "$1" ]; then
+    printf 'file %s\n' "$1"
+    /bin/cat "$1"
+    echo
+  fi
+}
+{
+  printf 'argv0 %s\n' "$0"
+  printf 'argc %s\n' "$#"
+  i=1
+  for a in "$@"; do
+    printf 'arg %s=%s\n' "$i" "$a"
+    i=$((i + 1))
+    case "$a" in
+      --*=/*) dump "${a#*=}" ;;
+      /*) dump "$a" ;;
+    esac
+  done
+  echo stdin:
+  /bin/cat
+  echo env:
+  /usr/bin/env | /usr/bin/awk -F= 'BEGIN{OFS="="} $1!="_" && $1!="SHLVL" && $1!="PWD" && $1!="OLDPWD" {print}' | /usr/bin/sort
+  echo files:
+  /usr/bin/env | /usr/bin/awk -F= 'NF>1{print substr($0, index($0,"=")+1)}' | while IFS= read -r v; do
+    case "$v" in
+      /*) dump "$v" ;;
+    esac
+  done
+} > "$tmp"
+/bin/mv "$tmp" "$trace"
+mode=${ANYR_FAKE_MODE:-ok}
+case "$mode" in
+  exit:*) exit "${mode#exit:}" ;;
+  signal:*) kill -s "${mode#signal:}" $$ ;;
+esac
+exit 0
+"""
+
+
 def fake_path() -> Path:
     path = Path(tempfile.mkdtemp(prefix="anyr-diff-path-", dir=TMP))
-    script = path / "fake-agent"
-    # Tools by absolute path: the child's PATH is only this directory.
-    script.write_text(
-        "#!/bin/sh\n"
-        "trace=\"$HOME/agent-trace.txt\"\n"
-        "tmp=\"$HOME/agent-trace.tmp\"\n"
-        "dump() {\n"
-        "  if [ -f \"$1\" ]; then\n"
-        "    printf 'file %s\\n' \"$1\"\n"
-        "    /bin/cat \"$1\"\n"
-        "    echo\n"
-        "  fi\n"
-        "}\n"
-        "{\n"
-        "  printf 'argv0 %s\\n' \"$0\"\n"
-        "  printf 'argc %s\\n' \"$#\"\n"
-        "  i=1\n"
-        "  for a in \"$@\"; do\n"
-        "    printf 'arg %s=%s\\n' \"$i\" \"$a\"\n"
-        "    i=$((i + 1))\n"
-        "    case \"$a\" in\n"
-        "      --*=/*) dump \"${a#*=}\" ;;\n"
-        "      /*) dump \"$a\" ;;\n"
-        "    esac\n"
-        "  done\n"
-        "  echo stdin:\n"
-        "  /bin/cat\n"
-        "  echo env:\n"
-        "  /usr/bin/env | /usr/bin/awk -F= 'BEGIN{OFS=\"=\"} $1!=\"_\" && $1!=\"SHLVL\" && $1!=\"PWD\" && $1!=\"OLDPWD\" {print}' | /usr/bin/sort\n"
-        "  echo files:\n"
-        "  /usr/bin/env | /usr/bin/awk -F= 'NF>1{print substr($0, index($0,\"=\")+1)}' | while IFS= read -r v; do\n"
-        "    case \"$v\" in\n"
-        "      /*) dump \"$v\" ;;\n"
-        "    esac\n"
-        "  done\n"
-        "} > \"$tmp\"\n"
-        "/bin/mv \"$tmp\" \"$trace\"\n"
-        "mode=${ANYR_FAKE_MODE:-ok}\n"
-        "case \"$mode\" in\n"
-        "  exit:*) exit \"${mode#exit:}\" ;;\n"
-        "  signal:*) kill -s \"${mode#signal:}\" $$ ;;\n"
-        "esac\n"
-        "exit 0\n",
-        encoding="utf-8")
-    script.chmod(0o755)
+    if not WINDOWS:
+        script = path / "fake-agent"
+        script.write_text(SHELL_AGENT, encoding="utf-8")
+        script.chmod(0o755)
+        for name in FAKE_NAMES:
+            os.symlink(script, path / name)
+        return path
+    # Copies, not links: creating a link on Windows often needs an extra privilege.
+    binary = ensure_pretend()
+    script = path / ("fake-agent" + EXE)
+    shutil.copy(binary, script)
+    (path / (script.name + ".spec")).write_text(TRACE_SPEC, encoding="utf-8")
     for name in FAKE_NAMES:
-        os.symlink(script, path / name)
+        place_agent(path, script, name, TRACE_SPEC)
     return path
 
 
 def closed_port() -> socket.socket:
     """A bound socket that never listens: connect to it is refused, and it is not a real host."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if WINDOWS and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        except OSError:
+            pass
     sock.bind(("127.0.0.1", 0))
     return sock
+
+
+def kill_group(proc: subprocess.Popen) -> None:
+    """Stop `proc` and anything it started. Windows has no killpg."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
 
 
 def run_argv(binary: Path, argv: list[str], stdin: bytes, env: dict, cwd: Path, timeout: float):
@@ -1294,15 +1500,49 @@ def run_argv(binary: Path, argv: list[str], stdin: bytes, env: dict, cwd: Path, 
         [str(binary), *argv], cwd=cwd, env=env, stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
-        out, err = proc.communicate(stdin, timeout=timeout)
-        return proc.returncode, out, err
-    except subprocess.TimeoutExpired:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
+            out, err = proc.communicate(stdin, timeout=timeout)
+            return proc.returncode, out, err
+        except subprocess.TimeoutExpired:
+            kill_group(proc)
+            out, err = proc.communicate()
+            return None, out, err
+    finally:
+        if proc.poll() is None:
+            kill_group(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+def remove_tree(path: Path) -> None:
+    """Delete `path`. Windows keeps a file locked for a moment after the process exits."""
+    if not path.exists():
+        return
+
+    def retry(func, victim, _exc) -> None:
+        try:
+            os.chmod(victim, 0o700)
+        except OSError:
             pass
-        out, err = proc.communicate()
-        return None, out, err
+        try:
+            func(victim)
+        except OSError:
+            pass
+
+    kwargs = {"onexc": retry} if sys.version_info >= (3, 12) else {"onerror": retry}
+    for attempt in range(8):
+        if not path.exists():
+            return
+        try:
+            shutil.rmtree(path, **kwargs)
+        except OSError:
+            pass
+        if not path.exists():
+            return
+        time.sleep(0.05 * (attempt + 1))
 
 
 def snapshot(root: Path) -> dict[str, str]:
@@ -1311,23 +1551,105 @@ def snapshot(root: Path) -> dict[str, str]:
         return found
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root).as_posix()
-        if path.is_symlink():
-            found[rel] = "link:" + os.readlink(path)
-        elif path.is_dir():
-            found.setdefault(rel + "/", "dir")
-        elif path.is_file():
-            data = path.read_bytes()[:32768]
-            found[rel] = data.decode("utf-8", "replace")
+        try:
+            if path.is_symlink():
+                found[rel] = "link:" + os.readlink(path)
+            elif path.is_dir():
+                # Mode bits are not a useful comparison on Windows.
+                label = "dir"
+                if not WINDOWS:
+                    label = f"dir mode:{path.stat().st_mode & 0o777:03o}"
+                found.setdefault(rel + "/", label)
+            elif path.is_file():
+                data = path.read_bytes()[:32768].decode("utf-8", "replace")
+                if not WINDOWS:
+                    data = f"mode:{path.stat().st_mode & 0o777:03o}\n" + data
+                found[rel] = data
+            else:
+                continue
+        except OSError:
+            continue
     return found
 
 
+_SPELLINGS: dict[tuple[str, bool], list[str]] = {}
+
+
+def path_spellings(path: str, exe: bool) -> list[str]:
+    """The same file as `path`: slashes, a drive letter, a `\\\\?\\` prefix, `.exe`."""
+    if not path:
+        return []
+    cached = _SPELLINGS.get((path, exe))
+    if cached is not None:
+        return cached
+    found: list[str] = []
+
+    def add(value: str) -> None:
+        if value and value not in found:
+            found.append(value)
+
+    add(path)
+    try:
+        add(os.path.realpath(path))
+    except OSError:
+        pass
+    # A Unix path has one spelling (plus its realpath). Building the Windows
+    # forms for every /tmp file made the Linux run scan each output many times.
+    windowsish = WINDOWS or "\\" in path or (len(path) > 2 and path[1] == ":")
+    if not windowsish:
+        found.sort(key=len, reverse=True)
+        _SPELLINGS[(path, exe)] = found
+        return found
+    for value in list(found):
+        add(value.replace("\\", "/"))
+        add(value.replace("/", "\\"))
+        for prefix in ("\\\\?\\", "//?/", "\\\\?/", "//?/"):
+            if value.startswith(prefix):
+                add(value[len(prefix):])
+        if len(value) >= 2 and value[1] == ":":
+            add(value[0].swapcase() + value[1:])
+    for value in list(found):
+        add(value.replace("\\", "/"))
+        add(value.replace("/", "\\"))
+    # A canonical path on Windows grows a \\?\ prefix. Match that spelling too.
+    for value in list(found):
+        add("\\\\?\\" + value.replace("/", "\\"))
+        add("//?/" + value.replace("\\", "/"))
+    if exe:
+        for value in list(found):
+            if value.lower().endswith(".exe"):
+                add(value[:-4])
+            else:
+                add(value + ".exe")
+    found.sort(key=len, reverse=True)
+    _SPELLINGS[(path, exe)] = found
+    return found
+
+
+def scrub_paths(text: str, paths: list[str], token: str, exe: bool) -> str:
+    variants: list[str] = []
+    for path in paths:
+        for value in path_spellings(path, exe):
+            if value not in variants and len(value) > 1:
+                variants.append(value)
+    for value in sorted(variants, key=len, reverse=True):
+        text = text.replace(value, token)
+    return text
+
+
 def normalise(text: str, homes: list[str], bins: list[str], ports: list[int], versions: list[str]) -> str:
+    # The throwaway directory, including the parent that TEMP points at.
+    # Longer paths first, inside scrub_paths, so the home is gone before its parent.
+    folders = []
     for home in homes:
-        if home:
-            text = text.replace(home, "HOME")
-    for binary in bins:
-        if binary:
-            text = text.replace(binary, "BIN")
+        if not home:
+            continue
+        folders.append(home)
+        parent = str(Path(home).parent)
+        if parent and parent != home:
+            folders.append(parent)
+    text = scrub_paths(text, folders, "HOME", exe=False)
+    text = scrub_paths(text, [b for b in bins if b], "BIN", exe=True)
     for port in ports:
         text = text.replace(f"127.0.0.1:{port}", "127.0.0.1:PORT")
         text = text.replace(f"localhost:{port}", "localhost:PORT")
@@ -1345,7 +1667,7 @@ def normalise(text: str, homes: list[str], bins: list[str], ports: list[int], ve
     text = re.sub(r'(Picked the device name ")[^"]+(")', r"\1DEVICE\2", text)
     text = re.sub(r"(relay_device_name: )[^\n]+", r"\1DEVICE", text)
     # A launch writes its files under the process id.
-    text = re.sub(r"/run/\d+/", "/run/PID/", text)
+    text = re.sub(r"[\\/]run[\\/]\d+[\\/]", "/run/PID/", text)
     # The client times the reply. The mock's body is fixed; this field is not.
     text = re.sub(r'("total_ms"\s*:\s*)\d+', r"\1TIME", text)
     text = re.sub(r'("latency_ms"\s*:\s*)\d+', r"\1TIME", text)
@@ -1406,14 +1728,22 @@ class Runner:
         if cached:
             return cached
         dest = Path(tempfile.mkdtemp(prefix="anyr-diff-path-", dir=TMP))
-        script = self.fakes / "fake-agent"
+        script = self.fakes / ("fake-agent" + EXE)
         for fake in FAKE_NAMES:
             if mode == "missing" and fake == name:
                 continue
-            target = dest / fake
+            target = dest / (fake + EXE)
             if mode == "nox" and fake == name:
-                shutil.copy(script, target)
-                target.chmod(0o644)
+                if WINDOWS:
+                    # There is no execute bit. A file that is not a program fails
+                    # to start, for both builds.
+                    target.write_bytes(b"not a program\n")
+                else:
+                    shutil.copy(script, target)
+                    target.chmod(0o644)
+                continue
+            if WINDOWS:
+                place_agent(dest, script, fake, TRACE_SPEC)
             else:
                 os.symlink(script, target)
         self.path_cache[key] = dest
@@ -1424,13 +1754,13 @@ class Runner:
         # The same path for both builds. A fresh copy, but the path string has
         # to match: lock files and caches are named by a hash of it.
         parent = Path(TMP) / f"anyr-diff-{run}"
-        shutil.rmtree(parent, ignore_errors=True)
+        remove_tree(parent)
         home = parent / "home"
         home.mkdir(parents=True)
         try:
             return self.once(binary, case, run, home, init=True)
         finally:
-            shutil.rmtree(parent, ignore_errors=True)
+            remove_tree(parent)
 
     def once(self, binary: Path, case: dict, run: str, home: Path, init: bool) -> dict:
         """One command in `home`. `init` writes the starting config; a sequence leaves it."""
@@ -1447,6 +1777,7 @@ class Runner:
         argv = [subst(a, base, home) for a in case["argv"]]
         if case["config"] == "missing" and case["base_via"] != "flag":
             pass
+        parent = str(home.parent)
         env = {
             "PATH": str(self.path_for(case.get("agent") or {})),
             "HOME": str(home),
@@ -1467,6 +1798,18 @@ class Runner:
             "ALL_PROXY": f"http://127.0.0.1:{self.proxy}",
             "all_proxy": f"http://127.0.0.1:{self.proxy}",
         }
+        env.update(spawn_env())
+        # Linux already has a temp dir. Windows and macOS need one named, or a
+        # program looks at the real user temp and the two builds can spell it
+        # differently (TMPDIR, /tmp, /private/tmp, /var/folders).
+        if WINDOWS or sys.platform == "darwin":
+            env["TMPDIR"] = parent
+            env["TMP"] = parent
+            env["TEMP"] = parent
+        if WINDOWS:
+            env["APPDATA"] = str(home / "AppData" / "Roaming")
+            env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
+            env.setdefault("PATHEXT", ".COM;.EXE;.BAT;.CMD")
         for key, value in case["extra"].items():
             env[key] = subst(value, base, home)
         mode = (case.get("agent") or {}).get("mode") or ""
@@ -1491,12 +1834,12 @@ class Runner:
     def play(self, binary: Path, seq: dict, run: str) -> tuple[list[dict], Path | None]:
         """Run every step in one home. Returns each result, and the home before the last step."""
         parent = Path(TMP) / f"anyr-diff-{run}"
-        shutil.rmtree(parent, ignore_errors=True)
+        remove_tree(parent)
         home = parent / "home"
         home.mkdir(parents=True)
         tag = "rust" if Path(binary).resolve() == Path(self.rust).resolve() else "blood"
         saved = Path(TMP) / f"anyr-diff-save-{run}-{tag}"
-        shutil.rmtree(saved, ignore_errors=True)
+        remove_tree(saved)
         results = []
         try:
             first = dict(seq["steps"][0])
@@ -1508,20 +1851,20 @@ class Runner:
                 results.append(self.once(binary, one, run, home, init=False))
             return results, saved if saved.exists() else None
         finally:
-            shutil.rmtree(parent, ignore_errors=True)
+            remove_tree(parent)
 
     def cross(self, saved: Path, step: dict, run: str) -> dict | None:
         """The same home, then the other build. Both must do the same thing."""
         parent = Path(TMP) / f"anyr-diff-{run}"
 
         def run_one(binary: Path) -> dict:
-            shutil.rmtree(parent, ignore_errors=True)
+            remove_tree(parent)
             home = parent / "home"
             shutil.copytree(saved, home)
             try:
                 return self.once(binary, step, run, home, init=False)
             finally:
-                shutil.rmtree(parent, ignore_errors=True)
+                remove_tree(parent)
 
         rust = run_one(self.rust)
         blood = run_one(self.blood)
@@ -1544,7 +1887,7 @@ class Runner:
             if saved is None:
                 continue
             diff = self.cross(saved, last, run)
-            shutil.rmtree(saved, ignore_errors=True)
+            remove_tree(saved)
             if diff:
                 case = dict(last)
                 case["i"] = seq["i"]
@@ -1623,41 +1966,84 @@ def clip(text: str, limit: int = 1200) -> str:
     return text[:limit] + f"\n… ({len(text) - limit} more characters)"
 
 
-def show_side(title: str, left, right) -> list[str]:
+def command_text(argv: list[str]) -> str:
+    if not argv:
+        return "(no words)"
+    return mask(" ".join(argv))
+
+
+def visible_lines(text: str) -> list[str]:
+    """Keep CR and LF visible, so a line-ending difference still shows in the log."""
+    if text == "":
+        return []
+    return [line.replace("\r", "\\r").replace("\n", "\\n") for line in text.splitlines(keepends=True)]
+
+
+def capped_diff(left: str, right: str) -> list[str]:
     if left == right:
         return []
-    return [f"  {title}:", f"    rust:  {clip(repr(left))}", f"    blood: {clip(repr(right))}"]
+    lines = list(difflib.unified_diff(
+        visible_lines(left), visible_lines(right), fromfile="rust", tofile="blood", lineterm=""))
+    if len(lines) <= DIFF_LINES:
+        return lines
+    extra = len(lines) - DIFF_LINES
+    return lines[:DIFF_LINES] + [f"… ({extra} more lines)"]
 
 
-def render_group(group: dict, total_cases: int) -> str:
-    case = group["case"]
-    rust, blood = group["rust"], group["blood"]
+def files_text(files: dict) -> str:
+    parts = []
+    for name in sorted(files):
+        parts.append(f"--- {name}")
+        parts.append(files[name])
+    return "\n".join(parts)
+
+
+def side_diff(title: str, left: str, right: str) -> list[str]:
+    body = capped_diff(left, right)
+    if not body:
+        return []
+    return [f"  {title}:"] + [f"    {line}" for line in body]
+
+
+def render_diff(found: dict) -> str:
+    case = found["case"]
+    rust, blood = found["rust"], found["blood"]
     lines = [
-        f"cause ({group['count']} of {total_cases})",
-        f"  repeat: python3 compare/diff.py --seed {group['seed']} --count {group['ran']} --only {case['i']}",
-        f"  short:  anyr {' '.join(group['short']) if group['short'] else '(no words)'}",
-        f"  config: {case['config']}  reply: {case.get('reply', 'good')}  stdin: {clip(repr(case['stdin']), 80)}",
-        f"  exit: rust={rust['code']} blood={blood['code']}",
+        f"command: anyr {command_text(case['argv'])}",
+        f"exit: rust={rust['code']} blood={blood['code']}",
     ]
-    lines += show_side("stdout", rust["out"], blood["out"])
-    lines += show_side("stderr", rust["err"], blood["err"])
-    if rust["reqs"] != blood["reqs"]:
-        lines.append("  requests differ:")
-        lines.append("    rust:  " + clip(json.dumps(rust["reqs"], ensure_ascii=False)))
-        lines.append("    blood: " + clip(json.dumps(blood["reqs"], ensure_ascii=False)))
-    if rust["files"] != blood["files"]:
-        only_r = sorted(set(rust["files"]) - set(blood["files"]))
-        only_b = sorted(set(blood["files"]) - set(rust["files"]))
-        if only_r:
-            lines.append("  files only rust: " + ", ".join(only_r[:20]))
-        if only_b:
-            lines.append("  files only blood: " + ", ".join(only_b[:20]))
-        for name in sorted(set(rust["files"]) & set(blood["files"])):
-            if rust["files"][name] != blood["files"][name]:
-                lines.append(f"  file {name} differs")
-                lines += show_side(name, rust["files"][name], blood["files"][name])
-                break
+    short = found.get("short")
+    if short is not None and short != case["argv"]:
+        lines.append(f"short: anyr {command_text(short)}")
+    lines += side_diff("stdout", rust["out"], blood["out"])
+    lines += side_diff("stderr", rust["err"], blood["err"])
+    lines += side_diff(
+        "requests",
+        json.dumps(rust["reqs"], ensure_ascii=False, indent=2, sort_keys=True),
+        json.dumps(blood["reqs"], ensure_ascii=False, indent=2, sort_keys=True))
+    lines += side_diff("files", files_text(rust["files"]), files_text(blood["files"]))
     return "\n".join(lines)
+
+
+def print_diff_report(diffs: list[dict]) -> None:
+    """At most 15 differences, 40 lines per stream, then how many of each command."""
+    for found in diffs[:SHOW_LIMIT]:
+        print(render_diff(found))
+        print()
+    hidden = len(diffs) - min(len(diffs), SHOW_LIMIT)
+    if hidden > 0:
+        print(f"{hidden} more differences not shown")
+    counts: dict[str, int] = {}
+    for found in diffs:
+        cmd = command_text(found["case"]["argv"])
+        if len(cmd) > 180:
+            cmd = cmd[:180] + f"… ({len(cmd) - 180} more)"
+        counts[cmd] = counts.get(cmd, 0) + 1
+    print("count per command:")
+    if not counts:
+        print("  (none)")
+    for cmd, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+        print(f"  {count}  {cmd}")
 
 
 def rust_stats(case: dict, rust: dict) -> dict:
@@ -1716,6 +2102,51 @@ def print_summary(cases: list[dict], stats: list[dict], surface: dict, elapsed: 
     return True
 
 
+def self_check() -> None:
+    """The pieces a Windows log depends on, without starting a binary."""
+    for seed in range(6):
+        argv, _, _ = prepared("extract", Rng(seed))
+        if "@FILE@" not in argv and "@DOC@" not in argv:
+            die(f"extract has no file: {argv}")
+        sand, _, _ = prepared("sandbox", Rng(seed))
+        if sand[:2] != ["sandbox", "up"] or "--dry-run" not in sand:
+            die(f"sandbox is not a local dry-run: {sand}")
+    home = r"C:\Temp\H"
+    text = r"see C:\Temp\H\note and C:/Temp/H and \\?\C:\Temp\H and c:\Temp\H"
+    got = scrub_paths(text, [home], "HOME", exe=False)
+    if "Temp" in got or "temp" in got or "\\\\?\\" in got:
+        die(f"home path still visible: {got}")
+    unix = scrub_paths("/tmp/anyr-diff-1/home/note.txt", ["/tmp/anyr-diff-1/home"], "HOME", exe=False)
+    if not unix.endswith("HOME/note.txt") and unix != "HOME/note.txt":
+        die(f"unix home: {unix}")
+    binary = scrub_paths(
+        r"C:\src\target\release\anyr.exe", [r"C:\src\target\release\anyr"], "BIN", exe=True)
+    if binary != "BIN":
+        die(f"exe name: {binary}")
+    left = "\n".join(f"L{i}" for i in range(80))
+    right = "\n".join(f"R{i}" for i in range(80))
+    body = capped_diff(left, right)
+    if len(body) > DIFF_LINES + 1:
+        die(f"diff is {len(body)} lines")
+    if not body or not body[-1].startswith("…"):
+        die(f"diff was not capped: {body[-3:]}")
+    if not is_reset(ConnectionResetError()):
+        die("reset not recognised")
+    err = OSError("reset")
+    err.winerror = 10054
+    if not is_reset(err):
+        die("windows reset not recognised")
+    sample = render_diff({
+        "case": {"argv": ["models", "--json"]},
+        "rust": {"code": 0, "out": "a\n", "err": "", "reqs": [], "files": {}},
+        "blood": {"code": 1, "out": "b\n", "err": "nope\n", "reqs": [{"method": "GET", "path": "/x"}], "files": {"a": "1"}},
+    })
+    for need in ("command: anyr models --json", "exit: rust=0 blood=1", "stdout:", "stderr:", "requests:", "files:"):
+        if need not in sample:
+            die(f"report missing {need}")
+    print("self-check ok")
+
+
 def version_of(binary: Path) -> str:
     with tempfile.TemporaryDirectory(prefix="anyr-diff-ver-", dir=TMP) as tmp:
         code, out = capture(binary, ["--version"], safe_probe_env(Path(tmp)))
@@ -1728,7 +2159,7 @@ def default_bin(lang_id: str) -> Path:
     lang = load_langs()[lang_id]
     if not lang.get("bin"):
         die(f"{lang_id} has no bin in compare/langs.json")
-    return ROOT / lang["bin"]
+    return program(ROOT / lang["bin"])
 
 
 def main() -> None:
@@ -1744,11 +2175,18 @@ def main() -> None:
     parser.add_argument("--only", help="comma separated case indexes (repeat a printed command)")
     parser.add_argument("--out", type=Path, help="write the grouped differences as JSON")
     parser.add_argument("--no-shorten", action="store_true", help="skip the search for a shorter command")
+    parser.add_argument("--no-fail", action="store_true",
+                        help="print differences and exit 0 (the report is unchanged)")
+    parser.add_argument("--self-check", action="store_true", help="check the normaliser and the report, then exit")
     args = parser.parse_args()
+    configure_stdio()
+    if args.self_check:
+        self_check()
+        return
     if args.count < 1:
         die("--count must be at least 1")
-    rust = (args.rust or default_bin("rust")).resolve()
-    blood = (args.blood or default_bin("blood")).resolve()
+    rust = program(args.rust or default_bin("rust")).resolve()
+    blood = program(args.blood or default_bin("blood")).resolve()
     for binary in (rust, blood):
         if not binary.is_file():
             die(f"no binary at {binary}")
@@ -1804,13 +2242,11 @@ def main() -> None:
                     group["short"] = found["case"]["argv"]
         ordered = sorted(groups.values(), key=lambda g: (-g["count"], g["case"]["i"]))
         if not args.no_shorten:
-            for group in ordered:
-                group["short"] = shorten(runner, group["case"], group["cause"])
-        for group in ordered:
-            print(render_group(group, len(cases)))
-            print()
+            for found in diffs[:SHOW_LIMIT]:
+                found["short"] = shorten(runner, found["case"], found["cause"])
         print(f"{len(diffs)} differences in {len(ordered)} causes "
               f"({len(cases)} commands, seed {args.seed})")
+        print_diff_report(diffs)
         covered = print_summary(cases, stats, surface, elapsed)
         if args.out:
             payload = {
@@ -1855,20 +2291,20 @@ def main() -> None:
                 else:
                     group["count"] += 1
             seq_ordered = sorted(seq_groups.values(), key=lambda g: (-g["count"], g["case"]["i"]))
-            for group in seq_ordered:
-                print(render_group(group, len(sequences)))
-                print()
             print(f"{len(seq_diffs)} sequence differences in {len(seq_ordered)} causes "
                   f"({len(sequences)} sequences, seed {args.seed}, {seq_elapsed:.1f}s)")
+            print_diff_report(seq_diffs)
             if seq_ordered:
                 ordered = seq_ordered
-        if ordered or not covered:
+        if (ordered or not covered) and not args.no_fail:
             sys.exit(1)
     finally:
         gateway.shutdown()
         gateway.server_close()
         proxy_sock.close()
-        shutil.rmtree(fakes, ignore_errors=True)
+        remove_tree(fakes)
+        for extra in runner.path_cache.values():
+            remove_tree(extra)
 
 
 if __name__ == "__main__":

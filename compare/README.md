@@ -18,7 +18,11 @@ one with the printed line, for example:
 python3 compare/diff.py --seed 1 --count 2000 --only 218
 ```
 
-The report also gives the shortest argv that still disagrees.
+The report prints each difference a CI log can judge on its own: the command,
+both exit codes, then a diff of stdout, stderr, requests and files (40 lines
+each, 15 differences). After that, a count per command. Exit 1 if anything
+differed. `--no-fail` prints the same report and exits 0. The first 15 also
+give the shortest argv that still disagrees, unless `--no-shorten`.
 
 Every command stays on this machine. A fake gateway on 127.0.0.1 answers
 every path from fixed replies. The command gets that gateway as `--base-url`
@@ -47,12 +51,21 @@ commands sent a request or wrote a file, the `METHOD path` pairs, and any
 verb that never got past a usage error. Fewer than half doing real work is
 a failure.
 
-Paths of the throwaway home, the gateway port, the proxy port, timestamps,
-and the build version (including `(built …)`) are normalised. So are three
-values that cannot match: `total_ms` and `latency_ms` (how long that
-process waited), the milliseconds column of an eval row, a launch
-directory `/run/<pid>/`, and the random name `relay pair` picks when none is
-saved (`Picked the device name` and `relay_device_name`). Request order is
-not compared. `status` and a launch start some calls together, so the
-gateway can see either one first. A different method, path, header or body
-still counts.
+What is normalised, and why it is not a behaviour difference:
+
+- The throwaway home, its parent (Windows and macOS point TEMP there), and the
+  same path with `/` or `\`, either drive-letter case, a `\\?\` prefix, or a
+  trailing `.exe` on the binary. Two builds spell one temp file differently.
+- The gateway port and the closed proxy port.
+- The build's own version and `(built …)` time.
+- Timestamps, unix-second cache fields, and uuids.
+- `/run/<pid>/` (a launch directory named by the process id).
+- `total_ms`, `latency_ms`, and the milliseconds column of an eval row.
+- The random device name `relay pair` picks when none is saved.
+- `sk-ar-v1-…` and `ak_…` in the Authorization header (the run id).
+
+Request order is not compared. `status` and a launch start some calls
+together, so the gateway can see either one first. A different method, path,
+header or body still counts. File modes are compared on Unix only (Windows
+has no matching bits). Line endings are not stripped. `extract` is given a
+real file. `sandbox` is only `up --dry-run`, which does not use the network.
