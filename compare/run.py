@@ -325,7 +325,12 @@ def cmd_test(args: argparse.Namespace) -> None:
         die(f"{exes} has no manifest.json; make it with `run.py prepare --out {exes}`")
     # The updater tests serve each build its own release file names.
     os.environ["ANYR_TEST_IMPL"] = label
-    results = run_suite(binary.resolve(), exes, work, only, args.jobs, args.timeout)
+    try:
+        results = run_suite(binary.resolve(), exes, work, only, args.jobs, args.timeout)
+    finally:
+        # 136 MB a run: only a folder the caller prepared is worth keeping.
+        if exes == work / "exes":
+            shutil.rmtree(exes, ignore_errors=True)
     if args.control:
         passing = [r["id"] for r in results if r["status"] == "pass"]
         ran = sum(r["status"] != "ignored" for r in results)
