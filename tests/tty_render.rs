@@ -165,6 +165,14 @@ struct Pty {
     raw: Arc<Mutex<Vec<u8>>>,
 }
 
+impl Drop for Pty {
+    fn drop(&mut self) {
+        // A failed assert must not leave the child holding the terminal.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 impl Pty {
     fn spawn(mut cmd: Command, cols: u16, rows: u16) -> Pty {
         let mut master: libc::c_int = -1;
@@ -1245,6 +1253,166 @@ fn a_relay_http_refusal_names_the_status_and_the_reason() {
     let cmd = sandbox.command(&shell, &script("relay start"), &[]);
     let mut pty = Pty::spawn(cmd, 80, ROWS);
     pty.wait_for(&["HTTP error: 404 Not Found"]);
+    pty.send(b"q");
+    pty.finish();
+}
+
+fn hits_of(hits: &common::Hits, path: &str) -> usize {
+    hits.lock().unwrap().get(path).copied().unwrap_or(0)
+}
+
+/// Cancelling Switch account used to print the usage tag as `usageUsage:`.
+#[test]
+fn cancelling_switch_account_does_not_show_the_usage_marker() {
+    let base = server();
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(
+        sandbox.command(&shell, &script("status"), &[("ANYR_TELEMETRY", "0")]),
+        80,
+        24,
+    );
+    pty.wait_for(&["Switch account"]);
+    pty.send(b"\r");
+    pty.wait_for(&["type to search"]);
+    pty.send(b"\x1b");
+    std::thread::sleep(Duration::from_millis(400));
+    let raw = pty.raw();
+    let text = String::from_utf8_lossy(&raw);
+    assert!(
+        !text.contains("usageUsage") && !raw.contains(&0),
+        "usage marker leaked:\n{text}"
+    );
+    pty.send(b"q");
+    pty.finish();
+}
+
+const BENCH: &str = r#"{"models":[{"model_id":"z-ai/glm-4.7","intelligence_index":42.0}]}"#;
+
+/// The menu asks for the usage-sorted model list and the benchmarks together,
+/// before a picker is opened. A 404 on the list must not skip the benchmarks.
+#[test]
+fn the_menu_asks_for_models_and_benchmarks() {
+    let (base, hits) = common::serve_scripted(vec![
+        ("/api/v1/me", vec![(200, ME.into())]),
+        ("/api/v1/credits", vec![(200, r#"{"balance":1}"#.into())]),
+        (
+            "/api/v1/key",
+            vec![(
+                200,
+                r#"{"data":{"name":"laptop","is_free_tier":true}}"#.into(),
+            )],
+        ),
+        (
+            "/api/v1/models?privacy=0&sort=usage",
+            vec![(404, r#"{"error":{"message":"no"}}"#.into())],
+        ),
+        (
+            "/api/v1/analytics/model-benchmarks",
+            vec![(200, BENCH.into())],
+        ),
+    ]);
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(
+        sandbox.command(&shell, &script(""), &[("ANYR_TELEMETRY", "0")]),
+        80,
+        24,
+    );
+    pty.wait_for(&["claude"]);
+    let models = "/api/v1/models?privacy=0&sort=usage";
+    let scores = "/api/v1/analytics/model-benchmarks";
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && (hits_of(&hits, models) == 0 || hits_of(&hits, scores) == 0)
+    {
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(hits_of(&hits, models) >= 1, "no model list request");
+    assert!(hits_of(&hits, scores) >= 1, "no benchmarks request");
+    pty.send(b"q");
+    pty.finish();
+}
+
+#[test]
+fn the_model_picker_asks_for_models_and_benchmarks() {
+    let (base, hits) = common::serve_scripted(vec![
+        (
+            "/api/v1/models?privacy=0&sort=usage",
+            vec![(404, r#"{"error":{"message":"no"}}"#.into())],
+        ),
+        (
+            "/api/v1/analytics/model-benchmarks",
+            vec![(200, BENCH.into())],
+        ),
+    ]);
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(
+        sandbox.command(&shell, &script("models --pick"), &[("ANYR_TELEMETRY", "0")]),
+        80,
+        24,
+    );
+    let models = "/api/v1/models?privacy=0&sort=usage";
+    let scores = "/api/v1/analytics/model-benchmarks";
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && (hits_of(&hits, models) == 0 || hits_of(&hits, scores) == 0)
+    {
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(
+        hits_of(&hits, models) >= 1,
+        "picker sent no model list request"
+    );
+    assert!(
+        hits_of(&hits, scores) >= 1,
+        "picker sent no benchmarks request"
+    );
+    pty.send(b"\x1b");
+    pty.finish();
+}
+
+fn no_full_screen(env: &[(&str, &str)], cols: u16, rows: u16) {
+    let base = server();
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(
+        sandbox.command(&shell, &script("relay start"), env),
+        cols,
+        rows,
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let raw = pty.raw();
+    assert!(
+        !raw.windows(8).any(|w| w == b"\x1b[?1049h"),
+        "relay took the alternate screen ({cols}x{rows} {env:?})"
+    );
+    // A plain log does not take q. Ctrl-C is the stop key either way.
+    pty.send(b"\x03");
+    pty.finish();
+}
+
+#[test]
+fn a_dumb_or_tiny_terminal_relay_is_not_full_screen() {
+    no_full_screen(&[("TERM", "dumb")], 80, 24);
+    no_full_screen(&[("TERM", "xterm-256color")], 20, 6);
+}
+
+#[test]
+fn the_status_menu_keeps_the_selection_on_a_short_window() {
+    let base = server();
+    let sandbox = Sandbox::new(&base);
+    let shell = PathBuf::from("/bin/sh");
+    let mut pty = Pty::spawn(
+        sandbox.command(&shell, &script("status"), &[("ANYR_TELEMETRY", "0")]),
+        20,
+        6,
+    );
+    let screen = pty.wait_for(&["Switch account"]);
+    let text = dump(&screen);
+    assert!(
+        text.contains('›') || text.contains('>'),
+        "the selected row is off the 20x6 screen:\n{text}"
+    );
     pty.send(b"q");
     pty.finish();
 }
