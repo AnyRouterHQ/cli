@@ -190,11 +190,10 @@ jobs:
       - run: python compare/run.py test blood --exes target/conformance-exes --timeout 60 --check-parity
 
       # Path, file and socket rules differ per system, so the two builds may too.
-      # Only reported for now: the first runs show what is left to fix.
       - run: cargo build --release --locked
 
       - name: run generated commands through both builds
-        run: python compare/diff.py --seed 1 --count 2000 --no-fail
+        run: python compare/diff.py --seed 1 --count 2000
 
   # Both binaries on one runner, interleaved: the only fair comparison.
   bench:
