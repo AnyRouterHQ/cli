@@ -261,18 +261,19 @@ def stub_binary(dest: Path) -> Path:
 
 
 def check_parity(lang: dict, record: dict) -> None:
-    if lang["status"] == "shipping":
-        if record["passed"] != record["applicable"]:
-            die(f"{lang['id']} must pass every applicable test: "
-                f"{record['passed']}/{record['applicable']}")
-        return
-    # macOS and others compile fewer tests than Linux, where the floor is set.
-    expected = min(json.loads(PARITY.read_text()).get(lang["id"], 0), record["applicable"])
+    if lang["status"] == "shipping" and record["passed"] != record["applicable"]:
+        die(f"{lang['id']} must pass every applicable test: "
+            f"{record['passed']}/{record['applicable']}")
+    # A fixed number per system, as each compiles its own set of tests. Never
+    # taken from the run itself: a run that lost tests must fail.
+    expected = json.loads(PARITY.read_text()).get(lang["id"], {}).get(sys.platform)
+    if expected is None:
+        die(f"compare/parity.json has no number for {lang['id']} on {sys.platform}")
     if record["passed"] < expected:
         die(f"parity dropped: {lang['id']} passes {record['passed']}, "
             f"compare/parity.json expects {expected}")
     if record["passed"] > expected:
-        print(f"parity rose: raise {lang['id']} in compare/parity.json to {record['passed']}")
+        print(f"parity rose: raise {lang['id']} on {sys.platform} in compare/parity.json to {record['passed']}")
 
 
 def cmd_test(args: argparse.Namespace) -> None:

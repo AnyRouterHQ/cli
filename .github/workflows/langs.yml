@@ -150,8 +150,8 @@ jobs:
           name: results-test-${{ matrix.lang }}
           path: results/
 
-  # The same tests on the other systems the Blood build runs on. The score that
-  # counts is the one above; this one is read in the log.
+  # The same tests on the other systems the Blood build runs on. They must pass
+  # too, but only the score above goes into the history.
   conformance-elsewhere:
     name: conformance blood ${{ matrix.os }}
     strategy:

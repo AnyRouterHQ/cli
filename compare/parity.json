@@ -1,3 +1,4 @@
 {
-  "blood": 751
+  "rust": { "linux": 751 },
+  "blood": { "linux": 751, "darwin": 744 }
 }
