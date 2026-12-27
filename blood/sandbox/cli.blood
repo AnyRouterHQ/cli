@@ -11,7 +11,17 @@ const USAGE: str = "Usage: {bin} sandbox up --gpu <gpu> --model <hf-id> [--agent
 
 fn usage() -> anyr.exit.Fail needs { anyr.Cli } { anyr.cmd.dispatch.hint(USAGE) }
 
-fn value(parsed: anyr.parse.ParsedArgs, name: str) -> Option<str> { anyr.parse.string_flag(parsed.flags, name) }
+/// An empty string still counts. `string_flag` drops it, and then `--provider ""`
+/// would fall through to `modal` instead of "unknown provider".
+fn value(parsed: anyr.parse.ParsedArgs, name: str) -> Option<str> {
+    match parsed.flags.get_view(name) {
+        .Some(v) => match v {
+            .Value(x) => .Some(x.clone())
+            .Bool(_) => .None
+        }
+        .None => .None
+    }
+}
 
 fn need(parsed: anyr.parse.ParsedArgs, name: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
     match value(parsed, name) {
