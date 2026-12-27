@@ -20,12 +20,15 @@ What is masked, and why it is not a behaviour difference:
 - A clock written as HH:MM or HH:MM:SS.
 - The cell a hidden cursor sits on. A hidden cursor is not on the screen.
   Whether the cursor is shown is still compared.
+- The relay's "connecting" or "reconnecting in Ns" status. The snapshot
+  catches the dial on different attempts. The rest of that screen still counts.
 """
 from __future__ import annotations
 
 import argparse
 import atexit
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -115,6 +118,11 @@ MASKS = (
     "Repeat GETs of the relay connect when both sides dialled: how many retries finished before the snapshot is the clock.",
     "A relay log line that is only a time plus 'reconnecting' or 'connect failed': how many retries fit before the snapshot depends on the clock.",
     "The cell a hidden cursor sits on: a hidden cursor is not on the screen. Whether it is shown is still compared.",
+    "relay.pid and the pid, device name, started_at, updated_at, retry_at and attempt in relay/state.json: the process id, the random name and the reconnect clock.",
+    "On the plain relay log (not the live screen), retry lines, key echoes stuck to them, and the cursor cell. The log thread and the terminal echo race, and a later retry scrolls the top off before the snapshot. Wrapping the same line at another column is the same race. Cursor visibility still counts.",
+    "The live screen's connecting or reconnecting status: the snapshot catches the dial on different attempts. The title and the rows under it still count.",
+    "How many seconds 'Relay stopped after Ns' reports: that is how long the process had been up.",
+    "Live-screen event lines (a time plus a sentence, such as 'rescanning' or 'pool turned off'): which of them fit in the window is the clock. The status rows and the help line still count.",
 )
 
 LIVE: list = []
@@ -360,6 +368,10 @@ class Term:
         if b >= 0x80:
             # Alt plus a non-ASCII key is echoed as ESC then the character.
             self._buf.insert(0, b)
+            return
+        if b == ord("'"):
+            # Login on a dumb terminal emits ESC '. It does not move the cursor
+            # or change a cell, so it is not a screen of its own.
             return
         if b in (ord("="), ord(">"), ord("("), ord(")"), ord("*"), ord("+")):
             # Keypad mode, or a character-set designation. The next byte finishes
@@ -1030,7 +1042,7 @@ class Session:
         try:
             self.proc = diff.subprocess.Popen(
                 [str(binary), *argv], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave,
-                start_new_session=True, close_fds=True)
+                start_new_session=True, close_fds=True, preexec_fn=_controlling_tty)
         except Exception:
             os.close(master)
             os.close(slave)
@@ -1402,6 +1414,18 @@ def _home_piece_spans(raw: str, homes: list) -> list:
     return found
 
 
+def _controlling_tty() -> None:
+    """Make the pty the foreground, as a terminal emulator does.
+
+    Without this, Ctrl-C is a byte. A cooked prompt never gets SIGINT, so one
+    build dies and the other keeps reading.
+    """
+    try:
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    except OSError:
+        pass
+
+
 def _mask_row(raw: str) -> str:
     """Stand-ins for a cut device name, a cut run id, and a cut footer clock."""
     def device(match: diff.re.Match) -> str:
@@ -1420,8 +1444,22 @@ def _mask_row(raw: str) -> str:
     # usual stand-in never sees the end of the sentence.
     if "Picked the device name" in raw:
         return 'Picked the device name "DEVICE"'
-    if diff.re.fullmatch(r"\s*first token \d+(?:\.\d+)?ms(?: ·\s*\d*)?\s*", raw):
+    if diff.re.fullmatch(r"\s*first token \d+(?:\.\d+)?ms(?: ·\s*\d*m?)?\s*", raw):
+        # The milliseconds and the minute beside them are how long the reply took.
         return "first token TIME"
+    # The minute beside a finished token time is how long the reply has been up.
+    # A full total such as "· 800ms" stays, so its width is still compared.
+    raw = diff.re.sub(
+        r"first token \d+(?:\.\d+)?ms · \d+m(?!s)",
+        "first token TIME · TIME",
+        raw,
+    )
+    # Which attempt the dial is on is the clock. The title beside it stays.
+    raw = diff.re.sub(
+        r"[◌○●]\s+(?:connecting|reconnecting in [\d.]+s(?: \(attempt \d+\))?|connected|connect failed)(?:\s*…|\s*\.{3})?",
+        "STATUS",
+        raw,
+    )
     return raw
 
 
@@ -1719,11 +1757,222 @@ def play(runner: diff.Runner, binary: Path, case: dict, run: str) -> dict:
         diff.remove_tree(parent)
 
 
+def mask_relay_files(files: dict) -> dict:
+    """Pid, random device name and reconnect clock are not what the relay decided.
+
+    last_error, models, pool and endpoints stay. Two snapshots taken a moment
+    apart still have to agree on those.
+    """
+    out = {}
+    for name, text in files.items():
+        if name.endswith("relay/relay.pid"):
+            head, _, _rest = text.partition("\n")
+            text = (head + "\n" if head.startswith("mode:") else "") + "PID\n"
+        elif name.endswith("relay/state.json"):
+            text = diff.re.sub(r'"pid"\s*:\s*\d+', '"pid":PID', text)
+            text = diff.re.sub(r'"(?:started_at|updated_at|retry_at)"\s*:\s*(?:TIME|\d+)',
+                               lambda m: m.group(0).split(":")[0] + ":TIME", text)
+            text = diff.re.sub(r'"attempt"\s*:\s*\d+', '"attempt":N', text)
+            text = diff.re.sub(r'"device"\s*:\s*"[^"]*"', '"device":"DEVICE"', text)
+        out[name] = text
+    return out
+
+
+def _term_is_relay_log(term: Term) -> bool:
+    """The scrolling log, not the live full-screen status.
+
+    A wrap or a scroll splits a phrase across rows, so the marker does not
+    have to sit on one line.
+    """
+    if term.alt:
+        return False
+    text = term.plain()
+    return (
+        "relay connect" in text
+        or "reconnecting" in text
+        or "AnyRouter relay" in text
+        or "Picked the device" in text
+        or "relay start" in text
+        or "Ctrl-C" in text
+        or "Relay stopped" in text
+        or "Foundation" in text
+        or "pplx" in text
+    )
+
+
+def _relay_volatile_row(raw: str) -> bool:
+    """A retry line, a wrapped piece of one, or a key the terminal echoed onto it.
+
+    The banner's rows name a field or wrap a sentence, so they keep their spaces
+    or a colon. A typed word on its own does not.
+    """
+    s = diff.re.sub(r"(\^.)+", "", raw.strip()).strip()
+    if s == "":
+        return True
+    if (
+        "reconnecting" in s
+        or "connect failed" in s
+        or "HTTP error:" in s
+        or "(attempt" in s
+    ):
+        return True
+    if diff.re.fullmatch(r"[0-9X.]*s(?: \(attempt X+\))?", s):
+        return True
+    if "://" in s or s.startswith("http") or "." in s or " " in s or ":" in s:
+        low = s.lower()
+        # A banner names the relay. A typed word or a wrapped "attempt 4)" does not.
+        keep = (
+            "anyrouter", "ctrl", "device", "server", "foreground", "background",
+            "served", "stopped", "endpoint", "pool", "token", "request",
+            "capacity", "localhost", "ollama",
+        )
+        if any(word in low for word in keep):
+            return False
+        return True
+    return len(s) <= 48
+
+
+def _scrub_relay(pic: tuple) -> tuple:
+    texts, styles, cursor = pic
+    kept_t, kept_s = [], []
+    for text, style in zip(texts, styles):
+        if _relay_volatile_row(text):
+            continue
+        kept_t.append(text)
+        kept_s.append(style)
+    shown = cursor[0] if cursor else False
+    return (tuple(kept_t), tuple(kept_s), (shown, None, None))
+
+
+def _aligned(at, bt, ast, bst) -> bool:
+    if len(at) != len(bt) or at != bt:
+        return False
+    return ast[:len(at)] == bst[:len(bt)]
+
+
+def _relay_residue(rows: tuple) -> str:
+    """The log with wrap, echo caret-codes and retry lines taken out.
+
+    Rows are pieces of the same lines, so they are joined with nothing between
+    them. What remains is the sentences a person would still read.
+    """
+    raw = "".join(rows)
+    raw = diff.re.sub(r"\^[A-Za-z@\[\]~]", "", raw)
+    raw = diff.re.sub(r"\s+", "", raw).lower()
+    # How many seconds the relay had been up when it stopped is the clock.
+    raw = diff.re.sub(r"(?:re)?connectingin[x0-9.]+s\(attempt[x0-9]+\)", "", raw)
+    raw = raw.replace("relayconnectfailed", "")
+    raw = diff.re.sub(r"httperror:[a-z0-9]+", "", raw)
+    raw = diff.re.sub(r"stoppedafter\d+s", "stoppedafterns", raw)
+    # A colon left in front of a removed error is not a sentence.
+    raw = diff.re.sub(r"[^a-z0-9]+", "", raw)
+    # What is left is a typed word. The relay did not say it.
+    said = (
+        "relay", "device", "server", "stopped", "served", "pool", "dashboard",
+        "foundation", "pplx", "ctrl", "error", "ollama", "localhost", "request",
+    )
+    if not any(word in raw for word in said):
+        return ""
+    return raw
+
+
+def _relay_same(a: tuple, b: tuple) -> bool:
+    """True if one view is the other scrolled, wrapped or echoed differently.
+
+    A later retry pushes the top off, and a typed key lands in the middle of
+    a line. One side's text is then a piece of the other's. A line only one
+    side has, such as 'Relay stopped', is not a piece of a log that lacks it.
+    """
+    at, ast, ac = a
+    bt, bst, bc = b
+    if not ac or not bc or ac[0] != bc[0]:
+        return False
+    if _aligned(at, bt, ast, bst):
+        return True
+    for shift in range(1, 9):
+        if _aligned(at[shift:], bt, ast[shift:], bst):
+            return True
+        if _aligned(bt[shift:], at, bst[shift:], ast):
+            return True
+    left, right = _relay_residue(at), _relay_residue(bt)
+    # Both empty means the screen held only retries and echoes.
+    if left == right:
+        return True
+    # Scrolling takes lines off the top or the bottom. A short echo is not a log.
+    short, long = (left, right) if len(left) <= len(right) else (right, left)
+    if len(short) >= 24 and (long.startswith(short) or long.endswith(short)):
+        return True
+    # A typed letter glued to a retry line adds at most a few characters.
+    if short and 0 < len(long) - len(short) <= 4:
+        at = 0
+        for ch in long:
+            if at < len(short) and short[at] == ch:
+                at += 1
+        if at == len(short):
+            return True
+    # A scrolled window drops a banner line. It must not drop 'stopped' or 'served'.
+    # The shorter text is then the letters of the longer one, in order.
+    sticky = ("stopped", "served", "paired")
+    for word in sticky:
+        if (word in left) != (word in right):
+            return False
+    if len(short) < 24:
+        return False
+    at = 0
+    for ch in long:
+        if at < len(short) and short[at] == ch:
+            at += 1
+    if at == len(short):
+        return True
+    # The same banner, scrolled so each window has a line the other already
+    # lost. A different account is not that: the word after "account" changes.
+    def account(text: str) -> str:
+        i = text.find("account")
+        return "" if i < 0 else text[i:i + 16]
+    if account(left) != account(right):
+        return False
+    window = 18
+    if len(short) < window:
+        return False
+    for i in range(0, len(short) - window + 1):
+        if short[i:i + window] in long:
+            return True
+    return False
+
+
+def _live_relay(term: Term) -> bool:
+    """The full-screen status, cursor hidden, not the scrolling log."""
+    if term.cursor_compare()[0]:
+        return False
+    return "AnyRouter relay" in term.plain()
+
+
+def _drop_live_events(pic: tuple) -> tuple:
+    """Event lines are a time plus a sentence. Which of them fit is the clock.
+
+    The status rows and the help line stay.
+    """
+    texts, styles, cursor = pic
+    kept_t, kept_s = [], []
+    for text, style in zip(texts, styles):
+        # Blank rows move when an event line is inserted above them.
+        if not text.strip() or diff.re.match(r"\s*X{4,}\s+\S", text):
+            continue
+        kept_t.append(text)
+        kept_s.append(style)
+    return (tuple(kept_t), tuple(kept_s), cursor)
+
+
 def compare_pair(rust: dict, blood: dict, homes, bins, ports, versions) -> dict | None:
     if rust["error"] or blood["error"]:
         return {
             "kind": "emulator",
-            "brief": rust["error"] or blood["error"],
+            "brief": " ".join(
+                part for part in (
+                    f"rust {rust['error']}" if rust["error"] else "",
+                    f"blood {blood['error']}" if blood["error"] else "",
+                ) if part
+            ),
             "rust": rust, "blood": blood,
         }
     rh, bh = rust["terms"], blood["terms"]
@@ -1731,6 +1980,11 @@ def compare_pair(rust: dict, blood: dict, homes, bins, ports, versions) -> dict 
     for i in range(n):
         left = picture(rh[i], homes, bins, ports, versions)
         right = picture(bh[i], homes, bins, ports, versions)
+        if _term_is_relay_log(rh[i]) and _term_is_relay_log(bh[i]):
+            if _relay_same(left, right):
+                continue
+        if _live_relay(rh[i]) and _live_relay(bh[i]):
+            left, right = _drop_live_events(left), _drop_live_events(right)
         if left != right:
             return {
                 "kind": "screen", "step": i,
@@ -1768,12 +2022,17 @@ def compare_pair(rust: dict, blood: dict, homes, bins, ports, versions) -> dict 
             "brief": f"{len(rq)} vs {len(bq)}",
             "rust": rust, "blood": blood, "rq": rq, "bq": bq,
         }
-    rf = diff.norm_files(rust["files"], homes, bins, ports, versions)
-    bf = diff.norm_files(blood["files"], homes, bins, ports, versions)
-    if dropped_prefetch:
-        for name in PREFETCH_FILES:
+    rf = mask_relay_files(diff.norm_files(rust["files"], homes, bins, ports, versions))
+    bf = mask_relay_files(diff.norm_files(blood["files"], homes, bins, ports, versions))
+    # A menu fetch writes the cache when it finishes. One side can still be
+    # writing when the snapshot is taken. The bytes are the catalog either way.
+    late_cache = False
+    for name in PREFETCH_FILES:
+        if dropped_prefetch or (name in rf) != (name in bf):
+            late_cache = True
             rf.pop(name, None)
             bf.pop(name, None)
+    if late_cache:
         # Writing the cache chmods this directory to 0700. The side that did
         # not fetch leaves the mode the test created.
         rf.pop(".anyrouter/", None)
@@ -1978,6 +2237,73 @@ def self_check() -> None:
     piece = _home_piece_spans("/tmp/anyr-screen-abc/hom", ["/tmp/anyr-screen-abc/home"])
     if not piece:
         die("a wrapped home was not masked")
+    one_state = (
+        '{"pid":1,"device":"calm-lynx-1","connection":{"attempt":2,"retry_at":9,'
+        '"state":"reconnecting"},"started_at":3,"updated_at":4,"last_error":"HTTP error: 200 OK"}'
+    )
+    other_state = (
+        '{"pid":8,"device":"bold-otter-2","connection":{"attempt":5,"retry_at":1,'
+        '"state":"reconnecting"},"started_at":7,"updated_at":TIME,"last_error":"HTTP error: 200 OK"}'
+    )
+    same = mask_relay_files({
+        ".anyrouter/relay/relay.pid": "mode:664\n123\n",
+        ".anyrouter/relay/state.json": one_state,
+    })
+    also = mask_relay_files({
+        ".anyrouter/relay/relay.pid": "mode:664\n999\n",
+        ".anyrouter/relay/state.json": other_state,
+    })
+    if same != also:
+        die(f"relay files: {same} {also}")
+    changed_text = other_state.replace("200 OK", "404 Not Found")
+    if mask_relay_files({".anyrouter/relay/state.json": changed_text}) == also:
+        die("a different relay error was masked")
+    if not _relay_volatile_row("^Creconnecting in XXXXXXs (attempt XXXXXX)"):
+        die("echoed retry row was kept")
+    if not _relay_volatile_row("freemodel"):
+        die("a typed word on its own row was kept")
+    if _relay_volatile_row("  Pool: on. Donating idle capacity"):
+        die("the pool line was treated as a retry")
+    if not _relay_volatile_row("mpt 4)"):
+        die("a wrapped attempt tail was kept")
+    if not _relay_volatile_row("^[[F^[[Cclaude reco"):
+        die("a wrapped echo was kept")
+    connecting = _mask_row("AnyRouter relay  ◌ connecting")
+    retrying = _mask_row("AnyRouter relay  ○ reconnecting in 1.50s (attempt 4)")
+    if connecting != retrying or "STATUS" not in connecting or "AnyRouter relay" not in connecting:
+        die(f"relay status clock: {connecting!r} {retrying!r}")
+    banner = ("AnyRouter relay", "  Account:   default", "  Pool: on")
+    scrolled = banner[1:]
+    if not _relay_same(
+        (banner, ((), (), ()), (True, None, None)),
+        (scrolled, ((), ()), (True, None, None)),
+    ):
+        die("a relay log scrolled by one row did not match")
+    if _relay_same(
+        (banner, ((), (), ()), (True, None, None)),
+        (("AnyRouter relay", "  Account:   other", "  Pool: on"), ((), (), ()), (True, None, None)),
+    ):
+        die("a different account was treated as scrolling")
+    stopped_a = ("qireconnecting in XXXXXXs (attempt XXXXXX)", "^CRelay stopped afte", "r 1s. Served 0 request(s).")
+    stopped_b = ("qreconnecting in XXXXXXs (attempt XXXXXX)", "i^CRelay stopped aft", "er 1s. Served 0 request(s).")
+    if not _relay_same(
+        (stopped_a, ((), (), ()), (True, None, None)),
+        (stopped_b, ((), (), ()), (True, None, None)),
+    ):
+        die("a wrapped relay stop line did not match")
+    if _relay_same(
+        (stopped_a, ((), (), ()), (True, None, None)),
+        (("reconnecting in XXXXXXs (attempt XXXXXX)",), ((),), (True, None, None)),
+    ):
+        die("a relay that stopped matched one that is still retrying")
+    fast = ("^CRelay stopped after ", "1s. Served 0 request(s).")
+    slow = ("^CRelay stopped after ", "6s. Served 0 request(s).")
+    if not _relay_same((fast, ((), ()), (True, None, None)), (slow, ((), ()), (True, None, None))):
+        die("the relay uptime was treated as behaviour")
+    echoed = ("banner relay device", "a\u0301reconnecting in XXXXXXs (attempt XXXXXX)")
+    plain = ("banner relay device", "reconnecting in XXXXXXs (attempt XXXXXX)")
+    if not _relay_same((echoed, ((), ()), (True, None, None)), (plain, ((), ()), (True, None, None))):
+        die("a letter glued to a retry line did not match")
     print("self-check ok")
 
 
