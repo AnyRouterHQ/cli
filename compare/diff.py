@@ -72,6 +72,10 @@ KEY_RE = re.compile(r"sk-ar-v1-[A-Za-z0-9_-]+")
 AK_RE = re.compile(r"\bak_[A-Za-z0-9_-]+")
 RK_RE = re.compile(r"\brk_[A-Za-z0-9_-]+")
 RUN_RE = re.compile(r"/api/r/([0-9a-f]{6,})")
+# One separator, or two backslashes when the path sits in TOML or JSON.
+LAUNCH_DIR_RE = re.compile(r"(?:\\\\|[\\/])run(?:\\\\|[\\/])\d+(?:\\\\|[\\/])")
+# The words between ": " and " (os error N)", plus the number. Windows only.
+OS_ERROR_RE = re.compile(r": [^:\n]* \(os error \d+\)")
 
 # Fixed replies. scripts/smoke_mock.py is the model; this one also records
 # the request and answers the paths the CLI actually calls.
@@ -1666,8 +1670,14 @@ def normalise(text: str, homes: list[str], bins: list[str], ports: list[int], ve
     # saved field are the same; only the name changes.
     text = re.sub(r'(Picked the device name ")[^"]+(")', r"\1DEVICE\2", text)
     text = re.sub(r"(relay_device_name: )[^\n]+", r"\1DEVICE", text)
-    # A launch writes its files under the process id.
-    text = re.sub(r"[\\/]run[\\/]\d+[\\/]", "/run/PID/", text)
+    # A launch writes its files under the process id. TOML and JSON write a
+    # backslash twice, so the folder is \run\pid\ or \\run\\pid\\.
+    text = LAUNCH_DIR_RE.sub("/run/PID/", text)
+    # Windows names an OS error in its own words. Blood has no such text, and
+    # it maps 193 and 216 (not a program) to 5. The words and the number are
+    # not a difference. Anything before the last ": " stays.
+    if WINDOWS:
+        text = OS_ERROR_RE.sub(": OS (os error N)", text)
     # The client times the reply. The mock's body is fixed; this field is not.
     text = re.sub(r'("total_ms"\s*:\s*)\d+', r"\1TIME", text)
     text = re.sub(r'("latency_ms"\s*:\s*)\d+', r"\1TIME", text)
@@ -2144,6 +2154,26 @@ def self_check() -> None:
     for need in ("command: anyr models --json", "exit: rust=0 blood=1", "stdout:", "stderr:", "requests:", "files:"):
         if need not in sample:
             die(f"report missing {need}")
+    # TOML and JSON write each backslash twice, so the launch folder is \\run\\pid\\.
+    doubled_a = normalise(r"cfg=C:\\Temp\\home\\.anyrouter\\run\\1748\\anyr-fast.toml", [], [], [], [])
+    doubled_b = normalise(r"cfg=C:\\Temp\\home\\.anyrouter\\run\\7984\\anyr-fast.toml", [], [], [], [])
+    if doubled_a != doubled_b or "/run/PID/" not in doubled_a or "1748" in doubled_a:
+        die(f"doubled launch dir: {doubled_a} vs {doubled_b}")
+    plain = normalise(r"cfg=C:\Temp\home\.anyrouter\run\2120\anyr-code.toml", [], [], [], [])
+    if "/run/PID/" not in plain or "2120" in plain:
+        die(f"plain launch dir: {plain}")
+    # Windows' own sentence and Blood's, including a code Blood remaps to 5.
+    rust_err = 'Could not start "../x": The system cannot find the file specified. (os error 2)\n'
+    blood_err = 'Could not start "../x": No such file or directory (os error 2)\n'
+    bad_exe = 'Could not start "pi.EXE": This version of %1 is not compatible with the version of Windows you\'re running. Check your computer\'s system information and then contact the software publisher. (os error 216)\n'
+    blood_exe = 'Could not start "pi.EXE": Input/output error (os error 5)\n'
+    if OS_ERROR_RE.sub(": OS (os error N)", rust_err) != OS_ERROR_RE.sub(": OS (os error N)", blood_err):
+        die("os error words still differ")
+    if OS_ERROR_RE.sub(": OS (os error N)", bad_exe) != OS_ERROR_RE.sub(": OS (os error N)", blood_exe):
+        die("bad exe code still differs")
+    kept = OS_ERROR_RE.sub(": OS (os error N)", "error: cannot read 你好: No such file or directory (os error 2)\n")
+    if not kept.startswith("error: cannot read 你好: OS (os error N)"):
+        die(f"os error mask ate the subject: {kept}")
     print("self-check ok")
 
 
