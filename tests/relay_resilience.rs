@@ -202,6 +202,159 @@ fn serve_target(mut stream: TcpStream, a: Answer, hangups: &Mutex<Vec<Option<Dur
     }
 }
 
+/// Where a slow model sits when the caller hangs up: still thinking before the
+/// status line, or quiet after the first chunk of the body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    BeforeHead,
+    AfterChunk,
+}
+
+/// Like `target`, but the completion sits in `hold` until the relay hangs up
+/// (noticed on the socket, not on the next write) or eight seconds pass.
+/// `calls` counts POSTs whose headers have been read. `cancelled` is set by
+/// the test as it sends the cancel frame, so a hangup can be timed from it.
+fn holding_target(
+    hold: Hold,
+) -> (
+    Target,
+    Arc<std::sync::atomic::AtomicUsize>,
+    Arc<Mutex<Option<Instant>>>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let hangups: Arc<Mutex<Vec<Option<Duration>>>> = Arc::default();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cancelled: Arc<Mutex<Option<Instant>>> = Arc::default();
+    let hangups_in = Arc::clone(&hangups);
+    let calls_in = Arc::clone(&calls);
+    let cancelled_in = Arc::clone(&cancelled);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let hangups = Arc::clone(&hangups_in);
+            let calls = Arc::clone(&calls_in);
+            let cancelled = Arc::clone(&cancelled_in);
+            std::thread::spawn(move || serve_holding(stream, hold, &hangups, &calls, &cancelled));
+        }
+    });
+    (Target { url, hangups }, calls, cancelled)
+}
+
+/// True when the relay has closed its side. A blocking write would not notice
+/// until the model next speaks, which is the whole gap these tests cover.
+fn peer_closed(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 1];
+    let closed = match stream.peek(&mut buf) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::Interrupted
+        ),
+    };
+    let _ = stream.set_nonblocking(false);
+    closed
+}
+
+/// Wait out `limit`, recording a hangup as soon as the relay closes. The
+/// recorded time is how long the model sat after the request was in hand.
+fn wait_for_close(
+    stream: &TcpStream,
+    hangups: &Mutex<Vec<Option<Duration>>>,
+    slot: usize,
+    started: Instant,
+    cancelled: &Mutex<Option<Instant>>,
+    limit: Duration,
+) -> bool {
+    while started.elapsed() < limit {
+        if peer_closed(stream) {
+            let lag = cancelled
+                .lock()
+                .unwrap()
+                .map(|t| t.elapsed())
+                .unwrap_or_else(|| started.elapsed());
+            hangups.lock().unwrap()[slot] = Some(lag);
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+fn serve_holding(
+    mut stream: TcpStream,
+    hold: Hold,
+    hangups: &Mutex<Vec<Option<Duration>>>,
+    calls: &std::sync::atomic::AtomicUsize,
+    cancelled: &Mutex<Option<Instant>>,
+) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let mut len = 0usize;
+    loop {
+        let mut h = String::new();
+        if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+            break;
+        }
+        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+            len = v.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = vec![0u8; len];
+    let _ = reader.read_exact(&mut body);
+    if line.starts_with("GET") {
+        let models = r#"{"data":[{"id":"stub-model"}]}"#;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{models}",
+            models.len()
+        );
+        return;
+    }
+    let slot = {
+        let mut h = hangups.lock().unwrap();
+        h.push(None);
+        h.len() - 1
+    };
+    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let started = Instant::now();
+    if hold == Hold::AfterChunk {
+        let head =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        let chunk = format!("data: {}\n\n", "a".repeat(16));
+        if stream.write_all(head.as_bytes()).is_err() || stream.write_all(chunk.as_bytes()).is_err()
+        {
+            hangups.lock().unwrap()[slot] = Some(started.elapsed());
+            return;
+        }
+    }
+    if wait_for_close(
+        &stream,
+        hangups,
+        slot,
+        started,
+        cancelled,
+        Duration::from_secs(8),
+    ) {
+        return;
+    }
+    // Still open: the cancel never reached the socket. Say so with a body.
+    let late =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\ndata: late\n\n";
+    if stream.write_all(late.as_bytes()).is_err() {
+        hangups.lock().unwrap()[slot] = Some(started.elapsed());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Mock cloud
 // ---------------------------------------------------------------------------
@@ -676,9 +829,77 @@ fn h_a_cancel_in_mid_reply_hangs_up_on_the_local_server() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// (c) cloud unreachable, then back
-// ---------------------------------------------------------------------------
+/// WHY: a cancel that arrives before the status line. The model is blocked in
+/// its own work and will not write, so the relay has to close the socket.
+#[test]
+fn h_a_cancel_before_the_headers_hangs_up_on_the_local_server() {
+    assert_cancel_while_held(Hold::BeforeHead, false);
+}
+
+/// WHY: a cancel that arrives while the model is silent mid-body. Nothing is
+/// readable, so a check between reads never runs.
+#[test]
+fn h_a_cancel_during_a_silent_body_hangs_up_on_the_local_server() {
+    assert_cancel_while_held(Hold::AfterChunk, true);
+}
+
+fn assert_cancel_while_held(hold: Hold, saw_chunk: bool) {
+    let (local, calls, cancelled) = holding_target(hold);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let calls_in = Arc::clone(&calls);
+    let cancelled_in = Arc::clone(&cancelled);
+    let cloud = Cloud::start(move |n, mut ws| {
+        greet(&mut ws);
+        if n == 0 {
+            send_request(&mut ws, "req-1", true);
+            if saw_chunk {
+                let started = frames_for(&mut ws, Duration::from_secs(2));
+                let _ = tx.lock().unwrap().send(started);
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while calls_in.load(std::sync::atomic::Ordering::SeqCst) == 0
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            *cancelled_in.lock().unwrap() = Some(Instant::now());
+            ws.send(Message::text(r#"{"type":"cancel","id":"req-1"}"#))
+                .unwrap();
+            // What was queued before the cancel arrives first.
+            frames_for(&mut ws, Duration::from_millis(300));
+            let after = frames_for(&mut ws, Duration::from_secs(1));
+            let _ = tx.lock().unwrap().send(after);
+        }
+        idle(ws);
+    });
+    let relay = Relay::start(&bin(), &cloud.url(), &local.url, "1");
+    if saw_chunk {
+        let started = rx
+            .recv_timeout(Duration::from_secs(15))
+            .unwrap_or_else(|e| panic!("no reply: {e}\n{}", relay.log()));
+        assert!(
+            types_for(&started, "req-1").contains(&"chunk"),
+            "{started:?}\n{}",
+            relay.log()
+        );
+    }
+    let after = rx
+        .recv_timeout(Duration::from_secs(15))
+        .unwrap_or_else(|e| panic!("no reply: {e}\n{}", relay.log()));
+    assert_eq!(
+        types_for(&after, "req-1"),
+        Vec::<&str>::new(),
+        "frames after the cancel: {after:?}\n{}",
+        relay.log()
+    );
+    let hangups = local.hangups_within(Duration::from_secs(2));
+    assert!(
+        matches!(hangups.as_slice(), [Some(d)] if *d < Duration::from_secs(1)),
+        "the local model call kept running: {hangups:?}\n{}",
+        relay.log()
+    );
+}
 
 /// WHY: an outage of a minute or two must end in a reconnect on its own,
 /// within one capped backoff step of the cloud coming back.

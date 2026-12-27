@@ -1280,16 +1280,171 @@ fn body_for_target(target: &Target, body: &str) -> Result<String, String> {
 // Local request handling (worker threads)
 // ---------------------------------------------------------------------------
 
+/// Cancel flag plus the socket ureq is using, so one trip closes both.
+/// The socket is filled in when the dial succeeds, including a dial that
+/// was already cancelled.
+struct Cancel {
+    stop: AtomicBool,
+    sock: Mutex<Option<std::net::TcpStream>>,
+}
+
+impl Cancel {
+    fn fresh() -> Arc<Self> {
+        Arc::new(Self {
+            stop: AtomicBool::new(false),
+            sock: Mutex::new(None),
+        })
+    }
+
+    #[cfg(test)]
+    fn raised() -> Arc<Self> {
+        let cancel = Self::fresh();
+        cancel.stop.store(true, Ordering::SeqCst);
+        cancel
+    }
+
+    fn tripped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Mark cancelled and shut the local socket, if the dial has one yet.
+    fn trip(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.shut();
+    }
+
+    fn arm(&self, sock: std::net::TcpStream) {
+        let mut slot = self.sock.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(sock);
+        if self.tripped() {
+            self.shut_locked(&mut slot);
+        }
+    }
+
+    fn shut(&self) {
+        let mut slot = self.sock.lock().unwrap_or_else(|e| e.into_inner());
+        self.shut_locked(&mut slot);
+    }
+
+    fn shut_locked(&self, slot: &mut Option<std::net::TcpStream>) {
+        if let Some(sock) = slot.take() {
+            let _ = sock.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// Dial `netloc` ourselves and hand ureq a loopback splice, so `cancel` can
+/// close the real socket. A failed dial returns the resolved addresses and
+/// ureq connects on its own, which keeps its error text.
+fn dial_for_cancel(
+    netloc: &str,
+    cancel: &Arc<Cancel>,
+) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    use std::net::{TcpListener, ToSocketAddrs};
+    let addrs: Vec<_> = netloc.to_socket_addrs()?.collect();
+    let Some(outer) = dial_one(&addrs) else {
+        return Ok(addrs);
+    };
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener,
+        Err(_) => return Ok(addrs),
+    };
+    let local = match listener.local_addr() {
+        Ok(addr) => addr,
+        Err(_) => return Ok(addrs),
+    };
+    if let Ok(cloned) = outer.try_clone() {
+        cancel.arm(cloned);
+    }
+    let hooked = Arc::clone(cancel);
+    if std::thread::Builder::new()
+        .name("relay-bridge".into())
+        .spawn(move || bridge(listener, outer, &hooked))
+        .is_err()
+    {
+        cancel.shut();
+        return Ok(addrs);
+    }
+    Ok(vec![local])
+}
+
+fn dial_one(addrs: &[std::net::SocketAddr]) -> Option<std::net::TcpStream> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let multiple = addrs.len() > 1;
+    for addr in addrs {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let mut timeout = if multiple { left / 2 } else { left };
+        if timeout.is_zero() {
+            timeout = Duration::from_millis(1);
+        }
+        if let Ok(stream) = std::net::TcpStream::connect_timeout(addr, timeout) {
+            return Some(stream);
+        }
+    }
+    None
+}
+
+/// One accepted ureq connection, bytes copied both ways. A peer that is not
+/// loopback is ignored. Accept gives up after 15s, or sooner if cancelled.
+fn bridge(listener: std::net::TcpListener, mut outer: std::net::TcpStream, cancel: &Cancel) {
+    let _ = listener.set_nonblocking(true);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut local = loop {
+        if cancel.tripped() {
+            return;
+        }
+        match listener.accept() {
+            Ok((stream, peer)) if peer.ip().is_loopback() => break stream,
+            Ok(_) => {}
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return,
+        }
+    };
+    drop(listener);
+    let _ = local.set_nonblocking(false);
+    let mut from_ureq = match local.try_clone() {
+        Ok(stream) => stream,
+        Err(_) => return,
+    };
+    let mut to_model = match outer.try_clone() {
+        Ok(stream) => stream,
+        Err(_) => return,
+    };
+    let outward = std::thread::Builder::new()
+        .name("relay-bridge-out".into())
+        .spawn(move || {
+            let _ = std::io::copy(&mut from_ureq, &mut to_model);
+            let _ = to_model.shutdown(std::net::Shutdown::Write);
+        });
+    let Ok(outward) = outward else {
+        return;
+    };
+    let _ = std::io::copy(&mut outer, &mut local);
+    let _ = local.shutdown(std::net::Shutdown::Write);
+    let _ = outward.join();
+}
+
 /// Forward one request frame to the local target and stream the response back
 /// as head/chunk/done frames through `tx`. Chunks are enqueued as soon as they
 /// are read from the local response — never buffered whole, so SSE (or any
 /// streamed body) round-trips incrementally. Runs on its own thread; `cancel`
-/// flips the flag and the stream loop bails between reads.
+/// closes the socket to the local server, so a blocked read wakes up.
 fn handle_request(
     tx: &mpsc::SyncSender<ClientFrame>,
     frame: &RequestFrame,
     target: &str,
-    cancel: &AtomicBool,
+    cancel: &Arc<Cancel>,
 ) {
     let path = if frame.path.starts_with('/') {
         frame.path.clone()
@@ -1299,10 +1454,13 @@ fn handle_request(
     let url = format!("{}{}", target.trim_end_matches('/'), path);
 
     // Connect fast, tolerate slow generation: no overall cap, generous idle
-    // gap between body reads.
+    // gap between body reads. The resolver owns the TCP socket so a cancel
+    // can shut it while ureq is blocked in a read.
+    let hooked = Arc::clone(cancel);
     let agent = crate::http::builder_for(&url)
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(300))
+        .resolver(move |netloc: &str| dial_for_cancel(netloc, &hooked))
         .build();
 
     let resp = match agent
@@ -1330,7 +1488,7 @@ fn handle_request(
             });
             return;
         }
-        Err(_) if cancel.load(Ordering::SeqCst) => return, // cancelled — no frame
+        Err(_) if cancel.tripped() => return, // cancelled — no frame
         Err(err) => {
             let message = err.to_string();
             vlog(&format!("request {} failed: {message}", frame.id));
@@ -1354,7 +1512,7 @@ fn handle_request(
     let mut buf = [0u8; 8192];
     let mut pending: Vec<u8> = Vec::new();
     loop {
-        if cancel.load(Ordering::SeqCst) {
+        if cancel.tripped() {
             return; // cancelled by cloud — stop relaying
         }
         match reader.read(&mut buf) {
@@ -1377,7 +1535,7 @@ fn handle_request(
                 }
             }
             Err(err) => {
-                if !cancel.load(Ordering::SeqCst) {
+                if !cancel.tripped() {
                     let message = err.to_string();
                     vlog(&format!(
                         "request {} failed mid-stream: {message}",
@@ -1392,7 +1550,7 @@ fn handle_request(
             }
         }
     }
-    if !pending.is_empty() && !cancel.load(Ordering::SeqCst) {
+    if !pending.is_empty() && !cancel.tripped() {
         let data = String::from_utf8_lossy(&pending).into_owned();
         let _ = tx.send(ClientFrame::Chunk {
             id: frame.id.clone(),
@@ -1411,9 +1569,9 @@ fn handle_request(
 fn handle_foundation_request(
     tx: &mpsc::SyncSender<ClientFrame>,
     frame: &RequestFrame,
-    cancel: &AtomicBool,
+    cancel: &Cancel,
 ) {
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.tripped() {
         return;
     }
     if !frame.path.is_empty() && !frame.path.contains("chat/completions") {
@@ -1435,7 +1593,7 @@ fn handle_foundation_request(
     };
     let tx = tx.clone();
     let id = frame.id.clone();
-    foundation::run_foundation_model(&mut session, cancel, move |event| {
+    foundation::run_foundation_model(&mut session, &cancel.stop, move |event| {
         if matches!(&event, foundation::FmEvent::Error(_)) {
             vlog(&format!("request {id} failed"));
         }
@@ -1773,7 +1931,7 @@ struct ConnState {
     tx: mpsc::SyncSender<ClientFrame>,
     rx: Receiver<ClientFrame>,
     /// Cancel flags keyed by request id; `cancel` frames flip them.
-    in_flight: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
+    in_flight: Arc<Mutex<BTreeMap<String, Arc<Cancel>>>>,
     /// Counters the status screen and state file show.
     stats: Arc<Stats>,
     /// True once pool comes from the user, not the default: only then does
@@ -2058,7 +2216,7 @@ fn serve_connection(
                     }
                     Some(ServerFrame::Cancel(id)) => {
                         if let Some(flag) = lock_in_flight(&state.in_flight).remove(&id) {
-                            flag.store(true, Ordering::SeqCst);
+                            flag.trip();
                             tokens.remove(&id);
                             state.stats.finish_request(false);
                         }
@@ -2107,8 +2265,8 @@ fn short_id(s: &str, max_chars: usize) -> String {
 /// Spawn a worker thread for one incoming request frame and register its
 /// cancel flag. `target` is the base URL of the endpoint that owns the model.
 fn lock_in_flight(
-    map: &Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
-) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<AtomicBool>>> {
+    map: &Arc<Mutex<BTreeMap<String, Arc<Cancel>>>>,
+) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Cancel>>> {
     map.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -2120,7 +2278,7 @@ fn spawn_request(
     frame: RequestFrame,
     target: String,
 ) -> Result<(), ClientFrame> {
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = Cancel::fresh();
     let id = frame.id.clone();
     lock_in_flight(&state.in_flight).insert(id.clone(), Arc::clone(&cancel));
     let tx = state.tx.clone();
@@ -2142,13 +2300,13 @@ fn spawn_request(
 /// Spawn a worker thread for one incoming request frame served by the
 /// in-process Apple system model and register its cancel flag.
 fn spawn_foundation_request(state: &ConnState, frame: RequestFrame) -> Result<(), ClientFrame> {
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = Cancel::fresh();
     let id = frame.id.clone();
     lock_in_flight(&state.in_flight).insert(id.clone(), Arc::clone(&cancel));
     let tx = state.tx.clone();
     match std::thread::Builder::new()
         .name(format!("relay-req-{}", short_id(&id, 8)))
-        .spawn(move || handle_foundation_request(&tx, &frame, &cancel))
+        .spawn(move || handle_foundation_request(&tx, &frame, cancel.as_ref()))
     {
         Ok(_) => Ok(()),
         Err(err) => {
@@ -2163,10 +2321,10 @@ fn spawn_foundation_request(state: &ConnState, frame: RequestFrame) -> Result<()
 
 /// Cancel every request still running on a finished socket and return their
 /// ids.
-fn abort_in_flight(in_flight: &Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>) -> Vec<String> {
+fn abort_in_flight(in_flight: &Arc<Mutex<BTreeMap<String, Arc<Cancel>>>>) -> Vec<String> {
     let mut map = lock_in_flight(in_flight);
     for flag in map.values() {
-        flag.store(true, Ordering::SeqCst);
+        flag.trip();
     }
     std::mem::take(&mut *map).into_keys().collect()
 }
@@ -4350,7 +4508,7 @@ profiles:
             &tx,
             &req("r1", "/v1/chat/completions", "{}"),
             &target,
-            &AtomicBool::new(false),
+            &Cancel::fresh(),
         );
         let frames = drain(&rx);
         let _ = join.join();
@@ -4380,7 +4538,7 @@ profiles:
             &tx,
             &req("r2", "/v1/chat/completions", "{}"),
             &target,
-            &AtomicBool::new(false),
+            &Cancel::fresh(),
         );
         let frames = drain(&rx);
         let _ = join.join();
@@ -4409,7 +4567,7 @@ profiles:
             &tx,
             &req("r3", "/v1/chat/completions", "{}"),
             &target,
-            &AtomicBool::new(false),
+            &Cancel::fresh(),
         );
         let frames = drain(&rx);
         assert_eq!(frames.len(), 1, "expected a single Error frame");
@@ -4431,7 +4589,7 @@ profiles:
             &tx,
             &req("r4", "/v1/chat/completions", "{}"),
             &target,
-            &AtomicBool::new(true),
+            &Cancel::raised(),
         );
         let frames = drain(&rx);
         let _ = join.join();
@@ -4445,6 +4603,53 @@ profiles:
         );
     }
 
+    /// A bridge thread and its sockets must be gone once the request is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_hundred_requests_leave_no_extra_threads_or_fds() {
+        fn bridge_threads() -> usize {
+            let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
+                return 0;
+            };
+            tasks
+                .flatten()
+                .filter(|task| {
+                    std::fs::read_to_string(task.path().join("comm"))
+                        .map(|name| name.starts_with("relay-bridge"))
+                        .unwrap_or(false)
+                })
+                .count()
+        }
+        fn fds() -> usize {
+            std::fs::read_dir("/proc/self/fd")
+                .map(|d| d.count())
+                .unwrap_or(0)
+        }
+        let (target, join) = spawn_stub_target((0..200).map(|_| (200, "ok".into())).collect());
+        let before_fds = fds();
+        for i in 0..200 {
+            let (tx, _rx) = mpsc::sync_channel(OUTBOUND_QUEUE);
+            handle_request(
+                &tx,
+                &req(&format!("n{i}"), "/v1/chat/completions", "{}"),
+                &target,
+                &Cancel::fresh(),
+            );
+        }
+        let _ = join.join();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline && bridge_threads() > 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(bridge_threads(), 0, "bridge threads still running");
+        assert!(
+            fds() <= before_fds,
+            "open files {} after, {} before",
+            fds(),
+            before_fds
+        );
+    }
+
     #[test]
     fn utf8_split_body_round_trips() {
         let expected = "héllo 🚀".repeat(1000);
@@ -4454,7 +4659,7 @@ profiles:
             &tx,
             &req("r5", "/v1/chat/completions", "{}"),
             &target,
-            &AtomicBool::new(false),
+            &Cancel::fresh(),
         );
         let frames = drain(&rx);
         let _ = join.join();
@@ -5351,7 +5556,7 @@ profiles:
         handle_foundation_request(
             &tx,
             &req("r9", "/chat/completions", "not-json"),
-            &AtomicBool::new(false),
+            Cancel::fresh().as_ref(),
         );
         let frames = drain(&rx);
         match frames.as_slice() {
@@ -5369,7 +5574,7 @@ profiles:
         handle_foundation_request(
             &tx,
             &req("r10", "/v1/models", "{}"),
-            &AtomicBool::new(false),
+            Cancel::fresh().as_ref(),
         );
         let frames = drain(&rx);
         match frames.as_slice() {
@@ -5393,7 +5598,7 @@ profiles:
                 "/chat/completions",
                 r#"{"model":"foundation-model"}"#,
             ),
-            &AtomicBool::new(true),
+            Cancel::raised().as_ref(),
         );
         let frames = drain(&rx);
         assert!(
