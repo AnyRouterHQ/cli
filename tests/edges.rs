@@ -1,12 +1,12 @@
 //! Edges between a pipe and the two builds: non-blocking stdin, a full or
 //! closed stderr, and a large `models --json` on a non-blocking stdout.
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 mod common;
 
-use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -26,20 +26,11 @@ fn anyr(home: &std::path::Path) -> Command {
     cmd
 }
 
-/// Read end is non-blocking, which the child inherits.
-fn nonblocking_pipe() -> (OwnedFd, OwnedFd) {
-    let mut fds = [0; 2];
-    // CLOEXEC so the child does not keep the write end and wait forever for EOF.
-    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
-    let flags = unsafe { libc::fcntl(fds[0], libc::F_GETFL) };
-    assert!(flags >= 0);
-    assert_eq!(
-        unsafe { libc::fcntl(fds[0], libc::F_SETFL, flags | libc::O_NONBLOCK) },
-        0
-    );
-    let read = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-    let write = unsafe { OwnedFd::from_raw_fd(fds[1]) };
-    (read, write)
+/// (read end, write end). The read end is non-blocking, which the child inherits.
+fn nonblocking_pipe() -> (OwnedFd, UnixStream) {
+    let (read, write) = UnixStream::pair().unwrap();
+    read.set_nonblocking(true).unwrap();
+    (read.into(), write)
 }
 
 /// WHY: a prompt or `--data -` on a non-blocking pipe must wait for the bytes.
@@ -48,8 +39,7 @@ fn a_nonblocking_stdin_is_waited_for() {
     let dir = home();
     let (base, rx) = common::serve(vec![(200, r#"{"ok":true}"#.into())]);
 
-    let (read, write) = nonblocking_pipe();
-    let mut write = File::from(write);
+    let (read, mut write) = nonblocking_pipe();
     let child = anyr(&dir)
         .args(["api", "POST", "/x", "--data", "-", "--base-url", &base])
         .env("ANYROUTER_API_KEY", common::KEY)
@@ -71,8 +61,7 @@ fn a_nonblocking_stdin_is_waited_for() {
     let seen = rx.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!(seen.body.contains("\"a\""), "{}", seen.body);
 
-    let (read, write) = nonblocking_pipe();
-    let mut write = File::from(write);
+    let (read, mut write) = nonblocking_pipe();
     let started = Instant::now();
     let child = anyr(&dir)
         .args(["login", "--key", "-", "--base-url", "http://127.0.0.1:1"])
@@ -104,20 +93,24 @@ fn a_nonblocking_stdin_is_waited_for() {
 #[test]
 fn a_closed_or_full_stderr_keeps_the_exit_code() {
     let dir = home();
-    let full = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .unwrap();
-    let out = anyr(&dir)
-        .arg("nosuch")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(full)
-        .spawn()
-        .unwrap()
-        .wait_with_output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2), "full stderr");
+    // macOS has no /dev/full.
+    #[cfg(target_os = "linux")]
+    {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let out = anyr(&dir)
+            .arg("nosuch")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(full)
+            .spawn()
+            .unwrap()
+            .wait_with_output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "full stderr");
+    }
 
     let mut cmd = anyr(&dir);
     cmd.arg("nosuch")
@@ -138,7 +131,6 @@ fn a_closed_or_full_stderr_keeps_the_exit_code() {
 /// WHY: a large `models --json` into a non-blocking pipe must arrive whole.
 #[test]
 fn a_large_models_json_survives_a_nonblocking_pipe() {
-    use std::os::unix::net::UnixStream;
     let dir = home();
     // `name` is one of the fields the catalog keeps; a made-up field is dropped.
     let note = "n".repeat(200_000);
