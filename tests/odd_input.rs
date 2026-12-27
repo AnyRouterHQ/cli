@@ -364,3 +364,52 @@ fn a_reply_cut_off_in_the_middle_is_an_error() {
     let out = run(&["chat", "hi"], format!("{OK_HEAD}\r\n{done}"));
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
+
+/// A plain HTTP proxy on `host` that answers one request with a balance and
+/// reports the head it was sent. None when this machine has no such address.
+fn proxy_on(host: &str) -> Option<(String, std::sync::mpsc::Receiver<String>)> {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = std::net::TcpListener::bind(format!("{host}:0")).ok()?;
+    let at = listener.local_addr().unwrap().to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut head = String::new();
+        while reader.read_line(&mut head).unwrap_or(0) > 0 && !head.ends_with("\r\n\r\n") {}
+        let body = r#"{"data":{"balance":1}}"#;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = tx.send(head);
+    });
+    Some((at, rx))
+}
+
+/// The head a proxy named by `HTTP_PROXY={value}` saw for one request.
+/// The gateway name resolves nowhere, so only the proxy can answer.
+fn through_proxy(value: &str, seen: std::sync::mpsc::Receiver<String>) -> String {
+    let out = command(&home())
+        .env("HTTP_PROXY", value)
+        .args(["api", "/credits", "--key", KEY])
+        .args(["--base-url", "http://gateway.invalid/api"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{value}: {}", stderr(&out));
+    seen.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+}
+
+#[test]
+fn a_proxy_at_an_ipv6_address_is_used() {
+    let Some((at, seen)) = proxy_on("[::1]") else {
+        eprintln!("skipped: no IPv6 loopback");
+        return;
+    };
+    let head = through_proxy(&format!("http://{at}"), seen);
+    assert!(head.starts_with("GET http://gateway.invalid/api/v1/credits "), "{head}");
+}

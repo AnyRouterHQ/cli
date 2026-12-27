@@ -193,20 +193,42 @@ pub fn proxy_refusal_in(why: &str) -> Option<&str> {
         .map(|i| why[i..].trim_end_matches('.'))
 }
 
+/// The `[v6]:port` of a proxy named by an IPv6 address. ureq splits a proxy's
+/// host from its port at the first colon, so it would look up `[`.
+#[cfg(feature = "native")]
+fn ipv6_proxy(proxy: &str) -> Option<String> {
+    let rest = proxy.split_once("://").map_or(proxy, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    if !authority.starts_with('[') {
+        return None;
+    }
+    Some(if authority.ends_with(']') {
+        format!("{authority}:80")
+    } else {
+        authority.to_string()
+    })
+}
+
 /// A builder for requests to `url`: our user agent, and the proxy the
 /// environment names for it.
 #[cfg(feature = "native")]
 pub(crate) fn builder_for(url: &str) -> ureq::AgentBuilder {
-    let builder = ureq::AgentBuilder::new()
+    let mut builder = ureq::AgentBuilder::new()
         .tls_connector(crate::tls::connector())
         .user_agent(&format!("anyr-cli/{VERSION}"));
-    let proxy = env_pick(url)
-        .used
-        .and_then(|(_, p)| ureq::Proxy::new(p).ok());
-    match proxy {
-        Some(proxy) => builder.proxy(proxy),
-        None => builder,
+    let Some((_, value)) = env_pick(url).used else {
+        return builder;
+    };
+    if let Ok(proxy) = ureq::Proxy::new(&value) {
+        builder = builder.proxy(proxy);
     }
+    // Behind a proxy, the proxy's address is the only one ureq resolves.
+    if let Some(at) = ipv6_proxy(&value) {
+        builder = builder.resolver(move |_: &str| {
+            std::net::ToSocketAddrs::to_socket_addrs(at.as_str()).map(Iterator::collect)
+        });
+    }
+    builder
 }
 
 /// `ureq::get`, `post` and the rest, through the proxy that fits `url`.
@@ -582,11 +604,12 @@ pub fn http_get_retrying_within(
 /// host would hold the lookup for 30 s past its limit. Here both share one limit.
 #[cfg(feature = "native")]
 fn lookup_agent(url: &str, timeout: std::time::Duration) -> ureq::Agent {
+    let proxy_at = env_pick(url).used.and_then(|(_, p)| ipv6_proxy(&p));
     builder_for(url)
         .timeout(timeout)
         .timeout_connect(timeout)
         .resolver(move |netloc: &str| {
-            resolve_within(netloc, timeout, |name| {
+            resolve_within(proxy_at.as_deref().unwrap_or(netloc), timeout, |name| {
                 std::net::ToSocketAddrs::to_socket_addrs(name).map(Iterator::collect)
             })
         })
