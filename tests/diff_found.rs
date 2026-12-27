@@ -99,3 +99,182 @@ fn a_non_ascii_key_names_the_bad_header() {
         "{err}"
     );
 }
+
+/// `1e309` is not a balance. serde says it is out of range, and the status
+/// keeps that reason instead of treating the body as an empty account.
+#[test]
+fn a_huge_number_in_me_is_out_of_range() {
+    let body = r#"{"data":{"balance":1e309,"n":-1}}"#;
+    let base = common::serve_routes(vec![
+        ("/api/v1/me", 200, body.into()),
+        ("/api/v1/key", 200, body.into()),
+    ]);
+    let (code, out, err) = common::run(&base, &["auth", "status", "--json"], None);
+    assert_eq!(code, 0, "{err}{out}");
+    assert!(out.contains("number out of range"), "{out}{err}");
+    assert!(out.contains("\"key\": null"), "{out}");
+}
+
+/// A concrete Claude model is discovered through the gateway. A virtual preset
+/// stays off; this one must be on.
+#[test]
+fn claude_dry_run_discovers_a_concrete_model() {
+    let (base, _seen) = common::serve(vec![]);
+    let (code, out, err) = common::run(
+        &base,
+        &["claude", "--dry-run", "--model", "z-ai/glm-4.7", "hello"],
+        None,
+    );
+    assert_eq!(code, 0, "{err}{out}");
+    assert!(
+        out.contains("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1"),
+        "{out}{err}"
+    );
+}
+
+/// A 2xx body serde cannot store is not a list. `artifact ls` prints null,
+/// the same as any other body that is not JSON.
+#[test]
+fn artifact_list_drops_a_number_serde_cannot_store() {
+    let body = r#"{"data":{"balance":1e309,"n":-1}}"#;
+    let base = common::serve_routes(vec![("/api/v1/artifacts", 200, body.into())]);
+    let (code, out, err) = common::run(&base, &["artifact", "ls", "--json"], None);
+    assert_eq!(code, 0, "{err}{out}");
+    assert!(common::data(&out).is_null(), "{out}");
+}
+
+/// A list command keeps the raw body when serde cannot store a number in it.
+/// Parsing it would turn `1e309` into null and hide the text.
+#[test]
+fn a_list_keeps_the_raw_body_when_a_number_is_out_of_range() {
+    let body = r#"{"data":{"balance":1e309,"n":-1}}"#;
+    let base = common::serve_routes(vec![("/api/v1/logs", 200, body.into())]);
+    let (code, out, err) = common::run(&base, &["logs", "--json"], None);
+    assert_eq!(code, 0, "{err}{out}");
+    assert_eq!(common::data(&out).as_str(), Some(body), "{out}");
+}
+
+/// Credits are parsed strictly. A number serde cannot store is an error, not
+/// an unknown balance.
+#[test]
+fn a_huge_credit_balance_is_out_of_range() {
+    let body = r#"{"data":{"balance":1e309,"n":-1}}"#;
+    let base = common::serve_routes(vec![("/api/v1/credits", 200, body.into())]);
+    let (code, _out, err) = common::run(&base, &["usage"], None);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("Invalid credits response: number out of range"),
+        "{err}"
+    );
+}
+
+/// A preset check and the MCP lookup start together. A preset the gateway
+/// refuses must not skip the lookup: the cache is how the next launch knows.
+#[cfg(unix)]
+#[test]
+fn a_refused_preset_still_reads_the_mcp_setting() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = common::unique_temp_dir("anyr-diff-found");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    // The launch checks that the agent exists before it asks the gateway.
+    std::fs::write(bin.join("qwen"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(bin.join("qwen"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let base = common::serve_routes(vec![
+        ("/api/v1/mcp/config", 402, "<html>nope</html>".into()),
+        ("/api/v1/presets/hello", 402, "<html>nope</html>".into()),
+    ]);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anyr"));
+    cmd.env("HOME", &home)
+        .env("ANYROUTER_HOME", &home)
+        .env("ANYR_NO_UPDATE", "1")
+        .env("ANYR_TELEMETRY", "0")
+        .env("NO_COLOR", "1")
+        .env("PATH", &bin)
+        .env("ANYROUTER_API_KEY", common::KEY)
+        .env("ANYROUTER_MANAGEMENT_KEY", "ak_difftool0123456789")
+        .env_remove("ANYROUTER_BASE_URL")
+        .args(["qwen", "--preset", "hello", "--base-url", &base])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = cmd.output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("could not verify preset \"hello\" (HTTP 402)"),
+        "{err}"
+    );
+    assert!(
+        home.join("mcp-config-cache.json").is_file(),
+        "mcp cache missing\n{err}"
+    );
+}
+
+/// A chunked body that stops mid-stream is the server hanging up, not a vague
+/// "cut off". Both chat and task say so.
+#[test]
+fn a_cut_stream_says_the_server_closed_the_connection() {
+    use std::io::{BufRead, Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for _ in 0..16 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let mut len = 0usize;
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let _ = reader.read_exact(&mut vec![0u8; len]);
+            let chat = line.contains("/chat/completions");
+            if chat {
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes());
+                // A chunk, then the connection closes with no last chunk.
+                let _ = stream.write_all(b"5\r\nhello\r\n");
+            } else {
+                let body = b"{\"data\":[]}";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            }
+            drop(stream);
+        }
+    });
+    let base = format!("http://127.0.0.1:{port}/api");
+    let closed =
+        "Stream interrupted: the server closed the connection before the reply arrived. Try again.";
+    let (code, _out, err) = common::run(&base, &["chat", "hello"], None);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains(closed), "{err}");
+    let (code, _out, err) = common::run(
+        &base,
+        &[
+            "task",
+            "say hi",
+            "--yes",
+            "--plan-model",
+            "z-ai/glm-4.7",
+            "--do-model",
+            "z-ai/glm-4.7",
+        ],
+        None,
+    );
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains(closed), "{err}");
+}

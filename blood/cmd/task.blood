@@ -236,7 +236,7 @@ fn call_stream(url: str, key: str, model: str, messages: std.json.Value, price: 
             .Ok(.None) => break
             .Err(e) => {
                 let why = e.why.clone()
-                broken = "Stream interrupted: $why"
+                broken = anyr.chat.stream_fail(why)
             }
         }
     }

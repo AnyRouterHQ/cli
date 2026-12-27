@@ -605,7 +605,11 @@ fn call(ctx: anyr.api.Ctx, method: str, path: str, body: Option<str>) -> std.jso
     let key = ctx.need_key()?
     let reply = anyr.api.request(ctx, method, path, body, .Some(key))?
     check(ctx.key, reply)?
-    anyr.json.parse(reply.body) ?? .Null
+    // serde turns a number it cannot store into a failed parse, which is null.
+    match anyr.cmd.serde_error.parse(reply.body) {
+        .Ok(v) => v
+        .Err(_) => .Null
+    }
 }
 
 /// Server error text must never echo the caller's key back to a terminal or log.
@@ -620,7 +624,10 @@ fn check(key: Option<str>, reply: anyr.http.Reply) needs { anyr.Cli } fails { an
     let text = redact_key(reply.body, key)
     if reply.is_success() { return }
     let status = reply.status
-    let value: std.json.Value = anyr.json.parse(text) ?? .Null
+    let value: std.json.Value = match anyr.cmd.serde_error.parse(text) {
+        .Ok(v) => v
+        .Err(_) => .Null
+    }
     let found: Option<std.json.Value> = match anyr.json.at(value, "/error/message") {
         .Some(x) => .Some(x.clone())
         .None => match anyr.json.at(value, "/error") {
