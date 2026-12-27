@@ -50,15 +50,14 @@ pub(crate) fn configure(text: &str, team: &Team, catalog: &[CatalogModel]) -> St
         }
     }
 
-    let agents: Map<String, Value> = team
-        .members()
-        .map(|(role, id)| {
-            let mut agent = claude::subagent(role, id);
-            agent["mode"] = "subagent".into();
-            agent["model"] = reference(id).into();
-            (claude::agent_name(role), agent)
-        })
-        .collect();
+    // Insert instead of `collect`: `Map`'s `FromIterator` compiles its own sort.
+    let mut agents = Map::new();
+    for (role, id) in team.members() {
+        let mut agent = claude::subagent(role, id);
+        agent["mode"] = "subagent".into();
+        agent["model"] = reference(id).into();
+        agents.insert(claude::agent_name(role), agent);
+    }
     if !agents.is_empty() {
         config["agent"] = agents.into();
     }
