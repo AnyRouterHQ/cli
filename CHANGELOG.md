@@ -10,6 +10,25 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.65](https://github.com/AnyRouterHQ/cli/compare/v0.1.64...v0.1.65) (2026-12-28)
+
+
+### Bug Fixes
+
+* **blood:** a lone esc in chat does not take the next key ([e1de5e9](https://github.com/AnyRouterHQ/cli/commit/e1de5e9bb64eea9ea3bbc73a7475af93a4408e65))
+* **blood:** ctrl-c and pool off match the rust relay and prompt ([0bcc071](https://github.com/AnyRouterHQ/cli/commit/0bcc071798a40cd212766b4119aebda3eb605aa2))
+* **rust:** keep the unwind stand-ins out of the dynamic symbol table ([a7bab5d](https://github.com/AnyRouterHQ/cli/commit/a7bab5d6cb4d329d97d5990398a8cabbf884606c))
+* time a real edit in the build comparison ([f9c008c](https://github.com/AnyRouterHQ/cli/commit/f9c008c8ede8498bfc0a5bcee1a3275ef20e73d1))
+
+
+### Performance Improvements
+
+* **rust:** build the tls config on the first handshake ([70ac47c](https://github.com/AnyRouterHQ/cli/commit/70ac47cc99f4f3cb638d5fab8c1f36793660c93f))
+* **rust:** drop libgcc_s on the linux gnu release ([10246a7](https://github.com/AnyRouterHQ/cli/commit/10246a7b3eef41e1636a741b1e0b0e905316dc6b))
+* **rust:** resolve ip literals on the calling thread ([8d83fe0](https://github.com/AnyRouterHQ/cli/commit/8d83fe061ccd15c78255c499bb5a2a92998570f2))
+* **rust:** reuse the whoami config for the profile list ([1c444e6](https://github.com/AnyRouterHQ/cli/commit/1c444e662f1fededd0d69b3136a8d1a87bffadab))
+* **rust:** write schema json without a value tree ([588c0c5](https://github.com/AnyRouterHQ/cli/commit/588c0c53ffc663c2d3e97f91949a8fc802c74b34))
+
 ## [0.1.64](https://github.com/AnyRouterHQ/cli/compare/v0.1.63...v0.1.64) (2026-12-27)
 
 
