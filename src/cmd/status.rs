@@ -325,7 +325,10 @@ fn build_view(
     parsed: &ParsedArgs,
     env: &BTreeMap<String, String>,
     path: &Path,
-) -> Result<StatusView, String> {
+) -> Result<(StatusView, Option<Config>), String> {
+    // `path.is_file()` before the read: profiles are included only when the
+    // file was there, matching a second load that finds nothing.
+    let from_file = path.is_file();
     let (cfg, account, profile) = resolve_account(parsed, env, path)?;
     let key = resolve_api_key(&parsed.flags, env, Some(&profile)).ok_or_else(|| {
         crate::exit::tag(crate::exit::AUTH, hint("Not signed in. Run: {bin} login"))
@@ -365,25 +368,29 @@ fn build_view(
         email = saved.email.clone();
         identity_note = Some("from the last successful lookup".into());
     }
-    Ok(StatusView {
-        account,
-        name,
-        email,
-        username,
-        balance,
-        plan_name,
-        identity_note,
-        identity_error,
-        key_error: key_info.as_ref().err().cloned(),
-        saved_key_name: saved.and_then(|s| s.key_name),
-        key: key_info.ok(),
-        key_masked: mask_api_key(Some(&key)),
-        default_model: display_model_id(profile.default_model()),
-        default_agent: cfg.preferred_agent(get_string_flag(&parsed.flags, "tool").as_deref()),
-        agents: agent_key_rows(&cfg, &parsed.flags, env),
-        config_path: path.display().to_string(),
-        base_url: hide_url_password(&base_url),
-    })
+    let profiles = from_file.then(|| cfg.clone());
+    Ok((
+        StatusView {
+            account,
+            name,
+            email,
+            username,
+            balance,
+            plan_name,
+            identity_note,
+            identity_error,
+            key_error: key_info.as_ref().err().cloned(),
+            saved_key_name: saved.and_then(|s| s.key_name),
+            key: key_info.ok(),
+            key_masked: mask_api_key(Some(&key)),
+            default_model: display_model_id(profile.default_model()),
+            default_agent: cfg.preferred_agent(get_string_flag(&parsed.flags, "tool").as_deref()),
+            agents: agent_key_rows(&cfg, &parsed.flags, env),
+            config_path: path.display().to_string(),
+            base_url: hide_url_password(&base_url),
+        },
+        profiles,
+    ))
 }
 
 pub(crate) fn run_whoami(
@@ -392,8 +399,8 @@ pub(crate) fn run_whoami(
 ) -> Result<i32, String> {
     let path = config_path(parsed, env);
     let json = parsed.flag_true("json");
-    let view = match build_view(parsed, env, &path) {
-        Ok(view) => view,
+    let (view, profiles_cfg) = match build_view(parsed, env, &path) {
+        Ok(pair) => pair,
         // A missing key is an answer, not a failure: say so on stdout and
         // keep exit 4 so scripts can branch on it. JSON keeps the error shape.
         Err(err) if !json && crate::exit::classify(&err).0 == crate::exit::AUTH => {
@@ -404,7 +411,7 @@ pub(crate) fn run_whoami(
     };
     if json {
         let mut v = view.json();
-        if let Some(cfg) = load_config_if_present(&path) {
+        if let Some(cfg) = profiles_cfg {
             v["profiles"] = crate::cmd::auth::profiles_json(&cfg, env);
         }
         crate::cmd::view::print_json(&v);
@@ -476,7 +483,7 @@ fn status_picker(
         if action == StatusAction::Logout {
             return Ok(0);
         }
-        if let Ok(view) = build_view(parsed, env, path) {
+        if let Ok((view, _)) = build_view(parsed, env, path) {
             print!("\n{}", view.render());
         }
     }

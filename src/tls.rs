@@ -37,11 +37,15 @@ pub(crate) fn client_config() -> Arc<ClientConfig> {
 }
 
 /// HTTPS for ureq over [`client_config`].
+///
+/// The config is built on the first real handshake, not when the agent is
+/// built. A plain `http://` request never pays for the root store or the
+/// aws-lc provider.
 pub(crate) fn connector() -> Arc<impl ureq::TlsConnector> {
-    Arc::new(Connector(client_config()))
+    Arc::new(Connector)
 }
 
-struct Connector(Arc<ClientConfig>);
+struct Connector;
 
 impl ureq::TlsConnector for Connector {
     fn connect(
@@ -54,7 +58,7 @@ impl ureq::TlsConnector for Connector {
         let name =
             rustls::pki_types::ServerName::try_from(host.to_string()).map_err(io::Error::other)?;
         let mut session =
-            rustls::ClientConnection::new(self.0.clone(), name).map_err(io::Error::other)?;
+            rustls::ClientConnection::new(client_config(), name).map_err(io::Error::other)?;
         // A socket timeout reads "Resource temporarily unavailable" on Unix and
         // "A connection attempt failed" on Windows.
         session.complete_io(&mut io).map_err(|e| match e.kind() {
