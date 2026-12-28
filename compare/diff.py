@@ -40,6 +40,9 @@ TIMEOUT = 20.0
 # A CI log has to be enough. Past this, only the count is printed.
 SHOW_LIMIT = 15
 DIFF_LINES = 40
+# Characters of each written file that are compared.
+FILE_CAP = 32768
+WINDOWS_CACHE = "AppData/Local/Microsoft/Windows/"
 # Commands that change the machine or keep running. `relay start` is the
 # long-running form of "relay up".
 BANNED_VERBS = {"upgrade", "update", "uninstall", "service"}
@@ -1566,7 +1569,8 @@ def snapshot(root: Path) -> dict[str, str]:
                     label = f"dir mode:{path.stat().st_mode & 0o777:03o}"
                 found.setdefault(rel + "/", label)
             elif path.is_file():
-                data = path.read_bytes()[:32768].decode("utf-8", "replace")
+                # More than is compared: norm_files cuts after normalising.
+                data = path.read_bytes()[:FILE_CAP * 2].decode("utf-8", "replace")
                 if not WINDOWS:
                     data = f"mode:{path.stat().st_mode & 0o777:03o}\n" + data
                 found[rel] = data
@@ -1574,7 +1578,26 @@ def snapshot(root: Path) -> dict[str, str]:
                 continue
         except OSError:
             continue
+    if WINDOWS:
+        drop_windows_cache(found)
     return found
+
+
+def drop_windows_cache(found: dict[str, str]) -> None:
+    """Forget what Windows itself writes under the throwaway profile.
+
+    `config open` starts the real rundll32 and does not wait, so the shell's
+    cache files appear whenever that process gets to them: one build's
+    snapshot has them and the other's does not. anyr writes nothing there.
+    A parent folder is dropped only when nothing else is in it.
+    """
+    for name in [n for n in found if n.startswith(WINDOWS_CACHE)]:
+        del found[name]
+    folder = WINDOWS_CACHE
+    while folder:
+        if not any(n != folder and n.startswith(folder) for n in found):
+            found.pop(folder, None)
+        folder = folder[: folder.rstrip("/").rfind("/") + 1]
 
 
 _SPELLINGS: dict[tuple[str, bool], list[str]] = {}
@@ -1718,7 +1741,10 @@ def norm_files(files: dict, homes, bins, ports, versions) -> dict:
     out = {}
     for name, text in files.items():
         name = _CLAUDE_MODEL.sub(r"\1HASH\2", name.replace("\\", "/"))
-        out[name] = normalise(text, homes, bins, ports, versions)
+        # Cut after normalising. A process id or a path of another length
+        # earlier in the text would otherwise move the cut, and two equal
+        # files (a launch trace holds cmd.exe) would end a few bytes apart.
+        out[name] = normalise(text, homes, bins, ports, versions)[:FILE_CAP]
     return out
 
 
@@ -2193,6 +2219,20 @@ def self_check() -> None:
     kept = OS_ERROR_RE.sub(": OS (os error N)", "error: cannot read 你好: No such file or directory (os error 2)\n")
     if not kept.startswith("error: cannot read 你好: OS (os error N)"):
         die(f"os error mask ate the subject: {kept}")
+    tail = "x" * FILE_CAP * 2
+    cut = [norm_files({"t": rf"C:\h\run\{pid}\a" + "\n" + tail}, [], [], [], [])["t"]
+           for pid in ("988", "10244")]
+    if cut[0] != cut[1] or len(cut[0]) != FILE_CAP:
+        die("the cut moves with the length of a process id")
+    chain = ["AppData/", "AppData/Local/", "AppData/Local/Microsoft/", WINDOWS_CACHE]
+    seen = dict.fromkeys(chain + [WINDOWS_CACHE + "Caches/", WINDOWS_CACHE + "Caches/a.db"], "x")
+    drop_windows_cache(seen)
+    if seen:
+        die(f"windows cache left behind: {seen}")
+    seen = dict.fromkeys(chain + ["AppData/Local/anyr.json"], "x")
+    drop_windows_cache(seen)
+    if sorted(seen) != ["AppData/", "AppData/Local/", "AppData/Local/anyr.json"]:
+        die(f"windows cache drop took a real file: {seen}")
     print("self-check ok")
 
 
