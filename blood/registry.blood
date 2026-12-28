@@ -594,6 +594,253 @@ fn schema_entry(command: str, sub: Option<str>, out: std.json.Value, rows: Vec<S
     (move o).finish()
 }
 
+/// Compact JSON for `anyr schema` with no path. Same bytes as
+/// `anyr.json.compact` of the value tree (keys in sorted order, no spaces).
+/// Writing it directly skips the tree of small maps that dominated this command.
+pub fn schema_compact() -> str needs { anyr.Cli } {
+    let outputs = anyr.json.canonical(anyr.json.parse(anyr.help.doc("outputs")) ?? .Null)
+    let buf = std.bytes.Bytes.with_capacity(192 * 1024)
+    buf.push_byte('{')
+    let top = Comma {}
+    top.field(mut buf, "bin")
+    push_escaped(mut buf, anyr.help.invoked_bin())
+    top.field(mut buf, "commands")
+    push_commands(mut buf, outputs)
+    top.field(mut buf, "exit_codes")
+    push_exit_codes(mut buf)
+    top.field(mut buf, "global_flags")
+    push_global_flags(mut buf)
+    top.field(mut buf, "schema")
+    push_escaped(mut buf, "anyr.schema/v2")
+    top.field(mut buf, "version")
+    push_escaped(mut buf, anyr.VERSION)
+    buf.push_byte('}')
+    (move buf).to_str() ?? ""
+}
+
+/// True after the first field, so the next one gets a comma.
+struct Comma { on: bool = false }
+
+fn Comma.field(mut c: Comma, mut buf: std.bytes.Bytes, key: str) {
+    if c.on { buf.push_byte(',') }
+    c.on = true
+    buf.push_byte('"')
+    buf.push_str(key)
+    buf.push_str("\":")
+}
+
+/// A JSON string, escaped the way `std.json` escapes it.
+priv fn push_escaped(mut buf: std.bytes.Bytes, s: str) {
+    buf.push_byte('"')
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let c = s.byte(i)
+        if c < 0x20 || c == 34 || c == 92 {
+            if c == 34 { buf.push_str("\\\"") }
+            else if c == 92 { buf.push_str("\\\\") }
+            else if c == 8 { buf.push_str("\\b") }
+            else if c == 9 { buf.push_str("\\t") }
+            else if c == 10 { buf.push_str("\\n") }
+            else if c == 12 { buf.push_str("\\f") }
+            else if c == 13 { buf.push_str("\\r") }
+            else {
+                let hex = "0123456789abcdef"
+                buf.push_str("\\u00")
+                buf.push_byte(hex.byte((c >> 4).to_u64()))
+                buf.push_byte(hex.byte((c & 15).to_u64()))
+            }
+            i += 1
+        } else {
+            let start = i
+            i += 1
+            while i < n {
+                let d = s.byte(i)
+                if d < 0x20 || d == 34 || d == 92 { break }
+                i += 1
+            }
+            buf.push_str("${s[start..i]}")
+        }
+    }
+    buf.push_byte('"')
+}
+
+priv fn push_str_array(mut buf: std.bytes.Bytes, items: Vec<str>) {
+    buf.push_byte('[')
+    for i in 0..items.len() {
+        if i > 0 { buf.push_byte(',') }
+        push_escaped(mut buf, items[i].clone())
+    }
+    buf.push_byte(']')
+}
+
+priv fn push_bool(mut buf: std.bytes.Bytes, on: bool) {
+    buf.push_str(if on { "true" } else { "false" })
+}
+
+/// One flag object. Keys are written in sorted order, and absent optionals are
+/// left out, matching a `std.json` object.
+priv fn push_flag(mut buf: std.bytes.Bytes, command: str, path: str, flag: str, summary: Option<str>) {
+    let choices = flag_enum(command, flag)
+    let kind = if !anyr.parse.takes_value(path, flag) { "bool" }
+        else if choices.is_some() { "enum" }
+        else if is_int_flag(flag) { "int" }
+        else { "string" }
+    let env: Option<str> = match flag_env(flag) {
+        .Some(name) => if kind != "bool" || flag != "key" { .Some(name.clone()) } else { .None }
+        .None => .None
+    }
+    buf.push_byte('{')
+    let c = Comma {}
+    if choices is .Some(list) {
+        c.field(mut buf, "enum")
+        push_str_array(mut buf, list)
+    }
+    if env is .Some(name) {
+        c.field(mut buf, "env")
+        push_escaped(mut buf, name)
+    }
+    c.field(mut buf, "name")
+    push_escaped(mut buf, flag)
+    c.field(mut buf, "required")
+    push_bool(mut buf, false)
+    if summary is .Some(text) {
+        c.field(mut buf, "summary")
+        push_escaped(mut buf, text)
+    }
+    c.field(mut buf, "type")
+    push_escaped(mut buf, kind)
+    buf.push_byte('}')
+}
+
+priv fn push_commands(mut buf: std.bytes.Bytes, outputs: std.json.Value) {
+    let rows = specs()
+    buf.push_byte('[')
+    let first = true
+    for name in canonical_names() {
+        if !first { buf.push_byte(',') }
+        first = false
+        push_entry(mut buf, name, .None, outputs, rows)
+        for sub in subcommands(name) {
+            buf.push_byte(',')
+            push_entry(mut buf, name, .Some(sub.clone()), outputs, rows)
+        }
+    }
+    buf.push_byte(']')
+}
+
+priv fn push_entry(mut buf: std.bytes.Bytes, command: str, sub: Option<str>, outputs: std.json.Value, rows: Vec<Spec>) {
+    let path = match sub {
+        .Some(s) => "$command $s"
+        .None => command.clone()
+    }
+    let s = spec(rows, path)
+    let text = match sub {
+        .None => summary(command)
+        .Some(name) => {
+            let found = ""
+            for r in anyr.completion.subcommands(command) {
+                if r.0 == name { found = r.1.clone() }
+            }
+            found
+        }
+    }
+    let alias_list = if sub.is_none() { aliases(command) } else { [] }
+    let subs = if sub.is_none() { subcommands(command) } else { [] }
+    let flag_names = flags(command)
+    let idem = !s.mutating || idempotent().contains(path)
+    let json_out = has_json_output(command)
+    let args = s.args.clone()
+    let auth = auth_name(s.auth)
+    let mutating = s.mutating
+    let codes = exits(command, s)
+    let output: Option<std.json.Value> = .None
+    let passthrough = false
+    match anyr.json.at_view(outputs, "/commands") {
+        .Some(all) => match all.get_view(path) {
+            .Some(schema) => output = .Some(with_defs(schema, outputs))
+            .None => match anyr.json.at_view(outputs, "/passthrough") {
+                .Some(list) => {
+                    if list is .List(items) {
+                        for i in 0..items.len() {
+                            if items[i].as_str() == .Some(path.clone()) { passthrough = true }
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    buf.push_byte('{')
+    let c = Comma {}
+    c.field(mut buf, "aliases")
+    push_str_array(mut buf, alias_list)
+    c.field(mut buf, "args")
+    push_str_array(mut buf, args)
+    c.field(mut buf, "auth")
+    push_escaped(mut buf, auth)
+    c.field(mut buf, "exits")
+    buf.push_str(anyr.json.compact(codes))
+    c.field(mut buf, "flags")
+    buf.push_byte('[')
+    for i in 0..flag_names.len() {
+        if i > 0 { buf.push_byte(',') }
+        push_flag(mut buf, command, path, flag_names[i].clone(), .None)
+    }
+    buf.push_byte(']')
+    c.field(mut buf, "idempotent")
+    push_bool(mut buf, idem)
+    c.field(mut buf, "json")
+    push_bool(mut buf, json_out)
+    c.field(mut buf, "mutating")
+    push_bool(mut buf, mutating)
+    c.field(mut buf, "name")
+    push_escaped(mut buf, path)
+    if output is .Some(schema) {
+        c.field(mut buf, "output")
+        buf.push_str(anyr.json.compact(schema))
+    }
+    if passthrough {
+        c.field(mut buf, "output_passthrough")
+        push_bool(mut buf, true)
+    }
+    c.field(mut buf, "subcommands")
+    push_str_array(mut buf, subs)
+    c.field(mut buf, "summary")
+    push_escaped(mut buf, text)
+    buf.push_byte('}')
+}
+
+priv fn push_exit_codes(mut buf: std.bytes.Bytes) {
+    buf.push_byte('[')
+    let first = true
+    for row in anyr.exit.codes() {
+        if !first { buf.push_byte(',') }
+        first = false
+        buf.push_byte('{')
+        let c = Comma {}
+        c.field(mut buf, "code")
+        buf.push_u64(row.code.to_u64())
+        c.field(mut buf, "meaning")
+        push_escaped(mut buf, row.meaning)
+        c.field(mut buf, "name")
+        push_escaped(mut buf, row.name)
+        buf.push_byte('}')
+    }
+    buf.push_byte(']')
+}
+
+priv fn push_global_flags(mut buf: std.bytes.Bytes) {
+    buf.push_byte('[')
+    let rows = global_flags()
+    for i in 0..rows.len() {
+        if i > 0 { buf.push_byte(',') }
+        push_flag(mut buf, "", "", rows[i].0.clone(), .Some(rows[i].1.clone()))
+    }
+    buf.push_byte(']')
+}
+
 /// `anyr schema [command [subcommand]]`: the whole map, or one entry.
 pub fn schema(path: Vec<str>) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
     let outputs = anyr.json.canonical(anyr.json.parse(anyr.help.doc("outputs")) ?? .Null)

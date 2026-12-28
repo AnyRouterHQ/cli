@@ -1,0 +1,12 @@
+namespace anyr.registry
+
+/// The command prints `schema_compact`. It must stay the bytes of the value tree.
+test "compact schema matches the value tree" {
+    provide { anyr.Cli } {
+        let built: std.Result<std.json.Value, anyr.exit.Fail> = try schema([])
+        match move built {
+            .Ok(v) => assert schema_compact() == anyr.json.compact(v)
+            .Err(_) => assert false
+        }
+    }
+}
