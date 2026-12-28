@@ -800,6 +800,96 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A Unix socket is a door out of the sandbox: the session bus, systemd
+    /// --user or a rootless Docker start programs that are not confined.
+    /// The agent reaches none by path, by datagram or through a socketpair,
+    /// while a stream socketpair (a program talking to itself) still works.
+    #[cfg(unix)]
+    #[test]
+    fn the_agent_reaches_no_local_service() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::net::{UnixDatagram, UnixListener};
+        if !sandbox_here() {
+            return;
+        }
+        let root = scratch("unix");
+        let (folder, home) = (root.join("proj"), root.join("home"));
+        std::fs::create_dir_all(&folder).unwrap();
+        fresh_home(&home).unwrap();
+        let (stream, dgram) = (root.join("s.sock"), root.join("d.sock"));
+        let _listener = UnixListener::bind(&stream).unwrap();
+        let inbox = UnixDatagram::bind(&dgram).unwrap();
+        let probe = root.join("probe");
+        std::fs::write(
+            &probe,
+            r#"#!/usr/bin/env python3
+import ctypes, socket, sys
+if sys.argv[1] == "x32":
+    # getpid through the x32 numbers: the filter kills the process.
+    ctypes.CDLL(None).syscall(0x40000000 | 39)
+    sys.exit(0)
+stream, dgram = sys.argv[1], sys.argv[2]
+def uring():
+    if not sys.platform.startswith("linux"):
+        raise OSError("no io_uring")
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.syscall(425, 1, ctypes.create_string_buffer(120)) < 0:
+        raise OSError(ctypes.get_errno(), "io_uring_setup")
+def connect():
+    socket.socket(socket.AF_UNIX).connect(stream)
+def datagram():
+    socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM).sendto(b"x", dgram)
+def pair_datagram():
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    a.sendto(b"x", dgram)
+def pair():
+    a, b = socket.socketpair()
+    a.sendall(b"x")
+    assert b.recv(1) == b"x"
+out = []
+for f in (uring, connect, datagram, pair_datagram, pair):
+    try:
+        f()
+        out.append(f.__name__ + ":ok")
+    except OSError:
+        out.append(f.__name__ + ":refused")
+print(" ".join(out))
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let launch = Launch {
+            command: probe.display().to_string(),
+            args: vec![],
+            env: BTreeMap::new(),
+            cwd: folder.clone(),
+            home: home.clone(),
+            log: root.join("log"),
+            turn_limit: Duration::from_secs(5),
+        };
+        let out = agent_command(&launch)
+            .unwrap()
+            .args([&stream, &dgram])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            text.trim(),
+            "uring:refused connect:refused datagram:refused pair_datagram:refused pair:ok",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        inbox.set_nonblocking(true).unwrap();
+        assert!(inbox.recv(&mut [0; 4]).is_err(), "a datagram got out");
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            let out = agent_command(&launch).unwrap().arg("x32").output().unwrap();
+            assert_eq!(out.status.signal(), Some(libc::SIGSYS), "{:?}", out.status);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The macOS profile lets sockets out only to IP addresses and the
     /// system resolver; a name must still resolve.
     #[cfg(target_os = "macos")]

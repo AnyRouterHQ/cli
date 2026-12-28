@@ -21,12 +21,13 @@
 //!   closed; it can still learn that a path exists. No descriptor the daemon
 //!   holds passes to it. Where the sandbox cannot be applied, no session
 //!   starts. The sandbox confines files, not what runs, and ask mode is what
-//!   refuses commands. On Linux the agent can still reach this user's local
-//!   services by socket path (session bus, systemd --user, gpg-agent,
-//!   rootless Docker), and some can start a program outside the sandbox;
-//!   macOS lets its sockets reach only IP and the resolver. A folder that is or holds your home or the config
-//!   folder, or is, holds or sits in a dot entry or Library in your home (or
-//!   where one links to) is refused.
+//!   refuses commands. It also keeps the agent off this user's local
+//!   services (session bus, systemd --user, gpg-agent, rootless Docker),
+//!   which could start a program outside it: a seccomp filter refuses new
+//!   Unix sockets on Linux, and macOS lets sockets reach only IP and the
+//!   resolver. A folder that is or holds your home or the config folder,
+//!   or is, holds or sits in a dot entry or Library in your home (or where
+//!   one links to) is refused.
 //! - A short, fixed environment: the launch settings, HOME, TMPDIR, PATH and
 //!   the locale. The daemon's own variables (tokens included) stay out.
 //! - No web tools. fx runs them without asking, so its home's settings deny

@@ -26,11 +26,11 @@ Your home folder, saved keys, machine.json, ~/.ssh, ~/.aws, other folders,
 it can still see whether a path exists. No file the daemon has open passes
 to it. It gets a short, fixed environment, not the shell's. Where the
 sandbox cannot be applied, no session starts. The sandbox limits files, not
-what it runs; ask mode is what refuses commands. On Linux it can still reach
-your own local services by socket path (session bus, systemd --user,
-gpg-agent, rootless Docker), and some of them can start a program outside
-the sandbox. A folder that is or holds your
-home or the config folder, or is, holds or sits in a dot folder or Library
-in your home (or where one links to), cannot be shared. What it reads in the folder goes to the model it runs on
-(your inference key and its data settings) and to whoever holds a machines
-key. Share only what you trust them with.
+what it runs; ask mode is what refuses commands. It cannot reach a Unix
+socket (session bus, systemd --user, gpg-agent, Docker), so no local
+service starts a program for it outside the sandbox. A folder that is or
+holds your home or the config folder, or is, holds or sits in a dot folder
+or Library in your home (or where one links to), cannot be shared. What it
+reads in the folder goes to the model it runs on (your inference key and
+its data settings) and to whoever holds a machines key. Share only what you
+trust them with.

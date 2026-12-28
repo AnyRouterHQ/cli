@@ -10,11 +10,12 @@
 //! `sandbox-exec`. Where neither can be applied no agent starts: [`check`]
 //! fails and so does [`command`].
 //!
-//! This confines files, not what runs (ask mode is what refuses commands).
-//! Landlock does not cover connecting to a Unix socket by path, so on Linux
-//! the agent can reach this user's services (session bus, systemd --user,
-//! gpg-agent, rootless Docker), and some can start a program outside the
-//! sandbox. The macOS profile lets sockets reach only IP and the resolver.
+//! This confines files, not what runs (ask mode is what refuses commands),
+//! and keeps the agent off this user's local services: on Linux a seccomp
+//! filter refuses new Unix sockets (Landlock does not cover connecting to
+//! one by path: the session bus, systemd --user, gpg-agent and a rootless
+//! Docker could start a program outside the sandbox), and the macOS
+//! profile lets sockets reach only IP and the resolver.
 //! Neither hides that a path exists: the agent can still stat a file by
 //! its exact name, but not open it or list the folder it is in.
 
@@ -242,10 +243,96 @@ mod linux {
         Ok(ruleset)
     }
 
-    /// In the child, after fork: no new privileges, the ruleset, then every
+    // linux/audit.h, linux/seccomp.h
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: u32 = 0xC000_003E;
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: u32 = 0xC000_00B7;
+    /// x32 numbers reach the same kernel under the same arch value.
+    #[cfg(target_arch = "x86_64")]
+    const X32_SYSCALL_BIT: u32 = 0x4000_0000;
+    const NR: u32 = 0;
+    const ARCH_AT: u32 = 4;
+    /// The low half of an argument (both CPUs are little-endian).
+    const fn arg(i: u32) -> u32 {
+        16 + 8 * i
+    }
+
+    fn stmt(code: u32, k: u32) -> libc::sock_filter {
+        libc::sock_filter {
+            code: code as u16,
+            jt: 0,
+            jf: 0,
+            k,
+        }
+    }
+
+    fn jump(code: u32, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
+        libc::sock_filter {
+            code: code as u16,
+            jt,
+            jf,
+            k,
+        }
+    }
+
+    /// Landlock does not cover connecting to a Unix socket by path, so the
+    /// agent could reach the session bus, systemd --user, gpg-agent or a
+    /// rootless Docker, and some of them start programs outside the sandbox.
+    /// This filter refuses `socket(AF_UNIX)` and a datagram `socketpair`
+    /// (one end can `sendto` any named socket); a stream or seqpacket pair
+    /// talks only to itself. io_uring could open a socket past the filter,
+    /// so it reads as missing. Another CPU mode (i386, x32) would number
+    /// syscalls differently and is killed.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub(super) fn filter() -> Result<Vec<libc::sock_filter>, String> {
+        use libc::{BPF_ABS, BPF_ALU, BPF_AND, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W};
+        let ld = |at| stmt(BPF_LD | BPF_W | BPF_ABS, at);
+        let ret = |v| stmt(BPF_RET | BPF_K, v);
+        let eq = |k: i64, jt, jf| jump(BPF_JMP | BPF_JEQ | BPF_K, k as u32, jt, jf);
+        let kill = libc::SECCOMP_RET_KILL_PROCESS;
+        let allow = libc::SECCOMP_RET_ALLOW;
+        let refuse = libc::SECCOMP_RET_ERRNO | libc::EACCES as u32;
+        let missing = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
+        let mut f = vec![ld(ARCH_AT), eq(ARCH as i64, 1, 0), ret(kill), ld(NR)];
+        #[cfg(target_arch = "x86_64")]
+        f.extend([
+            jump(BPF_JMP | libc::BPF_JGE | BPF_K, X32_SYSCALL_BIT, 0, 1),
+            ret(kill),
+        ]);
+        f.extend([
+            eq(libc::SYS_io_uring_setup, 0, 1),
+            ret(missing),
+            eq(libc::SYS_socket, 2, 0),
+            eq(libc::SYS_socketpair, 5, 0),
+            ret(allow),
+            // socket(domain, ..)
+            ld(arg(0)),
+            eq(libc::AF_UNIX as i64, 0, 1),
+            ret(refuse),
+            ret(allow),
+            // socketpair(domain, type | flags, ..)
+            ld(arg(1)),
+            stmt(BPF_ALU | BPF_AND | BPF_K, 0xF),
+            eq(libc::SOCK_DGRAM as i64, 0, 1),
+            ret(refuse),
+            ret(allow),
+        ]);
+        Ok(f)
+    }
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(super) fn filter() -> Result<Vec<libc::sock_filter>, String> {
+        Err(super::refused(
+            "anyr's syscall filter knows only x86_64 and aarch64",
+        ))
+    }
+
+    /// In the child, after fork: no new privileges, the ruleset, every
     /// descriptor above stderr closes at exec (std's own error pipe already
-    /// does), so none the daemon inherited reaches the agent.
-    pub(super) fn restrict(ruleset: &OwnedFd) -> std::io::Result<()> {
+    /// does), so none the daemon inherited reaches the agent, and last the
+    /// syscall filter. Only syscalls here, nothing allocates.
+    pub(super) fn restrict(ruleset: &OwnedFd, filter: &[libc::sock_filter]) -> std::io::Result<()> {
         unsafe {
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -255,6 +342,13 @@ mod linux {
             }
             let flags = libc::CLOSE_RANGE_CLOEXEC as libc::c_uint;
             if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, flags) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let prog = libc::sock_fprog {
+                len: filter.len() as u16,
+                filter: filter.as_ptr() as *mut libc::sock_filter,
+            };
+            if libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
         }
@@ -353,6 +447,7 @@ const PROFILE: &str = r#"(version 1)
 pub(crate) fn check() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
+        linux::filter()?;
         linux::abi().map(|_| ())
     }
     #[cfg(target_os = "macos")]
@@ -434,10 +529,11 @@ pub(crate) fn command(agent: &Path, folder: &Path, home: &Path) -> Result<Comman
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt as _;
+        let filter = linux::filter()?;
         let ruleset = linux::ruleset(agent, folder, home)?;
         let mut cmd = Command::new(agent);
         // The closure owns the ruleset fd, so it closes with the Command.
-        unsafe { cmd.pre_exec(move || linux::restrict(&ruleset)) };
+        unsafe { cmd.pre_exec(move || linux::restrict(&ruleset, &filter)) };
         Ok(cmd)
     }
     #[cfg(target_os = "macos")]
