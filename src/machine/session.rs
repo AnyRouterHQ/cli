@@ -271,8 +271,8 @@ fn start_child(launch: &Launch) -> Result<Child, String> {
 
 /// fx's saved allow rules let some actions run without a permission request,
 /// so this client could not refuse them. `fx permissions --json` lists the
-/// rules for this folder; any rule, or an answer we cannot read, refuses the
-/// start.
+/// mode and rules for this folder; a mode other than ask, any rule, or an
+/// answer we cannot read, refuses the start.
 pub(crate) fn fx_allow_rules(launch: &Launch) -> Result<(), String> {
     let mut cmd = agent_command(launch);
     cmd.args(["permissions", "--json"])
@@ -283,6 +283,12 @@ pub(crate) fn fx_allow_rules(launch: &Launch) -> Result<(), String> {
         .map_err(|e| format!("could not run {} permissions: {e}", launch.command))?;
     let v: Value = serde_json::from_slice(&out.stdout)
         .map_err(|_| "could not read fx's permission rules".to_string())?;
+    if v["mode"] != "ask" {
+        return Err(format!(
+            "fx would run in {} mode, not ask; check its settings",
+            v["mode"].as_str().unwrap_or("an unknown")
+        ));
+    }
     match v["rules"].as_array() {
         Some(rules) if rules.is_empty() => Ok(()),
         Some(_) => Err(

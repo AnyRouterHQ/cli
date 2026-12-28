@@ -26,7 +26,8 @@ import json, os, subprocess, sys
 out = os.environ["FAKE_OUT"]
 if sys.argv[1:] == ["permissions", "--json"]:
     rules = json.loads(os.environ.get("FAKE_RULES", "[]"))
-    print(json.dumps({"kind": "permissions", "mode": "auto", "rules": rules}))
+    mode = os.environ.get("FAKE_MODE", os.environ.get("FX_PERMISSION_MODE", "auto"))
+    print(json.dumps({"kind": "permissions", "mode": mode, "rules": rules}))
     sys.exit(0)
 def note(k, v):
     try: data = json.load(open(out))
@@ -489,6 +490,22 @@ fn fx_with_saved_allow_rules_is_refused() {
         "{r}"
     );
     // The agent itself never started.
+    assert!(home.fake().get("argv").is_none(), "{}", home.fake());
+}
+
+#[test]
+fn fx_that_ignores_ask_mode_is_refused() {
+    let home = Home::new("mode");
+    share(&home);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _d = start_daemon_with(&home, &listener, &[("FAKE_MODE", "full-access")]);
+    let mut cloud = Cloud::accept(&listener);
+    let r = cloud.call(
+        "session.start",
+        json!({ "requestId": "mode1", "agent": "fx", "folder": "proj", "prompt": "hi" }),
+    );
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["error"]["code"], "not_allowed", "{r}");
     assert!(home.fake().get("argv").is_none(), "{}", home.fake());
 }
 
