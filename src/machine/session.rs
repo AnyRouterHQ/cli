@@ -221,6 +221,25 @@ pub(crate) fn spawn(launch: Launch, prompt: String, rec: Shared) -> Result<(), S
     Ok(())
 }
 
+/// The agent's command with this machine's credentials removed and fx held
+/// in ask mode: an `FX_*` variable from the shell that started the daemon
+/// (`FX_PERMISSION_MODE=full-access`, say) must not reach the agent.
+fn agent_command(launch: &Launch) -> Command {
+    let mut cmd = Command::new(&launch.command);
+    cmd.current_dir(&launch.cwd);
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("FX_") {
+            cmd.env_remove(&k);
+        }
+    }
+    cmd.envs(&launch.env);
+    for k in SCRUB_ENV {
+        cmd.env_remove(k);
+    }
+    cmd.env("FX_PERMISSION_MODE", "ask");
+    cmd
+}
+
 fn start_child(launch: &Launch) -> Result<Child, String> {
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).append(true);
@@ -230,16 +249,11 @@ fn start_child(launch: &Launch) -> Result<Child, String> {
     let log = opts
         .open(&launch.log)
         .map_err(|e| format!("could not open {}: {e}", launch.log.display()))?;
-    let mut cmd = Command::new(&launch.command);
+    let mut cmd = agent_command(launch);
     cmd.args(&launch.args)
-        .current_dir(&launch.cwd)
-        .envs(&launch.env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(log);
-    for k in SCRUB_ENV {
-        cmd.env_remove(k);
-    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -260,15 +274,10 @@ fn start_child(launch: &Launch) -> Result<Child, String> {
 /// rules for this folder; any rule, or an answer we cannot read, refuses the
 /// start.
 pub(crate) fn fx_allow_rules(launch: &Launch) -> Result<(), String> {
-    let mut cmd = Command::new(&launch.command);
+    let mut cmd = agent_command(launch);
     cmd.args(["permissions", "--json"])
-        .current_dir(&launch.cwd)
-        .envs(&launch.env)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
-    for k in SCRUB_ENV {
-        cmd.env_remove(k);
-    }
     let out = cmd
         .output()
         .map_err(|e| format!("could not run {} permissions: {e}", launch.command))?;

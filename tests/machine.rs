@@ -37,6 +37,7 @@ note("argv", sys.argv[1:])
 note("cwd", os.getcwd())
 note("env_has_machine_token", "ANYR_MACHINE_TOKEN" in os.environ)
 note("has_api_key", bool(os.environ.get("ANYROUTER_API_KEY")))
+note("fx_env", {k: v for k, v in os.environ.items() if k.startswith("FX_") and k != "FX_PROVIDER"})
 def send(m):
     sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
 def upd(sid, u):
@@ -240,6 +241,8 @@ fn start_daemon_with(home: &Home, listener: &TcpListener, extra: &[(&str, &str)]
         .env("ANYR_MACHINE_URL", url)
         .env("ANYR_MACHINE_TOKEN", TOKEN)
         .env("ANYROUTER_RELAY_TOKEN", "rk_shouldnotleak")
+        .env("FX_PERMISSION_MODE", "full-access")
+        .env("FX_SOMETHING_ELSE", "1")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -365,6 +368,10 @@ fn a_prompt_runs_read_only_and_reports_numbered_events() {
     );
     assert_eq!(fake["env_has_machine_token"], false);
     assert_eq!(fake["has_api_key"], true);
+    // The daemon's shell asked for full access; the agent still runs in ask mode.
+    // Inherited FX_* variables are dropped; only what the daemon sets reaches fx.
+    assert_eq!(fake["fx_env"]["FX_PERMISSION_MODE"], "ask", "{fake}");
+    assert!(fake["fx_env"].get("FX_SOMETHING_ELSE").is_none(), "{fake}");
     assert_eq!(fake["client_caps"]["terminal"], false);
     assert_eq!(fake["client_caps"]["fs"]["writeTextFile"], false);
 
