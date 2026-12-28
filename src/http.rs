@@ -803,6 +803,26 @@ fn lookup_agent(url: &str, timeout: std::time::Duration) -> ureq::Agent {
         .build()
 }
 
+/// `host` of `host:port` or `[v6]:port` is an IP, so resolving it cannot block.
+#[cfg(feature = "native")]
+fn host_is_ip_literal(netloc: &str) -> bool {
+    let host = if let Some(rest) = netloc.strip_prefix('[') {
+        let Some((host, _)) = rest.split_once(']') else {
+            return false;
+        };
+        host
+    } else {
+        let Some((host, port)) = netloc.rsplit_once(':') else {
+            return false;
+        };
+        if port.parse::<u16>().is_err() {
+            return false;
+        }
+        host
+    };
+    host.parse::<std::net::IpAddr>().is_ok()
+}
+
 /// `lookup` of a host name, given up after `limit`. ureq starts its timeouts
 /// after the name is resolved, and the system resolver has none of its own, so
 /// a dead DNS server held a lookup for as long as it liked. The lookup keeps
@@ -813,6 +833,11 @@ fn resolve_within(
     limit: std::time::Duration,
     lookup: impl FnOnce(&str) -> std::io::Result<Vec<std::net::SocketAddr>> + Send + 'static,
 ) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    // An IP literal cannot block in the resolver. Spawning a thread to parse
+    // `127.0.0.1:port` was pure startup cost on every timed lookup.
+    if host_is_ip_literal(netloc) {
+        return lookup(netloc);
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     let name = netloc.to_string();
     std::thread::spawn(move || {
