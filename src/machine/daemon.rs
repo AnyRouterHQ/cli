@@ -1,0 +1,533 @@
+//! `anyr machine start`: dial out to AnyRouter and answer its calls.
+//!
+//! Wire format (see the anyrouter repo, `packages/contracts/src/machine`):
+//! the cloud sends `{"type":"call","id","method","params"}`; this side answers
+//! each with `{"type":"reply","id","ok":true,"result"}` or
+//! `{"type":"reply","id","ok":false,"error":{"code","message"}}`, and sends a
+//! `hello` after every connect. Every call returns at once; a session's work
+//! is read later with `session.get` and a cursor.
+
+use std::collections::BTreeMap;
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::Message;
+
+use super::session::{self, Launch, Record, Shared, State};
+use super::{Policy, AGENTS};
+
+type Ws = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
+
+const READ_POLL: Duration = Duration::from_millis(250);
+const PING_EVERY: Duration = Duration::from_secs(25);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_PROMPT: usize = 32 * 1024;
+const MAX_ID: usize = 100;
+const MAX_PAGE: usize = 200;
+const KEEP_SESSIONS: usize = 20;
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+struct Daemon<'a> {
+    policy_path: PathBuf,
+    log_dir: PathBuf,
+    parsed: &'a crate::parse::ParsedArgs,
+    env: &'a BTreeMap<String, String>,
+    sessions: Vec<Shared>,
+    turn_limit: Duration,
+}
+
+pub(super) fn run(
+    policy_path: &Path,
+    parsed: &crate::parse::ParsedArgs,
+    env: &BTreeMap<String, String>,
+) -> Result<i32, String> {
+    let bin = crate::help::invoked_bin();
+    let policy = Policy::load(policy_path)?;
+    if policy.folders.is_empty() {
+        return Err(format!(
+            "nothing is shared, so there is nothing to run. Share a folder first:\n  {bin} machine allow <name> <path> fx"
+        ));
+    }
+    let token = super::token_from(&policy, env)
+        .ok_or_else(|| format!("this computer is not paired. Run `{bin} machine pair` first"))?;
+    let url = super::connect_url(env)?;
+    let log_dir = policy_path
+        .parent()
+        .map(|d| d.join("machine"))
+        .unwrap_or_else(|| PathBuf::from("machine"));
+    create_private_dir(&log_dir)?;
+    // Lowering the turn limit is a local test knob; it never goes above 30 min.
+    let turn_limit = env
+        .get("ANYR_MACHINE_TURN_SECS")
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .filter(|d| *d < session::TURN_LIMIT)
+        .unwrap_or(session::TURN_LIMIT);
+    unsafe {
+        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+    }
+    let mut d = Daemon {
+        policy_path: policy_path.to_path_buf(),
+        log_dir,
+        parsed,
+        env,
+        sessions: Vec::new(),
+        turn_limit,
+    };
+    println!(
+        "Machine {} sharing {} folder(s), read-only. Ctrl-C stops it and every session.",
+        super::mask_token(&token),
+        policy.folders.len()
+    );
+    let code = d.connect_loop(&url, &token);
+    d.stop_all();
+    code
+}
+
+fn create_private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+enum End {
+    Stop,
+    Refused(String),
+    Dropped(String),
+}
+
+impl Daemon<'_> {
+    fn connect_loop(&mut self, url: &str, token: &str) -> Result<i32, String> {
+        let mut backoff = Duration::from_secs(1);
+        while !STOP.load(Ordering::SeqCst) {
+            match connect(url, token) {
+                Ok(mut ws) => {
+                    println!("Connected to {}.", host_of(url));
+                    backoff = Duration::from_secs(1);
+                    match self.serve(&mut ws) {
+                        End::Stop => {
+                            let _ = ws.close(None);
+                            let _ = ws.flush();
+                            break;
+                        }
+                        End::Refused(m) => return Err(m),
+                        End::Dropped(m) => println!("Disconnected: {m}. Sessions keep running."),
+                    }
+                }
+                Err(End::Refused(m)) => return Err(m),
+                Err(End::Dropped(m)) => println!("Could not connect: {m}"),
+                Err(End::Stop) => break,
+            }
+            let until = Instant::now() + backoff;
+            while Instant::now() < until && !STOP.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            backoff = (backoff * 2).min(MAX_BACKOFF);
+        }
+        println!("Stopping.");
+        Ok(0)
+    }
+
+    fn serve(&mut self, ws: &mut Ws) -> End {
+        if let Err(e) = ws.send(Message::text(self.hello().to_string())) {
+            return End::Dropped(e.to_string());
+        }
+        let mut last_ping = Instant::now();
+        loop {
+            if STOP.load(Ordering::SeqCst) {
+                return End::Stop;
+            }
+            if last_ping.elapsed() >= PING_EVERY {
+                if let Err(e) = ws.send(Message::Ping(Vec::new())) {
+                    return End::Dropped(e.to_string());
+                }
+                last_ping = Instant::now();
+            }
+            match ws.read() {
+                Ok(Message::Text(t)) => {
+                    let Some(reply) = self.on_frame(t.as_str()) else {
+                        continue;
+                    };
+                    if let Err(e) = ws.send(Message::text(reply.to_string())) {
+                        return End::Dropped(e.to_string());
+                    }
+                }
+                Ok(Message::Close(frame)) => {
+                    let reason = frame.map(|f| f.reason.to_string()).unwrap_or_default();
+                    // 4401: the token was revoked while connected.
+                    if reason.contains("revoked") {
+                        return End::Refused(format!("AnyRouter closed the connection: {reason}"));
+                    }
+                    return End::Dropped(
+                        format!("closed by AnyRouter {reason}").trim().to_string(),
+                    );
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) => {}
+                Err(e) => return End::Dropped(e.to_string()),
+            }
+        }
+    }
+
+    fn hello(&self) -> Value {
+        let policy = Policy::load(&self.policy_path).unwrap_or_default();
+        let folders: Vec<Value> = policy
+            .folders
+            .iter()
+            .map(|f| json!({ "name": f.name, "agents": f.agents }))
+            .collect();
+        let sessions: Vec<Value> = self
+            .sessions
+            .iter()
+            .map(|s| s.lock().unwrap().summary())
+            .collect();
+        json!({
+            "type": "hello",
+            "version": env!("CARGO_PKG_VERSION"),
+            "agents": AGENTS.iter().map(|(a, _)| *a).collect::<Vec<_>>(),
+            "folders": folders,
+            "sessions": sessions,
+        })
+    }
+
+    /// One frame from the cloud. Only `call` frames get a reply.
+    fn on_frame(&mut self, raw: &str) -> Option<Value> {
+        let v: Value = serde_json::from_str(raw).ok()?;
+        if v["type"] != "call" {
+            return None;
+        }
+        let id = v["id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= MAX_ID)?
+            .to_string();
+        let method = v["method"].as_str().unwrap_or("");
+        let out = match method {
+            "session.start" => self.start(&v["params"]),
+            "session.get" => self.get(&v["params"]),
+            "session.stop" => self.stop(&v["params"]),
+            "machine.info" => Ok(self.hello()),
+            _ => Err(("unknown_method", format!("unknown method {method}"))),
+        };
+        Some(match out {
+            Ok(result) => json!({ "type": "reply", "id": id, "ok": true, "result": result }),
+            Err((code, message)) => json!({
+                "type": "reply", "id": id, "ok": false, "error": { "code": code, "message": message },
+            }),
+        })
+    }
+
+    fn find(&self, id: &str) -> Option<Shared> {
+        self.sessions
+            .iter()
+            .find(|s| s.lock().unwrap().id == id)
+            .cloned()
+    }
+
+    fn start(&mut self, p: &Value) -> Result<Value, (&'static str, String)> {
+        let field = |k: &str, max: usize| -> Result<String, (&'static str, String)> {
+            p[k].as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= max)
+                .map(String::from)
+                .ok_or(("bad_request", format!("{k} is missing or too long")))
+        };
+        let request_id = field("requestId", MAX_ID)?;
+        let agent = field("agent", MAX_ID)?;
+        let folder = field("folder", MAX_ID)?;
+        let prompt = field("prompt", MAX_PROMPT)?;
+        if let Some(s) = self
+            .sessions
+            .iter()
+            .find(|s| s.lock().unwrap().request_id == request_id)
+        {
+            return Ok(s.lock().unwrap().summary());
+        }
+        let outcome = self.try_start(&request_id, &agent, &folder, &prompt);
+        self.log(json!({
+            "method": "session.start", "requestId": request_id, "agent": agent, "folder": folder,
+            "prompt": prompt,
+            "outcome": match &outcome { Ok(v) => v["sessionId"].clone(), Err((c, _)) => json!(c) },
+        }));
+        outcome
+    }
+
+    fn try_start(
+        &mut self,
+        request_id: &str,
+        agent: &str,
+        folder: &str,
+        prompt: &str,
+    ) -> Result<Value, (&'static str, String)> {
+        // Read the file again: `anyr machine deny` takes effect at once.
+        let policy = Policy::load(&self.policy_path).map_err(|e| ("policy", e))?;
+        let f = policy.folder(folder).ok_or((
+            "not_allowed",
+            format!("folder \"{folder}\" is not shared on this machine"),
+        ))?;
+        if !f.agents.iter().any(|a| a == agent) {
+            return Err((
+                "not_allowed",
+                format!("agent \"{agent}\" is not allowed in \"{folder}\""),
+            ));
+        }
+        let argv = AGENTS
+            .iter()
+            .find(|(a, _)| *a == agent)
+            .map(|(_, argv)| *argv)
+            .ok_or(("not_allowed", format!("agent \"{agent}\" is not supported")))?;
+        // A folder swapped for a symlink since `allow` is refused.
+        let real = std::fs::canonicalize(&f.path).map_err(|_| {
+            (
+                "not_allowed",
+                format!("folder \"{folder}\" no longer exists"),
+            )
+        })?;
+        if real != f.path || !real.is_dir() {
+            return Err((
+                "not_allowed",
+                format!("folder \"{folder}\" moved; share it again"),
+            ));
+        }
+        if self
+            .sessions
+            .iter()
+            .any(|s| s.lock().unwrap().state.active())
+        {
+            return Err((
+                "busy",
+                "a session is already running on this machine".into(),
+            ));
+        }
+        let hosted =
+            crate::hosted::session(agent, self.parsed, self.env).map_err(|e| ("agent", e))?;
+        let command = crate::hosted::agent_path(agent, &hosted.command, self.env)
+            .map_err(|e| ("agent", e))?;
+        let mut args = hosted.args.clone();
+        args.extend(argv.iter().map(|s| s.to_string()));
+        let id = new_id();
+        let launch = Launch {
+            command,
+            args,
+            env: hosted.env,
+            cwd: real,
+            log: self.log_dir.join(format!("{id}.log")),
+            turn_limit: self.turn_limit,
+        };
+        let rec: Shared = Arc::new(Mutex::new(Record::new(
+            id.clone(),
+            request_id.into(),
+            agent.into(),
+            folder.into(),
+        )));
+        session::spawn(launch, prompt.to_string(), rec.clone()).map_err(|e| ("agent", e))?;
+        println!("Session {id} started: {agent} in \"{folder}\".");
+        self.sessions.push(rec.clone());
+        if self.sessions.len() > KEEP_SESSIONS {
+            if let Some(i) = self
+                .sessions
+                .iter()
+                .position(|s| !s.lock().unwrap().state.active())
+            {
+                self.sessions.remove(i);
+            }
+        }
+        let summary = rec.lock().unwrap().summary();
+        Ok(summary)
+    }
+
+    fn get(&mut self, p: &Value) -> Result<Value, (&'static str, String)> {
+        let id = p["sessionId"].as_str().unwrap_or("");
+        let s = self
+            .find(id)
+            .ok_or(("not_found", format!("no session {id}")))?;
+        let after = p["after"].as_u64().unwrap_or(0);
+        let limit = p["limit"]
+            .as_u64()
+            .map(|n| n as usize)
+            .unwrap_or(MAX_PAGE)
+            .clamp(1, MAX_PAGE);
+        let mut r = s.lock().unwrap();
+        let (events, next, more) = r.read(after, limit);
+        let mut out = r.summary();
+        out["events"] = json!(events);
+        out["next"] = json!(next);
+        out["more"] = json!(more);
+        Ok(out)
+    }
+
+    fn stop(&mut self, p: &Value) -> Result<Value, (&'static str, String)> {
+        let id = p["sessionId"].as_str().unwrap_or("");
+        let s = self
+            .find(id)
+            .ok_or(("not_found", format!("no session {id}")))?;
+        let mut r = s.lock().unwrap();
+        if r.state.active() {
+            r.stop_requested = true;
+            println!("Session {id}: stop requested.");
+        }
+        let out = r.summary();
+        drop(r);
+        self.log(json!({ "method": "session.stop", "sessionId": id }));
+        Ok(out)
+    }
+
+    /// Daemon exit: stop every running session and wait for its group to go.
+    fn stop_all(&mut self) {
+        for s in &self.sessions {
+            s.lock().unwrap().stop_requested = true;
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline
+            && self
+                .sessions
+                .iter()
+                .any(|s| s.lock().unwrap().pgid.is_some())
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        for s in &self.sessions {
+            let mut r = s.lock().unwrap();
+            if let Some(pgid) = r.pgid.take() {
+                session::kill_group(pgid);
+            }
+            if r.state.active() {
+                r.finish(State::Stopped, None, Some("daemon stopped".into()));
+            }
+        }
+    }
+
+    /// Full local record of what was asked, including the prompt.
+    fn log(&self, mut line: Value) {
+        use std::io::Write as _;
+        #[cfg(unix)]
+        use std::os::unix::fs::OpenOptionsExt as _;
+        line["ts"] = json!(std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        if let Ok(mut f) = opts.open(self.log_dir.join("log.jsonl")) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+fn new_id() -> String {
+    use std::io::Read as _;
+    let mut b = [0u8; 12];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut b);
+    }
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("ms_{hex}")
+}
+
+fn host_of(url: &str) -> &str {
+    url.split("://")
+        .nth(1)
+        .and_then(|r| r.split('/').next())
+        .unwrap_or(url)
+}
+
+fn connect(url: &str, token: &str) -> Result<Ws, End> {
+    use tungstenite::client::IntoClientRequest as _;
+    use tungstenite::http::header::AUTHORIZATION;
+    use tungstenite::http::HeaderValue;
+    let mut req = url
+        .into_client_request()
+        .map_err(|e| End::Refused(format!("invalid machine URL: {e}")))?;
+    let auth = HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| End::Refused("the machine token has invalid characters".into()))?;
+    req.headers_mut().insert(AUTHORIZATION, auth);
+    let uri = req.uri();
+    let tls = uri.scheme_str() == Some("wss");
+    let host = uri
+        .host()
+        .unwrap_or_default()
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
+    let tcp = dial(&host, port).map_err(End::Dropped)?;
+    let _ = tcp.set_read_timeout(Some(CONNECT_TIMEOUT));
+    let _ = tcp.set_write_timeout(Some(CONNECT_TIMEOUT));
+    let connector = tungstenite::Connector::Rustls(crate::tls::client_config());
+    let ws = match tungstenite::client_tls_with_config(req, tcp, None, Some(connector)) {
+        Ok((ws, _)) => ws,
+        Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(resp)))
+            if matches!(resp.status().as_u16(), 401 | 403) =>
+        {
+            return Err(End::Refused(format!(
+                "AnyRouter refused this machine token ({}). It may be revoked: run `anyr machine unpair`, then `anyr machine pair`.",
+                resp.status().as_u16()
+            )));
+        }
+        Err(e) => return Err(End::Dropped(e.to_string())),
+    };
+    let sock = match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => s,
+        MaybeTlsStream::Rustls(s) => s.get_ref(),
+        _ => return Err(End::Dropped("unsupported stream".into())),
+    };
+    let _ = sock.set_read_timeout(Some(READ_POLL));
+    Ok(ws)
+}
+
+fn dial(host: &str, port: u16) -> Result<TcpStream, String> {
+    use std::net::ToSocketAddrs as _;
+    let addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("could not resolve {host}: {e}"))?;
+    let mut last = format!("{host} resolved to no address");
+    for a in addrs {
+        match TcpStream::connect_timeout(&a, CONNECT_TIMEOUT) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = format!("could not connect to {a}: {e}"),
+        }
+    }
+    Err(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_random_and_prefixed() {
+        let a = new_id();
+        assert!(a.starts_with("ms_") && a.len() == 27);
+        assert_ne!(a, new_id());
+    }
+
+    #[test]
+    fn host_of_drops_scheme_and_path() {
+        assert_eq!(
+            host_of("wss://anyrouter.dev/api/v1/machines/connect"),
+            "anyrouter.dev"
+        );
+    }
+}

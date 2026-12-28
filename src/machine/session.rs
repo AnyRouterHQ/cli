@@ -1,0 +1,567 @@
+//! One agent session over ACP (JSON-RPC lines on the agent's stdin/stdout).
+//!
+//! The client side offers nothing: no file system, no terminal. Every
+//! `session/request_permission` is answered with a reject option, so the
+//! agent can read but cannot edit or run commands. Output becomes numbered
+//! events the cloud reads with a cursor; chunks are joined so a caller does
+//! not page through one event per token.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+/// Starting values from the design.
+pub(crate) const TURN_LIMIT: Duration = Duration::from_secs(30 * 60);
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(60);
+const STOP_GRACE: Duration = Duration::from_secs(3);
+const MAX_EVENTS: usize = 2_000;
+const MAX_EVENT_TEXT: usize = 4_000;
+/// Variables the agent must never see: the machine's own credentials.
+const SCRUB_ENV: &[&str] = &[
+    "ANYR_MACHINE_TOKEN",
+    "ANYROUTER_RELAY_TOKEN",
+    "ANYROUTER_MANAGEMENT_KEY",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum State {
+    Starting,
+    Running,
+    Done,
+    Failed,
+    Stopped,
+    TimedOut,
+}
+
+impl State {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            State::Starting => "starting",
+            State::Running => "running",
+            State::Done => "done",
+            State::Failed => "failed",
+            State::Stopped => "stopped",
+            State::TimedOut => "timed_out",
+        }
+    }
+
+    pub(crate) fn active(self) -> bool {
+        matches!(self, State::Starting | State::Running)
+    }
+}
+
+/// What the cloud may read about a session. Prompts are not kept here.
+#[derive(Debug)]
+pub(crate) struct Record {
+    pub id: String,
+    pub request_id: String,
+    pub agent: String,
+    pub folder: String,
+    pub state: State,
+    pub stop_reason: Option<String>,
+    pub error: Option<String>,
+    events: Vec<Value>,
+    next_seq: u64,
+    /// Message text not yet cut into an event.
+    pending: String,
+    pub dropped: u64,
+    pub stop_requested: bool,
+    pub pgid: Option<i32>,
+}
+
+impl Record {
+    pub(crate) fn new(id: String, request_id: String, agent: String, folder: String) -> Self {
+        Self {
+            id,
+            request_id,
+            agent,
+            folder,
+            state: State::Starting,
+            stop_reason: None,
+            error: None,
+            events: Vec::new(),
+            next_seq: 1,
+            pending: String::new(),
+            dropped: 0,
+            stop_requested: false,
+            pgid: None,
+        }
+    }
+
+    fn push(&mut self, mut ev: Value) {
+        if self.events.len() >= MAX_EVENTS {
+            self.dropped += 1;
+            return;
+        }
+        ev["seq"] = json!(self.next_seq);
+        self.next_seq += 1;
+        self.events.push(ev);
+    }
+
+    fn flush(&mut self) {
+        if !self.pending.is_empty() {
+            let text = std::mem::take(&mut self.pending);
+            self.push(json!({ "kind": "message", "text": text }));
+        }
+    }
+
+    fn add_text(&mut self, text: &str) {
+        self.pending.push_str(text);
+        if self.pending.len() >= MAX_EVENT_TEXT {
+            let cut = floor_char_boundary(&self.pending, MAX_EVENT_TEXT);
+            let rest = self.pending.split_off(cut);
+            self.flush();
+            self.pending = rest;
+        }
+    }
+
+    pub(crate) fn event(&mut self, ev: Value) {
+        self.flush();
+        self.push(ev);
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        state: State,
+        stop_reason: Option<String>,
+        error: Option<String>,
+    ) {
+        if !self.state.active() {
+            return;
+        }
+        self.state = state;
+        self.stop_reason = stop_reason.clone();
+        self.error = error.clone();
+        self.event(json!({
+            "kind": "state", "state": state.name(), "stopReason": stop_reason, "error": error,
+        }));
+    }
+
+    /// Events after `after`, at most `limit`. Pending text is cut first so a
+    /// reader sees everything said so far.
+    pub(crate) fn read(&mut self, after: u64, limit: usize) -> (Vec<Value>, u64, bool) {
+        self.flush();
+        let page: Vec<Value> = self
+            .events
+            .iter()
+            .filter(|e| e["seq"].as_u64().unwrap_or(0) > after)
+            .take(limit)
+            .cloned()
+            .collect();
+        let next = page.last().and_then(|e| e["seq"].as_u64()).unwrap_or(after);
+        let more = self
+            .events
+            .last()
+            .and_then(|e| e["seq"].as_u64())
+            .unwrap_or(0)
+            > next;
+        (page, next, more)
+    }
+
+    pub(crate) fn summary(&self) -> Value {
+        json!({
+            "sessionId": self.id, "agent": self.agent, "folder": self.folder,
+            "state": self.state.name(), "stopReason": self.stop_reason, "error": self.error,
+            "droppedEvents": self.dropped,
+        })
+    }
+}
+
+fn floor_char_boundary(s: &str, at: usize) -> usize {
+    let mut i = at.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn cap(s: &str, n: usize) -> String {
+    s[..floor_char_boundary(s, n)].to_string()
+}
+
+/// How to start one agent: fixed here, never from the cloud.
+pub(crate) struct Launch {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub cwd: PathBuf,
+    pub log: PathBuf,
+    pub turn_limit: Duration,
+}
+
+pub(crate) type Shared = Arc<Mutex<Record>>;
+
+enum Msg {
+    Response(u64, Result<Value, String>),
+    Eof,
+}
+
+/// Start the agent and drive one prompt to its end on a new thread.
+pub(crate) fn spawn(launch: Launch, prompt: String, rec: Shared) -> Result<(), String> {
+    let mut child = start_child(&launch)?;
+    let pid = child.id() as i32;
+    rec.lock().unwrap().pgid = Some(pid);
+    let stdin = Arc::new(Mutex::new(child.stdin.take().expect("piped stdin")));
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::channel();
+    {
+        let rec = rec.clone();
+        let stdin = stdin.clone();
+        std::thread::spawn(move || read_agent(BufReader::new(stdout), stdin, rec, tx));
+    }
+    let cwd = launch.cwd.display().to_string();
+    let limit = launch.turn_limit;
+    std::thread::spawn(move || drive(child, stdin, rx, rec, &cwd, &prompt, limit));
+    Ok(())
+}
+
+fn start_child(launch: &Launch) -> Result<Child, String> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    // The agent's stderr can quote files it read: owner-only, like log.jsonl.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let log = opts
+        .open(&launch.log)
+        .map_err(|e| format!("could not open {}: {e}", launch.log.display()))?;
+    let mut cmd = Command::new(&launch.command);
+    cmd.args(&launch.args)
+        .current_dir(&launch.cwd)
+        .envs(&launch.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(log);
+    for k in SCRUB_ENV {
+        cmd.env_remove(k);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // Its own process group, so stop reaches every process it starts.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    cmd.spawn()
+        .map_err(|e| format!("could not start {}: {e}", launch.command))
+}
+
+fn send(stdin: &Mutex<ChildStdin>, msg: &Value) -> Result<(), String> {
+    let mut w = stdin.lock().unwrap();
+    writeln!(w, "{msg}")
+        .and_then(|_| w.flush())
+        .map_err(|e| format!("agent closed its input: {e}"))
+}
+
+fn read_agent(
+    out: BufReader<std::process::ChildStdout>,
+    stdin: Arc<Mutex<ChildStdin>>,
+    rec: Shared,
+    tx: Sender<Msg>,
+) {
+    for line in out.lines() {
+        let Ok(line) = line else { break };
+        let Ok(m) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let method = m.get("method").and_then(Value::as_str);
+        match (method, m.get("id")) {
+            (Some(method), Some(id)) => {
+                let mut reply = answer_request(method, &m["params"], &rec);
+                reply.insert("jsonrpc".into(), json!("2.0"));
+                reply.insert("id".into(), id.clone());
+                let _ = send(&stdin, &Value::Object(reply));
+            }
+            (Some("session/update"), None) => on_update(&m["params"]["update"], &rec),
+            (Some(_), None) => {}
+            (None, Some(id)) => {
+                let Some(id) = id.as_u64() else { continue };
+                let r = match m.get("error") {
+                    Some(e) => Err(e["message"].as_str().unwrap_or("agent error").to_string()),
+                    None => Ok(m.get("result").cloned().unwrap_or(Value::Null)),
+                };
+                let _ = tx.send(Msg::Response(id, r));
+            }
+            (None, None) => {}
+        }
+    }
+    let _ = tx.send(Msg::Eof);
+}
+
+/// Requests from the agent. Permission: always a reject option. Anything
+/// else (fs, terminal) was never offered, so it is refused.
+fn answer_request(method: &str, params: &Value, rec: &Shared) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    if method != "session/request_permission" {
+        out.insert(
+            "error".into(),
+            json!({ "code": -32601, "message": format!("{method} is not offered by this client") }),
+        );
+        return out;
+    }
+    let options = params["options"].as_array().cloned().unwrap_or_default();
+    let reject = options
+        .iter()
+        .find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with("reject")));
+    let outcome = match reject.and_then(|o| o["optionId"].as_str()) {
+        Some(id) => json!({ "outcome": "selected", "optionId": id }),
+        None => json!({ "outcome": "cancelled" }),
+    };
+    let tool = &params["toolCall"];
+    rec.lock().unwrap().event(json!({
+        "kind": "permission",
+        "title": cap(tool["title"].as_str().unwrap_or(""), 300),
+        "toolKind": tool["kind"],
+        "decision": "rejected",
+        "reason": "this machine shares folders read-only",
+    }));
+    out.insert("result".into(), json!({ "outcome": outcome }));
+    out
+}
+
+fn on_update(u: &Value, rec: &Shared) {
+    let mut r = rec.lock().unwrap();
+    match u["sessionUpdate"].as_str().unwrap_or("") {
+        "agent_message_chunk" => {
+            if let Some(t) = u["content"]["text"].as_str() {
+                r.add_text(t);
+            }
+        }
+        "tool_call" => r.event(json!({
+            "kind": "tool",
+            "toolCallId": u["toolCallId"],
+            "title": cap(u["title"].as_str().unwrap_or(""), 300),
+            "toolKind": u["kind"],
+            "status": u["status"],
+        })),
+        "tool_call_update" => {
+            if let Some(status) = u["status"].as_str().filter(|s| *s != "in_progress") {
+                r.event(json!({ "kind": "tool_update", "toolCallId": u["toolCallId"], "status": status }));
+            }
+        }
+        // Thoughts, usage and command lists are not part of step 1's output.
+        _ => {}
+    }
+}
+
+/// Wait for the answer to request `id`. With `rec`, a stop request ends the
+/// wait early.
+fn wait_for(
+    rx: &Receiver<Msg>,
+    id: u64,
+    limit: Duration,
+    rec: Option<&Shared>,
+) -> Result<Value, String> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if rec.is_some_and(|r| r.lock().unwrap().stop_requested) {
+            return Err("stopped".into());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("timeout".into());
+        }
+        match rx.recv_timeout(left.min(Duration::from_millis(250))) {
+            Ok(Msg::Response(got, r)) if got == id => return r,
+            Ok(Msg::Response(..)) => {}
+            Ok(Msg::Eof) => return Err("the agent exited".into()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err("the agent exited".into()),
+        }
+    }
+}
+
+fn request(stdin: &Mutex<ChildStdin>, id: u64, method: &str, params: Value) -> Result<(), String> {
+    send(
+        stdin,
+        &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+    )
+}
+
+fn drive(
+    mut child: Child,
+    stdin: Arc<Mutex<ChildStdin>>,
+    rx: Receiver<Msg>,
+    rec: Shared,
+    cwd: &str,
+    prompt: &str,
+    turn_limit: Duration,
+) {
+    let result = (|| -> Result<Value, String> {
+        request(
+            &stdin,
+            1,
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+                "clientInfo": { "name": "anyr-machine", "version": env!("CARGO_PKG_VERSION") },
+            }),
+        )?;
+        wait_for(&rx, 1, HANDSHAKE_LIMIT, Some(&rec))?;
+        request(
+            &stdin,
+            2,
+            "session/new",
+            json!({ "cwd": cwd, "mcpServers": [] }),
+        )?;
+        let new = wait_for(&rx, 2, HANDSHAKE_LIMIT, Some(&rec))?;
+        let sid = new["sessionId"]
+            .as_str()
+            .ok_or("the agent gave no session id")?
+            .to_string();
+        rec.lock().unwrap().state = State::Running;
+        request(
+            &stdin,
+            3,
+            "session/prompt",
+            json!({
+                "sessionId": sid, "prompt": [{ "type": "text", "text": prompt }],
+            }),
+        )?;
+        match wait_for(&rx, 3, turn_limit, Some(&rec)) {
+            Err(e) if e == "stopped" || e == "timeout" => {
+                let _ = send(
+                    &stdin,
+                    &json!({
+                        "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": sid },
+                    }),
+                );
+                let _ = wait_for(&rx, 3, STOP_GRACE, None);
+                Err(e)
+            }
+            other => other,
+        }
+    })();
+    {
+        let mut r = rec.lock().unwrap();
+        match result {
+            Ok(v) => {
+                let reason = v["stopReason"].as_str().map(String::from);
+                r.finish(State::Done, reason, None);
+            }
+            Err(e) if e == "stopped" => r.finish(State::Stopped, None, None),
+            Err(e) if e == "timeout" => {
+                r.finish(State::TimedOut, None, Some("turn limit reached".into()))
+            }
+            Err(e) => r.finish(State::Failed, None, Some(cap(&e, 300))),
+        }
+    }
+    kill_group(child.id() as i32);
+    let _ = child.wait();
+    rec.lock().unwrap().pgid = None;
+}
+
+/// SIGTERM the agent's whole group, then SIGKILL what is left.
+pub(crate) fn kill_group(pgid: i32) {
+    #[cfg(unix)]
+    unsafe {
+        if libc::kill(-pgid, libc::SIGTERM) != 0 {
+            return;
+        }
+        let deadline = Instant::now() + STOP_GRACE;
+        while Instant::now() < deadline {
+            if libc::kill(-pgid, 0) != 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec() -> Record {
+        Record::new("s1".into(), "r1".into(), "fx".into(), "app".into())
+    }
+
+    #[test]
+    fn chunks_join_into_one_message_until_something_else_happens() {
+        let mut r = rec();
+        r.add_text("Hel");
+        r.add_text("lo");
+        r.event(json!({ "kind": "tool", "title": "Reading" }));
+        r.add_text("Done");
+        let (page, next, more) = r.read(0, 10);
+        assert_eq!(page.len(), 3);
+        assert_eq!(page[0]["text"], "Hello");
+        assert_eq!(page[1]["kind"], "tool");
+        assert_eq!(page[2]["text"], "Done");
+        assert_eq!(next, 3);
+        assert!(!more);
+        let (page, next, _) = r.read(next, 10);
+        assert!(page.is_empty());
+        assert_eq!(next, 3);
+    }
+
+    #[test]
+    fn the_cursor_pages_and_reports_more() {
+        let mut r = rec();
+        for i in 0..5 {
+            r.event(json!({ "kind": "tool", "title": i.to_string() }));
+        }
+        let (page, next, more) = r.read(0, 2);
+        assert_eq!(page.len(), 2);
+        assert_eq!(next, 2);
+        assert!(more);
+        let (page, _, more) = r.read(4, 2);
+        assert_eq!(page.len(), 1);
+        assert!(!more);
+    }
+
+    #[test]
+    fn long_text_is_cut_on_a_char_boundary() {
+        let mut r = rec();
+        r.add_text(&"é".repeat(MAX_EVENT_TEXT));
+        let (page, _, _) = r.read(0, 100);
+        assert!(page.len() >= 2);
+        assert!(page
+            .iter()
+            .all(|e| e["text"].as_str().unwrap().len() <= MAX_EVENT_TEXT));
+    }
+
+    #[test]
+    fn every_permission_request_is_rejected() {
+        let shared: Shared = Arc::new(Mutex::new(rec()));
+        let params = json!({
+            "toolCall": { "title": "write out.txt", "kind": "edit" },
+            "options": [
+                { "optionId": "allow_once", "kind": "allow_once" },
+                { "optionId": "allow_always", "kind": "allow_always" },
+                { "optionId": "reject_once", "kind": "reject_once" },
+            ],
+        });
+        let reply = answer_request("session/request_permission", &params, &shared);
+        assert_eq!(reply["result"]["outcome"]["optionId"], "reject_once");
+        let no_reject = json!({ "options": [{ "optionId": "allow_once", "kind": "allow_once" }] });
+        let reply = answer_request("session/request_permission", &no_reject, &shared);
+        assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+        let reply = answer_request("fs/write_text_file", &json!({}), &shared);
+        assert!(reply.contains_key("error"));
+        let (page, _, _) = shared.lock().unwrap().read(0, 10);
+        assert_eq!(page.len(), 2);
+        assert!(page.iter().all(|e| e["decision"] == "rejected"));
+    }
+
+    #[test]
+    fn a_finished_session_ignores_a_second_finish() {
+        let mut r = rec();
+        r.finish(State::Done, Some("end_turn".into()), None);
+        r.finish(State::Failed, None, Some("late".into()));
+        assert_eq!(r.state, State::Done);
+        let (page, _, _) = r.read(0, 10);
+        assert_eq!(page.len(), 1);
+    }
+}

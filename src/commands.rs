@@ -504,6 +504,17 @@ fn dispatch(
                 stub("chat")
             }
         }
+        "machine" => {
+            #[cfg(feature = "native")]
+            {
+                crate::machine::run(parsed, env)
+            }
+            #[cfg(not(feature = "native"))]
+            {
+                let _ = parsed;
+                stub("machine")
+            }
+        }
         "relay" => {
             #[cfg(feature = "native")]
             {

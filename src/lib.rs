@@ -33,6 +33,7 @@ pub mod install;
 pub mod key;
 pub(crate) mod launch_cache;
 pub(crate) mod launcher;
+pub mod machine;
 pub(crate) mod mcp_wiring;
 pub mod onboard;
 pub mod parse;

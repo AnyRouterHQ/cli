@@ -1,0 +1,508 @@
+//! `anyr machine`: let your own AnyRouter account start a coding agent on this
+//! computer, step 1 of the remote coding agents design.
+//!
+//! Security model, in the order a request meets it:
+//! - Off by default. Nothing runs until a folder is shared here with
+//!   `anyr machine allow`. The cloud cannot add folders or agents.
+//! - Outbound only. `anyr machine start` dials a WebSocket to AnyRouter with
+//!   a machine token (`mt_…`), never an inference key. It opens no port.
+//! - The cloud sends an agent name, a folder name and a prompt. It never sends
+//!   a path, a command line, flags or environment. This file maps both names
+//!   to a fixed argv and a folder that is resolved again before each start.
+//! - Read-only. Agents start in their ask mode, the client offers no file or
+//!   terminal access, and every permission request is rejected.
+//! - One session at a time, a turn limit, and the whole process group is
+//!   killed on stop, on timeout and when the daemon exits.
+
+#![cfg(feature = "native")]
+
+mod daemon;
+mod session;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+/// Agents this step can drive, with the argv after the agent's own binary.
+/// Only agents tested to ask before edits and shell commands belong here.
+pub(crate) const AGENTS: &[(&str, &[&str])] = &[("fx", &["acp", "--ask"])];
+
+pub(crate) const TOKEN_PREFIX: &str = "mt_";
+const TOKEN_ENV: &str = "ANYR_MACHINE_TOKEN";
+const URL_ENV: &str = "ANYR_MACHINE_URL";
+const DEFAULT_API_BASE: &str = "https://anyrouter.dev/api/v1";
+const POLICY_FILE: &str = "machine.json";
+const FOLDER_NAME_MAX: usize = 40;
+
+const USAGE: &str = "Usage:
+  anyr machine                         Show what is shared and whether it is paired
+  anyr machine allow <name> <path> <agent>…  Share a folder with these agents (fx)
+  anyr machine deny <name>             Stop sharing a folder
+  anyr machine pair [machine name]     Pair this computer with your account
+  anyr machine unpair                  Revoke this computer's machine token
+  anyr machine start [--model <id>]    Connect and run sessions (foreground)";
+
+pub fn run(
+    parsed: &crate::parse::ParsedArgs,
+    env: &BTreeMap<String, String>,
+) -> Result<i32, String> {
+    let words: Vec<&str> = parsed.passthrough.iter().map(String::as_str).collect();
+    let path = policy_path(env);
+    match words.as_slice() {
+        [] | ["status"] => status(&path, env),
+        ["allow", name, folder, agents @ ..] if !agents.is_empty() => {
+            allow(&path, name, folder, agents)
+        }
+        ["deny", name] => deny(&path, name),
+        ["pair"] => pair(&path, parsed, env, None),
+        ["pair", name] => pair(&path, parsed, env, Some(name)),
+        ["unpair"] => unpair(&path, parsed, env),
+        ["start"] => daemon::run(&path, parsed, env),
+        _ => Err(crate::exit::tag(crate::exit::USAGE, USAGE)),
+    }
+}
+
+pub(crate) fn policy_path(env: &BTreeMap<String, String>) -> PathBuf {
+    let config = crate::config::resolve_config_path(None, env);
+    config
+        .parent()
+        .map(|d| d.join(POLICY_FILE))
+        .unwrap_or_else(|| PathBuf::from(POLICY_FILE))
+}
+
+/// One shared folder: where it is and which agents may start there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Folder {
+    pub name: String,
+    pub path: PathBuf,
+    pub agents: Vec<String>,
+}
+
+/// Everything in `machine.json`. Written only by commands typed on this
+/// computer; the daemon reads it and never writes the folder list.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Policy {
+    pub folders: Vec<Folder>,
+    pub machine_id: Option<String>,
+    pub token: Option<String>,
+}
+
+impl Policy {
+    pub(crate) fn load(path: &Path) -> Result<Self, String> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("could not read {}: {e}", path.display())),
+        };
+        let v: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
+        let mut folders = Vec::new();
+        if let Some(map) = v.get("folders").and_then(Value::as_object) {
+            for (name, f) in map {
+                let path = f.get("path").and_then(Value::as_str).unwrap_or_default();
+                let agents = f
+                    .get("agents")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                folders.push(Folder {
+                    name: name.clone(),
+                    path: PathBuf::from(path),
+                    agents,
+                });
+            }
+        }
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map(String::from);
+        Ok(Self {
+            folders,
+            machine_id: s("machine_id"),
+            token: s("token"),
+        })
+    }
+
+    fn save(&self, path: &Path) -> Result<(), String> {
+        let mut folders = serde_json::Map::new();
+        for f in &self.folders {
+            folders.insert(
+                f.name.clone(),
+                json!({ "path": f.path.display().to_string(), "agents": f.agents }),
+            );
+        }
+        let mut v = json!({ "folders": folders });
+        if let Some(id) = &self.machine_id {
+            v["machine_id"] = json!(id);
+        }
+        if let Some(t) = &self.token {
+            v["token"] = json!(t);
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+        }
+        write_private(
+            path,
+            &format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
+        )
+    }
+
+    pub(crate) fn folder(&self, name: &str) -> Option<&Folder> {
+        self.folders.iter().find(|f| f.name == name)
+    }
+}
+
+/// Write a file only its owner can read: it holds the machine token.
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let tmp = path.with_extension("json.tmp");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut f = opts
+        .open(&tmp)
+        .map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    f.write_all(text.as_bytes())
+        .map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("could not write {}: {e}", path.display()))
+}
+
+fn valid_folder_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= FOLDER_NAME_MAX
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+}
+
+fn known_agent(name: &str) -> bool {
+    AGENTS.iter().any(|(a, _)| *a == name)
+}
+
+fn allow(path: &Path, name: &str, folder: &str, agents: &[&str]) -> Result<i32, String> {
+    if !valid_folder_name(name) {
+        return Err(crate::exit::tag(
+            crate::exit::USAGE,
+            format!("folder name \"{name}\" must be 1 to {FOLDER_NAME_MAX} letters, digits, '-', '_' or '.'"),
+        ));
+    }
+    for a in agents {
+        if !known_agent(a) {
+            let names: Vec<&str> = AGENTS.iter().map(|(n, _)| *n).collect();
+            return Err(crate::exit::tag(
+                crate::exit::USAGE,
+                format!(
+                    "agent \"{a}\" is not supported yet; supported: {}",
+                    names.join(", ")
+                ),
+            ));
+        }
+    }
+    let real = std::fs::canonicalize(folder)
+        .map_err(|e| format!("could not resolve folder {folder}: {e}"))?;
+    if !real.is_dir() {
+        return Err(format!("{} is not a folder", real.display()));
+    }
+    if real.parent().is_none() || dirs_home().as_deref() == Some(real.as_path()) {
+        return Err(format!(
+            "refusing to share {}: pick a project folder, not / or your home folder",
+            real.display()
+        ));
+    }
+    let mut policy = Policy::load(path)?;
+    policy.folders.retain(|f| f.name != name);
+    let mut list: Vec<String> = agents.iter().map(|s| s.to_string()).collect();
+    list.dedup();
+    policy.folders.push(Folder {
+        name: name.to_string(),
+        path: real.clone(),
+        agents: list.clone(),
+    });
+    policy.save(path)?;
+    println!(
+        "Shared {} as \"{name}\" with {}.",
+        real.display(),
+        list.join(", ")
+    );
+    println!("Agents there start in ask mode, and every edit or command is refused.");
+    println!(
+        "An agent can still read any file your user can read: share only what you trust it with."
+    );
+    Ok(0)
+}
+
+fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(0);
+    let name = if ok {
+        String::from_utf8_lossy(&buf[..end]).to_string()
+    } else {
+        String::new()
+    };
+    let name: String = name.chars().take(FOLDER_NAME_MAX).collect();
+    if name.is_empty() {
+        "machine".into()
+    } else {
+        name
+    }
+}
+
+fn dirs_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|h| std::fs::canonicalize(h).ok())
+}
+
+fn deny(path: &Path, name: &str) -> Result<i32, String> {
+    let mut policy = Policy::load(path)?;
+    let before = policy.folders.len();
+    policy.folders.retain(|f| f.name != name);
+    if policy.folders.len() == before {
+        println!("\"{name}\" was not shared.");
+        return Ok(0);
+    }
+    policy.save(path)?;
+    println!(
+        "Stopped sharing \"{name}\". A running daemon picks this up at the next start request."
+    );
+    Ok(0)
+}
+
+fn status(path: &Path, env: &BTreeMap<String, String>) -> Result<i32, String> {
+    let policy = Policy::load(path)?;
+    let bin = crate::help::invoked_bin();
+    println!("Policy  {}", path.display());
+    match (&policy.machine_id, token_from(&policy, env)) {
+        (_, Some(t)) => println!(
+            "Paired  yes ({}{})",
+            policy
+                .machine_id
+                .as_deref()
+                .map(|i| format!("{i}, "))
+                .unwrap_or_default(),
+            mask_token(&t)
+        ),
+        _ => println!("Paired  no. Run `{bin} machine pair`."),
+    }
+    if policy.folders.is_empty() {
+        println!("Shared  nothing. Run `{bin} machine allow <name> <path> fx`.");
+    } else {
+        println!("Shared folders:");
+        for f in &policy.folders {
+            println!(
+                "  {:<16} {}  [{}]",
+                f.name,
+                f.path.display(),
+                f.agents.join(", ")
+            );
+        }
+    }
+    Ok(0)
+}
+
+pub(crate) fn token_from(policy: &Policy, env: &BTreeMap<String, String>) -> Option<String> {
+    env.get(TOKEN_ENV)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| policy.token.clone())
+        .filter(|t| t.starts_with(TOKEN_PREFIX))
+}
+
+pub(crate) fn mask_token(t: &str) -> String {
+    let tail: String = t
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{TOKEN_PREFIX}…{tail}")
+}
+
+fn api_base(env: &BTreeMap<String, String>) -> String {
+    env.get("ANYR_MACHINE_API")
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_API_BASE.to_string())
+}
+
+pub(crate) fn connect_url(env: &BTreeMap<String, String>) -> Result<String, String> {
+    let url = env
+        .get(URL_ENV)
+        .cloned()
+        .unwrap_or_else(|| "wss://anyrouter.dev/api/v1/machines/connect".to_string());
+    // The token rides this socket: cleartext only to this computer itself.
+    let loopback = ["ws://127.0.0.1:", "ws://localhost:", "ws://[::1]:"];
+    if url.starts_with("wss://") || loopback.iter().any(|p| url.starts_with(p)) {
+        Ok(url)
+    } else {
+        Err(format!(
+            "{URL_ENV} must be a wss:// URL (ws:// only to this computer)"
+        ))
+    }
+}
+
+fn user_key(
+    parsed: &crate::parse::ParsedArgs,
+    env: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    let path = crate::config::resolve_config_path(None, env);
+    crate::key::resolve_api_key(
+        &parsed.flags,
+        env,
+        crate::key::load_config_if_present(&path)
+            .as_ref()
+            .and_then(|c| c.profiles.get(&c.active_profile)),
+    )
+    .ok_or_else(|| {
+        crate::exit::tag(
+            crate::exit::AUTH,
+            format!(
+                "not signed in; run `{} login` first",
+                crate::help::invoked_bin()
+            ),
+        )
+    })
+}
+
+/// `machine pair`: the signed-in account mints a machine token for this
+/// computer. The token can only hold the machine's socket; it cannot call
+/// models or any API.
+fn pair(
+    path: &Path,
+    parsed: &crate::parse::ParsedArgs,
+    env: &BTreeMap<String, String>,
+    name: Option<&str>,
+) -> Result<i32, String> {
+    let mut policy = Policy::load(path)?;
+    if policy.token.is_some() {
+        println!(
+            "Already paired ({}). Run `anyr machine unpair` first to pair again.",
+            policy.machine_id.as_deref().unwrap_or("unknown id")
+        );
+        return Ok(0);
+    }
+    let key = user_key(parsed, env)?;
+    let name = name.map(str::to_string).unwrap_or_else(hostname);
+    let url = format!("{}/machines", api_base(env));
+    let body = json!({ "name": name }).to_string();
+    let (status, resp) = crate::http::http_post(&url, Some(&key), Some(&body))?;
+    let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+    let token = v.get("token").and_then(Value::as_str).unwrap_or_default();
+    let id = v.get("id").and_then(Value::as_str).unwrap_or_default();
+    if !(200..300).contains(&status) || !token.starts_with(TOKEN_PREFIX) || id.is_empty() {
+        return Err(format!(
+            "pairing failed ({status}): {}",
+            crate::http::error_message(status, &resp)
+        ));
+    }
+    policy.token = Some(token.to_string());
+    policy.machine_id = Some(id.to_string());
+    policy.save(path)?;
+    println!("Paired \"{name}\" as {id} ({}).", mask_token(token));
+    println!("The token is in {} (mode 600).", path.display());
+    Ok(0)
+}
+
+/// `machine unpair`: revoke in the cloud (which also closes a live socket),
+/// then forget the token here.
+fn unpair(
+    path: &Path,
+    parsed: &crate::parse::ParsedArgs,
+    env: &BTreeMap<String, String>,
+) -> Result<i32, String> {
+    let mut policy = Policy::load(path)?;
+    let Some(id) = policy.machine_id.clone() else {
+        println!("Not paired.");
+        return Ok(0);
+    };
+    let key = user_key(parsed, env)?;
+    let url = format!("{}/machines/{id}", api_base(env));
+    let (status, resp) = crate::http::http_delete(&url, Some(&key))?;
+    if !(200..300).contains(&status) && status != 404 {
+        return Err(format!(
+            "could not revoke {id} ({status}): {}",
+            crate::http::error_message(status, &resp)
+        ));
+    }
+    policy.token = None;
+    policy.machine_id = None;
+    policy.save(path)?;
+    println!("Revoked {id}. Its token no longer connects.");
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_names_are_short_plain_words() {
+        assert!(valid_folder_name("app"));
+        assert!(valid_folder_name("my-app_2.0"));
+        assert!(!valid_folder_name(""));
+        assert!(!valid_folder_name("../etc"));
+        assert!(!valid_folder_name("a/b"));
+        assert!(!valid_folder_name(&"x".repeat(41)));
+    }
+
+    #[test]
+    fn only_tested_agents_are_known() {
+        assert!(known_agent("fx"));
+        assert!(!known_agent("claude"));
+        assert!(!known_agent("fx --yolo"));
+    }
+
+    #[test]
+    fn the_connect_url_refuses_cleartext_off_this_computer() {
+        let mut env = BTreeMap::new();
+        assert!(connect_url(&env).unwrap().starts_with("wss://"));
+        env.insert(URL_ENV.into(), "ws://127.0.0.1:9/x".into());
+        assert!(connect_url(&env).is_ok());
+        env.insert(URL_ENV.into(), "ws://example.com/x".into());
+        assert!(connect_url(&env).is_err());
+        env.insert(URL_ENV.into(), "ws://127.0.0.1.evil.com/x".into());
+        assert!(connect_url(&env).is_err());
+    }
+
+    #[test]
+    fn a_token_must_be_a_machine_token() {
+        let mut env = BTreeMap::new();
+        let policy = Policy::default();
+        env.insert(TOKEN_ENV.into(), "sk-ar-v1-abc".into());
+        assert_eq!(token_from(&policy, &env), None);
+        env.insert(TOKEN_ENV.into(), "mt_abcdef".into());
+        assert_eq!(token_from(&policy, &env).as_deref(), Some("mt_abcdef"));
+        assert_eq!(mask_token("mt_abcdef"), "mt_…cdef");
+    }
+
+    #[test]
+    fn the_policy_round_trips_and_is_private() {
+        let dir = crate::test_dir::TestDir::new("machine-policy");
+        let path = dir.join("machine.json");
+        let real = dir.join("proj");
+        std::fs::create_dir_all(&real).unwrap();
+        allow(&path, "proj", real.to_str().unwrap(), &["fx"]).unwrap();
+        let p = Policy::load(&path).unwrap();
+        assert_eq!(p.folders.len(), 1);
+        assert_eq!(p.folders[0].path, std::fs::canonicalize(&real).unwrap());
+        assert_eq!(p.folders[0].agents, vec!["fx".to_string()]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert!(allow(&path, "x", real.to_str().unwrap(), &["claude"]).is_err());
+        deny(&path, "proj").unwrap();
+        assert!(Policy::load(&path).unwrap().folders.is_empty());
+    }
+}
