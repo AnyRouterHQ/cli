@@ -671,7 +671,7 @@ pub fn open_following(c: Call, env: std.BTreeMap<str, str>) -> Streamed from {} 
                 if header_in(headers, "location") is .Some(to) {
                     (move body).close()
                     let keep: Vec<(str, str)> = []
-                    for h in call.headers {
+                    for h in call.headers.clone() {
                         if !std.text.eq_ignore_ascii_case(h.0, "Authorization") { keep.push((h.0.clone(), h.1.clone())) }
                     }
                     let method = if status == 307 || status == 308 || call.method is .Head { call.method } else { http.Method.Get }

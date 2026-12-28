@@ -1,6 +1,6 @@
 # AGENTS.md (anyr in Blood)
 
-A second implementation of the AnyRouter CLI, in [Blood](https://github.com/anomalyco/blood) 0.0.23.
+A second implementation of the AnyRouter CLI, in [Blood](https://github.com/anomalyco/blood) 0.0.25.
 The Rust crate in `../src` is the shipping CLI and the reference: same arguments, same bytes on
 stdout and stderr, same exit codes, same files on disk. When the two differ, Blood is wrong.
 
