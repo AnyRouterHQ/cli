@@ -280,6 +280,23 @@ fn non_empty(v: Option<str>) -> Option<str> {
     }
 }
 
+/// One identity GET for the side thread. The map is the proxy variables, read
+/// on the caller: this thread does not see the environment.
+struct SideGet {
+    url: str
+    key: str
+    within_ms: u64
+    env: std.BTreeMap<str, str>
+}
+
+fn side_get(move job: SideGet) -> anyr.http.Fetched needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, anyr.crash.Shim } {
+    // `http.Tls` is not Shareable, so a spawned thread cannot capture it. Name the
+    // layer inside the thread instead.
+    provide { http.tls.Live } {
+        anyr.http.worker_get_via(job.url, job.key, job.within_ms, job.env)
+    }
+}
+
 /// The account this command targets: `--profile`, then `ANYROUTER_PROFILE`, then
 /// the active one.
 fn account_name(cfg: anyr.config.Config, flags: Map<str, anyr.parse.FlagValue>) -> str needs { anyr.Cli } {
@@ -306,13 +323,19 @@ fn build_view(parsed: anyr.parse.ParsedArgs, path: str) -> StatusView needs { an
     let me_url = anyr.http.join_api(base_url, "/v1/me")
     let key_url = anyr.http.join_api(base_url, "/v1/key")
     // The two lookups side by side. A thread cannot read the environment, so
-    // the proxy variables are read here and handed to both.
+    // the proxy variables are read here and handed to both. A pool fork would
+    // walk cgroup limits and start an 8 MiB carrier; one plain thread is enough.
     let env = anyr.http.proxy_env()
     let (thread_url, thread_key, thread_env) = (me_url.clone(), key.clone(), anyr.lu.copy_env(env))
-    let (me_got, key_got) = scope {
-        let task = fork { anyr.http.worker_get_via(thread_url, thread_key, IDENTITY_TIMEOUT_MS, thread_env) }
+    let (me_got, key_got) = provide { std.sys.Threads.Live } {
+        let side = SideGet { url: thread_url, key: thread_key, within_ms: IDENTITY_TIMEOUT_MS, env: thread_env }
+        let spawned = std.sys.Thread.spawn(move side, std.sys.Thread.Options {}, side_get)
         let k = anyr.http.worker_get_via(key_url, key, IDENTITY_TIMEOUT_MS, env)
-        (task.join_ok(), k)
+        let me = match move spawned {
+            .Ok(t) => std.sys.Thread.join(move t)
+            .Err(failed) => side_get(move failed.arg)
+        }
+        (me, k)
     }
     try {
         me = .Some(anyr.http.me_from_response(anyr.http.fetched_reply(me_url, key, me_got)?)?)
