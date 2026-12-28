@@ -842,12 +842,16 @@ def datagram():
 def pair_datagram():
     a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
     a.sendto(b"x", dgram)
+def pair_raw():
+    # The kernel turns a raw Unix socket into a datagram one.
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_RAW)
+    a.sendto(b"x", dgram)
 def pair():
     a, b = socket.socketpair()
     a.sendall(b"x")
     assert b.recv(1) == b"x"
 out = []
-for f in (uring, connect, datagram, pair_datagram, pair):
+for f in (uring, connect, datagram, pair_datagram, pair_raw, pair):
     try:
         f()
         out.append(f.__name__ + ":ok")
@@ -875,7 +879,7 @@ print(" ".join(out))
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(
             text.trim(),
-            "uring:refused connect:refused datagram:refused pair_datagram:refused pair:ok",
+            "uring:refused connect:refused datagram:refused pair_datagram:refused pair_raw:refused pair:ok",
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );

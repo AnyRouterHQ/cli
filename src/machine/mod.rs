@@ -22,10 +22,11 @@
 //!   holds passes to it. Where the sandbox cannot be applied, no session
 //!   starts. The sandbox confines files, not what runs, and ask mode is what
 //!   refuses commands. It also keeps the agent off this user's local
-//!   services (session bus, systemd --user, gpg-agent, rootless Docker),
-//!   which could start a program outside it: a seccomp filter refuses new
-//!   Unix sockets on Linux, and macOS lets sockets reach only IP and the
-//!   resolver. A folder that is or holds your home or the config folder,
+//!   services over a Unix socket (session bus, systemd --user, gpg-agent,
+//!   rootless Docker), which could start a program outside it: a seccomp
+//!   filter refuses new Unix sockets on Linux, and macOS lets sockets reach
+//!   only IP and the resolver. TCP, 127.0.0.1 included, stays reachable.
+//!   A folder that is or holds your home or the config folder,
 //!   or is, holds or sits in a dot entry or Library in your home (or where
 //!   one links to) is refused.
 //! - A short, fixed environment: the launch settings, HOME, TMPDIR, PATH and

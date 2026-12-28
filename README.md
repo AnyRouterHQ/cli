@@ -668,12 +668,13 @@ refuses to run.
 
 The sandbox confines files, not what runs: a program the agent starts is
 in the same sandbox, and ask mode is what refuses commands. It cannot reach
-your own local services either (the session bus, `systemd --user`,
-gpg-agent, a rootless Docker), which could start a program outside the
-sandbox: on Linux a seccomp filter refuses new Unix sockets (a stream
-`socketpair` still works) and io_uring, and on macOS its sockets reach only
-IP addresses and the system resolver. On Linux 6.12+ it also cannot signal
-processes outside its sandbox.
+your own local services over a Unix socket (the session bus,
+`systemd --user`, gpg-agent, a rootless Docker), which could start a program
+outside the sandbox: on Linux a seccomp filter refuses new Unix sockets (a
+stream or seqpacket `socketpair` still works) and io_uring, and on macOS its
+sockets reach only IP addresses and the system resolver. A service that
+listens on TCP, `127.0.0.1` included, is still reachable. On Linux 6.12+ the
+agent also cannot signal processes outside its sandbox.
 
 A folder that is or holds your home or the config folder, or is, holds or
 sits in a dot folder (`~/.ssh`, `~/.config`, ...) or `~/Library` in your

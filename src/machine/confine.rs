@@ -11,7 +11,8 @@
 //! fails and so does [`command`].
 //!
 //! This confines files, not what runs (ask mode is what refuses commands),
-//! and keeps the agent off this user's local services: on Linux a seccomp
+//! and keeps the agent off this user's local services over a Unix socket
+//! (TCP, 127.0.0.1 included, stays reachable): on Linux a seccomp
 //! filter refuses new Unix sockets (Landlock does not cover connecting to
 //! one by path: the session bus, systemd --user, gpg-agent and a rootless
 //! Docker could start a program outside the sandbox), and the macOS
@@ -279,9 +280,10 @@ mod linux {
     /// Landlock does not cover connecting to a Unix socket by path, so the
     /// agent could reach the session bus, systemd --user, gpg-agent or a
     /// rootless Docker, and some of them start programs outside the sandbox.
-    /// This filter refuses `socket(AF_UNIX)` and a datagram `socketpair`
-    /// (one end can `sendto` any named socket); a stream or seqpacket pair
-    /// talks only to itself. io_uring could open a socket past the filter,
+    /// This filter refuses `socket(AF_UNIX)` and every `socketpair` but a
+    /// stream or seqpacket one, which talks only to itself (an end of a
+    /// datagram pair, which SOCK_RAW also makes, can `sendto` any named
+    /// socket). io_uring could open a socket past the filter,
     /// so it reads as missing. Another CPU mode (i386, x32) would number
     /// syscalls differently and is killed.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -314,7 +316,8 @@ mod linux {
             // socketpair(domain, type | flags, ..)
             ld(arg(1)),
             stmt(BPF_ALU | BPF_AND | BPF_K, 0xF),
-            eq(libc::SOCK_DGRAM as i64, 0, 1),
+            eq(libc::SOCK_STREAM as i64, 2, 0),
+            eq(libc::SOCK_SEQPACKET as i64, 1, 0),
             ret(refuse),
             ret(allow),
         ]);
