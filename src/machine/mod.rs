@@ -13,6 +13,8 @@
 //!   client offers no file or terminal access, and every permission request
 //!   is rejected. The agent still reads without asking, anywhere this user
 //!   can, so what it reads (keys and tokens included) reaches the caller.
+//! - No web tools. fx runs them without asking, so it runs in a home of its
+//!   own whose settings deny them (`session::fx_home`).
 //! - One session at a time, a turn limit, and the whole process group is
 //!   killed on stop, on timeout and when the daemon exits.
 
@@ -236,6 +238,7 @@ fn allow(path: &Path, name: &str, folder: &str, agents: &[&str]) -> Result<i32, 
     println!("Agents there start in ask mode, and every edit or command they ask for is refused.");
     println!("They still read without asking, anywhere your user can (saved keys and tokens too),");
     println!("and what they read goes to the model and to your account's machines tools.");
+    println!("Their web tools are off.");
     Ok(0)
 }
 

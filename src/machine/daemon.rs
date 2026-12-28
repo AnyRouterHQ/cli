@@ -327,10 +327,20 @@ impl Daemon<'_> {
         let mut args = hosted.args.clone();
         args.extend(argv.iter().map(|s| s.to_string()));
         let id = new_id();
+        let mut agent_env = hosted.env;
+        if agent == "fx" {
+            let home = self.log_dir.join("fx-home");
+            let base_url = agent_env
+                .get("ANYROUTER_BASE_URL")
+                .ok_or(("agent", "no AnyRouter base URL for fx".to_string()))?;
+            session::fx_home(&home, base_url, &hosted.model, hosted.context_window)
+                .map_err(|e| ("agent", e))?;
+            agent_env.insert("HOME".into(), home.display().to_string());
+        }
         let launch = Launch {
             command,
             args,
-            env: hosted.env,
+            env: agent_env,
             cwd: real,
             log: self.log_dir.join(format!("{id}.log")),
             turn_limit: self.turn_limit,
@@ -342,7 +352,7 @@ impl Daemon<'_> {
             folder.into(),
         )));
         if agent == "fx" {
-            session::fx_allow_rules(&launch).map_err(|e| ("not_allowed", e))?;
+            session::fx_rules(&launch).map_err(|e| ("not_allowed", e))?;
         }
         session::spawn(launch, prompt.to_string(), rec.clone()).map_err(|e| ("agent", e))?;
         println!("Session {id} started: {agent} in \"{folder}\".");

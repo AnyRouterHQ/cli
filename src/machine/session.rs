@@ -2,13 +2,14 @@
 //!
 //! The client side offers nothing: no file system, no terminal. Every
 //! `session/request_permission` is answered with a reject option, so the
-//! agent can read but cannot edit or run commands. Output becomes numbered
+//! agent can read but cannot edit or run commands. fx runs web tools without
+//! asking, so it gets a home of its own whose settings deny them. Output becomes numbered
 //! events the cloud reads with a cursor; chunks are joined so a caller does
 //! not page through one event per token.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,9 @@ const HANDSHAKE_LIMIT: Duration = Duration::from_secs(60);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const MAX_EVENTS: usize = 2_000;
 const MAX_EVENT_TEXT: usize = 4_000;
+/// fx tools that send what the model chooses to a host it chooses, and never
+/// ask first. Only a deny rule stops them.
+const FX_DENIED: &[&str] = &["web_fetch", "web_search"];
 /// Variables the agent must never see: the machine's own credentials.
 const SCRUB_ENV: &[&str] = &[
     "ANYR_MACHINE_TOKEN",
@@ -269,11 +273,42 @@ fn start_child(launch: &Launch) -> Result<Child, String> {
         .map_err(|e| format!("could not start {}: {e}", launch.command))
 }
 
-/// fx's saved allow rules let some actions run without a permission request,
-/// so this client could not refuse them. `fx permissions --json` lists the
-/// mode and rules for this folder; a mode other than ask, any rule, or an
-/// answer we cannot read, refuses the start.
-pub(crate) fn fx_allow_rules(launch: &Launch) -> Result<(), String> {
+/// Write the `$HOME` the daemon's fx runs in: the AnyRouter connection, the
+/// session's model, and the deny rules. The user's own `~/.fx` (allow rules,
+/// hooks, agent profiles, project approvals) is neither read nor changed.
+pub(crate) fn fx_home(
+    home: &Path,
+    base_url: &str,
+    model: &str,
+    context_window: Option<i64>,
+) -> Result<(), String> {
+    use crate::spawn::{catalog_model_id, fx_connection, FX_CONNECTION};
+    let model = catalog_model_id(model);
+    let mut connection = fx_connection(base_url, "ANYROUTER_API_KEY", &model, &[]);
+    if let Some(n) = context_window.filter(|n| *n > 0) {
+        connection["model_metadata"][&model]["context_window"] = n.into();
+    }
+    let deny: serde_json::Map<String, Value> = FX_DENIED
+        .iter()
+        .map(|t| (t.to_string(), json!("deny")))
+        .collect();
+    crate::spawn::write_fx_settings(
+        &home.join(".fx").join("settings.json"),
+        &json!({
+            "providers": { FX_CONNECTION: connection },
+            "provider": FX_CONNECTION,
+            "models": { FX_CONNECTION: model },
+            "permission": deny,
+            "auto_upgrade": false,
+        }),
+    )
+}
+
+/// An allow rule runs an action without a permission request, and a missing
+/// deny rule leaves a web tool open. `fx permissions --json` lists the mode
+/// and rules fx would use for this folder; anything but ask mode, deny rules
+/// only and every [`FX_DENIED`] tool among them refuses the start.
+pub(crate) fn fx_rules(launch: &Launch) -> Result<(), String> {
     let mut cmd = agent_command(launch);
     cmd.args(["permissions", "--json"])
         .stdin(Stdio::null())
@@ -289,15 +324,21 @@ pub(crate) fn fx_allow_rules(launch: &Launch) -> Result<(), String> {
             v["mode"].as_str().unwrap_or("an unknown")
         ));
     }
-    match v["rules"].as_array() {
-        Some(rules) if rules.is_empty() => Ok(()),
-        Some(_) => Err(
-            "fx has saved allow rules, which run actions without asking; remove them \
-             (`fx permissions`, `/allowlist`) to share this folder"
-                .into(),
-        ),
-        None => Err("could not read fx's permission rules".into()),
+    let rules = v["rules"]
+        .as_array()
+        .ok_or("could not read fx's permission rules")?;
+    if rules.iter().any(|r| r["action"] != "deny") {
+        return Err("fx has allow rules, which run actions without asking".into());
     }
+    let denied = |tool: &&str| {
+        rules
+            .iter()
+            .any(|r| r["permission"] == **tool && r["pattern"] == "*")
+    };
+    if !FX_DENIED.iter().all(denied) {
+        return Err("fx did not take the rules that block its web tools; update anyr".into());
+    }
+    Ok(())
 }
 
 fn send(stdin: &Mutex<ChildStdin>, msg: &Value) -> Result<(), String> {

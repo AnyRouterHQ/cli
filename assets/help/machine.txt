@@ -4,8 +4,9 @@ Off until you share a folder and pair. The CLI dials out; no ports open.
 Pairing takes a management key (ak_…) with the machines scope, never your
 inference key. Your AnyRouter tools then name an agent and a shared folder;
 they never send a command line, flags or environment. Agents start in ask
-mode and every permission request (edits, shell commands) is refused; fx
-must have no saved allow rules. One task at a time. Prompts and results are
+mode and every permission request (edits, shell commands) is refused. fx
+runs in its own home in the config folder, with its web tools off; your
+~/.fx is not changed. One task at a time. Prompts and results are
 logged here, in the config folder.
 
 Usage:

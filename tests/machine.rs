@@ -27,6 +27,9 @@ out = os.environ["FAKE_OUT"]
 if sys.argv[1:] == ["permissions", "--json"]:
     rules = json.loads(os.environ.get("FAKE_RULES", "[]"))
     mode = os.environ.get("FAKE_MODE", os.environ.get("FX_PERMISSION_MODE", "auto"))
+    if "FAKE_NO_DENY" not in os.environ:
+        saved = json.load(open(os.path.join(os.environ["HOME"], ".fx", "settings.json")))
+        rules += [{"permission": k, "pattern": "*", "action": v} for k, v in saved.get("permission", {}).items()]
     print(json.dumps({"kind": "permissions", "mode": mode, "rules": rules}))
     sys.exit(0)
 def note(k, v):
@@ -36,6 +39,7 @@ def note(k, v):
     json.dump(data, open(out, "w"))
 note("argv", sys.argv[1:])
 note("cwd", os.getcwd())
+note("home", os.environ["HOME"])
 note("env_has_machine_token", "ANYR_MACHINE_TOKEN" in os.environ)
 note("has_api_key", bool(os.environ.get("ANYROUTER_API_KEY")))
 note("fx_env", {k: v for k, v in os.environ.items() if k.startswith("FX_") and k != "FX_PROVIDER"})
@@ -376,6 +380,27 @@ fn a_prompt_runs_read_only_and_reports_numbered_events() {
     assert_eq!(fake["client_caps"]["terminal"], false);
     assert_eq!(fake["client_caps"]["fs"]["writeTextFile"], false);
 
+    // fx runs web tools without asking: its own home denies them, and names
+    // the session's model. The user's ~/.fx is never written.
+    let fx_home = PathBuf::from(fake["home"].as_str().unwrap());
+    assert_eq!(fx_home, home.path("machine/fx-home"));
+    let file = fx_home.join(".fx/settings.json");
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        settings["permission"],
+        json!({ "web_fetch": "deny", "web_search": "deny" })
+    );
+    assert_eq!(settings["models"]["anyrouter"], "anyrouter/free");
+    assert_eq!(
+        settings["providers"]["anyrouter"]["base_url"],
+        "http://127.0.0.1:9/api/v1"
+    );
+    assert!(!std::fs::read_to_string(&file).unwrap().contains(KEY));
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(!home.path("user/.fx").exists());
+
     // The local log has the prompt; the cloud never got a path.
     let log = std::fs::read_to_string(home.path("machine/log.jsonl")).unwrap();
     assert!(log.contains("write a file"));
@@ -506,6 +531,28 @@ fn fx_that_ignores_ask_mode_is_refused() {
     );
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(r["error"]["code"], "not_allowed", "{r}");
+    assert!(home.fake().get("argv").is_none(), "{}", home.fake());
+}
+
+#[test]
+fn fx_that_does_not_take_the_web_deny_rules_is_refused() {
+    let home = Home::new("nodeny");
+    share(&home);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _d = start_daemon_with(&home, &listener, &[("FAKE_NO_DENY", "1")]);
+    let mut cloud = Cloud::accept(&listener);
+    let r = cloud.call(
+        "session.start",
+        json!({ "requestId": "nd1", "agent": "fx", "folder": "proj", "prompt": "hi" }),
+    );
+    assert_eq!(r["error"]["code"], "not_allowed", "{r}");
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("web tools"),
+        "{r}"
+    );
     assert!(home.fake().get("argv").is_none(), "{}", home.fake());
 }
 
