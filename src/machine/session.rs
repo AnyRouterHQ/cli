@@ -255,6 +255,36 @@ fn start_child(launch: &Launch) -> Result<Child, String> {
         .map_err(|e| format!("could not start {}: {e}", launch.command))
 }
 
+/// fx's saved allow rules let some actions run without a permission request,
+/// so this client could not refuse them. `fx permissions --json` lists the
+/// rules for this folder; any rule, or an answer we cannot read, refuses the
+/// start.
+pub(crate) fn fx_allow_rules(launch: &Launch) -> Result<(), String> {
+    let mut cmd = Command::new(&launch.command);
+    cmd.args(["permissions", "--json"])
+        .current_dir(&launch.cwd)
+        .envs(&launch.env)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    for k in SCRUB_ENV {
+        cmd.env_remove(k);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("could not run {} permissions: {e}", launch.command))?;
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|_| "could not read fx's permission rules".to_string())?;
+    match v["rules"].as_array() {
+        Some(rules) if rules.is_empty() => Ok(()),
+        Some(_) => Err(
+            "fx has saved allow rules, which run actions without asking; remove them \
+             (`fx permissions`, `/allowlist`) to share this folder"
+                .into(),
+        ),
+        None => Err("could not read fx's permission rules".into()),
+    }
+}
+
 fn send(stdin: &Mutex<ChildStdin>, msg: &Value) -> Result<(), String> {
     let mut w = stdin.lock().unwrap();
     writeln!(w, "{msg}")

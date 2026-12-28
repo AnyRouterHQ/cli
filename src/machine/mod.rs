@@ -9,8 +9,10 @@
 //! - The cloud sends an agent name, a folder name and a prompt. It never sends
 //!   a path, a command line, flags or environment. This file maps both names
 //!   to a fixed argv and a folder that is resolved again before each start.
-//! - Read-only. Agents start in their ask mode, the client offers no file or
-//!   terminal access, and every permission request is rejected.
+//! - No edits or commands granted. Agents start in their ask mode, the
+//!   client offers no file or terminal access, and every permission request
+//!   is rejected. The agent still reads without asking, anywhere this user
+//!   can, so what it reads (keys and tokens included) reaches the caller.
 //! - One session at a time, a turn limit, and the whole process group is
 //!   killed on stop, on timeout and when the daemon exits.
 
@@ -231,10 +233,9 @@ fn allow(path: &Path, name: &str, folder: &str, agents: &[&str]) -> Result<i32, 
         real.display(),
         list.join(", ")
     );
-    println!("Agents there start in ask mode, and every edit or command is refused.");
-    println!(
-        "An agent can still read any file your user can read: share only what you trust it with."
-    );
+    println!("Agents there start in ask mode, and every edit or command they ask for is refused.");
+    println!("They still read without asking, anywhere your user can (saved keys and tokens too),");
+    println!("and what they read goes to the model and to your account's machines tools.");
     Ok(0)
 }
 
@@ -328,10 +329,18 @@ pub(crate) fn mask_token(t: &str) -> String {
     format!("{TOKEN_PREFIX}…{tail}")
 }
 
-fn api_base(env: &BTreeMap<String, String>) -> String {
-    env.get("ANYR_MACHINE_API")
+/// Pairing sends the management key here: https, or http only to this computer.
+fn api_base(env: &BTreeMap<String, String>) -> Result<String, String> {
+    let base = env
+        .get("ANYR_MACHINE_API")
         .cloned()
-        .unwrap_or_else(|| DEFAULT_API_BASE.to_string())
+        .unwrap_or_else(|| DEFAULT_API_BASE.to_string());
+    let loopback = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"];
+    if base.starts_with("https://") || loopback.iter().any(|p| base.starts_with(p)) {
+        Ok(base.trim_end_matches('/').to_string())
+    } else {
+        Err("ANYR_MACHINE_API must be an https:// URL (http:// only to this computer)".into())
+    }
 }
 
 pub(crate) fn connect_url(env: &BTreeMap<String, String>) -> Result<String, String> {
@@ -350,32 +359,24 @@ pub(crate) fn connect_url(env: &BTreeMap<String, String>) -> Result<String, Stri
     }
 }
 
-fn user_key(
+/// Pairing and unpairing take a management key (`ak_…`) with the `machines`
+/// scope. The cloud refuses the inference key: a machine runs agents that
+/// can read this computer's files, so a model key must not pair one.
+fn management_key(
     parsed: &crate::parse::ParsedArgs,
     env: &BTreeMap<String, String>,
+    what: &str,
 ) -> Result<String, String> {
-    let path = crate::config::resolve_config_path(None, env);
-    crate::key::resolve_api_key(
-        &parsed.flags,
-        env,
-        crate::key::load_config_if_present(&path)
-            .as_ref()
-            .and_then(|c| c.profiles.get(&c.active_profile)),
-    )
-    .ok_or_else(|| {
-        crate::exit::tag(
-            crate::exit::AUTH,
-            format!(
-                "not signed in; run `{} login` first",
-                crate::help::invoked_bin()
-            ),
-        )
-    })
+    crate::api::context(parsed, env)?
+        .management_key
+        .ok_or_else(|| {
+            crate::api::management_key_missing(&format!("{what} needs"), "the machines scope")
+        })
 }
 
-/// `machine pair`: the signed-in account mints a machine token for this
-/// computer. The token can only hold the machine's socket; it cannot call
-/// models or any API.
+/// `machine pair`: a management key with the `machines` scope mints a
+/// machine token for this computer. The token can only hold the machine's
+/// socket; it cannot call models or any API.
 fn pair(
     path: &Path,
     parsed: &crate::parse::ParsedArgs,
@@ -390,9 +391,9 @@ fn pair(
         );
         return Ok(0);
     }
-    let key = user_key(parsed, env)?;
+    let key = management_key(parsed, env, "machine pair")?;
     let name = name.map(str::to_string).unwrap_or_else(hostname);
-    let url = format!("{}/machines", api_base(env));
+    let url = format!("{}/machines", api_base(env)?);
     let body = json!({ "name": name }).to_string();
     let (status, resp) = crate::http::http_post(&url, Some(&key), Some(&body))?;
     let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
@@ -424,8 +425,8 @@ fn unpair(
         println!("Not paired.");
         return Ok(0);
     };
-    let key = user_key(parsed, env)?;
-    let url = format!("{}/machines/{id}", api_base(env));
+    let key = management_key(parsed, env, "machine unpair")?;
+    let url = format!("{}/machines/{id}", api_base(env)?);
     let (status, resp) = crate::http::http_delete(&url, Some(&key))?;
     if !(200..300).contains(&status) && status != 404 {
         return Err(format!(

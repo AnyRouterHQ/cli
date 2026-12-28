@@ -87,7 +87,7 @@ pub(super) fn run(
         turn_limit,
     };
     println!(
-        "Machine {} sharing {} folder(s), read-only. Ctrl-C stops it and every session.",
+        "Machine {} sharing {} folder(s); edits and commands are refused. Ctrl-C stops it and every session.",
         super::mask_token(&token),
         policy.folders.len()
     );
@@ -341,6 +341,9 @@ impl Daemon<'_> {
             agent.into(),
             folder.into(),
         )));
+        if agent == "fx" {
+            session::fx_allow_rules(&launch).map_err(|e| ("not_allowed", e))?;
+        }
         session::spawn(launch, prompt.to_string(), rec.clone()).map_err(|e| ("agent", e))?;
         println!("Session {id} started: {agent} in \"{folder}\".");
         self.sessions.push(rec.clone());

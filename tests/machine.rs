@@ -24,6 +24,10 @@ const TOKEN: &str = "mt_machinetesttoken0123456789";
 const FAKE_FX: &str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys
 out = os.environ["FAKE_OUT"]
+if sys.argv[1:] == ["permissions", "--json"]:
+    rules = json.loads(os.environ.get("FAKE_RULES", "[]"))
+    print(json.dumps({"kind": "permissions", "mode": "auto", "rules": rules}))
+    sys.exit(0)
 def note(k, v):
     try: data = json.load(open(out))
     except Exception: data = {}
@@ -221,6 +225,10 @@ impl Cloud {
 }
 
 fn start_daemon(home: &Home, listener: &TcpListener) -> Daemon {
+    start_daemon_with(home, listener, &[])
+}
+
+fn start_daemon_with(home: &Home, listener: &TcpListener, extra: &[(&str, &str)]) -> Daemon {
     let url = format!(
         "ws://{}/api/v1/machines/connect",
         listener.local_addr().unwrap()
@@ -228,6 +236,7 @@ fn start_daemon(home: &Home, listener: &TcpListener) -> Daemon {
     let child = home
         .command()
         .args(["machine", "start"])
+        .envs(extra.iter().copied())
         .env("ANYR_MACHINE_URL", url)
         .env("ANYR_MACHINE_TOKEN", TOKEN)
         .env("ANYROUTER_RELAY_TOKEN", "rk_shouldnotleak")
@@ -446,4 +455,145 @@ fn an_inference_key_is_not_a_machine_token() {
     };
     assert_ne!(code, 0);
     assert!(err.contains("not paired"), "{err}");
+}
+
+#[test]
+fn fx_with_saved_allow_rules_is_refused() {
+    let home = Home::new("rules");
+    share(&home);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _d = start_daemon_with(
+        &home,
+        &listener,
+        &[("FAKE_RULES", r#"[{"tool":"bash","allow":"*"}]"#)],
+    );
+    let mut cloud = Cloud::accept(&listener);
+    let r = cloud.call(
+        "session.start",
+        json!({ "requestId": "rules1", "agent": "fx", "folder": "proj", "prompt": "hi" }),
+    );
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["error"]["code"], "not_allowed", "{r}");
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("allow rules"),
+        "{r}"
+    );
+    // The agent itself never started.
+    assert!(home.fake().get("argv").is_none(), "{}", home.fake());
+}
+
+/// One HTTP request on a loopback port; returns its head and answers `body`.
+fn serve_once(
+    listener: TcpListener,
+    status: &'static str,
+    body: &'static str,
+) -> mpsc::Receiver<String> {
+    use std::io::{BufRead as _, Read as _, Write as _};
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut head = String::new();
+        let mut len = 0usize;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap_or(0);
+            }
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            head.push_str(&line);
+        }
+        let mut buf = vec![0; len];
+        reader.read_exact(&mut buf).unwrap();
+        let _ = tx.send(head);
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    });
+    rx
+}
+
+#[test]
+fn pair_needs_a_management_key_not_the_inference_key() {
+    let home = Home::new("pair-nokey");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}/api/v1", listener.local_addr().unwrap());
+    let o = home
+        .command()
+        .args(["machine", "pair", "box"])
+        .env("ANYR_MACHINE_API", &api)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_ne!(o.status.code(), Some(0));
+    assert!(err.contains("management key"), "{err}");
+    assert!(err.contains("machines"), "{err}");
+    // Nothing reached the server: the inference key never left.
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err());
+}
+
+#[test]
+fn pair_sends_the_management_key_and_saves_the_machine_token() {
+    let home = Home::new("pair-ak");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}/api/v1", listener.local_addr().unwrap());
+    let head = serve_once(
+        listener,
+        "201 Created",
+        r#"{"id":"mch_1","name":"box","status":"active","token":"mt_fresh0123456789"}"#,
+    );
+    let o = home
+        .command()
+        .args(["machine", "pair", "box"])
+        .env("ANYR_MACHINE_API", &api)
+        .env("ANYROUTER_MANAGEMENT_KEY", "ak_machinesscope0123")
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let head = head.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(head.starts_with("POST /api/v1/machines "), "{head}");
+    let auth = head
+        .lines()
+        .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+        .unwrap_or("");
+    assert!(auth.ends_with("Bearer ak_machinesscope0123"), "{head}");
+    assert!(!head.contains(KEY), "{head}");
+    let saved = std::fs::read_to_string(home.path("machine.json"))
+        .or_else(|_| std::fs::read_to_string(home.path("config/machine.json")))
+        .unwrap_or_default();
+    let (code, out, _) = home.anyr(&["machine", "status"]);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("mch_1") || saved.contains("mch_1"),
+        "{out}{saved}"
+    );
+}
+
+#[test]
+fn pair_refuses_a_cleartext_api_off_this_computer() {
+    let home = Home::new("pair-http");
+    let o = home
+        .command()
+        .args(["machine", "pair"])
+        .env("ANYR_MACHINE_API", "http://example.com/api/v1")
+        .env("ANYROUTER_MANAGEMENT_KEY", "ak_machinesscope0123")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_ne!(o.status.code(), Some(0));
+    assert!(err.contains("https://"), "{err}");
 }

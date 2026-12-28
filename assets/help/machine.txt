@@ -1,10 +1,12 @@
 {bin} machine — let your account run coding agents on this computer, read-only
 
 Off until you share a folder and pair. The CLI dials out; no ports open.
-Your AnyRouter tools then name an agent and a shared folder; they never
-send a command line, flags or environment. Agents start in ask mode and
-every write, shell command and permission request is refused. One task at
-a time. Prompts and results are logged here, in the config folder.
+Pairing takes a management key (ak_…) with the machines scope, never your
+inference key. Your AnyRouter tools then name an agent and a shared folder;
+they never send a command line, flags or environment. Agents start in ask
+mode and every permission request (edits, shell commands) is refused; fx
+must have no saved allow rules. One task at a time. Prompts and results are
+logged here, in the config folder.
 
 Usage:
   {bin} machine status               shared folders and whether this computer is paired
@@ -14,5 +16,7 @@ Usage:
   {bin} machine unpair               revoke the machine token
   {bin} machine start [--model <id>] connect and run tasks in the foreground; Ctrl-C stops
 
-Agents that read the shared folder can also read other files your user can
-read, and what they print goes to your account. Share only what you trust.
+Reading needs no permission: an agent can read any file your user can, not
+only the shared folder, including saved keys and machine.json. What it reads
+goes to the model it runs on (your inference key and its data settings) and
+to whoever holds a machines key. Share only what you trust them with.
