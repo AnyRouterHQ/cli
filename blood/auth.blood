@@ -135,8 +135,11 @@ fn run_quiet(argv: Vec<str>) -> bool needs { anyr.Cli } {
     }
 }
 
-/// Open `url` and wait for the opener to say whether it worked.
+/// Open `url` and wait for the opener to say whether it worked. On Windows,
+/// true when it started.
 pub fn open_url(url: str) -> bool needs { anyr.Cli } {
+    // Windows' handler can sit on a dialog, and the Rust build never waits for it.
+    if std.os.target_os() == 2 { return open_url_detached(url) }
     for opener in openers() {
         let argv: Vec<str> = []
         for part in opener { argv.push(part.clone()) }
