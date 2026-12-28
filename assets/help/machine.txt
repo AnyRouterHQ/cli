@@ -18,13 +18,19 @@ Usage:
   {bin} machine start [--model <id>] connect and run tasks in the foreground; Ctrl-C stops
 
 Reading needs no permission, so the agent runs in a sandbox (Landlock on
-Linux, sandbox-exec on macOS). It reads the shared folder, a fresh home of
-its own and the system files a program needs to start (programs, libraries,
-resolver and TLS roots); it writes only that home. Your home folder, saved keys,
-machine.json, ~/.ssh, ~/.aws, other folders and other processes stay
-closed; it can still see whether a path exists. It gets a short, fixed
-environment, not the shell's. Where the sandbox cannot be applied, no
-session starts. A folder that is or holds your home or the config folder
-cannot be shared. What it reads in the folder goes to the model it runs on
+Linux 6.2 or newer, sandbox-exec on macOS). It reads the shared folder, a
+fresh home of its own and the system files a program needs to start
+(programs, libraries, resolver and TLS roots); it writes only that home.
+Your home folder, saved keys, machine.json, ~/.ssh, ~/.aws, other folders,
+/usr/local's and Homebrew's etc and var, and other processes stay closed;
+it can still see whether a path exists. No file the daemon has open passes
+to it. It gets a short, fixed environment, not the shell's. Where the
+sandbox cannot be applied, no session starts. The sandbox limits files, not
+what it runs; ask mode is what refuses commands. On Linux it can still reach
+your own local services by socket path (session bus, systemd --user,
+gpg-agent, rootless Docker), and some of them can start a program outside
+the sandbox. A folder that is or holds your
+home or the config folder, or is, holds or sits in a dot folder or Library
+in your home (or where one links to), cannot be shared. What it reads in the folder goes to the model it runs on
 (your inference key and its data settings) and to whoever holds a machines
 key. Share only what you trust them with.

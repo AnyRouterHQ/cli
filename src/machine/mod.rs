@@ -16,10 +16,17 @@
 //!   an OS sandbox (`confine`: Landlock on Linux, `sandbox-exec` on macOS)
 //!   that lets it read the shared folder, a fresh home of its own and the
 //!   system files a program needs to start, and write only that home. Your
-//!   home folder, ~/.anyrouter, ~/.ssh, other folders, temp dirs and other
-//!   processes' /proc stay closed; it can still learn that a path exists.
-//!   Where the sandbox cannot be applied, no session starts. A folder that
-//!   is or holds your home, ~/.ssh, ~/.aws or the config folder is refused.
+//!   home folder, ~/.anyrouter, ~/.ssh, other folders, temp dirs, the etc
+//!   and var of /usr/local and Homebrew, and other processes' /proc stay
+//!   closed; it can still learn that a path exists. No descriptor the daemon
+//!   holds passes to it. Where the sandbox cannot be applied, no session
+//!   starts. The sandbox confines files, not what runs, and ask mode is what
+//!   refuses commands. On Linux the agent can still reach this user's local
+//!   services by socket path (session bus, systemd --user, gpg-agent,
+//!   rootless Docker), and some can start a program outside the sandbox;
+//!   macOS lets its sockets reach only IP and the resolver. A folder that is or holds your home or the config
+//!   folder, or is, holds or sits in a dot entry or Library in your home (or
+//!   where one links to) is refused.
 //! - A short, fixed environment: the launch settings, HOME, TMPDIR, PATH and
 //!   the locale. The daemon's own variables (tokens included) stay out.
 //! - No web tools. fx runs them without asking, so its home's settings deny
@@ -241,15 +248,27 @@ fn allow(path: &Path, name: &str, folder: &str, agents: &[&str]) -> Result<i32, 
 }
 
 /// The sandbox can only open folders, never close one inside them, so a
-/// shared folder must not be or hold your home, the config folder or the
-/// daemon's own files, and must not be ~/.ssh or ~/.aws or inside them.
+/// shared folder must not be or hold your home or the config folder, and
+/// must not be, hold or sit in the daemon's own files or any dot entry or
+/// Library in your home (~/.ssh, ~/.aws, ~/.config, keychains), by its name
+/// or by where it links to. A link to your home or above it is left out:
+/// that place is refused already, and closing it would close every folder.
 pub(crate) fn shareable(real: &Path, config_dir: &Path) -> Result<(), String> {
-    let config = std::fs::canonicalize(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
-    let mut closed = vec![config.join("machine")];
+    let canonical = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    let config = canonical(config_dir.to_path_buf());
+    let mut closed = vec![canonical(config.join("machine"))];
     let mut above = vec![config];
     if let Some(home) = dirs_home() {
-        closed.push(home.join(".ssh"));
-        closed.push(home.join(".aws"));
+        for entry in std::fs::read_dir(&home).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') || name == "Library" {
+                let target = canonical(entry.path());
+                if !home.starts_with(&target) {
+                    closed.push(target);
+                }
+                closed.push(entry.path());
+            }
+        }
         above.push(home);
     }
     let holds = |p: &PathBuf| p.starts_with(real);
@@ -258,7 +277,7 @@ pub(crate) fn shareable(real: &Path, config_dir: &Path) -> Result<(), String> {
         || closed.iter().any(|p| holds(p) || real.starts_with(p))
     {
         return Err(format!(
-            "refusing to share {}: pick a project folder, not / or your home folder (or a folder that holds it), ~/.ssh, ~/.aws or AnyRouter's config folder",
+            "refusing to share {}: pick a project folder, not / or your home folder (or a folder that holds it), a dot folder or Library in your home (or where one links to), or AnyRouter's config folder",
             real.display()
         ));
     }

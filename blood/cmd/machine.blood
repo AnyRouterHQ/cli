@@ -128,7 +128,7 @@ fn allow(path: str, name: str, folder: str, move agents: Vec<str>) needs { anyr.
     let config: str = anyr.lu.parent(path)
     config = (try std.sys.Fs.resolve(config)).ok() ?? config
     if !shareable(real, config, home) {
-        fail anyr.exit.err("refusing to share $real: pick a project folder, not / or your home folder (or a folder that holds it), ~/.ssh, ~/.aws or AnyRouter's config folder")
+        fail anyr.exit.err("refusing to share $real: pick a project folder, not / or your home folder (or a folder that holds it), a dot folder or Library in your home (or where one links to), or AnyRouter's config folder")
     }
     let policy = load(path)?
     // Every agent is `fx` here, so a list with repeats is one `fx`.
@@ -153,16 +153,25 @@ fn holds(outer: str, inner: str) -> bool {
 
 /// The daemon's sandbox can open folders but never close one inside them
 /// (src/machine/mod.rs `shareable`): no `/`, no folder that is or holds your
-/// home or the config folder, nothing that is, holds or sits in ~/.ssh,
-/// ~/.aws or the daemon's own files.
-fn shareable(real: str, config: str, home: str) -> bool {
+/// home or the config folder, nothing that is, holds or sits in the daemon's
+/// own files or a dot entry or Library in your home, by its name or by where
+/// it links to (a link to your home or above it is left out).
+fn shareable(real: str, config: str, home: str) -> bool needs { anyr.Cli } {
     if real == "/" { return false }
     let above: Vec<str> = [config.clone()]
-    let closed: Vec<str> = [anyr.lu.join(config, "machine")]
+    let machine: str = anyr.lu.join(config, "machine")
+    let closed: Vec<str> = [(try std.sys.Fs.resolve(machine)).ok() ?? machine]
     if !home.is_empty() {
         above.push(home.clone())
-        closed.push(anyr.lu.join(home, ".ssh"))
-        closed.push(anyr.lu.join(home, ".aws"))
+        let items: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(home)? } catch { std.sys.IoError { .. } => [] }
+        for item in items {
+            if item.name.starts_with(".") || item.name == "Library" {
+                let p: str = anyr.lu.join(home, item.name)
+                let target: str = (try std.sys.Fs.resolve(p)).ok() ?? p
+                if !holds(target, home) { closed.push(target) }
+                closed.push(p)
+            }
+        }
     }
     for p in above { if holds(real, p) { return false } }
     for p in closed { if holds(real, p) || holds(p, real) { return false } }

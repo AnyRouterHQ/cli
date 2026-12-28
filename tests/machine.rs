@@ -7,7 +7,7 @@
 mod common;
 
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -57,8 +57,10 @@ def write(path):
 note("argv", sys.argv[1:])
 note("cwd", os.getcwd())
 note("home", os.environ["HOME"])
-# Python sets LC_CTYPE itself under the C locale (PEP 538).
-note("env", sorted(k for k in os.environ if k != "LC_CTYPE"))
+# Python sets LC_CTYPE itself under the C locale (PEP 538), and macOS sets
+# __CF_USER_TEXT_ENCODING in every process it starts; neither came from anyr.
+own = ("LC_CTYPE", "__CF_USER_TEXT_ENCODING")
+note("env", sorted(k for k in os.environ if k not in own))
 note("has_api_key", bool(os.environ.get("ANYROUTER_API_KEY")))
 note("fx_env", {k: v for k, v in os.environ.items() if k.startswith("FX_") and k != "FX_PROVIDER"})
 note("reads", {p: read(p) for p in KNOBS.get("read", [])})
@@ -66,6 +68,9 @@ note("lists", {p: listing(p) for p in KNOBS.get("list", [])})
 note("writes", {p: write(p) for p in KNOBS.get("write", [])})
 if KNOBS.get("parent_environ"):
     note("parent_environ", read("/proc/%d/environ" % os.getppid()))
+if "fd" in KNOBS:
+    try: note("fd", "read:" + os.read(KNOBS["fd"], 200).decode("utf-8", "replace"))
+    except OSError as e: note("fd", refused(e))
 def send(m):
     sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
 def upd(sid, u):
@@ -266,12 +271,32 @@ impl Cloud {
 }
 
 fn start_daemon(home: &Home, listener: &TcpListener) -> Daemon {
+    start_daemon_holding(home, listener, None)
+}
+
+/// The daemon with `held` open on descriptor 7, as a file the shell or a
+/// service manager that started it left open.
+fn start_daemon_holding(home: &Home, listener: &TcpListener, held: Option<&Path>) -> Daemon {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::process::CommandExt as _;
     let url = format!(
         "ws://{}/api/v1/machines/connect",
         listener.local_addr().unwrap()
     );
-    let child = home
-        .command()
+    let mut cmd = home.command();
+    let file = held.map(|p| std::fs::File::open(p).unwrap());
+    if let Some(f) = &file {
+        let fd = f.as_raw_fd();
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::dup2(fd, 7) < 0 || libc::fcntl(7, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            })
+        };
+    }
+    let child = cmd
         .args(["machine", "start"])
         .env("ANYR_MACHINE_URL", url)
         .env("ANYR_MACHINE_TOKEN", TOKEN)
@@ -283,6 +308,7 @@ fn start_daemon(home: &Home, listener: &TcpListener) -> Daemon {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    drop(file);
     Daemon(child)
 }
 
@@ -316,15 +342,31 @@ fn allow_refuses_unknown_agents_and_the_home_folder() {
     assert_ne!(code, 0, "home folder must be refused");
     assert!(err.contains("home folder"), "{err}");
     // The sandbox cannot close a folder inside a shared one: no folder that
-    // holds your home or the config folder, and nothing in ~/.ssh.
+    // holds your home or the config folder, nothing that is or sits in a dot
+    // entry or Library in your home, and nothing a dot entry links to.
     std::fs::create_dir_all(home.path("user/.ssh/keys")).unwrap();
-    for closed in ["", "user/.ssh", "user/.ssh/keys", "machine"] {
+    std::fs::create_dir_all(home.path("dotgnupg/sub")).unwrap();
+    std::os::unix::fs::symlink(home.path("dotgnupg"), home.path("user/.gnupg")).unwrap();
+    for closed in [
+        "",
+        "user/.ssh",
+        "user/.ssh/keys",
+        "user/.config",
+        "user/.config/app",
+        "user/Library",
+        "user/Library/Keychains",
+        "dotgnupg",
+        "dotgnupg/sub",
+        "machine",
+    ] {
         std::fs::create_dir_all(home.path(closed)).unwrap();
         let path = home.path(closed);
         let (code, _, err) = home.anyr(&["machine", "allow", "c", path.to_str().unwrap(), "fx"]);
         assert_ne!(code, 0, "{closed:?} must be refused");
         assert!(err.contains("refusing to share"), "{closed:?}: {err}");
     }
+    // A project folder beside them is still fine.
+    share(&home);
 }
 
 #[test]
@@ -480,7 +522,7 @@ fn sandbox_ready() -> bool {
             )
         };
         eprintln!("Landlock ABI {abi}");
-        abi >= 1
+        abi >= 3
     }
     #[cfg(target_os = "macos")]
     {
@@ -509,6 +551,7 @@ fn a_session_reads_only_the_shared_folder() {
         "list": [p("proj"), p(""), p("user")],
         "write": [p("proj/new.txt"), p("outside-new.txt"), p("user/new.txt")],
         "parent_environ": true,
+        "fd": 7,
     }));
     std::fs::write(home.path("proj/inside.txt"), "inside-canary").unwrap();
     std::fs::write(home.path("outside.txt"), "outside-canary").unwrap();
@@ -531,7 +574,7 @@ fn a_session_reads_only_the_shared_folder() {
         return;
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let _d = start_daemon(&home, &listener);
+    let _d = start_daemon_holding(&home, &listener, Some(&home.path("config.yaml")));
     let mut cloud = Cloud::accept(&listener);
     let r = cloud.call(
         "session.start",
@@ -570,6 +613,11 @@ fn a_session_reads_only_the_shared_folder() {
         assert!(got.starts_with("refused:"), "write {w} was {got}");
         assert!(!home.path(w).exists(), "{w} was written");
     }
+    let got = fake["fd"].as_str().unwrap_or("");
+    assert_eq!(
+        got, "refused:EBADF",
+        "the daemon's descriptor 7 reached the agent"
+    );
     #[cfg(target_os = "linux")]
     {
         let got = fake["parent_environ"].as_str().unwrap_or("");

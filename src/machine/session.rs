@@ -675,6 +675,19 @@ mod tests {
         assert!(page.iter().all(|e| e["decision"] == "rejected"));
     }
 
+    /// macOS always has sandbox-exec, so there a failed check is a broken
+    /// profile and fails the test; elsewhere it means no sandbox to test.
+    fn sandbox_here() -> bool {
+        match super::super::confine::check() {
+            Ok(()) => true,
+            Err(e) if cfg!(target_os = "macos") => panic!("the sandbox profile fails: {e}"),
+            Err(e) => {
+                eprintln!("no sandbox here, so no session starts ({e}); skipped");
+                false
+            }
+        }
+    }
+
     fn scratch(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("anyr-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -688,8 +701,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_agent_reads_the_folder_and_writes_its_home_only() {
-        if let Err(e) = super::super::confine::check() {
-            eprintln!("no sandbox here, so no session starts ({e}); skipped");
+        if !sandbox_here() {
             return;
         }
         let root = scratch("confine");
@@ -732,6 +744,92 @@ mod tests {
         assert!(!root.join("new.txt").exists());
         let write_in = format!("echo x > '{}'", folder.join("new.txt").display());
         assert!(!run("/bin/sh", &["-c", write_in.as_str()]).0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Two more ways around the folder: a descriptor the daemon holds open
+    /// (a file opened without close-on-exec, or one its parent left open),
+    /// and the configs and databases kept under /usr/local and Homebrew.
+    #[cfg(unix)]
+    #[test]
+    fn the_agent_gets_no_open_file_and_no_local_config() {
+        use std::os::fd::AsRawFd as _;
+        if !sandbox_here() {
+            return;
+        }
+        let root = scratch("fds");
+        let (folder, home) = (root.join("proj"), root.join("home"));
+        std::fs::create_dir_all(&folder).unwrap();
+        fresh_home(&home).unwrap();
+        std::fs::write(root.join("out.txt"), "outside-canary").unwrap();
+        let run = |cmd: &str, args: &[&str]| {
+            let launch = Launch {
+                command: cmd.into(),
+                args: vec![],
+                env: BTreeMap::new(),
+                cwd: folder.clone(),
+                home: home.clone(),
+                log: root.join("log"),
+                turn_limit: Duration::from_secs(5),
+            };
+            let out = agent_command(&launch).unwrap().args(args).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            (out.status.success(), text)
+        };
+        let file = std::fs::File::open(root.join("out.txt")).unwrap();
+        // dup gives a descriptor without close-on-exec, as a careless open would.
+        let fd = unsafe { libc::dup(file.as_raw_fd()) };
+        assert!(fd > 2);
+        let script = format!("cat <&{fd}");
+        let (ok, text) = run("/bin/sh", &["-c", script.as_str()]);
+        unsafe { libc::close(fd) };
+        assert!(
+            !ok && !text.contains("canary"),
+            "read descriptor {fd}: {text}"
+        );
+        for dir in [
+            "/usr/local/etc",
+            "/usr/local/var",
+            "/opt/homebrew/etc",
+            "/opt/homebrew/var",
+        ] {
+            if Path::new(dir).is_dir() {
+                assert!(!run("/bin/ls", &[dir]).0, "listed {dir}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The macOS profile lets sockets out only to IP addresses and the
+    /// system resolver; a name must still resolve.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_agent_resolves_a_name_and_connects() {
+        let root = scratch("dns");
+        let (folder, home) = (root.join("proj"), root.join("home"));
+        std::fs::create_dir_all(&folder).unwrap();
+        fresh_home(&home).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let launch = Launch {
+            command: "/usr/bin/nc".into(),
+            args: vec![],
+            env: BTreeMap::new(),
+            cwd: folder.clone(),
+            home: home.clone(),
+            log: root.join("log"),
+            turn_limit: Duration::from_secs(5),
+        };
+        let out = agent_command(&launch)
+            .unwrap()
+            .args(["-z", "-G", "5", "localhost", port.as_str()])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

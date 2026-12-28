@@ -2,11 +2,19 @@
 //! folder, its own home and the system files a program needs to start
 //! (programs and libraries under /usr, the resolver and TLS roots in /etc,
 //! /dev/null and the like). It may write only its home. Your home folder,
-//! other folders, temp dirs and other processes' /proc are closed to it.
+//! other folders, temp dirs, /usr/local's and Homebrew's etc and var, and
+//! other processes' /proc are closed to it. No file the daemon has open
+//! passes to it: every descriptor above stderr closes when it starts.
 //!
-//! Linux uses Landlock (5.13 or newer), macOS `sandbox-exec`. Where neither
-//! can be applied no agent starts: [`check`] fails and so does [`command`].
+//! Linux uses Landlock (version 3, Linux 6.2, or newer), macOS
+//! `sandbox-exec`. Where neither can be applied no agent starts: [`check`]
+//! fails and so does [`command`].
 //!
+//! This confines files, not what runs (ask mode is what refuses commands).
+//! Landlock does not cover connecting to a Unix socket by path, so on Linux
+//! the agent can reach this user's services (session bus, systemd --user,
+//! gpg-agent, rootless Docker), and some can start a program outside the
+//! sandbox. The macOS profile lets sockets reach only IP and the resolver.
 //! Neither hides that a path exists: the agent can still stat a file by
 //! its exact name, but not open it or list the folder it is in.
 
@@ -33,15 +41,21 @@ mod linux {
     const TRUNCATE: u64 = 1 << 14;
     const IOCTL_DEV: u64 = 1 << 15;
     const CREATE_RULESET_VERSION: u32 = 1;
+    /// Since ABI 6: no connecting to abstract Unix sockets made outside the
+    /// sandbox, and no signals to processes outside it.
+    const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+    const SCOPE_SIGNAL: u64 = 1 << 1;
+    /// Below ABI 3 Landlock cannot stop truncate, so any file this user can
+    /// write could be emptied.
+    const MIN_ABI: i64 = 3;
     const RULE_PATH_BENEATH: u32 = 1;
     /// Rights a rule on a file (not a folder) may carry.
     const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV;
     const READ: u64 = READ_FILE | READ_DIR;
 
-    /// Read and run: programs and their libraries.
-    const PROGRAMS: &[&str] = &[
-        "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32",
-    ];
+    /// Read and run: programs and their libraries. /usr is added entry by
+    /// entry (see [`ruleset`]), so /usr/local/etc and /usr/local/var stay out.
+    const PROGRAMS: &[&str] = &["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"];
     /// Read only: the loader cache, the resolver, users and groups, the
     /// clock, TLS roots. A link (resolv.conf, often) is followed to its file.
     const SYSTEM: &[&str] = &[
@@ -60,9 +74,13 @@ mod linux {
     ];
     const DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"];
 
+    /// `struct landlock_ruleset_attr`: the kernel reads only as many bytes
+    /// as it is told, so ABI 1 to 5 get the first field alone.
     #[repr(C)]
     struct RulesetAttr {
         handled_access_fs: u64,
+        handled_access_net: u64,
+        scoped: u64,
     }
 
     #[repr(C, packed)]
@@ -81,15 +99,20 @@ mod linux {
                 CREATE_RULESET_VERSION,
             )
         };
-        if v >= 1 {
+        if v >= MIN_ABI {
             return Ok(v);
+        }
+        if v >= 1 {
+            return Err(super::refused(&format!(
+                "this kernel has Landlock {v}; anyr needs {MIN_ABI} (Linux 6.2 or newer)"
+            )));
         }
         Err(super::refused(
             match std::io::Error::last_os_error().raw_os_error() {
                 Some(libc::EOPNOTSUPP) => {
                     "Landlock is turned off in this kernel (add landlock to the lsm= boot option)"
                 }
-                _ => "this kernel has no Landlock (it needs Linux 5.13 or newer)",
+                _ => "this kernel has no Landlock (anyr needs Linux 6.2 or newer)",
             },
         ))
     }
@@ -143,18 +166,47 @@ mod linux {
         Ok(())
     }
 
+    /// Each entry of `dir` but `skip`. A link is left out: its target, if
+    /// it is in `dir`, has a rule of its own, and one that points elsewhere
+    /// must not open that place.
+    fn add_entries(
+        ruleset: &OwnedFd,
+        dir: &Path,
+        skip: &[&str],
+        access: u64,
+    ) -> Result<(), String> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Ok(());
+        };
+        for e in entries.flatten() {
+            let link = e.file_type().map(|t| t.is_symlink()).unwrap_or(true);
+            if !link && !skip.iter().any(|s| e.file_name() == *s) {
+                add(ruleset, &e.path(), access, false)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The ruleset for one agent, built here in the parent: the child only
     /// calls `landlock_restrict_self` on it, which allocates nothing.
     pub(super) fn ruleset(agent: &Path, folder: &Path, home: &Path) -> Result<OwnedFd, String> {
-        let all = handled(abi()?);
+        let abi = abi()?;
+        let all = handled(abi);
         let attr = RulesetAttr {
             handled_access_fs: all,
+            handled_access_net: 0,
+            scoped: SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL,
+        };
+        let size = if abi >= 6 {
+            std::mem::size_of::<RulesetAttr>()
+        } else {
+            std::mem::size_of::<u64>()
         };
         let fd = unsafe {
             libc::syscall(
                 libc::SYS_landlock_create_ruleset,
                 &attr as *const RulesetAttr,
-                std::mem::size_of::<RulesetAttr>(),
+                size,
                 0u32,
             )
         };
@@ -166,6 +218,13 @@ mod linux {
         add(&ruleset, agent, READ_FILE | EXECUTE, false)?;
         add(&ruleset, folder, READ, true)?;
         add(&ruleset, home, all, true)?;
+        add_entries(&ruleset, Path::new("/usr"), &["local"], READ | EXECUTE)?;
+        add_entries(
+            &ruleset,
+            Path::new("/usr/local"),
+            &["etc", "var"],
+            READ | EXECUTE,
+        )?;
         let optional = PROGRAMS
             .iter()
             .map(|p| (*p, READ | EXECUTE))
@@ -183,13 +242,19 @@ mod linux {
         Ok(ruleset)
     }
 
-    /// In the child, after fork: no new privileges, then the ruleset.
+    /// In the child, after fork: no new privileges, the ruleset, then every
+    /// descriptor above stderr closes at exec (std's own error pipe already
+    /// does), so none the daemon inherited reaches the agent.
     pub(super) fn restrict(ruleset: &OwnedFd) -> std::io::Result<()> {
         unsafe {
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             if libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let flags = libc::CLOSE_RANGE_CLOEXEC as libc::c_uint;
+            if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, flags) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
         }
@@ -201,8 +266,11 @@ mod linux {
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Deny by default; paths come in as parameters, so none is quoted here.
-/// Read and run: system software and Homebrew. Read: the folder, /etc, the
-/// clock zones. Read and write: the agent's home. Stat works anywhere.
+/// Read and run: system software and Homebrew, but not /usr/local's or
+/// Homebrew's etc and var (databases, configs with passwords). Read: the
+/// folder, /etc, the clock zones. Read and write: the agent's home. Stat
+/// works anywhere. Sockets: IP and the system resolver only. The sysctl
+/// list is Codex's (no kern.procargs2, which shows other processes' env).
 #[cfg(target_os = "macos")]
 const PROFILE: &str = r#"(version 1)
 (deny default)
@@ -214,12 +282,40 @@ const PROFILE: &str = r#"(version 1)
   (subpath "/Library/Developer/CommandLineTools"))
 (allow signal (target same-sandbox))
 (allow process-info* (target same-sandbox))
-(allow sysctl-read)
+(allow sysctl-read
+  (sysctl-name "hw.activecpu") (sysctl-name "hw.busfrequency_compat")
+  (sysctl-name "hw.byteorder") (sysctl-name "hw.cacheconfig")
+  (sysctl-name "hw.cachelinesize_compat") (sysctl-name "hw.cpufamily")
+  (sysctl-name "hw.cpufrequency_compat") (sysctl-name "hw.cputype")
+  (sysctl-name "hw.l1dcachesize_compat") (sysctl-name "hw.l1icachesize_compat")
+  (sysctl-name "hw.l2cachesize_compat") (sysctl-name "hw.l3cachesize_compat")
+  (sysctl-name "hw.logicalcpu_max") (sysctl-name "hw.machine") (sysctl-name "hw.model")
+  (sysctl-name "hw.memsize") (sysctl-name "hw.ncpu") (sysctl-name "hw.nperflevels")
+  (sysctl-name-prefix "hw.optional.arm.") (sysctl-name-prefix "hw.optional.armv8_")
+  (sysctl-name "hw.packages") (sysctl-name "hw.pagesize_compat") (sysctl-name "hw.pagesize")
+  (sysctl-name "hw.physicalcpu") (sysctl-name "hw.physicalcpu_max")
+  (sysctl-name "hw.logicalcpu") (sysctl-name "hw.cpufrequency")
+  (sysctl-name "hw.tbfrequency_compat") (sysctl-name "hw.vectorunit")
+  (sysctl-name "machdep.cpu.brand_string") (sysctl-name "kern.argmax")
+  (sysctl-name "kern.hostname") (sysctl-name "kern.maxfilesperproc")
+  (sysctl-name "kern.maxproc") (sysctl-name "kern.osproductversion")
+  (sysctl-name "kern.osrelease") (sysctl-name "kern.ostype")
+  (sysctl-name "kern.osvariant_status") (sysctl-name "kern.osversion")
+  (sysctl-name "kern.secure_kernel") (sysctl-name "kern.sysv.semmns")
+  (sysctl-name "kern.usrstack64") (sysctl-name "kern.version")
+  (sysctl-name "sysctl.proc_cputype") (sysctl-name "vm.loadavg")
+  (sysctl-name-prefix "hw.perflevel") (sysctl-name-prefix "kern.proc.pgrp.")
+  (sysctl-name-prefix "kern.proc.pid.") (sysctl-name-prefix "net.routetable."))
 (allow file-read-metadata file-test-existence)
 (allow file-read* file-map-executable
+  (require-all
+    (require-any (subpath "/usr") (subpath "/opt/homebrew"))
+    (require-not (subpath "/usr/local/etc")) (require-not (subpath "/usr/local/var"))
+    (require-not (subpath "/opt/homebrew/etc")) (require-not (subpath "/opt/homebrew/var"))))
+(allow file-read* file-map-executable
   (literal (param "AGENT"))
-  (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System")
-  (subpath "/Library/Apple") (subpath "/opt/homebrew") (subpath "/Library/Frameworks")
+  (subpath "/bin") (subpath "/sbin") (subpath "/System")
+  (subpath "/Library/Apple") (subpath "/Library/Frameworks")
   (subpath "/Library/Developer/CommandLineTools")
   (subpath "/private/var/db/dyld") (subpath "/private/var/select"))
 (allow file-read*
@@ -229,7 +325,7 @@ const PROFILE: &str = r#"(version 1)
   (subpath (param "FOLDER")))
 (allow file-read* file-write* (subpath (param "HOME_DIR")))
 (allow file-read* file-write-data file-ioctl
-  (literal "/dev/null") (literal "/dev/zero") (subpath "/dev/fd"))
+  (literal "/dev/null") (literal "/dev/zero"))
 (allow mach-lookup
   (global-name "com.apple.system.opendirectoryd.libinfo")
   (global-name "com.apple.system.DirectoryService.libinfo_v1")
@@ -240,10 +336,17 @@ const PROFILE: &str = r#"(version 1)
   (global-name "com.apple.trustd")
   (global-name "com.apple.trustd.agent")
   (global-name "com.apple.bsd.dirhelper")
-  (global-name "com.apple.secinitd"))
+  (global-name "com.apple.secinitd")
+  (global-name "com.apple.SecurityServer")
+  (global-name "com.apple.ocspd")
+  (global-name "com.apple.networkd")
+  (global-name "com.apple.dnssd.service")
+  (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+  (global-name "com.apple.SystemConfiguration.configd"))
 (allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
 (allow system-socket)
-(allow network-outbound)
+(allow network-outbound (remote ip "*:*"))
+(allow network-outbound (literal "/private/var/run/mDNSResponder"))
 "#;
 
 /// Fails, saying why, when this system cannot confine an agent.
@@ -276,6 +379,30 @@ pub(crate) fn check() -> Result<(), String> {
     {
         Err(refused("this system has no sandbox anyr can use"))
     }
+}
+
+/// macOS has no close_range: mark every descriptor above stderr, up to the
+/// open-file limit (read here, before the fork), to close at exec.
+#[cfg(target_os = "macos")]
+fn close_inherited(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let max = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } == 0 {
+        lim.rlim_cur.min(1 << 20) as i32
+    } else {
+        1 << 20
+    };
+    unsafe {
+        cmd.pre_exec(move || {
+            for fd in 3..max {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            Ok(())
+        })
+    };
 }
 
 #[cfg(target_os = "macos")]
@@ -315,7 +442,9 @@ pub(crate) fn command(agent: &Path, folder: &Path, home: &Path) -> Result<Comman
     }
     #[cfg(target_os = "macos")]
     {
-        sandbox_exec(agent, folder, home)
+        let mut cmd = sandbox_exec(agent, folder, home)?;
+        close_inherited(&mut cmd);
+        Ok(cmd)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {

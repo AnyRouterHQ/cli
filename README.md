@@ -647,25 +647,38 @@ anyr machine deny app                  # stop sharing it
 Your AnyRouter tools can then run fx in a shared folder, one task at a time.
 It starts in ask mode and every edit or shell command it asks for is refused;
 its web tools are off. It reads without asking, so it runs in an OS sandbox
-(Landlock on Linux 5.13+, `sandbox-exec` on macOS) that lets it read:
+(Landlock on Linux 6.2+, `sandbox-exec` on macOS) that lets it read:
 
 - the shared folder;
 - a fresh home of its own (`machine/fx-home` in the config folder, emptied
   before each task), the only place it can write;
-- the system files a program needs to start. On Linux: `/usr`, `/bin`,
-  `/sbin`, `/lib*`, and in `/etc` the loader cache, resolver, user database,
-  time zone and TLS roots. On macOS: `/usr`, `/bin`, `/sbin`, `/System`,
-  `/Library/Frameworks`, the Command Line Tools, Homebrew (`/opt/homebrew`)
-  and all of `/etc`.
+- the system files a program needs to start. On Linux: `/usr` (but not
+  `/usr/local/etc` or `/usr/local/var`), `/bin`, `/sbin`, `/lib*`, and in
+  `/etc` the loader cache, resolver, user database, time zone and TLS roots.
+  On macOS: `/usr`, `/bin`, `/sbin`, `/System`, `/Library/Frameworks`, the
+  Command Line Tools, Homebrew (`/opt/homebrew`), all but `etc` and `var` in
+  `/usr/local` and Homebrew, and all of `/etc`.
 
 Your home folder, `~/.anyrouter`, `~/.ssh`, `~/.aws`, other folders, temp
 folders and other processes (`/proc`) stay closed, though it can still see
-whether a path exists. It gets a short, fixed environment (the launch
-settings, `HOME`, `TMPDIR`, `PATH` and the locale), not your shell's. Where
-the sandbox cannot be applied, `start` refuses to run. A folder that is or
-holds your home or the config folder, or is inside `~/.ssh` or `~/.aws`,
-cannot be shared. What it reads in the folder goes to the model and to
-whoever holds a machines key.
+whether a path exists. No file the daemon has open passes to it. It gets a
+short, fixed environment (the launch settings, `HOME`, `TMPDIR`, `PATH` and
+the locale), not your shell's. Where the sandbox cannot be applied, `start`
+refuses to run.
+
+The sandbox confines files, not what runs: a program the agent starts is
+in the same sandbox, and ask mode is what refuses commands. On macOS its
+sockets reach only IP addresses and the system resolver. On Linux they also
+reach your own local services by their socket path (the session bus,
+`systemd --user`, gpg-agent, a rootless Docker), and some of those can start
+a program outside the sandbox; only ask mode stops a command that tries.
+On Linux 6.12+ it cannot signal processes or reach abstract sockets outside
+its sandbox.
+
+A folder that is or holds your home or the config folder, or is, holds or
+sits in a dot folder (`~/.ssh`, `~/.config`, ...) or `~/Library` in your
+home, or where one of them links to, cannot be shared. What it reads in the
+folder goes to the model and to whoever holds a machines key.
 
 ### Models: `anyr model list`
 
