@@ -449,15 +449,17 @@ fn dispatch(
         "schema" => {
             // JSON only, so its errors are JSON too.
             crate::exit::set_json_errors(true);
-            // The whole map is one compact line (about 100 KB); one entry is
-            // pretty, for reading.
+            // The whole map is one compact line (about 160 KB); one entry is
+            // pretty, for reading. The full map is written without a value tree.
+            if parsed.passthrough.is_empty() {
+                println!("{}", crate::registry::schema_compact());
+                return Ok(0);
+            }
             let entry = crate::registry::schema(&parsed.passthrough)?;
-            let text = if parsed.passthrough.is_empty() {
-                serde_json::to_string(&entry)
-            } else {
-                serde_json::to_string_pretty(&entry)
-            };
-            println!("{}", text.unwrap_or_else(|_| "{}".into()));
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&entry).unwrap_or_else(|_| "{}".into())
+            );
             Ok(0)
         }
         "report" => {
