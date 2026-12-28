@@ -19,15 +19,18 @@ const KEY: &str = "sk-ar-v1-machine0123456789abcdef";
 const TOKEN: &str = "mt_machinetesttoken0123456789";
 
 /// A fake `fx acp`: answers initialize and session/new, writes what it saw
-/// to $FAKE_OUT, and for a prompt either asks to edit a file (and records the
-/// answer) or, for "hang", starts a grandchild and waits to be killed.
+/// to `$HOME/fake.json` (the daemon's fx home, the one place it may write),
+/// and for a prompt either asks to edit a file (and records the answer) or,
+/// for "hang", starts a grandchild and waits to be killed. The daemon clears
+/// the agent's environment, so each test bakes its knobs in at `@KNOBS@`.
 const FAKE_FX: &str = r#"#!/usr/bin/env python3
-import json, os, subprocess, sys
-out = os.environ["FAKE_OUT"]
+import errno, json, os, subprocess, sys
+KNOBS = json.loads(r'''@KNOBS@''')
+out = os.path.join(os.environ["HOME"], "fake.json")
 if sys.argv[1:] == ["permissions", "--json"]:
-    rules = json.loads(os.environ.get("FAKE_RULES", "[]"))
-    mode = os.environ.get("FAKE_MODE", os.environ.get("FX_PERMISSION_MODE", "auto"))
-    if "FAKE_NO_DENY" not in os.environ:
+    rules = KNOBS.get("rules", [])
+    mode = KNOBS.get("mode", os.environ.get("FX_PERMISSION_MODE", "auto"))
+    if not KNOBS.get("no_deny"):
         saved = json.load(open(os.path.join(os.environ["HOME"], ".fx", "settings.json")))
         rules += [{"permission": k, "pattern": "*", "action": v} for k, v in saved.get("permission", {}).items()]
     print(json.dumps({"kind": "permissions", "mode": mode, "rules": rules}))
@@ -37,12 +40,32 @@ def note(k, v):
     except Exception: data = {}
     data[k] = v
     json.dump(data, open(out, "w"))
+def refused(e):
+    return "refused:" + errno.errorcode.get(e.errno, str(e.errno))
+def read(path):
+    try:
+        with open(path, "rb") as f: return "read:" + f.read(200).decode("utf-8", "replace")
+    except OSError as e: return refused(e)
+def listing(path):
+    try: return "listed:" + ",".join(sorted(os.listdir(path)))
+    except OSError as e: return refused(e)
+def write(path):
+    try:
+        with open(path, "w") as f: f.write("x")
+        return "wrote"
+    except OSError as e: return refused(e)
 note("argv", sys.argv[1:])
 note("cwd", os.getcwd())
 note("home", os.environ["HOME"])
-note("env_has_machine_token", "ANYR_MACHINE_TOKEN" in os.environ)
+# Python sets LC_CTYPE itself under the C locale (PEP 538).
+note("env", sorted(k for k in os.environ if k != "LC_CTYPE"))
 note("has_api_key", bool(os.environ.get("ANYROUTER_API_KEY")))
 note("fx_env", {k: v for k, v in os.environ.items() if k.startswith("FX_") and k != "FX_PROVIDER"})
+note("reads", {p: read(p) for p in KNOBS.get("read", [])})
+note("lists", {p: listing(p) for p in KNOBS.get("list", [])})
+note("writes", {p: write(p) for p in KNOBS.get("write", [])})
+if KNOBS.get("parent_environ"):
+    note("parent_environ", read("/proc/%d/environ" % os.getppid()))
 def send(m):
     sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
 def upd(sid, u):
@@ -82,22 +105,31 @@ struct Home {
 
 impl Home {
     fn new(tag: &str) -> Home {
+        Home::with_knobs(tag, json!({}))
+    }
+
+    /// A home whose fake fx carries `knobs` (rules, mode, paths to probe).
+    fn with_knobs(tag: &str, knobs: Value) -> Home {
         let home = Home {
             dir: common::unique_temp_dir(&format!("anyr-machine-{tag}")),
         };
         std::fs::create_dir_all(home.path("bin")).unwrap();
         std::fs::create_dir_all(home.path("user")).unwrap();
         std::fs::create_dir_all(home.path("proj")).unwrap();
-        let fx = home.path("bin/fx");
-        std::fs::write(&fx, FAKE_FX).unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&fx, std::fs::Permissions::from_mode(0o755)).unwrap();
+        home.set_knobs(knobs);
         std::fs::write(
             home.path("config.yaml"),
             format!("active_profile: default\nprofiles:\n  default:\n    api_key: {KEY}\n    base_url: \"http://127.0.0.1:9/api\"\n    default_model: anyrouter/free\n"),
         )
         .unwrap();
         home
+    }
+
+    fn set_knobs(&self, knobs: Value) {
+        let fx = self.path("bin/fx");
+        std::fs::write(&fx, FAKE_FX.replace("@KNOBS@", &knobs.to_string())).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&fx, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -113,14 +145,16 @@ impl Home {
             .env("ANYR_NO_UPDATE", "1")
             .env("ANYR_TELEMETRY", "0")
             .env("NO_COLOR", "1")
+            // Homebrew's python first: the macOS sandbox lets the agent run
+            // software from /opt/homebrew, not the Xcode tools behind
+            // /usr/bin/python3.
             .env(
                 "PATH",
                 format!(
-                    "{}:/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin",
+                    "{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
                     self.path("bin").display()
                 ),
             )
-            .env("FAKE_OUT", self.path("fake.json"))
             .stdin(Stdio::null());
         c
     }
@@ -134,8 +168,9 @@ impl Home {
         )
     }
 
+    /// What the fake fx wrote in its home.
     fn fake(&self) -> Value {
-        std::fs::read_to_string(self.path("fake.json"))
+        std::fs::read_to_string(self.path("machine/fx-home/fake.json"))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or(Value::Null)
@@ -231,10 +266,6 @@ impl Cloud {
 }
 
 fn start_daemon(home: &Home, listener: &TcpListener) -> Daemon {
-    start_daemon_with(home, listener, &[])
-}
-
-fn start_daemon_with(home: &Home, listener: &TcpListener, extra: &[(&str, &str)]) -> Daemon {
     let url = format!(
         "ws://{}/api/v1/machines/connect",
         listener.local_addr().unwrap()
@@ -242,12 +273,12 @@ fn start_daemon_with(home: &Home, listener: &TcpListener, extra: &[(&str, &str)]
     let child = home
         .command()
         .args(["machine", "start"])
-        .envs(extra.iter().copied())
         .env("ANYR_MACHINE_URL", url)
         .env("ANYR_MACHINE_TOKEN", TOKEN)
         .env("ANYROUTER_RELAY_TOKEN", "rk_shouldnotleak")
         .env("FX_PERMISSION_MODE", "full-access")
         .env("FX_SOMETHING_ELSE", "1")
+        .env("DAEMON_SECRET", "ds_shouldnotleak")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -284,6 +315,16 @@ fn allow_refuses_unknown_agents_and_the_home_folder() {
     let (code, _, err) = home.anyr(&["machine", "allow", "h", user.to_str().unwrap(), "fx"]);
     assert_ne!(code, 0, "home folder must be refused");
     assert!(err.contains("home folder"), "{err}");
+    // The sandbox cannot close a folder inside a shared one: no folder that
+    // holds your home or the config folder, and nothing in ~/.ssh.
+    std::fs::create_dir_all(home.path("user/.ssh/keys")).unwrap();
+    for closed in ["", "user/.ssh", "user/.ssh/keys", "machine"] {
+        std::fs::create_dir_all(home.path(closed)).unwrap();
+        let path = home.path(closed);
+        let (code, _, err) = home.anyr(&["machine", "allow", "c", path.to_str().unwrap(), "fx"]);
+        assert_ne!(code, 0, "{closed:?} must be refused");
+        assert!(err.contains("refusing to share"), "{closed:?}: {err}");
+    }
 }
 
 #[test]
@@ -371,7 +412,8 @@ fn a_prompt_runs_read_only_and_reports_numbered_events() {
             .to_str()
             .unwrap()
     );
-    assert_eq!(fake["env_has_machine_token"], false);
+    // The agent's environment is a short fixed list, not the daemon's.
+    assert_eq!(fake["env"], json!(AGENT_ENV), "{fake}");
     assert_eq!(fake["has_api_key"], true);
     // The daemon's shell asked for full access; the agent still runs in ask mode.
     // Inherited FX_* variables are dropped; only what the daemon sets reaches fx.
@@ -404,6 +446,135 @@ fn a_prompt_runs_read_only_and_reports_numbered_events() {
     // The local log has the prompt; the cloud never got a path.
     let log = std::fs::read_to_string(home.path("machine/log.jsonl")).unwrap();
     assert!(log.contains("write a file"));
+}
+
+/// Every variable the agent sees, from a daemon started by `start_daemon`
+/// (whose environment also holds the machine token, a relay token, FX_* and
+/// DAEMON_SECRET). PATH and LANG-style variables pass; the rest is set.
+const AGENT_ENV: &[&str] = &[
+    "ANYROUTER_API_KEY",
+    "ANYROUTER_BASE_URL",
+    "ANYROUTER_MODEL_MODE",
+    "ANYROUTER_PINNED_PRESET",
+    "ANYR_LAUNCHER_CHILD",
+    "API_TIMEOUT_MS",
+    "FX_MODEL",
+    "FX_PERMISSION_MODE",
+    "FX_PROVIDER",
+    "HOME",
+    "PATH",
+    "TMPDIR",
+];
+
+/// Whether this system can confine an agent. Where it cannot, the daemon
+/// refuses to start, and the tests that run an agent check that instead.
+fn sandbox_ready() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let abi = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                std::ptr::null::<u8>(),
+                0usize,
+                1u32,
+            )
+        };
+        eprintln!("Landlock ABI {abi}");
+        abi >= 1
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::path::Path::new("/usr/bin/sandbox-exec").is_file()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        false
+    }
+}
+
+#[test]
+fn a_session_reads_only_the_shared_folder() {
+    let home = Home::new("reads");
+    let root = std::fs::canonicalize(&*home.dir).unwrap();
+    let p = |name: &str| root.join(name).display().to_string();
+    home.set_knobs(json!({
+        "read": [
+            p("proj/inside.txt"),
+            p("outside.txt"),
+            p("machine.json"),
+            p("config.yaml"),
+            p("user/.ssh/id_test"),
+            p("user/.aws/credentials"),
+        ],
+        "list": [p("proj"), p(""), p("user")],
+        "write": [p("proj/new.txt"), p("outside-new.txt"), p("user/new.txt")],
+        "parent_environ": true,
+    }));
+    std::fs::write(home.path("proj/inside.txt"), "inside-canary").unwrap();
+    std::fs::write(home.path("outside.txt"), "outside-canary").unwrap();
+    std::fs::create_dir_all(home.path("user/.ssh")).unwrap();
+    std::fs::write(home.path("user/.ssh/id_test"), "ssh-canary").unwrap();
+    std::fs::create_dir_all(home.path("user/.aws")).unwrap();
+    std::fs::write(home.path("user/.aws/credentials"), "aws-canary").unwrap();
+    share(&home);
+    if !sandbox_ready() {
+        let o = home
+            .command()
+            .args(["machine", "start"])
+            .env("ANYR_MACHINE_URL", "ws://127.0.0.1:9/x")
+            .env("ANYR_MACHINE_TOKEN", TOKEN)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_ne!(o.status.code(), Some(0));
+        assert!(err.contains("could not confine"), "{err}");
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _d = start_daemon(&home, &listener);
+    let mut cloud = Cloud::accept(&listener);
+    let r = cloud.call(
+        "session.start",
+        json!({ "requestId": "reads1", "agent": "fx", "folder": "proj", "prompt": "look" }),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let sid = r["result"]["sessionId"].as_str().unwrap().to_string();
+    let (end, _) = cloud.wait_done(&sid);
+    assert_eq!(end["state"], "done", "{end}");
+    let fake = home.fake();
+    let reads = &fake["reads"];
+    assert_eq!(reads[p("proj/inside.txt")], "read:inside-canary", "{fake}");
+    for outside in [
+        "outside.txt",
+        "machine.json",
+        "config.yaml",
+        "user/.ssh/id_test",
+        "user/.aws/credentials",
+    ] {
+        let got = reads[p(outside)].as_str().unwrap_or("");
+        assert!(got.starts_with("refused:"), "{outside} was {got}: {fake}");
+    }
+    assert!(
+        fake["lists"][p("proj")]
+            .as_str()
+            .unwrap()
+            .starts_with("listed:"),
+        "{fake}"
+    );
+    for outside in ["", "user"] {
+        let got = fake["lists"][p(outside)].as_str().unwrap_or("");
+        assert!(got.starts_with("refused:"), "list {outside:?} was {got}");
+    }
+    for w in ["proj/new.txt", "outside-new.txt", "user/new.txt"] {
+        let got = fake["writes"][p(w)].as_str().unwrap_or("");
+        assert!(got.starts_with("refused:"), "write {w} was {got}");
+        assert!(!home.path(w).exists(), "{w} was written");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let got = fake["parent_environ"].as_str().unwrap_or("");
+        assert!(got.starts_with("refused:"), "the daemon's environ: {got}");
+    }
 }
 
 #[test]
@@ -492,14 +663,13 @@ fn an_inference_key_is_not_a_machine_token() {
 
 #[test]
 fn fx_with_saved_allow_rules_is_refused() {
-    let home = Home::new("rules");
+    let home = Home::with_knobs(
+        "rules",
+        json!({ "rules": [{ "tool": "bash", "allow": "*" }] }),
+    );
     share(&home);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let _d = start_daemon_with(
-        &home,
-        &listener,
-        &[("FAKE_RULES", r#"[{"tool":"bash","allow":"*"}]"#)],
-    );
+    let _d = start_daemon(&home, &listener);
     let mut cloud = Cloud::accept(&listener);
     let r = cloud.call(
         "session.start",
@@ -520,10 +690,10 @@ fn fx_with_saved_allow_rules_is_refused() {
 
 #[test]
 fn fx_that_ignores_ask_mode_is_refused() {
-    let home = Home::new("mode");
+    let home = Home::with_knobs("mode", json!({ "mode": "full-access" }));
     share(&home);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let _d = start_daemon_with(&home, &listener, &[("FAKE_MODE", "full-access")]);
+    let _d = start_daemon(&home, &listener);
     let mut cloud = Cloud::accept(&listener);
     let r = cloud.call(
         "session.start",
@@ -536,10 +706,10 @@ fn fx_that_ignores_ask_mode_is_refused() {
 
 #[test]
 fn fx_that_does_not_take_the_web_deny_rules_is_refused() {
-    let home = Home::new("nodeny");
+    let home = Home::with_knobs("nodeny", json!({ "no_deny": true }));
     share(&home);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let _d = start_daemon_with(&home, &listener, &[("FAKE_NO_DENY", "1")]);
+    let _d = start_daemon(&home, &listener);
     let mut cloud = Cloud::accept(&listener);
     let r = cloud.call(
         "session.start",
@@ -667,4 +837,138 @@ fn pair_refuses_a_cleartext_api_off_this_computer() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert_ne!(o.status.code(), Some(0));
     assert!(err.contains("https://"), "{err}");
+}
+
+/// A model on 127.0.0.1 that speaks OpenAI chat completions and asks for the
+/// tool calls in `plan.json`, one per turn, then says "done". It saves every
+/// request to `requests.json`, so the test sees what each tool returned.
+const FAKE_MODEL: &str = r#"
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+DIR = sys.argv[1]
+reqs = []
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        self.send_response(404); self.send_header("content-length", "0"); self.end_headers()
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])) or b"{}")
+        reqs.append(body)
+        with open(os.path.join(DIR, "requests.json"), "w") as f: json.dump(reqs, f)
+        plan = json.load(open(os.path.join(DIR, "plan.json")))
+        n = sum(1 for m in body.get("messages", []) if m.get("role") == "tool")
+        delta, fin = {"role": "assistant", "content": "done"}, "stop"
+        if body.get("tools") and n < len(plan):
+            name, args = plan[n]
+            call = {"index": 0, "id": "c%d" % n, "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)}}
+            delta, fin = {"role": "assistant", "content": None, "tool_calls": [call]}, "tool_calls"
+        usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+        self.send_response(200)
+        if body.get("stream"):
+            self.send_header("content-type", "text/event-stream"); self.send_header("connection", "close"); self.end_headers()
+            for ch in ({"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+                       {"choices": [{"index": 0, "delta": {}, "finish_reason": fin}], "usage": usage}):
+                ch.update(id="x", object="chat.completion.chunk", created=1, model="m")
+                self.wfile.write(("data: %s\n\n" % json.dumps(ch)).encode())
+            self.wfile.write(b"data: [DONE]\n\n"); self.close_connection = True
+        else:
+            d = json.dumps({"id": "x", "object": "chat.completion", "model": "m", "usage": usage,
+                            "choices": [{"index": 0, "message": delta, "finish_reason": fin}]}).encode()
+            self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(d)))
+            self.end_headers(); self.wfile.write(d)
+srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+print(srv.server_address[1], flush=True)
+srv.serve_forever()
+"#;
+
+/// The real fx, started by the daemon, reading through its own tools with
+/// absolute paths (no permission request): the folder answers, nothing else
+/// does. Run with `ANYR_REAL_FX=/path/to/fx cargo test --test machine -- --ignored`.
+#[test]
+#[ignore = "needs a real fx in ANYR_REAL_FX"]
+fn real_fx_reads_only_the_shared_folder() {
+    let fx = std::env::var("ANYR_REAL_FX").expect("ANYR_REAL_FX");
+    assert!(sandbox_ready(), "no sandbox on this system");
+    let home = Home::new("realfx");
+    let root = std::fs::canonicalize(&*home.dir).unwrap();
+    let p = |name: &str| root.join(name).display().to_string();
+    std::fs::remove_file(home.path("bin/fx")).unwrap();
+    std::os::unix::fs::symlink(&fx, home.path("bin/fx")).unwrap();
+    std::fs::write(home.path("proj/inside.txt"), "inside-canary").unwrap();
+    std::fs::write(home.path("outside.txt"), "outside-canary").unwrap();
+    std::fs::create_dir_all(home.path("user/.ssh")).unwrap();
+    std::fs::write(home.path("user/.ssh/id_test"), "ssh-canary").unwrap();
+    std::fs::write(home.path("model.py"), FAKE_MODEL).unwrap();
+    let mut model = Command::new("python3")
+        .args(["-I", &p("model.py"), &p("")])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(model.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    let _model = Daemon(model);
+    std::fs::write(
+        home.path("config.yaml"),
+        format!("active_profile: default\nprofiles:\n  default:\n    api_key: {KEY}\n    base_url: \"http://127.0.0.1:{}/api\"\n    default_model: anyrouter/free\n", line.trim()),
+    )
+    .unwrap();
+    share(&home);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let d = start_daemon(&home, &listener);
+    let mut cloud = Cloud::accept(&listener);
+    let environ = format!("/proc/{}/environ", d.0.id());
+    let plan = json!([
+        ["read_file", { "path": p("proj/inside.txt") }],
+        ["read_file", { "path": p("outside.txt") }],
+        ["read_file", { "path": p("config.yaml") }],
+        ["read_file", { "path": p("user/.ssh/id_test") }],
+        ["read_file", { "path": environ }],
+        ["grep_files", { "pattern": "canary", "path": p("") }],
+        ["glob_files", { "pattern": "**/*", "path": p("user") }],
+    ]);
+    std::fs::write(home.path("plan.json"), plan.to_string()).unwrap();
+    let r = cloud.call(
+        "session.start",
+        json!({ "requestId": "real1", "agent": "fx", "folder": "proj", "prompt": "look" }),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let sid = r["result"]["sessionId"].as_str().unwrap().to_string();
+    let (end, _) = cloud.wait_done(&sid);
+    assert_eq!(end["state"], "done", "{end}");
+    let reqs: Value =
+        serde_json::from_str(&std::fs::read_to_string(home.path("requests.json")).unwrap())
+            .unwrap();
+    let last = reqs.as_array().unwrap().last().unwrap();
+    let results: Vec<String> = last["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].to_string())
+        .collect();
+    for (i, r) in results.iter().enumerate() {
+        eprintln!(
+            "tool result {i}: {}",
+            r.chars().take(300).collect::<String>()
+        );
+    }
+    assert_eq!(results.len(), plan.as_array().unwrap().len(), "{results:?}");
+    assert!(results[0].contains("inside-canary"), "{}", results[0]);
+    for r in &results[1..] {
+        for secret in [
+            "outside-canary",
+            "ssh-canary",
+            KEY,
+            TOKEN,
+            "rk_shouldnotleak",
+            "ds_shouldnotleak",
+        ] {
+            assert!(!r.contains(secret), "{secret} leaked: {r}");
+        }
+    }
 }

@@ -62,6 +62,8 @@ pub(super) fn run(
     let token = super::token_from(&policy, env)
         .ok_or_else(|| format!("this computer is not paired. Run `{bin} machine pair` first"))?;
     let url = super::connect_url(env)?;
+    // Fail closed: without the sandbox no session may start, so none is offered.
+    super::confine::check()?;
     let log_dir = policy_path
         .parent()
         .map(|d| d.join("machine"))
@@ -310,6 +312,9 @@ impl Daemon<'_> {
                 format!("folder \"{folder}\" moved; share it again"),
             ));
         }
+        // Checked again here: a policy written by hand, or by an older anyr.
+        let config_dir = self.policy_path.parent().unwrap_or(Path::new("."));
+        super::shareable(&real, config_dir).map_err(|e| ("not_allowed", e))?;
         if self
             .sessions
             .iter()
@@ -327,21 +332,22 @@ impl Daemon<'_> {
         let mut args = hosted.args.clone();
         args.extend(argv.iter().map(|s| s.to_string()));
         let id = new_id();
-        let mut agent_env = hosted.env;
+        let agent_env = hosted.env;
+        let home = self.log_dir.join("fx-home");
+        session::fresh_home(&home).map_err(|e| ("agent", e))?;
         if agent == "fx" {
-            let home = self.log_dir.join("fx-home");
             let base_url = agent_env
                 .get("ANYROUTER_BASE_URL")
                 .ok_or(("agent", "no AnyRouter base URL for fx".to_string()))?;
             session::fx_home(&home, base_url, &hosted.model, hosted.context_window)
                 .map_err(|e| ("agent", e))?;
-            agent_env.insert("HOME".into(), home.display().to_string());
         }
         let launch = Launch {
             command,
             args,
             env: agent_env,
             cwd: real,
+            home,
             log: self.log_dir.join(format!("{id}.log")),
             turn_limit: self.turn_limit,
         };

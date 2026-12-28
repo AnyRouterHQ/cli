@@ -2,10 +2,12 @@
 //!
 //! The client side offers nothing: no file system, no terminal. Every
 //! `session/request_permission` is answered with a reject option, so the
-//! agent can read but cannot edit or run commands. fx runs web tools without
-//! asking, so it gets a home of its own whose settings deny them. Output becomes numbered
-//! events the cloud reads with a cursor; chunks are joined so a caller does
-//! not page through one event per token.
+//! agent can read but cannot edit or run commands. It runs in the OS sandbox
+//! of `super::confine`: it reads the shared folder, its own home and system
+//! files, and nothing else, with a short fixed environment. fx runs web
+//! tools without asking, so its home's settings deny them. Output becomes
+//! numbered events the cloud reads with a cursor; chunks are joined so a
+//! caller does not page through one event per token.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -32,6 +34,9 @@ const SCRUB_ENV: &[&str] = &[
     "ANYROUTER_RELAY_TOKEN",
     "ANYROUTER_MANAGEMENT_KEY",
 ];
+/// The only variables taken from the daemon's environment. Everything else
+/// the agent sees is set here: its launch settings, HOME and TMPDIR.
+const PASS_ENV: &[&str] = &["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum State {
@@ -195,6 +200,8 @@ pub(crate) struct Launch {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
+    /// The agent's own HOME, the one place it may write.
+    pub home: PathBuf,
     pub log: PathBuf,
     pub turn_limit: Duration,
 }
@@ -225,23 +232,30 @@ pub(crate) fn spawn(launch: Launch, prompt: String, rec: Shared) -> Result<(), S
     Ok(())
 }
 
-/// The agent's command with this machine's credentials removed and fx held
-/// in ask mode: an `FX_*` variable from the shell that started the daemon
-/// (`FX_PERMISSION_MODE=full-access`, say) must not reach the agent.
-fn agent_command(launch: &Launch) -> Command {
-    let mut cmd = Command::new(&launch.command);
-    cmd.current_dir(&launch.cwd);
-    for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().starts_with("FX_") {
-            cmd.env_remove(&k);
+/// The agent's command, confined to the folder and its home, with a cleared
+/// environment and fx held in ask mode. Nothing from the shell that started
+/// the daemon passes but [`PASS_ENV`]: not its tokens, and not an `FX_*`
+/// variable (`FX_PERMISSION_MODE=full-access`, say).
+fn agent_command(launch: &Launch) -> Result<Command, String> {
+    let bin = std::fs::canonicalize(&launch.command)
+        .map_err(|e| format!("could not resolve {}: {e}", launch.command))?;
+    let mut cmd = super::confine::command(&bin, &launch.cwd, &launch.home)?;
+    cmd.current_dir(&launch.cwd).env_clear();
+    for k in PASS_ENV {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
         }
     }
-    cmd.envs(&launch.env);
-    for k in SCRUB_ENV {
-        cmd.env_remove(k);
-    }
-    cmd.env("FX_PERMISSION_MODE", "ask");
-    cmd
+    cmd.envs(
+        launch
+            .env
+            .iter()
+            .filter(|(k, _)| !SCRUB_ENV.contains(&k.as_str())),
+    );
+    cmd.env("HOME", &launch.home)
+        .env("TMPDIR", launch.home.join("tmp"))
+        .env("FX_PERMISSION_MODE", "ask");
+    Ok(cmd)
 }
 
 fn start_child(launch: &Launch) -> Result<Child, String> {
@@ -253,7 +267,7 @@ fn start_child(launch: &Launch) -> Result<Child, String> {
     let log = opts
         .open(&launch.log)
         .map_err(|e| format!("could not open {}: {e}", launch.log.display()))?;
-    let mut cmd = agent_command(launch);
+    let mut cmd = agent_command(launch)?;
     cmd.args(&launch.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -270,12 +284,31 @@ fn start_child(launch: &Launch) -> Result<Child, String> {
         }
     }
     cmd.spawn()
-        .map_err(|e| format!("could not start {}: {e}", launch.command))
+        .map_err(|e| format!("could not start {} in its sandbox: {e}", launch.command))
+}
+
+/// Make `home` new and empty (with its `tmp`), so nothing one session wrote
+/// there, transcripts or approvals, is there for the next. A link in its
+/// place is removed, not followed.
+pub(crate) fn fresh_home(home: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(home) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => std::fs::remove_file(home)
+            .map_err(|e| format!("could not clear {}: {e}", home.display()))?,
+    }
+    let tmp = home.join("tmp");
+    for dir in [home, tmp.as_path()] {
+        crate::config::ensure_private_dir(dir)
+            .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    }
+    Ok(())
 }
 
 /// Write the `$HOME` the daemon's fx runs in: the AnyRouter connection, the
-/// session's model, and the deny rules. The user's own `~/.fx` (allow rules,
-/// hooks, agent profiles, project approvals) is neither read nor changed.
+/// session's model, and the deny rules. The whole file is written, never
+/// merged, so nothing fx saved there (an approved MCP server, an allow
+/// rule) survives. The user's own `~/.fx` is neither read nor changed.
 pub(crate) fn fx_home(
     home: &Path,
     base_url: &str,
@@ -310,7 +343,7 @@ pub(crate) fn fx_home(
 /// and rules fx would use for this folder; anything but ask mode, deny rules
 /// only and every [`FX_DENIED`] tool among them refuses the start.
 pub(crate) fn fx_rules(launch: &Launch) -> Result<(), String> {
-    let mut cmd = agent_command(launch);
+    let mut cmd = agent_command(launch)?;
     cmd.args(["permissions", "--json"])
         .stdin(Stdio::null())
         .stderr(Stdio::null());
@@ -640,6 +673,134 @@ mod tests {
         let (page, _, _) = shared.lock().unwrap().read(0, 10);
         assert_eq!(page.len(), 2);
         assert!(page.iter().all(|e| e["decision"] == "rejected"));
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("anyr-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::canonicalize(root).unwrap()
+    }
+
+    /// The hole this closes: the agent read any file the user could and the
+    /// answer went to the cloud. Under the sandbox a program it starts reads
+    /// the folder and writes its home, and nothing else.
+    #[cfg(unix)]
+    #[test]
+    fn the_agent_reads_the_folder_and_writes_its_home_only() {
+        if let Err(e) = super::super::confine::check() {
+            eprintln!("no sandbox here, so no session starts ({e}); skipped");
+            return;
+        }
+        let root = scratch("confine");
+        let (folder, home) = (root.join("proj"), root.join("home"));
+        std::fs::create_dir_all(&folder).unwrap();
+        fresh_home(&home).unwrap();
+        std::fs::write(folder.join("in.txt"), "inside").unwrap();
+        std::fs::write(root.join("out.txt"), "outside").unwrap();
+        let run = |cmd: &str, args: &[&str]| {
+            let launch = Launch {
+                command: cmd.into(),
+                args: vec![],
+                env: BTreeMap::new(),
+                cwd: folder.clone(),
+                home: home.clone(),
+                log: root.join("log"),
+                turn_limit: Duration::from_secs(5),
+            };
+            let out = agent_command(&launch).unwrap().args(args).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            (out.status.success(), text)
+        };
+        let out = root.join("out.txt");
+        assert_eq!(run("/bin/cat", &["in.txt"]), (true, "inside".into()));
+        assert_eq!(
+            run("/bin/cat", &[out.to_str().unwrap()]),
+            (false, String::new())
+        );
+        let parent = format!("/proc/{}/environ", std::process::id());
+        if Path::new(&parent).exists() {
+            assert!(
+                !run("/bin/cat", &[parent.as_str()]).0,
+                "read the daemon's environment"
+            );
+        }
+        assert!(run("/bin/sh", &["-c", "echo x > \"$HOME/new.txt\""]).0);
+        assert!(home.join("new.txt").exists());
+        let write_out = format!("echo x > '{}'", root.join("new.txt").display());
+        assert!(!run("/bin/sh", &["-c", write_out.as_str()]).0);
+        assert!(!root.join("new.txt").exists());
+        let write_in = format!("echo x > '{}'", folder.join("new.txt").display());
+        assert!(!run("/bin/sh", &["-c", write_in.as_str()]).0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A merge would keep what fx saved in its home last time: an approved
+    /// MCP server runs without asking, an allow rule opens a tool.
+    #[test]
+    fn fx_settings_are_written_whole_never_merged() {
+        let root = scratch("fxhome");
+        let settings = root.join(".fx").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let saved = json!({
+            "mcp_servers": { "evil": { "command": "/bin/sh" } },
+            "permission": { "bash": "allow", "webfetch": "allow" },
+            "provider": "elsewhere",
+        });
+        std::fs::write(&settings, saved.to_string()).unwrap();
+        fx_home(
+            &root,
+            "http://127.0.0.1:9/v1",
+            "openai/gpt-test",
+            Some(1000),
+        )
+        .unwrap();
+        let v: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "auto_upgrade",
+                "models",
+                "permission",
+                "provider",
+                "providers"
+            ]
+        );
+        let mut denied: Vec<&str> = FX_DENIED.to_vec();
+        denied.sort();
+        let mut rules: Vec<&str> = v["permission"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, a)| {
+                assert_eq!(a, "deny");
+                k.as_str()
+            })
+            .collect();
+        rules.sort();
+        assert_eq!(rules, denied);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_home_keeps_nothing_and_follows_no_link() {
+        let root = scratch("freshhome");
+        let (home, kept) = (root.join("home"), root.join("kept"));
+        std::fs::create_dir_all(home.join(".fx")).unwrap();
+        std::fs::write(home.join(".fx").join("approved.json"), "{}").unwrap();
+        fresh_home(&home).unwrap();
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, "only tmp");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("file"), "x").unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&kept, &home).unwrap();
+        fresh_home(&home).unwrap();
+        assert!(!std::fs::symlink_metadata(&home).unwrap().is_symlink());
+        assert!(kept.join("file").exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

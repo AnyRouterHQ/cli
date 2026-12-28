@@ -17,7 +17,14 @@ Usage:
   {bin} machine unpair               revoke the machine token
   {bin} machine start [--model <id>] connect and run tasks in the foreground; Ctrl-C stops
 
-Reading needs no permission: an agent can read any file your user can, not
-only the shared folder, including saved keys and machine.json. What it reads
-goes to the model it runs on (your inference key and its data settings) and
-to whoever holds a machines key. Share only what you trust them with.
+Reading needs no permission, so the agent runs in a sandbox (Landlock on
+Linux, sandbox-exec on macOS). It reads the shared folder, a fresh home of
+its own and the system files a program needs to start (programs, libraries,
+resolver and TLS roots); it writes only that home. Your home folder, saved keys,
+machine.json, ~/.ssh, ~/.aws, other folders and other processes stay
+closed; it can still see whether a path exists. It gets a short, fixed
+environment, not the shell's. Where the sandbox cannot be applied, no
+session starts. A folder that is or holds your home or the config folder
+cannot be shared. What it reads in the folder goes to the model it runs on
+(your inference key and its data settings) and to whoever holds a machines
+key. Share only what you trust them with.

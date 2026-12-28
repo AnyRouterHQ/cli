@@ -11,10 +11,19 @@
 //!   to a fixed argv and a folder that is resolved again before each start.
 //! - No edits or commands granted. Agents start in their ask mode, the
 //!   client offers no file or terminal access, and every permission request
-//!   is rejected. The agent still reads without asking, anywhere this user
-//!   can, so what it reads (keys and tokens included) reaches the caller.
-//! - No web tools. fx runs them without asking, so it runs in a home of its
-//!   own whose settings deny them (`session::fx_home`).
+//!   is rejected.
+//! - Reads stay in the folder. The agent reads without asking, so it runs in
+//!   an OS sandbox (`confine`: Landlock on Linux, `sandbox-exec` on macOS)
+//!   that lets it read the shared folder, a fresh home of its own and the
+//!   system files a program needs to start, and write only that home. Your
+//!   home folder, ~/.anyrouter, ~/.ssh, other folders, temp dirs and other
+//!   processes' /proc stay closed; it can still learn that a path exists.
+//!   Where the sandbox cannot be applied, no session starts. A folder that
+//!   is or holds your home, ~/.ssh, ~/.aws or the config folder is refused.
+//! - A short, fixed environment: the launch settings, HOME, TMPDIR, PATH and
+//!   the locale. The daemon's own variables (tokens included) stay out.
+//! - No web tools. fx runs them without asking, so its home's settings deny
+//!   them (`session::fx_home`).
 //! - One session at a time, a turn limit, and the whole process group is
 //!   killed on stop, on timeout and when the daemon exits.
 //!
@@ -22,6 +31,7 @@
 
 #![cfg(all(feature = "native", unix))]
 
+mod confine;
 mod daemon;
 mod session;
 
@@ -206,12 +216,7 @@ fn allow(path: &Path, name: &str, folder: &str, agents: &[&str]) -> Result<i32, 
     if !real.is_dir() {
         return Err(format!("{} is not a folder", real.display()));
     }
-    if real.parent().is_none() || dirs_home().as_deref() == Some(real.as_path()) {
-        return Err(format!(
-            "refusing to share {}: pick a project folder, not / or your home folder",
-            real.display()
-        ));
-    }
+    shareable(&real, path.parent().unwrap_or(Path::new(".")))?;
     let mut policy = Policy::load(path)?;
     policy.folders.retain(|f| f.name != name);
     let mut list: Vec<String> = agents.iter().map(|s| s.to_string()).collect();
@@ -228,10 +233,36 @@ fn allow(path: &Path, name: &str, folder: &str, agents: &[&str]) -> Result<i32, 
         list.join(", ")
     );
     println!("Agents there start in ask mode, and every edit or command they ask for is refused.");
-    println!("They still read without asking, anywhere your user can (saved keys and tokens too),");
-    println!("and what they read goes to the model and to your account's machines tools.");
+    println!("They read without asking, but a sandbox keeps them to this folder, a home of their");
+    println!("own and system files: your home folder, saved keys and other folders stay closed.");
+    println!("What they read goes to the model and to your account's machines tools.");
     println!("Their web tools are off.");
     Ok(0)
+}
+
+/// The sandbox can only open folders, never close one inside them, so a
+/// shared folder must not be or hold your home, the config folder or the
+/// daemon's own files, and must not be ~/.ssh or ~/.aws or inside them.
+pub(crate) fn shareable(real: &Path, config_dir: &Path) -> Result<(), String> {
+    let config = std::fs::canonicalize(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
+    let mut closed = vec![config.join("machine")];
+    let mut above = vec![config];
+    if let Some(home) = dirs_home() {
+        closed.push(home.join(".ssh"));
+        closed.push(home.join(".aws"));
+        above.push(home);
+    }
+    let holds = |p: &PathBuf| p.starts_with(real);
+    if real.parent().is_none()
+        || above.iter().any(holds)
+        || closed.iter().any(|p| holds(p) || real.starts_with(p))
+    {
+        return Err(format!(
+            "refusing to share {}: pick a project folder, not / or your home folder (or a folder that holds it), ~/.ssh, ~/.aws or AnyRouter's config folder",
+            real.display()
+        ));
+    }
+    Ok(())
 }
 
 fn hostname() -> String {

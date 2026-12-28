@@ -635,6 +635,38 @@ https://dash.anyrouter.dev/devices.
 Exit codes: 0 ok, 1 failure (for `doctor`, a failed check), 2 usage error, 130
 after Ctrl-C.
 
+### Run read-only agents for your account: `anyr machine`
+
+```bash
+anyr machine allow app ~/code/app fx   # share one folder with fx
+anyr machine pair                      # needs a management key (ak_…) with the machines scope
+anyr machine start                     # connect and run tasks in the foreground
+anyr machine deny app                  # stop sharing it
+```
+
+Your AnyRouter tools can then run fx in a shared folder, one task at a time.
+It starts in ask mode and every edit or shell command it asks for is refused;
+its web tools are off. It reads without asking, so it runs in an OS sandbox
+(Landlock on Linux 5.13+, `sandbox-exec` on macOS) that lets it read:
+
+- the shared folder;
+- a fresh home of its own (`machine/fx-home` in the config folder, emptied
+  before each task), the only place it can write;
+- the system files a program needs to start. On Linux: `/usr`, `/bin`,
+  `/sbin`, `/lib*`, and in `/etc` the loader cache, resolver, user database,
+  time zone and TLS roots. On macOS: `/usr`, `/bin`, `/sbin`, `/System`,
+  `/Library/Frameworks`, the Command Line Tools, Homebrew (`/opt/homebrew`)
+  and all of `/etc`.
+
+Your home folder, `~/.anyrouter`, `~/.ssh`, `~/.aws`, other folders, temp
+folders and other processes (`/proc`) stay closed, though it can still see
+whether a path exists. It gets a short, fixed environment (the launch
+settings, `HOME`, `TMPDIR`, `PATH` and the locale), not your shell's. Where
+the sandbox cannot be applied, `start` refuses to run. A folder that is or
+holds your home or the config folder, or is inside `~/.ssh` or `~/.aws`,
+cannot be shared. What it reads in the folder goes to the model and to
+whoever holds a machines key.
+
 ### Models: `anyr model list`
 
 ```bash
