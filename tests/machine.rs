@@ -150,6 +150,9 @@ impl Home {
             .env("ANYR_NO_UPDATE", "1")
             .env("ANYR_TELEMETRY", "0")
             .env("NO_COLOR", "1")
+            // No test may reach a real server: all but loopback hits a dead proxy.
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env("HTTP_PROXY", "http://127.0.0.1:9")
             // Homebrew's python first: the macOS sandbox lets the agent run
             // software from /opt/homebrew, not the Xcode tools behind
             // /usr/bin/python3.
@@ -688,6 +691,29 @@ fn deny_takes_effect_without_a_restart() {
 }
 
 #[test]
+fn start_dials_the_socket_of_the_paired_server() {
+    let home = Home::new("dial");
+    share(&home);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/api", listener.local_addr().unwrap());
+    set_profile_base(&home, &base);
+    let head = serve_once(listener.try_clone().unwrap(), "201 Created", PAIRED);
+    let (code, err) = run_trapped(&home, &trap(), &["machine", "pair", "box"], &[]);
+    assert_eq!(code, 0, "{err}");
+    head.recv_timeout(Duration::from_secs(5)).unwrap();
+    let child = home
+        .command()
+        .args(["machine", "start"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _d = Daemon(child);
+    let cloud = Cloud::accept(&listener);
+    assert_eq!(cloud.auth, "Bearer mt_fresh0123456789");
+}
+
+#[test]
 fn an_inference_key_is_not_a_machine_token() {
     let home = Home::new("token");
     share(&home);
@@ -885,6 +911,134 @@ fn pair_refuses_a_cleartext_api_off_this_computer() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert_ne!(o.status.code(), Some(0));
     assert!(err.contains("https://"), "{err}");
+}
+
+const MGMT: &str = "ak_machinesscope0123";
+const PAIRED: &str =
+    r#"{"id":"mch_1","name":"box","status":"active","token":"mt_fresh0123456789"}"#;
+
+/// Where a request for anything but this computer would go: the trap proxy.
+fn trap() -> TcpListener {
+    let trap = TcpListener::bind("127.0.0.1:0").unwrap();
+    trap.set_nonblocking(true).unwrap();
+    trap
+}
+
+/// Run with the management key and `trap` as the proxy.
+fn run_trapped(
+    home: &Home,
+    trap: &TcpListener,
+    args: &[&str],
+    extra: &[(&str, &str)],
+) -> (i32, String) {
+    let proxy = format!("http://{}", trap.local_addr().unwrap());
+    let o = home
+        .command()
+        .args(args)
+        .env("HTTPS_PROXY", &proxy)
+        .env("HTTP_PROXY", &proxy)
+        .env("ANYROUTER_MANAGEMENT_KEY", MGMT)
+        .envs(extra.iter().copied())
+        .output()
+        .unwrap();
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+fn set_profile_base(home: &Home, base: &str) {
+    std::fs::write(
+        home.path("config.yaml"),
+        format!("active_profile: default\nprofiles:\n  default:\n    api_key: {KEY}\n    base_url: \"{base}\"\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn pair_goes_to_the_configured_gateway_and_never_the_default() {
+    // WHY: the management key must go only where the user pointed anyr.
+    for how in ["flag", "variable", "profile"] {
+        let home = Home::new(&format!("pair-base-{how}"));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/api", listener.local_addr().unwrap());
+        let head = serve_once(listener, "201 Created", PAIRED);
+        let trap = trap();
+        // The config names the default server unless it is what is under test.
+        let saved = if how == "profile" {
+            &base
+        } else {
+            "https://anyrouter.dev/api"
+        };
+        set_profile_base(&home, saved);
+        let mut args = vec!["machine", "pair", "box"];
+        let mut extra = Vec::new();
+        match how {
+            "flag" => args.extend(["--base-url", &base]),
+            "variable" => extra.push(("ANYROUTER_BASE_URL", base.as_str())),
+            _ => {}
+        }
+        let (code, err) = run_trapped(&home, &trap, &args, &extra);
+        assert!(trap.accept().is_err(), "{how}: left this computer: {err}");
+        assert_eq!(code, 0, "{how}: {err}");
+        let head = head.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(head.starts_with("POST /api/v1/machines "), "{how}: {head}");
+    }
+}
+
+#[test]
+fn a_pairing_is_only_used_with_the_server_that_made_it() {
+    let home = Home::new("paired-server");
+    share(&home);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/api", listener.local_addr().unwrap());
+    set_profile_base(&home, &base);
+    let head = serve_once(listener.try_clone().unwrap(), "201 Created", PAIRED);
+    let trap = trap();
+    let (code, err) = run_trapped(&home, &trap, &["machine", "pair", "box"], &[]);
+    assert_eq!(code, 0, "{err}");
+    head.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let other = "https://other.example/api";
+    for verb in ["start", "unpair"] {
+        let (code, err) = run_trapped(&home, &trap, &["machine", verb, "--base-url", other], &[]);
+        assert_ne!(code, 0, "{verb}");
+        assert!(err.contains("is paired with"), "{verb}: {err}");
+    }
+    let (code, err) = run_trapped(
+        &home,
+        &trap,
+        &["machine", "start"],
+        &[("ANYR_MACHINE_URL", "wss://other.example/connect")],
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("ANYR_MACHINE_URL is not on"), "{err}");
+    assert!(trap.accept().is_err(), "something left this computer");
+
+    // Unpair revokes on the paired server and forgets it.
+    let head = serve_once(listener, "200 OK", "{}");
+    let (code, err) = run_trapped(&home, &trap, &["machine", "unpair"], &[]);
+    assert_eq!(code, 0, "{err}");
+    let head = head.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(head.starts_with("DELETE /api/v1/machines/mch_1 "), "{head}");
+    let saved = std::fs::read_to_string(home.path("machine.json")).unwrap();
+    assert!(!saved.contains("\"server\""), "{saved}");
+}
+
+#[test]
+fn pair_refuses_a_base_url_that_is_not_safe() {
+    let home = Home::new("pair-unsafe");
+    let trap = trap();
+    for base in [
+        "http://127.0.0.1:1@example.com/api",
+        "http://example.com/api",
+    ] {
+        let args = ["machine", "pair", "--base-url", base];
+        let (code, err) = run_trapped(&home, &trap, &args, &[]);
+        assert_ne!(code, 0, "{base}");
+        assert!(err.contains("https://"), "{base}: {err}");
+    }
+    assert!(trap.accept().is_err(), "the key left this computer");
 }
 
 /// A model on 127.0.0.1 that speaks OpenAI chat completions and asks for the

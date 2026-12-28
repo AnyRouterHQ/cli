@@ -61,7 +61,7 @@ pub(super) fn run(
     }
     let token = super::token_from(&policy, env)
         .ok_or_else(|| format!("this computer is not paired. Run `{bin} machine pair` first"))?;
-    let url = super::connect_url(env)?;
+    let url = super::dial_url(&policy, parsed, env, &token)?;
     // Fail closed: without the sandbox no session may start, so none is offered.
     super::confine::check()?;
     let log_dir = policy_path

@@ -56,6 +56,7 @@ pub(crate) const AGENTS: &[(&str, &[&str])] = &[("fx", &["acp", "--ask"])];
 pub(crate) const TOKEN_PREFIX: &str = "mt_";
 const TOKEN_ENV: &str = "ANYR_MACHINE_TOKEN";
 const URL_ENV: &str = "ANYR_MACHINE_URL";
+const API_ENV: &str = "ANYR_MACHINE_API";
 const DEFAULT_API_BASE: &str = "https://anyrouter.dev/api/v1";
 const POLICY_FILE: &str = "machine.json";
 const FOLDER_NAME_MAX: usize = 40;
@@ -74,7 +75,7 @@ pub fn run(
 ) -> Result<i32, String> {
     let words: Vec<&str> = parsed.passthrough.iter().map(String::as_str).collect();
     let path = policy_path(env);
-    match words.as_slice() {
+    crate::cmd::dispatch::usage_exit(match words.as_slice() {
         [] | ["status"] => status(&path, env),
         ["allow", name, folder, agents @ ..] if !agents.is_empty() => {
             allow(&path, name, folder, agents)
@@ -85,7 +86,7 @@ pub fn run(
         ["unpair"] => unpair(&path, parsed, env),
         ["start"] => daemon::run(&path, parsed, env),
         _ => Err(crate::exit::tag(crate::exit::USAGE, USAGE)),
-    }
+    })
 }
 
 pub(crate) fn policy_path(env: &BTreeMap<String, String>) -> PathBuf {
@@ -110,6 +111,9 @@ pub(crate) struct Folder {
 pub(crate) struct Policy {
     pub folders: Vec<Folder>,
     pub machine_id: Option<String>,
+    /// The machine API the pairing was made with. The id and the token are
+    /// only good there, and the token is never sent anywhere else.
+    pub server: Option<String>,
     pub token: Option<String>,
 }
 
@@ -147,6 +151,7 @@ impl Policy {
         Ok(Self {
             folders,
             machine_id: s("machine_id"),
+            server: s("server"),
             token: s("token"),
         })
     }
@@ -162,6 +167,9 @@ impl Policy {
         let mut v = json!({ "folders": folders });
         if let Some(id) = &self.machine_id {
             v["machine_id"] = json!(id);
+        }
+        if let Some(server) = &self.server {
+            v["server"] = json!(server);
         }
         if let Some(t) = &self.token {
             v["token"] = json!(t);
@@ -376,34 +384,113 @@ pub(crate) fn mask_token(t: &str) -> String {
     format!("{TOKEN_PREFIX}…{tail}")
 }
 
-/// Pairing sends the management key here: https, or http only to this computer.
-fn api_base(env: &BTreeMap<String, String>) -> Result<String, String> {
-    let base = env
-        .get("ANYR_MACHINE_API")
-        .cloned()
-        .unwrap_or_else(|| DEFAULT_API_BASE.to_string());
-    let loopback = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"];
-    if base.starts_with("https://") || loopback.iter().any(|p| base.starts_with(p)) {
+/// https, or cleartext only to this computer. A user name in the URL is
+/// refused: it can make another host read like this one.
+fn safe_url(url: &str, secure: &str, clear: &str) -> bool {
+    fn authority(rest: &str) -> &str {
+        &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())]
+    }
+    if let Some(rest) = url.strip_prefix(secure) {
+        let host = authority(rest);
+        return !host.is_empty() && !host.contains('@');
+    }
+    url.strip_prefix(clear).is_some_and(|rest| {
+        let host = authority(rest);
+        ["127.0.0.1:", "localhost:", "[::1]:"].iter().any(|name| {
+            host.strip_prefix(name)
+                .is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
+/// The machine API: `ANYR_MACHINE_API`, else `/v1` on the gateway every other
+/// command uses (`--base-url`, `ANYROUTER_BASE_URL`, the account's
+/// `base_url`, production). Pairing sends the management key here.
+fn api_base(
+    parsed: &crate::parse::ParsedArgs,
+    env: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    let (base, what) = match env.get(API_ENV) {
+        Some(base) => (base.clone(), API_ENV),
+        None => {
+            // A config that cannot be read must not send a key to the default.
+            let flag = crate::parse::get_string_flag(&parsed.flags, "config");
+            let config = crate::config::resolve_config_path(flag.as_deref(), env);
+            crate::config::load_config(&config)?;
+            let gateway = crate::api::context(parsed, env)?.base;
+            (crate::http::join_api(&gateway, "/v1"), "the base URL")
+        }
+    };
+    if safe_url(&base, "https://", "http://") {
         Ok(base.trim_end_matches('/').to_string())
     } else {
-        Err("ANYR_MACHINE_API must be an https:// URL (http:// only to this computer)".into())
+        Err(format!(
+            "{what} must be an https:// URL (http:// only to this computer)"
+        ))
     }
 }
 
-pub(crate) fn connect_url(env: &BTreeMap<String, String>) -> Result<String, String> {
+/// A pairing belongs to the server that made it.
+fn same_server(policy: &Policy, base: &str) -> Result<(), String> {
+    let paired = policy.server.as_deref().unwrap_or(DEFAULT_API_BASE);
+    if paired == base {
+        return Ok(());
+    }
+    Err(format!(
+        "this computer is paired with {paired}, not {base}. Point anyr at the paired server (--base-url or ANYROUTER_BASE_URL)"
+    ))
+}
+
+/// The API base as a WebSocket URL.
+fn socket_base(base: &str) -> String {
+    base.replacen("http", "ws", 1)
+}
+
+/// Scheme and host of a URL.
+fn origin(url: &str) -> &str {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    let end = url[start..]
+        .find(['/', '\\', '?', '#'])
+        .map_or(url.len(), |i| start + i);
+    &url[..end]
+}
+
+/// Where the socket goes: `ANYR_MACHINE_URL`, else the API's own host.
+fn connect_url(env: &BTreeMap<String, String>, base: &str) -> Result<String, String> {
     let url = env
         .get(URL_ENV)
         .cloned()
-        .unwrap_or_else(|| "wss://anyrouter.dev/api/v1/machines/connect".to_string());
+        .unwrap_or_else(|| format!("{}/machines/connect", socket_base(base)));
     // The token rides this socket: cleartext only to this computer itself.
-    let loopback = ["ws://127.0.0.1:", "ws://localhost:", "ws://[::1]:"];
-    if url.starts_with("wss://") || loopback.iter().any(|p| url.starts_with(p)) {
+    if safe_url(&url, "wss://", "ws://") {
         Ok(url)
     } else {
         Err(format!(
             "{URL_ENV} must be a wss:// URL (ws:// only to this computer)"
         ))
     }
+}
+
+/// Where `start` dials with `token`. A saved token goes only to the server it
+/// was paired with; one from the environment comes with its own choice.
+pub(crate) fn dial_url(
+    policy: &Policy,
+    parsed: &crate::parse::ParsedArgs,
+    env: &BTreeMap<String, String>,
+    token: &str,
+) -> Result<String, String> {
+    let base = api_base(parsed, env)?;
+    let saved = policy.token.as_deref() == Some(token);
+    if saved {
+        same_server(policy, &base)?;
+    }
+    let url = connect_url(env, &base)?;
+    if saved && origin(&url) != origin(&socket_base(&base)) {
+        return Err(format!(
+            "{URL_ENV} is not on {base}, the server this computer is paired with"
+        ));
+    }
+    Ok(url)
 }
 
 /// Pairing and unpairing take a management key (`ak_…`) with the `machines`
@@ -440,7 +527,8 @@ fn pair(
     }
     let key = management_key(parsed, env, "machine pair")?;
     let name = name.map(str::to_string).unwrap_or_else(hostname);
-    let url = format!("{}/machines", api_base(env)?);
+    let server = api_base(parsed, env)?;
+    let url = format!("{server}/machines");
     let body = json!({ "name": name }).to_string();
     let (status, resp) = crate::http::http_post(&url, Some(&key), Some(&body))?;
     let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
@@ -454,6 +542,7 @@ fn pair(
     }
     policy.token = Some(token.to_string());
     policy.machine_id = Some(id.to_string());
+    policy.server = Some(server);
     policy.save(path)?;
     println!("Paired \"{name}\" as {id} ({}).", mask_token(token));
     println!("The token is in {} (mode 600).", path.display());
@@ -473,7 +562,10 @@ fn unpair(
         return Ok(0);
     };
     let key = management_key(parsed, env, "machine unpair")?;
-    let url = format!("{}/machines/{id}", api_base(env)?);
+    // Another server answers 404 for this id, which would forget a live token.
+    let server = api_base(parsed, env)?;
+    same_server(&policy, &server)?;
+    let url = format!("{server}/machines/{id}");
     let (status, resp) = crate::http::http_delete(&url, Some(&key))?;
     if !(200..300).contains(&status) && status != 404 {
         return Err(format!(
@@ -483,6 +575,7 @@ fn unpair(
     }
     policy.token = None;
     policy.machine_id = None;
+    policy.server = None;
     policy.save(path)?;
     println!("Revoked {id}. Its token no longer connects.");
     Ok(0)
@@ -512,13 +605,25 @@ mod tests {
     #[test]
     fn the_connect_url_refuses_cleartext_off_this_computer() {
         let mut env = BTreeMap::new();
-        assert!(connect_url(&env).unwrap().starts_with("wss://"));
-        env.insert(URL_ENV.into(), "ws://127.0.0.1:9/x".into());
-        assert!(connect_url(&env).is_ok());
-        env.insert(URL_ENV.into(), "ws://example.com/x".into());
-        assert!(connect_url(&env).is_err());
-        env.insert(URL_ENV.into(), "ws://127.0.0.1.evil.com/x".into());
-        assert!(connect_url(&env).is_err());
+        assert_eq!(
+            connect_url(&env, DEFAULT_API_BASE).unwrap(),
+            "wss://anyrouter.dev/api/v1/machines/connect"
+        );
+        assert_eq!(
+            connect_url(&env, "http://127.0.0.1:9/api/v1").unwrap(),
+            "ws://127.0.0.1:9/api/v1/machines/connect"
+        );
+        for (url, ok) in [
+            ("ws://127.0.0.1:9/x", true),
+            ("ws://[::1]:9/x", true),
+            ("ws://example.com/x", false),
+            ("ws://127.0.0.1.evil.com/x", false),
+            ("ws://127.0.0.1:9@evil.com/x", false),
+            ("wss://127.0.0.1@evil.com/x", false),
+        ] {
+            env.insert(URL_ENV.into(), url.into());
+            assert_eq!(connect_url(&env, DEFAULT_API_BASE).is_ok(), ok, "{url}");
+        }
     }
 
     #[test]

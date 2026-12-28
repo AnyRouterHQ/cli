@@ -9,6 +9,10 @@ runs in its own home in the config folder, with its web tools off; your
 ~/.fx is not changed. One task at a time. Prompts and results are
 logged here, in the config folder.
 
+The server is the one other commands use (--base-url, ANYROUTER_BASE_URL,
+the account's base_url). A pairing belongs to it: start and unpair refuse
+another.
+
 Usage:
   {bin} machine status               shared folders and whether this computer is paired
   {bin} machine allow <name> <path> <agent>…   share a folder with these agents (fx)

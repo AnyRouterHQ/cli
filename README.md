@@ -644,6 +644,10 @@ anyr machine start                     # connect and run tasks in the foreground
 anyr machine deny app                  # stop sharing it
 ```
 
+`pair` talks to the server the other commands use (`--base-url`,
+`ANYROUTER_BASE_URL`, the account's `base_url`). The pairing belongs to that
+server: `start` and `unpair` refuse to use it with another.
+
 Your AnyRouter tools can then run fx in a shared folder, one task at a time.
 It starts in ask mode and every edit or shell command it asks for is refused;
 its web tools are off. It reads without asking, so it runs in an OS sandbox
