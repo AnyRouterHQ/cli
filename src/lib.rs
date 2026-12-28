@@ -62,6 +62,16 @@ pub mod upgrade;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
+// Release linux gnu only: satisfy `_Unwind_*` so the binary does not need
+// libgcc_s.so.1. Debug and test builds keep the real unwinder.
+#[cfg(all(
+    not(debug_assertions),
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu",
+))]
+mod link_linux;
+
 pub use commands::run;
 pub use config::{parse_config, serialize_config};
 pub use parse::parse_cli_args;
