@@ -364,12 +364,11 @@ pub fn dispatch(command: str, parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.
         "schema" => {
             // JSON only, so its errors are JSON too.
             anyr.exit.set_json_errors(true)
-            // The whole map is one compact line; one entry is pretty.
-            let entry = anyr.registry.schema(parsed.passthrough)?
+            // The whole map is written straight out; one entry is pretty.
             if parsed.passthrough.is_empty() {
-                anyr.out.line(anyr.json.compact(entry))
+                anyr.out.line(anyr.registry.schema_compact())
             } else {
-                anyr.out.line(anyr.json.pretty(entry))
+                anyr.out.line(anyr.json.pretty(anyr.registry.schema(parsed.passthrough)?))
             }
             0
         }
