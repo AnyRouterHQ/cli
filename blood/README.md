@@ -8,7 +8,7 @@ time, startup, memory, request latency and how many tests pass. See `../compare`
 > unaudited, while this program sends your API key. The shipping CLI is the Rust one.
 
 ```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.23
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.25
 export PATH="$HOME/.blood/bin:$PATH"
 cd blood && blood build --opt z -o ../target/blood/anyr
 ```

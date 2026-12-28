@@ -4,7 +4,7 @@ Package {
     name: "anyr"
     version: "0.1.0"
     entry: "anyr.main"
-    toolchain: "0.0.23"
+    toolchain: "0.0.25"
     /// `std.os.Libc`, for `mkdir -p` and `fchmod`: the config directory is 0700
     /// and the file 0600, whatever the umask.
     /// `crash_shim.c` is linked in for crash capture (see crash.blood).
