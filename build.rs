@@ -44,6 +44,14 @@ fn shrink_linux_release() {
     // Drop libgcc_s when nothing in the link needs it. The release binary
     // defines the `_Unwind_*` names itself (`src/link_linux.rs`).
     println!("cargo:rustc-link-arg-bins=-Wl,--as-needed");
+    // Keep those stand-ins out of the dynamic symbol table, so a library
+    // loaded later (an NSS module, say) still binds to the real unwinder.
+    let hide = script.with_file_name("hide-unwind.map");
+    std::fs::write(&hide, "{ local: _Unwind_*; };\n").expect("write hide-unwind.map");
+    println!(
+        "cargo:rustc-link-arg-bins=-Wl,--version-script={}",
+        hide.display()
+    );
 }
 
 /// Deflate the long text pages (`assets/help/*.txt`: help, onboard prompts)
