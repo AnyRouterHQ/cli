@@ -680,6 +680,9 @@ fn schema_entry(command: &'static str, sub: Option<&'static str>, out: &Value) -
     e
 }
 
+/// The value-tree form of the whole map. Release `anyr schema` prints
+/// [`schema_compact`] instead; this stays so a test can prove the two match.
+#[cfg(test)]
 fn schema_entries() -> Vec<Value> {
     let outputs = outputs();
     let mut out = Vec::new();
@@ -692,27 +695,35 @@ fn schema_entries() -> Vec<Value> {
     out
 }
 
+#[cfg(test)]
+fn schema_tree() -> Value {
+    let global: Vec<Value> = GLOBAL_FLAGS
+        .iter()
+        .map(|(n, d)| {
+            let mut f = typed_flag("", "", n);
+            f["summary"] = json!(d);
+            f
+        })
+        .collect();
+    let mut all = json!({
+        "schema": SCHEMA_V2,
+        "version": crate::VERSION,
+        "bin": crate::help::invoked_bin(),
+        "exit_codes": crate::exit::CODES.iter().map(|(c, n, d)| json!({"code": c, "name": n, "meaning": d})).collect::<Vec<_>>(),
+    });
+    all["global_flags"] = Value::Array(global);
+    all["commands"] = Value::Array(schema_entries());
+    all
+}
+
 /// `anyr schema [command [subcommand]]`: the whole map, or one entry. An
 /// unknown path is a not-found error (exit 1, code not_found).
 pub fn schema(path: &[String]) -> Result<Value, String> {
     let Some(first) = path.first() else {
-        let global: Vec<Value> = GLOBAL_FLAGS
-            .iter()
-            .map(|(n, d)| {
-                let mut f = typed_flag("", "", n);
-                f["summary"] = json!(d);
-                f
-            })
-            .collect();
-        let mut all = json!({
-            "schema": SCHEMA_V2,
-            "version": crate::VERSION,
-            "bin": crate::help::invoked_bin(),
-            "exit_codes": crate::exit::CODES.iter().map(|(c, n, d)| json!({"code": c, "name": n, "meaning": d})).collect::<Vec<_>>(),
-        });
-        all["global_flags"] = Value::Array(global);
-        all["commands"] = Value::Array(schema_entries());
-        return Ok(all);
+        // Same bytes as the value tree, parsed back for callers that want a
+        // `Value`. The command itself prints [`schema_compact`] and skips this.
+        return serde_json::from_str(&schema_compact())
+            .map_err(|e| format!("could not build the command schema: {e}"));
     };
     let unknown = || {
         crate::exit::tag(
@@ -742,6 +753,265 @@ pub fn schema(path: &[String]) -> Result<Value, String> {
     let mut entry = schema_entry(command, sub, &outputs());
     entry["schema"] = json!(SCHEMA_V2);
     Ok(entry)
+}
+
+/// Compact JSON for `anyr schema` with no path. Same bytes as
+/// `serde_json::to_string` of the value tree (object keys sorted, no spaces).
+/// Writing it directly skips the tree of small maps that dominated this command.
+pub fn schema_compact() -> String {
+    let outputs = outputs();
+    let mut buf = String::new();
+    buf.reserve(192 * 1024);
+    buf.push('{');
+    let mut top = Comma(false);
+    top.field(&mut buf, "bin");
+    push_escaped(&mut buf, &crate::help::invoked_bin());
+    top.field(&mut buf, "commands");
+    push_commands(&mut buf, &outputs);
+    top.field(&mut buf, "exit_codes");
+    push_exit_codes(&mut buf);
+    top.field(&mut buf, "global_flags");
+    push_global_flags(&mut buf);
+    top.field(&mut buf, "schema");
+    push_escaped(&mut buf, SCHEMA_V2);
+    top.field(&mut buf, "version");
+    push_escaped(&mut buf, crate::VERSION);
+    buf.push('}');
+    buf
+}
+
+/// True after the first field, so the next one gets a comma.
+struct Comma(bool);
+
+impl Comma {
+    fn field(&mut self, buf: &mut String, key: &str) {
+        if self.0 {
+            buf.push(',');
+        }
+        self.0 = true;
+        buf.push('"');
+        buf.push_str(key);
+        buf.push_str("\":");
+    }
+}
+
+/// A JSON string, escaped the way `serde_json` escapes it.
+fn push_escaped(buf: &mut String, s: &str) {
+    buf.push('"');
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c < 0x20 || c == b'"' || c == b'\\' {
+            match c {
+                b'"' => buf.push_str("\\\""),
+                b'\\' => buf.push_str("\\\\"),
+                0x08 => buf.push_str("\\b"),
+                0x09 => buf.push_str("\\t"),
+                0x0A => buf.push_str("\\n"),
+                0x0C => buf.push_str("\\f"),
+                0x0D => buf.push_str("\\r"),
+                _ => {
+                    use std::fmt::Write;
+                    let _ = write!(buf, "\\u{c:04x}");
+                }
+            }
+            i += 1;
+        } else {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] >= 0x20 && bytes[i] != b'"' && bytes[i] != b'\\' {
+                i += 1;
+            }
+            buf.push_str(std::str::from_utf8(&bytes[start..i]).expect("schema text is utf-8"));
+        }
+    }
+    buf.push('"');
+}
+
+fn push_str_array(buf: &mut String, items: &[&str]) {
+    buf.push('[');
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            buf.push(',');
+        }
+        push_escaped(buf, item);
+    }
+    buf.push(']');
+}
+
+fn push_i32_array(buf: &mut String, items: &[i32]) {
+    use std::fmt::Write;
+    buf.push('[');
+    for (i, n) in items.iter().enumerate() {
+        if i > 0 {
+            buf.push(',');
+        }
+        let _ = write!(buf, "{n}");
+    }
+    buf.push(']');
+}
+
+/// One flag object. Keys are written in sorted order, and absent optionals are
+/// left out, matching a `serde_json` map.
+fn push_flag(buf: &mut String, command: &str, path: &str, flag: &str, summary: Option<&str>) {
+    let choices = flag_enum(command, flag);
+    let kind = if !crate::parse::takes_value(path, flag) {
+        "bool"
+    } else if choices.is_some() {
+        "enum"
+    } else if INT_FLAGS.contains(&flag) {
+        "int"
+    } else {
+        "string"
+    };
+    let env = flag_env(flag).filter(|_| kind != "bool" || flag != "key");
+    buf.push('{');
+    let mut c = Comma(false);
+    if let Some(choices) = choices {
+        c.field(buf, "enum");
+        push_str_array(buf, choices);
+    }
+    if let Some(env) = env {
+        c.field(buf, "env");
+        push_escaped(buf, env);
+    }
+    c.field(buf, "name");
+    push_escaped(buf, flag);
+    c.field(buf, "required");
+    buf.push_str("false");
+    if let Some(summary) = summary {
+        c.field(buf, "summary");
+        push_escaped(buf, summary);
+    }
+    c.field(buf, "type");
+    push_escaped(buf, kind);
+    buf.push('}');
+}
+
+fn push_commands(buf: &mut String, outputs: &Value) {
+    buf.push('[');
+    let mut first = true;
+    for name in canonical_names() {
+        if !first {
+            buf.push(',');
+        }
+        first = false;
+        push_entry(buf, name, None, outputs);
+        for sub in subcommands(name) {
+            buf.push(',');
+            push_entry(buf, name, Some(sub), outputs);
+        }
+    }
+    buf.push(']');
+}
+
+fn push_entry(buf: &mut String, command: &'static str, sub: Option<&'static str>, outputs: &Value) {
+    let path = match sub {
+        Some(sub) => format!("{command} {sub}"),
+        None => command.to_string(),
+    };
+    let s = spec(&path);
+    let summary = match sub {
+        None => summary(command),
+        Some(sub) => crate::completion::subcommands(command)
+            .iter()
+            .find(|(n, _)| *n == sub)
+            .map(|(_, d)| *d)
+            .unwrap_or(""),
+    };
+    let alias_list: Vec<&str> = if sub.is_none() {
+        aliases(command)
+    } else {
+        Vec::new()
+    };
+    let subs: &[&str] = if sub.is_none() {
+        subcommands(command)
+    } else {
+        &[]
+    };
+    let flag_names = flags(command);
+    let idempotent = !s.mutating || IDEMPOTENT.contains(&path.as_str());
+    let json_out = has_json_output(command);
+    let exit_codes = exits(command, &s);
+    let output = outputs["commands"]
+        .get(&path)
+        .map(|schema| with_defs(schema, &outputs["$defs"]));
+    let passthrough = output.is_none()
+        && outputs["passthrough"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|p| *p == path.as_str()));
+    buf.push('{');
+    let mut c = Comma(false);
+    c.field(buf, "aliases");
+    push_str_array(buf, &alias_list);
+    c.field(buf, "args");
+    push_str_array(buf, s.args);
+    c.field(buf, "auth");
+    push_escaped(buf, auth_name(s.auth));
+    c.field(buf, "exits");
+    push_i32_array(buf, &exit_codes);
+    c.field(buf, "flags");
+    buf.push('[');
+    for (i, flag) in flag_names.iter().enumerate() {
+        if i > 0 {
+            buf.push(',');
+        }
+        push_flag(buf, command, &path, flag, None);
+    }
+    buf.push(']');
+    c.field(buf, "idempotent");
+    buf.push_str(if idempotent { "true" } else { "false" });
+    c.field(buf, "json");
+    buf.push_str(if json_out { "true" } else { "false" });
+    c.field(buf, "mutating");
+    buf.push_str(if s.mutating { "true" } else { "false" });
+    c.field(buf, "name");
+    push_escaped(buf, &path);
+    if let Some(output) = &output {
+        c.field(buf, "output");
+        buf.push_str(&serde_json::to_string(output).expect("output schema serializes"));
+    }
+    if passthrough {
+        c.field(buf, "output_passthrough");
+        buf.push_str("true");
+    }
+    c.field(buf, "subcommands");
+    push_str_array(buf, subs);
+    c.field(buf, "summary");
+    push_escaped(buf, summary);
+    buf.push('}');
+}
+
+fn push_exit_codes(buf: &mut String) {
+    use std::fmt::Write;
+    buf.push('[');
+    for (i, (code, name, meaning)) in crate::exit::CODES.iter().enumerate() {
+        if i > 0 {
+            buf.push(',');
+        }
+        buf.push('{');
+        let mut c = Comma(false);
+        c.field(buf, "code");
+        let _ = write!(buf, "{code}");
+        c.field(buf, "meaning");
+        push_escaped(buf, meaning);
+        c.field(buf, "name");
+        push_escaped(buf, name);
+        buf.push('}');
+    }
+    buf.push(']');
+}
+
+fn push_global_flags(buf: &mut String) {
+    buf.push('[');
+    for (i, (name, summary)) in GLOBAL_FLAGS.iter().enumerate() {
+        if i > 0 {
+            buf.push(',');
+        }
+        push_flag(buf, "", "", name, Some(summary));
+    }
+    buf.push(']');
 }
 
 /// `anyr help agents`: how a coding agent should drive the CLI. Source of
@@ -1045,5 +1315,11 @@ mod tests {
         for (code, name, _) in crate::exit::CODES {
             assert!(g.contains(&format!("{code}")) && g.contains(name), "{name}");
         }
+    }
+
+    #[test]
+    fn compact_schema_matches_the_value_tree_byte_for_byte() {
+        let tree = serde_json::to_string(&schema_tree()).unwrap();
+        assert_eq!(schema_compact(), tree);
     }
 }
