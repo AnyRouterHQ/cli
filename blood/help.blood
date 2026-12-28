@@ -252,7 +252,7 @@ pub fn page(name: str) -> str needs { anyr.Cli } {
 
 /// Help topics printed straight from `assets/help/<topic>.txt`.
 fn is_page(topic: str) -> bool {
-    anyr.one_of(topic, ["auth", "login", "token", "switch", "usage", "decision", "whoami", "account", "logs", "generation", "presets", "prompt", "mcp", "models", "config", "chat", "relay", "byok", "artifact", "task", "delegate", "acp", "t3", "keys", "logout", "upgrade", "transactions", "credits", "stats", "embed", "extract", "eval", "schema", "telemetry", "sandbox", "report", "completion"])
+    anyr.one_of(topic, ["auth", "login", "token", "switch", "usage", "decision", "whoami", "account", "logs", "generation", "presets", "prompt", "mcp", "models", "config", "chat", "relay", "byok", "artifact", "task", "delegate", "acp", "t3", "keys", "logout", "upgrade", "transactions", "credits", "stats", "embed", "extract", "eval", "schema", "telemetry", "sandbox", "machine", "report", "completion"])
 }
 
 pub fn command_help(command: str) -> Option<str> needs { anyr.Cli } {
