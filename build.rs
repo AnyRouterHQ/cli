@@ -41,6 +41,9 @@ fn shrink_linux_release() {
     .expect("write discard-eh-frame.ld");
     println!("cargo:rustc-link-arg-bins=-Wl,-T,{}", script.display());
     println!("cargo:rustc-link-arg-bins=-Wl,-z,pack-relative-relocs");
+    // Drop libgcc_s when nothing in the link needs it. The release binary
+    // defines the `_Unwind_*` names itself (`src/link_linux.rs`).
+    println!("cargo:rustc-link-arg-bins=-Wl,--as-needed");
 }
 
 /// Deflate the long text pages (`assets/help/*.txt`: help, onboard prompts)
