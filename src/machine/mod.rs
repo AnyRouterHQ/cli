@@ -17,8 +17,10 @@
 //!   own whose settings deny them (`session::fx_home`).
 //! - One session at a time, a turn limit, and the whole process group is
 //!   killed on stop, on timeout and when the daemon exits.
+//!
+//! Unix only: stopping an agent means signalling its process group.
 
-#![cfg(feature = "native")]
+#![cfg(all(feature = "native", unix))]
 
 mod daemon;
 mod session;
@@ -162,18 +164,8 @@ impl Policy {
 
 /// Write a file only its owner can read: it holds the machine token.
 fn write_private(path: &Path, text: &str) -> Result<(), String> {
-    use std::io::Write as _;
-    #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt as _;
     let tmp = path.with_extension("json.tmp");
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    let mut f = opts
-        .open(&tmp)
-        .map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
-    f.write_all(text.as_bytes())
+    crate::config::write_private(&tmp, text.as_bytes())
         .map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("could not write {}: {e}", path.display()))
 }

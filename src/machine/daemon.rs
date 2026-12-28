@@ -436,10 +436,7 @@ impl Daemon<'_> {
         use std::io::Write as _;
         #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt as _;
-        line["ts"] = json!(std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0));
+        line["ts"] = json!(crate::autoupdate::now_secs());
         let mut opts = std::fs::OpenOptions::new();
         opts.create(true).append(true);
         #[cfg(unix)]

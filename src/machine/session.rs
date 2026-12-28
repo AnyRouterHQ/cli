@@ -288,10 +288,11 @@ pub(crate) fn fx_home(
     if let Some(n) = context_window.filter(|n| *n > 0) {
         connection["model_metadata"][&model]["context_window"] = n.into();
     }
-    let deny: serde_json::Map<String, Value> = FX_DENIED
-        .iter()
-        .map(|t| (t.to_string(), json!("deny")))
-        .collect();
+    // Filled by insert: `collect` into a JSON map compiles another sort.
+    let mut deny = json!({});
+    for tool in FX_DENIED {
+        deny[*tool] = "deny".into();
+    }
     crate::spawn::write_fx_settings(
         &home.join(".fx").join("settings.json"),
         &json!({
