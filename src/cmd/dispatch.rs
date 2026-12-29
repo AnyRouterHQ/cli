@@ -141,8 +141,8 @@ pub(crate) fn cmd_kind(command: &str) -> Option<CmdKind> {
     Some(match c {
         "setup" | "login" | "auth" | "agents" | "menu" | "models" | "config" | "keys"
         | "whoami" | "status" | "logout" | "account" | "usage" | "upgrade" | "onboard" | "impl"
-        | "plan" | "fix" | "deploy" | "cp" | "relay" | "decision" | "commands" | "api"
-        | "completion" | "byok" | "publish" | "apps" | "artifact" | "chat" | "logs"
+        | "plan" | "fix" | "deploy" | "cp" | "relay" | "machine" | "decision" | "commands"
+        | "api" | "completion" | "byok" | "publish" | "apps" | "artifact" | "chat" | "logs"
         | "transactions" | "credits" | "stats" | "embed" | "extract" | "generation" | "presets"
         | "mcp" | "eval" | "task" | "delegate" | "schema" | "telemetry" | "report" | "sandbox"
         | "prompt" | "acp" | "t3" => CmdKind::Implemented,
@@ -248,6 +248,10 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     (
         "relay",
         "Serve this machine's local models through AnyRouter",
+    ),
+    (
+        "machine",
+        "Let your account run coding agents here, read-only",
     ),
     ("upgrade", "Update anyr"),
     ("update", "Alias of upgrade"),

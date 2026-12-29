@@ -85,7 +85,7 @@ pub fn system32_tool(name: str) -> bool {
     if name.len() >= 2 && name.byte(1) == ':' { return false }
     let base = name.lower()
     if base.ends_with(".exe") { base = "${base[..base.len() - 4]}" }
-    anyr.one_of(base, ["clip", "taskkill", "cmd", "where", "rundll32", "explorer", "tar"])
+    anyr.one_of(base, ["clip", "taskkill", "cmd", "where", "rundll32", "tar"])
 }
 
 pub fn system32_path(root: str, name: str) -> str {
@@ -94,31 +94,18 @@ pub fn system32_path(root: str, name: str) -> str {
     std.path.join_in(.Windows, std.path.join_in(.Windows, root, "System32"), file)
 }
 
-/// `name` when it is on PATH, or it is not one of Windows' own programs.
-/// Otherwise the System32 copy. CreateProcess looks there even when PATH does
-/// not; Blood only walks PATH.
-pub fn resolve_system_program(windows: bool, on_path: bool, root: str, name: str) -> str {
-    if !windows || on_path || !system32_tool(name) { return name.clone() }
+/// The System32 copy for one of Windows' own programs, else `name`. Rust's
+/// `Command` looks in System32 before PATH, so a `rundll32.exe` planted on
+/// PATH never gets the URL. Blood only walks PATH.
+pub fn resolve_system_program(windows: bool, root: str, name: str) -> str {
+    if !windows || !system32_tool(name) { return name.clone() }
     system32_path(root, name)
-}
-
-fn name_on_path(name: str) -> bool needs { anyr.Cli } {
-    let path = anyr.env("PATH") ?? ""
-    let endings: Vec<str> = [""]
-    if !name.lower().ends_with(".exe") { endings.push(".exe") }
-    for dir in anyr.lu.path_dirs(path) {
-        if dir.is_empty() { continue }
-        for end in endings {
-            if anyr.lu.exists(anyr.lu.join(dir, "$name$end")) { return true }
-        }
-    }
-    false
 }
 
 pub fn system_program(name: str) -> str needs { anyr.Cli } {
     if !anyr.lu.windows() || !system32_tool(name) { return name.clone() }
     let root = anyr.env("SYSTEMROOT") ?? "C:\\Windows"
-    resolve_system_program(true, name_on_path(name), root, name)
+    resolve_system_program(true, root, name)
 }
 
 /// Blood maps Windows 193 and 216 (not a program this machine can run) onto

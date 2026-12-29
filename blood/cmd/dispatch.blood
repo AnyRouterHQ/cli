@@ -49,7 +49,7 @@ pub fn known_command(command: str) -> bool {
     let c = canonical_command(command)
     let others: Vec<str> = [
         "setup", "login", "auth", "agents", "menu", "models", "config", "keys", "whoami", "status", "logout", "account",
-        "usage", "upgrade", "onboard", "impl", "plan", "fix", "deploy", "cp", "relay", "decision", "commands", "api",
+        "usage", "upgrade", "onboard", "impl", "plan", "fix", "deploy", "cp", "relay", "machine", "decision", "commands", "api",
         "completion", "byok", "publish", "apps", "artifact", "chat", "logs", "transactions", "credits", "stats", "embed",
         "extract", "generation", "presets", "mcp", "eval", "task", "delegate", "schema", "telemetry", "report", "sandbox",
         "prompt", "acp", "t3",
@@ -61,7 +61,7 @@ pub fn known_command(command: str) -> bool {
 
 /// Public command surface (name, one-line description). Drives completion,
 /// `commands` and `schema`.
-pub const COMMANDS: [(str, str); 70] = [
+pub const COMMANDS: [(str, str); 71] = [
     ("login", "Sign in to AnyRouter"),
     ("setup", "Alias of login"),
     ("logout", "Remove the stored key"),
@@ -123,6 +123,7 @@ pub const COMMANDS: [(str, str); 70] = [
     ("deploy", "Onboard: deploy"),
     ("cp", "Onboard: commit and push"),
     ("relay", "Serve this machine's local models through AnyRouter"),
+    ("machine", "Let your account run coding agents here, read-only"),
     ("upgrade", "Update anyr"),
     ("update", "Alias of upgrade"),
     ("completion", "Shell completion script"),
@@ -377,6 +378,7 @@ pub fn dispatch(command: str, parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.
         "sandbox" => anyr.sandbox.cli.run(parsed)?
         "chat" => anyr.chat.run_chat(parsed)?
         "relay" => anyr.relay.run(parsed)?
+        "machine" => anyr.cmd.machine.run(parsed)?
         "cursor" | "cline" | "windsurf" => fail stub(command)
         "upgrade" | "update" => anyr.upgrade.run(parsed)?
         "api" => anyr.api.run(parsed)?

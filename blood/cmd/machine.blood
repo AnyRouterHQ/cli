@@ -1,0 +1,418 @@
+/// `anyr machine` (src/machine/mod.rs): the shared folders and the pairing.
+/// The daemon itself (`machine start`, src/machine/daemon.rs) is not ported.
+namespace anyr.cmd.machine
+
+const TOKEN_PREFIX: str = "mt_"
+const TOKEN_ENV: str = "ANYR_MACHINE_TOKEN"
+const URL_ENV: str = "ANYR_MACHINE_URL"
+const API_ENV: str = "ANYR_MACHINE_API"
+const DEFAULT_API_BASE: str = "https://anyrouter.dev/api/v1"
+const FOLDER_NAME_MAX: u64 = 40
+
+const USAGE: str = "Usage:\n  anyr machine                         Show what is shared and whether it is paired\n  anyr machine allow <name> <path> <agent>…  Share a folder with these agents (fx)\n  anyr machine deny <name>             Stop sharing a folder\n  anyr machine pair [machine name]     Pair this computer with your account\n  anyr machine unpair                  Revoke this computer's machine token\n  anyr machine start [--model <id>]    Connect and run sessions (foreground)"
+
+struct Folder { name: str, path: str, agents: Vec<str> }
+
+struct Policy { folders: Vec<Folder>, machine_id: Option<str>, server: Option<str>, token: Option<str> }
+
+pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if anyr.lu.windows() { fail anyr.exit.err("anyr machine runs on macOS and Linux only") }
+    let words = parsed.passthrough.clone()
+    let path = anyr.lu.join(anyr.lu.parent(anyr.config.resolve_config_path(.None)), "machine.json")
+    let verb: str = if words.is_empty() { "status" } else { words[0].clone() }
+    let n = words.len()
+    if verb == "status" && n <= 1 {
+        status(path)?
+    } else if verb == "allow" && n >= 4 {
+        let agents: Vec<str> = []
+        for i in 3..n { agents.push(words[i].clone()) }
+        allow(path, words[1], words[2], move agents)?
+    } else if verb == "deny" && n == 2 {
+        deny(path, words[1])?
+    } else if verb == "pair" && n <= 2 {
+        let name: Option<str> = if n == 2 { .Some(words[1].clone()) } else { .None }
+        pair(path, parsed, name)?
+    } else if verb == "unpair" && n == 1 {
+        unpair(path, parsed)?
+    } else if verb == "start" && n == 1 {
+        start(path, parsed)?
+    } else {
+        fail anyr.exit.tag(anyr.exit.USAGE, USAGE)
+    }
+    0
+}
+
+fn load(path: str) -> Policy needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let empty = Policy { folders: [], machine_id: .None, server: .None, token: .None }
+    let text: str = ""
+    try { text = std.sys.Fs.read_text(path)? } catch {
+        std.Malformed { .. } => fail anyr.exit.err("could not read $path: stream did not contain valid UTF-8")
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return move empty }
+            fail anyr.exit.err("could not read $path: ${anyr.config.io_text(kind)}")
+        }
+    }
+    let v: std.json.Value = match anyr.cmd.serde_error.parse(text) {
+        .Ok(x) => x.clone()
+        .Err(e) => fail anyr.exit.err("$path is not valid JSON: $e")
+    }
+    let folders: Vec<Folder> = []
+    if anyr.json.at(v, "/folders") is .Some(map) {
+        for name in anyr.lu.keys_of(map) {
+            let f = anyr.lu.jget(map, name) ?? .Null
+            let agents: Vec<str> = []
+            for a in anyr.lu.items(anyr.lu.jget(f, "agents") ?? .Null) {
+                if anyr.lu.as_str(a) is .Some(s) { agents.push(s.clone()) }
+            }
+            folders.push(Folder { name: name.clone(), path: anyr.lu.str_of(f, "path") ?? "", agents: move agents })
+        }
+    }
+    Policy { folders: move folders, machine_id: anyr.lu.str_of(v, "machine_id"), server: anyr.lu.str_of(v, "server"), token: anyr.lu.str_of(v, "token") }
+}
+
+fn save(p: Policy, path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let folders = anyr.json.object()
+    for f in p.folders {
+        folders.push(f.name, anyr.lu.jobj([("path", anyr.json.s(f.path)), ("agents", anyr.lu.jstrs(f.agents.clone()))]))
+    }
+    let v: std.json.Value = anyr.lu.jobj([("folders", (move folders).finish())])
+    if p.machine_id is .Some(id) { v = anyr.lu.jset(v, "machine_id", anyr.json.s(id)) }
+    if p.server is .Some(server) { v = anyr.lu.jset(v, "server", anyr.json.s(server)) }
+    if p.token is .Some(t) { v = anyr.lu.jset(v, "token", anyr.json.s(t)) }
+    let dir = anyr.lu.parent(path)
+    anyr.lu.create_dir_all(dir, "could not create $dir")?
+    // Owner-only: it holds the machine token.
+    let tmp = "${path}.tmp"
+    try {
+        anyr.config.write_private(tmp, "${anyr.json.pretty(v)}\n")?
+    } catch {
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("could not write $tmp: ${anyr.config.io_text(kind)}")
+        std.os.Errno { .. } => fail anyr.exit.err("could not write $tmp")
+    }
+    try { std.sys.Fs.rename(tmp, path)? } catch {
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("could not write $path: ${anyr.config.io_text(kind)}")
+    }
+}
+
+fn valid_folder_name(name: str) -> bool {
+    if name.is_empty() || name.len() > FOLDER_NAME_MAX { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let letter = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+        if !letter && c != 45u8 && c != 95u8 && c != 46u8 { return false }
+    }
+    true
+}
+
+fn allow(path: str, name: str, folder: str, move agents: Vec<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !valid_folder_name(name) {
+        fail anyr.exit.tag(anyr.exit.USAGE, "folder name \"$name\" must be 1 to $FOLDER_NAME_MAX letters, digits, '-', '_' or '.'")
+    }
+    for a in agents {
+        if a != "fx" {
+            fail anyr.exit.tag(anyr.exit.USAGE, "agent \"$a\" is not supported yet; supported: fx")
+        }
+    }
+    let real: str = ""
+    let is_dir = false
+    try {
+        // `resolve` takes a missing name as it is; `stat` refuses it.
+        let _ = std.sys.Fs.stat(folder)?
+        real = std.sys.Fs.resolve(folder)?
+        is_dir = std.sys.Fs.stat(real)?.kind is .Dir
+    } catch {
+        std.sys.IoError { kind, .. } => fail anyr.exit.err("could not resolve folder $folder: ${anyr.config.io_text(kind)}")
+    }
+    if !is_dir { fail anyr.exit.err("$real is not a folder") }
+    let home: str = match anyr.env("HOME") {
+        .Some(h) => (try std.sys.Fs.resolve(h)).ok() ?? ""
+        .None => ""
+    }
+    let config: str = anyr.lu.parent(path)
+    config = (try std.sys.Fs.resolve(config)).ok() ?? config
+    if !shareable(real, config, home) {
+        fail anyr.exit.err("refusing to share $real: pick a project folder, not / or your home folder (or a folder that holds it), a dot folder or Library in your home (or where one links to), or AnyRouter's config folder")
+    }
+    let policy = load(path)?
+    // Every agent is `fx` here, so a list with repeats is one `fx`.
+    let kept: Vec<Folder> = []
+    for f in policy.folders {
+        if f.name != name { kept.push(Folder { name: f.name.clone(), path: f.path.clone(), agents: f.agents.clone() }) }
+    }
+    kept.push(Folder { name: name.clone(), path: real.clone(), agents: ["fx"] })
+    save(Policy { folders: move kept, machine_id: policy.machine_id.clone(), server: policy.server.clone(), token: policy.token.clone() }, path)?
+    anyr.out.line("Shared $real as \"$name\" with fx.")
+    anyr.out.line("Agents there start in ask mode, and every edit or command they ask for is refused.")
+    anyr.out.line("They read without asking, but a sandbox keeps them to this folder, a home of their")
+    anyr.out.line("own and system files: your home folder, saved keys and other folders stay closed.")
+    anyr.out.line("What they read goes to the model and to your account's machines tools.")
+    anyr.out.line("Their web tools are off.")
+}
+
+/// Whether `outer` is `inner` or a folder above it.
+fn holds(outer: str, inner: str) -> bool {
+    outer == "/" || inner == outer || inner.starts_with("$outer/")
+}
+
+/// The daemon's sandbox can open folders but never close one inside them
+/// (src/machine/mod.rs `shareable`): no `/`, no folder that is or holds your
+/// home or the config folder, nothing that is, holds or sits in the daemon's
+/// own files or a dot entry or Library in your home, by its name or by where
+/// it links to (a link to your home or above it is left out).
+fn shareable(real: str, config: str, home: str) -> bool needs { anyr.Cli } {
+    if real == "/" { return false }
+    let above: Vec<str> = [config.clone()]
+    let machine: str = anyr.lu.join(config, "machine")
+    let closed: Vec<str> = [(try std.sys.Fs.resolve(machine)).ok() ?? machine]
+    if !home.is_empty() {
+        above.push(home.clone())
+        let items: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(home)? } catch { std.sys.IoError { .. } => [] }
+        for item in items {
+            if item.name.starts_with(".") || item.name == "Library" {
+                let p: str = anyr.lu.join(home, item.name)
+                let target: str = (try std.sys.Fs.resolve(p)).ok() ?? p
+                if !holds(target, home) { closed.push(target) }
+                closed.push(p)
+            }
+        }
+    }
+    for p in above { if holds(real, p) { return false } }
+    for p in closed { if holds(real, p) || holds(p, real) { return false } }
+    true
+}
+
+fn deny(path: str, name: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let policy = load(path)?
+    let kept: Vec<Folder> = []
+    for f in policy.folders {
+        if f.name != name { kept.push(Folder { name: f.name.clone(), path: f.path.clone(), agents: f.agents.clone() }) }
+    }
+    if kept.len() == policy.folders.len() {
+        anyr.out.line("\"$name\" was not shared.")
+        return
+    }
+    save(Policy { folders: move kept, machine_id: policy.machine_id.clone(), server: policy.server.clone(), token: policy.token.clone() }, path)?
+    anyr.out.line("Stopped sharing \"$name\". A running daemon picks this up at the next start request.")
+}
+
+fn token_from(policy: Policy) -> Option<str> needs { anyr.Cli } {
+    let from_env: str = "${(anyr.env(TOKEN_ENV) ?? "").trim()}"
+    let t: str = if !from_env.is_empty() { from_env } else { policy.token.clone() ?? "" }
+    if t.starts_with(TOKEN_PREFIX) { .Some(t) } else { .None }
+}
+
+fn mask_token(t: str) -> str {
+    let count = std.text.char_count(t)
+    let skip: u64 = if count > 4 { count - 4 } else { 0 }
+    let tail = ""
+    let at: u64 = 0
+    for c in std.text.chars(t) {
+        if at >= skip { tail.push_char(c) }
+        at += 1
+    }
+    "$TOKEN_PREFIX…$tail"
+}
+
+fn status(path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let policy = load(path)?
+    let bin = anyr.help.invoked_bin()
+    anyr.out.line("Policy  $path")
+    match token_from(policy) {
+        .Some(t) => {
+            let id: str = match policy.machine_id {
+                .Some(i) => "${i}, "
+                .None => ""
+            }
+            anyr.out.line("Paired  yes ($id${mask_token(t)})")
+        }
+        .None => anyr.out.line("Paired  no. Run `$bin machine pair`.")
+    }
+    if policy.folders.is_empty() {
+        anyr.out.line("Shared  nothing. Run `$bin machine allow <name> <path> fx`.")
+    } else {
+        anyr.out.line("Shared folders:")
+        for f in policy.folders {
+            let name = f.name.clone()
+            while std.text.char_count(name) < 16 { name.push(" ") }
+            anyr.out.line("  $name ${f.path}  [${std.text.join(f.agents.clone(), ", ")}]")
+        }
+    }
+}
+
+/// https, or cleartext only to this computer. A user name in the URL is refused.
+fn safe_url(url: str, secure: str, clear: str) -> bool {
+    if url.starts_with(secure) {
+        let host = authority("${url[secure.len()..]}")
+        return !host.is_empty() && !host.contains("@")
+    }
+    if !url.starts_with(clear) { return false }
+    let host = authority("${url[clear.len()..]}")
+    for name in ["127.0.0.1:", "localhost:", "[::1]:"] {
+        if !host.starts_with(name) { continue }
+        let port = "${host[name.len()..]}"
+        for i in 0..port.len() {
+            let c = port.byte(i)
+            if c < 48u8 || c > 57u8 { return false }
+        }
+        return !port.is_empty()
+    }
+    false
+}
+
+/// `rest` up to its path, query or fragment.
+fn authority(rest: str) -> str {
+    let end: u64 = 0
+    while end < rest.len() {
+        let c = rest.byte(end)
+        if c == 47u8 || c == 92u8 || c == 63u8 || c == 35u8 { break }
+        end += 1
+    }
+    "${rest[..end]}"
+}
+
+/// `ANYR_MACHINE_API`, else `/v1` on the gateway every other command uses.
+fn api_base(parsed: anyr.parse.ParsedArgs) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let base = ""
+    let what = ""
+    match anyr.env(API_ENV) {
+        .Some(v) => {
+            base = v.clone()
+            what = "$API_ENV"
+        }
+        .None => {
+            // A config that cannot be read must not send a key to the default.
+            let _ = anyr.config.load_config(anyr.config.path_for(parsed))?
+            let gateway = anyr.api.context(parsed)?.base.clone()
+            base = anyr.http.join_api(gateway, "/v1")
+            what = "the base URL"
+        }
+    }
+    if !safe_url(base, "https://", "http://") {
+        fail anyr.exit.err("$what must be an https:// URL (http:// only to this computer)")
+    }
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == 47u8 { end -= 1 }
+    "${base[..end]}"
+}
+
+/// A pairing belongs to the server that made it.
+fn same_server(policy: Policy, base: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let paired: str = policy.server.clone() ?? "$DEFAULT_API_BASE"
+    if paired != base {
+        fail anyr.exit.err("this computer is paired with $paired, not $base. Point anyr at the paired server (--base-url or ANYROUTER_BASE_URL)")
+    }
+}
+
+/// The API base as a WebSocket URL.
+fn socket_base(base: str) -> str {
+    "ws${base[4..]}"
+}
+
+/// Scheme and host of a URL.
+fn origin(url: str) -> str {
+    let start: u64 = match try std.text.find(url, "://") {
+        .Ok(at) => at + 3
+        .Err(_) => 0
+    }
+    let host = authority("${url[start..]}")
+    "${url[..start]}$host"
+}
+
+fn management_key(parsed: anyr.parse.ParsedArgs, what: str) -> str needs { anyr.Cli } fails { anyr.exit.Fail } {
+    match anyr.api.context(parsed)?.management_key {
+        .Some(k) => k.clone()
+        .None => fail anyr.api.management_key_missing("$what needs", "the machines scope")
+    }
+}
+
+fn pair(path: str, parsed: anyr.parse.ParsedArgs, name: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let policy = load(path)?
+    if policy.token.is_some() {
+        let id: str = policy.machine_id.clone() ?? "unknown id"
+        anyr.out.line("Already paired ($id). Run `anyr machine unpair` first to pair again.")
+        return
+    }
+    let key = management_key(parsed, "machine pair")?
+    let name: str = match name {
+        .Some(n) => n.clone()
+        .None => hostname()
+    }
+    let server = api_base(parsed)?
+    let url = "$server/machines"
+    let body = anyr.json.compact(anyr.lu.jobj([("name", anyr.json.s(name))]))
+    let reply = anyr.http.http_post(url, .Some(key), .Some(body))?
+    let v: std.json.Value = anyr.lu.parse(reply.body) ?? .Null
+    let token: str = anyr.lu.str_of(v, "token") ?? ""
+    let id: str = anyr.lu.str_of(v, "id") ?? ""
+    if reply.status < 200u16 || reply.status >= 300u16 || !token.starts_with(TOKEN_PREFIX) || id.is_empty() {
+        fail anyr.exit.err("pairing failed (${reply.status}): ${anyr.http.error_message(reply.status, reply.body)}")
+    }
+    let folders: Vec<Folder> = []
+    for f in policy.folders { folders.push(Folder { name: f.name.clone(), path: f.path.clone(), agents: f.agents.clone() }) }
+    save(Policy { folders: move folders, machine_id: .Some(id.clone()), server: .Some(server.clone()), token: .Some(token.clone()) }, path)?
+    anyr.out.line("Paired \"$name\" as $id (${mask_token(token)}).")
+    anyr.out.line("The token is in $path (mode 600).")
+}
+
+fn hostname() -> str needs { anyr.Cli } {
+    let host: str = (try std.sys.Env.hostname()).ok() ?? ""
+    let short = ""
+    let taken: u64 = 0
+    for c in std.text.chars(host) {
+        if taken == FOLDER_NAME_MAX { break }
+        short.push_char(c)
+        taken += 1
+    }
+    if short.is_empty() { "machine" } else { short }
+}
+
+/// Revoke in the cloud, then forget the token here.
+fn unpair(path: str, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let policy = load(path)?
+    let id: str = match policy.machine_id {
+        .Some(i) => i.clone()
+        .None => {
+            anyr.out.line("Not paired.")
+            return
+        }
+    }
+    let key = management_key(parsed, "machine unpair")?
+    // Another server answers 404 for this id, which would forget a live token.
+    let server = api_base(parsed)?
+    same_server(policy, server)?
+    let url = "$server/machines/$id"
+    let reply = anyr.http.http_delete(url, .Some(key))?
+    if (reply.status < 200u16 || reply.status >= 300u16) && reply.status != 404u16 {
+        fail anyr.exit.err("could not revoke $id (${reply.status}): ${anyr.http.error_message(reply.status, reply.body)}")
+    }
+    let folders: Vec<Folder> = []
+    for f in policy.folders { folders.push(Folder { name: f.name.clone(), path: f.path.clone(), agents: f.agents.clone() }) }
+    save(Policy { folders: move folders, machine_id: .None, server: .None, token: .None }, path)?
+    anyr.out.line("Revoked $id. Its token no longer connects.")
+}
+
+/// The checks `machine start` makes before it connects; the daemon is Rust only.
+fn start(path: str, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let bin = anyr.help.invoked_bin()
+    let policy = load(path)?
+    if policy.folders.is_empty() {
+        fail anyr.exit.err("nothing is shared, so there is nothing to run. Share a folder first:\n  $bin machine allow <name> <path> fx")
+    }
+    let token: str = match token_from(policy) {
+        .Some(t) => t.clone()
+        .None => fail anyr.exit.err("this computer is not paired. Run `$bin machine pair` first")
+    }
+    // A saved token goes only to the server it was paired with.
+    let base = api_base(parsed)?
+    let saved = (policy.token.clone() ?? "") == token
+    if saved { same_server(policy, base)? }
+    let socket = socket_base(base)
+    let url: str = anyr.env(URL_ENV) ?? "$socket/machines/connect"
+    if !safe_url(url, "wss://", "ws://") {
+        fail anyr.exit.err("$URL_ENV must be a wss:// URL (ws:// only to this computer)")
+    }
+    if saved && origin(url) != origin(socket) {
+        fail anyr.exit.err("$URL_ENV is not on $base, the server this computer is paired with")
+    }
+    fail anyr.cmd.dispatch.not_built("machine start")
+}

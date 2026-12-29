@@ -635,6 +635,56 @@ https://dash.anyrouter.dev/devices.
 Exit codes: 0 ok, 1 failure (for `doctor`, a failed check), 2 usage error, 130
 after Ctrl-C.
 
+### Run read-only agents for your account: `anyr machine`
+
+```bash
+anyr machine allow app ~/code/app fx   # share one folder with fx
+anyr machine pair                      # needs a management key (ak_…) with the machines scope
+anyr machine start                     # connect and run tasks in the foreground
+anyr machine deny app                  # stop sharing it
+```
+
+`pair` talks to the server the other commands use (`--base-url`,
+`ANYROUTER_BASE_URL`, the account's `base_url`). The pairing belongs to that
+server: `start` and `unpair` refuse to use it with another.
+
+Your AnyRouter tools can then run fx in a shared folder, one task at a time.
+It starts in ask mode and every edit or shell command it asks for is refused;
+its web tools are off. It reads without asking, so it runs in an OS sandbox
+(Landlock on Linux 6.2+, `sandbox-exec` on macOS) that lets it read:
+
+- the shared folder;
+- a fresh home of its own (`machine/fx-home` in the config folder, emptied
+  before each task), the only place it can write;
+- the system files a program needs to start. On Linux: `/usr` (but not
+  `/usr/local/etc` or `/usr/local/var`), `/bin`, `/sbin`, `/lib*`, and in
+  `/etc` the loader cache, resolver, user database, time zone and TLS roots.
+  On macOS: `/usr`, `/bin`, `/sbin`, `/System`, `/Library/Frameworks`, the
+  Command Line Tools, Homebrew (`/opt/homebrew`), all but `etc` and `var` in
+  `/usr/local` and Homebrew, and all of `/etc`.
+
+Your home folder, `~/.anyrouter`, `~/.ssh`, `~/.aws`, other folders, temp
+folders and other processes (`/proc`) stay closed, though it can still see
+whether a path exists. No file the daemon has open passes to it. It gets a
+short, fixed environment (the launch settings, `HOME`, `TMPDIR`, `PATH` and
+the locale), not your shell's. Where the sandbox cannot be applied, `start`
+refuses to run.
+
+The sandbox confines files, not what runs: a program the agent starts is
+in the same sandbox, and ask mode is what refuses commands. It cannot reach
+your own local services over a Unix socket (the session bus,
+`systemd --user`, gpg-agent, a rootless Docker), which could start a program
+outside the sandbox: on Linux a seccomp filter refuses new Unix sockets (a
+stream or seqpacket `socketpair` still works) and io_uring, and on macOS its
+sockets reach only IP addresses and the system resolver. A service that
+listens on TCP, `127.0.0.1` included, is still reachable. On Linux 6.12+ the
+agent also cannot signal processes outside its sandbox.
+
+A folder that is or holds your home or the config folder, or is, holds or
+sits in a dot folder (`~/.ssh`, `~/.config`, ...) or `~/Library` in your
+home, or where one of them links to, cannot be shared. What it reads in the
+folder goes to the model and to whoever holds a machines key.
+
 ### Models: `anyr model list`
 
 ```bash

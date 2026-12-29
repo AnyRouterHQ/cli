@@ -32,7 +32,7 @@ pub fn group(canonical: str) -> str {
         "login" | "logout" | "auth" | "whoami" | "account" => "auth"
         "chat" | "models" | "embed" | "extract" | "eval" | "decision" | "task" | "delegate" | "prompt" => "chat"
         "agents" | "sandbox" | "acp" | "t3" => "launch"
-        "relay" => "relay"
+        "relay" | "machine" => "relay"
         "artifact" | "publish" | "apps" => "publish"
         "usage" | "credits" | "stats" | "keys" | "byok" | "presets" | "logs" | "generation" | "transactions" | "mcp" | "api" => "account"
         _ => if anyr.agents.ids().contains(canonical) { "launch" } else { "setup" }
@@ -55,6 +55,7 @@ pub fn subcommands(canonical: str) -> Vec<str> {
         "stats" => ["summary", "usage", "keys", "models", "burn"]
         "config" => ["get", "set", "unset", "path", "edit", "open", "use"]
         "relay" => ["start", "stop", "status", "logs", "models", "devices", "pool", "pair", "rename", "unpair", "doctor"]
+        "machine" => ["status", "allow", "deny", "pair", "unpair", "start"]
         "artifact" => ["publish", "ls", "rm", "visibility", "data", "connection"]
         "apps" => ["schema", "ls", "rm", "visibility"]
         "pool" => ["stats", "providers", "free", "relay"]
@@ -354,6 +355,13 @@ fn specs() -> Vec<Spec> {
         local_row("fix", [])
         local_row("deploy", [])
         local_row("cp", [])
+        local_row("machine", [])
+        local_row("machine status", [])
+        edit_row("machine allow", ["<name>", "<path>", "<agent>..."])
+        edit_row("machine deny", ["<name>"])
+        write_row("machine pair", .Ak, ["[name]"])
+        write_row("machine unpair", .Ak, [])
+        read_row("machine start", .None, [])
         read_row("relay", .Sk, [])
         write_row("relay start", .Sk, [])
         edit_row("relay stop", [])

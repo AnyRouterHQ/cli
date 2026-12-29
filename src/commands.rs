@@ -504,6 +504,21 @@ fn dispatch(
                 stub("chat")
             }
         }
+        "machine" => {
+            #[cfg(all(feature = "native", unix))]
+            {
+                crate::machine::run(parsed, env)
+            }
+            #[cfg(all(feature = "native", not(unix)))]
+            {
+                Err("anyr machine runs on macOS and Linux only".into())
+            }
+            #[cfg(not(feature = "native"))]
+            {
+                let _ = parsed;
+                stub("machine")
+            }
+        }
         "relay" => {
             #[cfg(feature = "native")]
             {

@@ -1,0 +1,41 @@
+{bin} machine — let your account run coding agents on this computer, read-only
+
+Off until you share a folder and pair. The CLI dials out; no ports open.
+Pairing takes a management key (ak_…) with the machines scope, never your
+inference key. Your AnyRouter tools then name an agent and a shared folder;
+they never send a command line, flags or environment. Agents start in ask
+mode and every permission request (edits, shell commands) is refused. fx
+runs in its own home in the config folder, with its web tools off; your
+~/.fx is not changed. One task at a time. Prompts and results are
+logged here, in the config folder.
+
+The server is the one other commands use (--base-url, ANYROUTER_BASE_URL,
+the account's base_url). A pairing belongs to it: start and unpair refuse
+another.
+
+Usage:
+  {bin} machine status               shared folders and whether this computer is paired
+  {bin} machine allow <name> <path> <agent>…   share a folder with these agents (fx)
+  {bin} machine deny <name>          stop sharing a folder (takes effect at once)
+  {bin} machine pair [name]          pair this computer; saves a machine token (mt_…)
+  {bin} machine unpair               revoke the machine token
+  {bin} machine start [--model <id>] connect and run tasks in the foreground; Ctrl-C stops
+
+Reading needs no permission, so the agent runs in a sandbox (Landlock on
+Linux 6.2 or newer, sandbox-exec on macOS). It reads the shared folder, a
+fresh home of its own and the system files a program needs to start
+(programs, libraries, resolver and TLS roots); it writes only that home.
+Your home folder, saved keys, machine.json, ~/.ssh, ~/.aws, other folders,
+/usr/local's and Homebrew's etc and var, and other processes stay closed;
+it can still see whether a path exists. No file the daemon has open passes
+to it. It gets a short, fixed environment, not the shell's. Where the
+sandbox cannot be applied, no session starts. The sandbox limits files, not
+what it runs; ask mode is what refuses commands. It cannot reach local
+services over a Unix socket (session bus, systemd --user, gpg-agent,
+rootless Docker), which could start a program outside the sandbox. A service
+that listens on TCP, 127.0.0.1 included, is still reachable. A folder that
+is or holds your home or the config folder, or is, holds or sits in a dot
+folder or Library in your home (or where one links to), cannot be shared.
+What it reads in the folder goes to the model it runs on (your inference key
+and its data settings) and to whoever holds a machines key. Share only what
+you trust them with.

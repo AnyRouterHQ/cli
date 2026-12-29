@@ -1429,7 +1429,7 @@ pub fn prepare_fx_settings(
 }
 
 #[cfg(feature = "native")]
-fn write_fx_settings(path: &Path, settings: &serde_json::Value) -> Result<(), String> {
+pub(crate) fn write_fx_settings(path: &Path, settings: &serde_json::Value) -> Result<(), String> {
     let dir = path.parent().unwrap_or(Path::new("."));
     crate::config::ensure_private_dir(dir)
         .map_err(|e| format!("Could not create {}: {e}", dir.display()))?;

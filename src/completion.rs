@@ -137,6 +137,14 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
             ("free", "Backends the pool serves for free now"),
             ("relay", "On-device relay pool availability"),
         ],
+        "machine" => &[
+            ("status", "Show shared folders and pairing"),
+            ("allow", "Share a folder with agents"),
+            ("deny", "Stop sharing a folder"),
+            ("pair", "Pair this computer"),
+            ("unpair", "Revoke this computer's machine token"),
+            ("start", "Connect and run tasks (foreground)"),
+        ],
         "relay" => &[
             ("start", "Serve local models (--detach for background)"),
             ("stop", "Stop the running relay"),
