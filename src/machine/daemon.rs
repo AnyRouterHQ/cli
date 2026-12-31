@@ -353,6 +353,10 @@ impl Daemon<'_> {
         }
         args.extend(spec.args.iter().map(|s| (*s).to_string()));
         let id = new_id();
+        // The allowlist is the gateway anyr resolved, not a base URL that ends
+        // up in the agent's environment (Claude, Codex and opencode never set
+        // ANYROUTER_BASE_URL, and a folder can point their variables elsewhere).
+        let gateway = hosted.base_url;
         let mut agent_env = hosted.env;
         if let Some(var) = spec.agent_env {
             agent_env.insert(var.to_string(), real_bin);
@@ -381,6 +385,7 @@ impl Daemon<'_> {
             turn_limit: self.turn_limit,
             agent: agent.to_string(),
             mode: spec.mode.map(str::to_string),
+            gateway: Some(gateway),
         };
         let rec: Shared = Arc::new(Mutex::new(Record::new(
             id.clone(),

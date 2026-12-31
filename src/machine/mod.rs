@@ -24,8 +24,9 @@
 //!   refuses commands. It also keeps the agent off this machine. Unix
 //!   sockets are refused (session bus, systemd --user, gpg-agent, rootless
 //!   Docker could start a program outside the sandbox). On Linux the parent
-//!   allows a TCP socket only to the model gateway's resolved address and
-//!   port, and TCP or UDP port 53 to the system resolvers. Other protocols,
+//!   allows a TCP socket only to the gateway anyr resolved for the account
+//!   (not a base URL the agent or the shared folder names) and its port, and
+//!   TCP or UDP port 53 to the system resolvers. Other protocols,
 //!   including SCTP, cannot be opened. On macOS the Seatbelt profile names
 //!   those sockets. Loopback, LAN, link-local and metadata are not on that
 //!   list. A gateway the user set to a loopback or LAN address is allowed

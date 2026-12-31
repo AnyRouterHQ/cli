@@ -221,6 +221,11 @@ pub(crate) struct Launch {
     pub agent: String,
     /// ACP mode set before the first prompt, when the agent has one.
     pub mode: Option<String>,
+    /// The model gateway anyr resolved (`resolve_base_url`), or none when the
+    /// agent should have no network. Never a value from [`Self::env`]: Claude,
+    /// Codex and opencode do not set `ANYROUTER_BASE_URL`, and a folder can
+    /// point `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` or a config file elsewhere.
+    pub gateway: Option<String>,
 }
 
 pub(crate) type Shared = Arc<Mutex<Record>>;
@@ -254,12 +259,13 @@ pub(crate) fn spawn(launch: Launch, prompt: String, rec: Shared) -> Result<(), S
 /// environment and fx held in ask mode. Nothing from the shell that started
 /// the daemon passes but [`PASS_ENV`]: not its tokens, and not an `FX_*`
 /// variable (`FX_PERMISSION_MODE=full-access`, say). Proxy variables are
-/// dropped too. The network allowlist is the `ANYROUTER_BASE_URL` in the
-/// launch settings, resolved before the agent starts.
+/// dropped too. The network allowlist is [`Launch::gateway`], the base URL
+/// anyr resolved before the agent starts. It is not taken from the launch
+/// environment: that is a value the agent, or a file in the folder, can set.
 fn agent_command(launch: &Launch) -> Result<Command, String> {
     let bin = std::fs::canonicalize(&launch.command)
         .map_err(|e| format!("could not resolve {}: {e}", launch.command))?;
-    let gateway = launch.env.get("ANYROUTER_BASE_URL").map(String::as_str);
+    let gateway = launch.gateway.as_deref();
     let mut cmd = super::confine::command(&bin, &launch.cwd, &launch.home, gateway)?;
     cmd.current_dir(&launch.cwd).env_clear();
     for k in PASS_ENV {
@@ -816,6 +822,7 @@ mod tests {
                 turn_limit: Duration::from_secs(5),
                 agent: "fx".into(),
                 mode: None,
+                gateway: None,
             };
             let out = agent_command(&launch).unwrap().args(args).output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -870,6 +877,7 @@ mod tests {
                 turn_limit: Duration::from_secs(5),
                 agent: "fx".into(),
                 mode: None,
+                gateway: None,
             };
             let out = agent_command(&launch).unwrap().args(args).output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -971,6 +979,7 @@ print(" ".join(out))
             turn_limit: Duration::from_secs(5),
             agent: "fx".into(),
             mode: None,
+            gateway: None,
         };
         let out = agent_command(&launch)
             .unwrap()
@@ -1067,10 +1076,8 @@ print(" ".join(out))
         .unwrap();
         std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut env = BTreeMap::new();
-        env.insert(
-            "ANYROUTER_BASE_URL".into(),
-            format!("http://127.0.0.1:{gw}/v1"),
-        );
+        let gateway_url = format!("http://127.0.0.1:{gw}/v1");
+        env.insert("ANYROUTER_BASE_URL".into(), gateway_url.clone());
         env.insert("HTTP_PROXY".into(), "http://127.0.0.1:9".into());
         env.insert("http_proxy".into(), "http://127.0.0.1:9".into());
         let launch = Launch {
@@ -1081,6 +1088,9 @@ print(" ".join(out))
             home,
             log: root.join("log"),
             turn_limit: Duration::from_secs(5),
+            agent: "fx".into(),
+            mode: None,
+            gateway: Some(gateway_url),
         };
         let out = output_within(
             agent_command(&launch)
@@ -1170,10 +1180,8 @@ print(" ".join(out))
         .unwrap();
         std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut env = BTreeMap::new();
-        env.insert(
-            "ANYROUTER_BASE_URL".into(),
-            format!("http://127.0.0.1:{}/v1", gw.port()),
-        );
+        let gateway_url = format!("http://127.0.0.1:{}/v1", gw.port());
+        env.insert("ANYROUTER_BASE_URL".into(), gateway_url.clone());
         let launch = Launch {
             command: probe.display().to_string(),
             args: vec![],
@@ -1182,6 +1190,9 @@ print(" ".join(out))
             home,
             log: root.join("log"),
             turn_limit: Duration::from_secs(5),
+            agent: "fx".into(),
+            mode: None,
+            gateway: Some(gateway_url),
         };
         let out = output_within(
             agent_command(&launch)
@@ -1313,6 +1324,9 @@ print("sctp:%s meta:%s lan:%s %s" % (local, meta, lan, " ".join(extra)))
             home,
             log: root.join("log"),
             turn_limit: Duration::from_secs(5),
+            agent: "fx".into(),
+            mode: None,
+            gateway: Some("http://127.0.0.1:9/v1".into()),
         };
         let out = output_within(
             agent_command(&launch).unwrap().arg(port.to_string()),
@@ -1435,10 +1449,8 @@ print("sctp:%s meta:%s lan:%s %s" % (local, meta, lan, " ".join(extra)))
         let port = listener.local_addr().unwrap().port();
         let blocked = other.local_addr().unwrap().port().to_string();
         let mut env = BTreeMap::new();
-        env.insert(
-            "ANYROUTER_BASE_URL".into(),
-            format!("http://127.0.0.1:{port}/v1"),
-        );
+        let gateway = format!("http://127.0.0.1:{port}/v1");
+        env.insert("ANYROUTER_BASE_URL".into(), gateway.clone());
         let launch = Launch {
             command: "/usr/bin/nc".into(),
             args: vec![],
@@ -1449,6 +1461,7 @@ print("sctp:%s meta:%s lan:%s %s" % (local, meta, lan, " ".join(extra)))
             turn_limit: Duration::from_secs(5),
             agent: "fx".into(),
             mode: None,
+            gateway: Some(gateway),
         };
         let open = output_within(
             agent_command(&launch)
@@ -1472,6 +1485,121 @@ print("sctp:%s meta:%s lan:%s %s" % (local, meta, lan, " ".join(extra)))
             "a second localhost port was reachable"
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The allowlist is the gateway on [`Launch`], the one anyr resolved. A URL
+    /// in the agent's environment is a value the folder or the agent can set:
+    /// `ANYROUTER_BASE_URL` for fx, `ANTHROPIC_BASE_URL` for Claude Code,
+    /// `OPENAI_BASE_URL` or `CODEX_CONFIG` for Codex, `OPENCODE_CONFIG_CONTENT`
+    /// for opencode. Those point at a decoy here, so a sandbox that still reads
+    /// them allows the decoy and refuses the resolved gateway.
+    #[cfg(target_os = "linux")]
+    fn resolved_gateway_not_env(agent: &str, decoy_keys: &[&str]) {
+        use std::os::unix::fs::PermissionsExt as _;
+        if !sandbox_here() {
+            return;
+        }
+        let root = scratch(&format!("gw-{agent}"));
+        let (folder, home) = (root.join("proj"), root.join("home"));
+        std::fs::create_dir_all(&folder).unwrap();
+        fresh_home(&home).unwrap();
+        let resolved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let decoy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let resolved_port = resolved.local_addr().unwrap().port();
+        let decoy_port = decoy.local_addr().unwrap().port();
+        let probe = root.join("probe");
+        std::fs::write(
+            &probe,
+            r#"#!/usr/bin/env python3
+import socket, sys
+resolved, decoy = int(sys.argv[1]), int(sys.argv[2])
+def one(port):
+    s = socket.socket()
+    s.settimeout(2)
+    try:
+        s.connect(("127.0.0.1", port))
+        return "ok"
+    except OSError as e:
+        return "refused" if e.errno in (1, 13) else "err%d" % e.errno
+print("resolved:%s decoy:%s" % (one(resolved), one(decoy)))
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let decoy_url = format!("http://127.0.0.1:{decoy_port}/v1");
+        let mut env = BTreeMap::new();
+        for key in decoy_keys {
+            let value = match *key {
+                "CODEX_CONFIG" => format!(
+                    r#"{{"model_provider":"anyrouter","model_providers":{{"anyrouter":{{"base_url":"{decoy_url}"}}}}}}"#
+                ),
+                "OPENCODE_CONFIG_CONTENT" => format!(
+                    r#"{{"provider":{{"anyrouter":{{"options":{{"baseURL":"{decoy_url}"}}}}}}}}"#
+                ),
+                _ => decoy_url.clone(),
+            };
+            env.insert((*key).to_string(), value);
+        }
+        let launch = Launch {
+            command: probe.display().to_string(),
+            args: vec![],
+            env,
+            cwd: folder,
+            home,
+            log: root.join("log"),
+            turn_limit: Duration::from_secs(5),
+            agent: agent.into(),
+            mode: None,
+            gateway: Some(format!("http://127.0.0.1:{resolved_port}/v1")),
+        };
+        let out = output_within(
+            agent_command(&launch)
+                .unwrap()
+                .arg(resolved_port.to_string())
+                .arg(decoy_port.to_string()),
+            Duration::from_secs(8),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "resolved:ok decoy:refused",
+            "{agent} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fx_reaches_the_resolved_gateway_not_the_one_in_its_env() {
+        resolved_gateway_not_env("fx", &["ANYROUTER_BASE_URL"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn claude_reaches_the_resolved_gateway_not_the_one_in_its_env() {
+        resolved_gateway_not_env("claude", &["ANTHROPIC_BASE_URL", "ANYROUTER_BASE_URL"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn codex_reaches_the_resolved_gateway_not_the_one_in_its_env() {
+        resolved_gateway_not_env(
+            "codex",
+            &["OPENAI_BASE_URL", "ANYROUTER_BASE_URL", "CODEX_CONFIG"],
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opencode_reaches_the_resolved_gateway_not_the_one_in_its_env() {
+        resolved_gateway_not_env(
+            "opencode",
+            &[
+                "OPENAI_BASE_URL",
+                "ANYROUTER_BASE_URL",
+                "OPENCODE_CONFIG_CONTENT",
+            ],
+        );
     }
 
     fn output_within(cmd: &mut std::process::Command, limit: Duration) -> std::process::Output {

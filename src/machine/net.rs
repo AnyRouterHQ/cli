@@ -62,8 +62,9 @@ impl Policy {
     }
 }
 
-/// `gateway` is the model base URL (`ANYROUTER_BASE_URL`), or none in a test
-/// that should have no network. Names are resolved here, in the parent.
+/// `gateway` is the model base URL anyr resolved (`resolve_base_url`), or none
+/// in a test that should have no network. It is not read from the agent's
+/// environment. Names are resolved here, in the parent.
 pub(super) fn policy(gateway: Option<&str>) -> Result<Policy, String> {
     let dns = resolvers()?;
     let Some(gateway) = gateway.map(str::trim).filter(|s| !s.is_empty()) else {

@@ -33,6 +33,9 @@ pub(crate) struct Session {
     pub(crate) context_window: Option<i64>,
     /// The agent's command from the config: a name or a path.
     pub(crate) command: String,
+    /// The gateway [`resolve_base_url`] chose. The machine sandbox allowlists
+    /// this value, never a base URL from the agent's environment or the folder.
+    pub(crate) base_url: String,
 }
 
 /// What `tool_name` needs to run on AnyRouter. Reads the config and never
@@ -103,6 +106,7 @@ pub(crate) fn session(
         model,
         context_window,
         command: tool.command,
+        base_url: base,
     })
 }
 
