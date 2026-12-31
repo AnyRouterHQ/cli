@@ -15,7 +15,9 @@
 //! refuses new Unix sockets (Landlock does not cover connecting to one by
 //! path) and stops `connect`, `sendto`, `sendmsg` and `sendmmsg` for the
 //! parent, which allows only the model gateway's resolved address and port
-//! and port 53 to the system resolvers (`net`). On macOS the Seatbelt
+//! and port 53 to the system resolvers (`net`). Only TCP and UDP sockets
+//! can be created, and `setsockopt` cannot name a peer or a source route.
+//! On macOS the Seatbelt
 //! profile names those same sockets and the system resolver. Where that
 //! cannot be applied, no agent starts. Neither hides that a path exists:
 //! the agent can still stat a file by its exact name, but not open it or
@@ -282,8 +284,13 @@ mod linux {
     /// rootless Docker). IP sockets are not free either: `connect`, `sendto`,
     /// `sendmsg` and `sendmmsg` stop for the parent, which allows only the
     /// model gateway and the resolvers ([`super::super::net`]). `socket` is
-    /// only TCP or UDP over IPv4 or IPv6, so a raw or packet socket cannot
-    /// skip that check. io_uring, `ptrace`, `process_vm_readv` /
+    /// only TCP or UDP over IPv4 or IPv6, default protocol or that protocol's
+    /// own number: SCTP's `CONNECTX` setsockopt associates without `connect`,
+    /// and MPTCP, UDP-Lite and ICMP are the same class of socket. `socketpair`
+    /// is only a Unix stream or seqpacket, so a program can still talk to
+    /// itself. `setsockopt` allows only the socket, IPv4, IPv6, TCP and UDP
+    /// levels, and refuses options that name a peer, a source route, a device
+    /// or a BPF program. io_uring, `ptrace`, `process_vm_readv` /
     /// `process_vm_writev` and `pidfd_getfd` are refused: the first opens a
     /// socket past this filter, and the others let the agent rewrite a
     /// trapped call or read the daemon's memory (its keys). A further
@@ -292,6 +299,8 @@ mod linux {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub(super) fn filter() -> Result<Vec<libc::sock_filter>, String> {
         const NOTIFY: u32 = 0x7fc0_0000;
+        /// `linux/in.h`, not exported by the libc crate. Would retarget a socket.
+        const IP_PROTOCOL: i32 = 52;
         let kill = libc::SECCOMP_RET_KILL_PROCESS;
         let allow = libc::SECCOMP_RET_ALLOW;
         let refuse = libc::SECCOMP_RET_ERRNO | libc::EACCES as u32;
@@ -328,10 +337,71 @@ mod linux {
             (libc::SYS_sendmmsg, "notify"),
             (libc::SYS_socket, "do_socket"),
             (libc::SYS_socketpair, "do_pair"),
+            (libc::SYS_setsockopt, "do_sockopt"),
         ];
         for (nr, dest) in stop {
             p.push(Step::Jeq(nr as u32, Some(dest), None));
         }
+        // Every option here chooses a peer, a route or a program the trapped
+        // calls would not see. Anything not listed under these five levels is
+        // refused, which is what drops SCTP, MPTCP and kernel TLS.
+        let socket_opts = [
+            libc::SO_ATTACH_FILTER,
+            libc::SO_DETACH_FILTER,
+            libc::SO_LOCK_FILTER,
+            libc::SO_ATTACH_BPF,
+            libc::SO_ATTACH_REUSEPORT_CBPF,
+            libc::SO_ATTACH_REUSEPORT_EBPF,
+            libc::SO_DETACH_REUSEPORT_BPF,
+            libc::SO_BINDTODEVICE,
+            libc::SO_BINDTOIFINDEX,
+            libc::SO_MARK,
+            libc::SO_SNDBUFFORCE,
+            libc::SO_RCVBUFFORCE,
+        ];
+        let tcp_opts = [
+            libc::TCP_MD5SIG,
+            libc::TCP_REPAIR,
+            libc::TCP_REPAIR_QUEUE,
+            libc::TCP_QUEUE_SEQ,
+            libc::TCP_REPAIR_OPTIONS,
+            libc::TCP_REPAIR_WINDOW,
+            libc::TCP_ULP,
+            libc::TCP_MD5SIG_EXT,
+        ];
+        let ip_opts = [
+            libc::IP_HDRINCL,
+            libc::IP_OPTIONS,
+            libc::IP_FREEBIND,
+            libc::IP_IPSEC_POLICY,
+            libc::IP_XFRM_POLICY,
+            libc::IP_TRANSPARENT,
+            libc::IP_MULTICAST_IF,
+            libc::IP_ADD_MEMBERSHIP,
+            libc::IP_ADD_SOURCE_MEMBERSHIP,
+            libc::MCAST_JOIN_GROUP,
+            libc::MCAST_JOIN_SOURCE_GROUP,
+            libc::IP_UNICAST_IF,
+            IP_PROTOCOL,
+        ];
+        let ip6_opts = [
+            libc::IPV6_2292HOPOPTS,
+            libc::IPV6_2292DSTOPTS,
+            libc::IPV6_2292RTHDR,
+            libc::IPV6_NEXTHOP,
+            libc::IPV6_IPSEC_POLICY,
+            libc::IPV6_XFRM_POLICY,
+            libc::IPV6_HDRINCL,
+            libc::IPV6_ADD_MEMBERSHIP,
+            libc::IPV6_JOIN_ANYCAST,
+            libc::IPV6_HOPOPTS,
+            libc::IPV6_RTHDRDSTOPTS,
+            libc::IPV6_RTHDR,
+            libc::IPV6_DSTOPTS,
+            libc::IPV6_TRANSPARENT,
+            libc::IPV6_UNICAST_IF,
+            libc::IPV6_FREEBIND,
+        ];
         p.extend([
             Step::Jeq(libc::SYS_prctl as u32, Some("do_prctl"), Some("allow")),
             Step::Label("do_socket"),
@@ -341,16 +411,55 @@ mod linux {
             Step::Label("socket_type"),
             Step::Ld(arg(1)),
             Step::AluAnd(0xF),
-            Step::Jeq(libc::SOCK_STREAM as u32, Some("allow"), None),
-            Step::Jeq(libc::SOCK_DGRAM as u32, Some("allow"), Some("denied")),
+            Step::Jeq(libc::SOCK_STREAM as u32, Some("socket_stream"), None),
+            Step::Jeq(
+                libc::SOCK_DGRAM as u32,
+                Some("socket_dgram"),
+                Some("denied"),
+            ),
+            Step::Label("socket_stream"),
+            Step::Ld(arg(2)),
+            Step::Jeq(0, Some("allow"), None),
+            Step::Jeq(libc::IPPROTO_TCP as u32, Some("allow"), Some("denied")),
+            Step::Label("socket_dgram"),
+            Step::Ld(arg(2)),
+            Step::Jeq(0, Some("allow"), None),
+            Step::Jeq(libc::IPPROTO_UDP as u32, Some("allow"), Some("denied")),
             Step::Label("do_pair"),
+            Step::Ld(arg(0)),
+            Step::Jeq(libc::AF_UNIX as u32, Some("pair_type"), Some("denied")),
+            Step::Label("pair_type"),
             Step::Ld(arg(1)),
             Step::AluAnd(0xF),
-            Step::Jeq(libc::SOCK_STREAM as u32, Some("allow"), None),
-            Step::Jeq(libc::SOCK_SEQPACKET as u32, Some("allow"), Some("denied")),
+            Step::Jeq(libc::SOCK_STREAM as u32, Some("pair_proto"), None),
+            Step::Jeq(
+                libc::SOCK_SEQPACKET as u32,
+                Some("pair_proto"),
+                Some("denied"),
+            ),
+            Step::Label("pair_proto"),
+            Step::Ld(arg(2)),
+            Step::Jeq(0, Some("allow"), Some("denied")),
             Step::Label("do_prctl"),
             Step::Ld(arg(0)),
             Step::Jeq(libc::PR_SET_SECCOMP as u32, Some("denied"), Some("allow")),
+            Step::Label("do_sockopt"),
+            Step::Ld(arg(1)),
+            Step::Jeq(libc::SOL_SOCKET as u32, Some("opt_socket"), None),
+            Step::Jeq(libc::IPPROTO_IP as u32, Some("opt_ip"), None),
+            Step::Jeq(libc::IPPROTO_TCP as u32, Some("opt_tcp"), None),
+            Step::Jeq(libc::IPPROTO_UDP as u32, Some("opt_udp"), None),
+            Step::Jeq(libc::IPPROTO_IPV6 as u32, Some("opt_ip6"), Some("denied")),
+            // No UDP option names a peer. Encapsulation still sends to the
+            // address `connect` or `sendto` already checked.
+            Step::Label("opt_udp"),
+            Step::Ret(allow),
+        ]);
+        push_denied(&mut p, "opt_socket", &socket_opts);
+        push_denied(&mut p, "opt_tcp", &tcp_opts);
+        push_denied(&mut p, "opt_ip", &ip_opts);
+        push_denied(&mut p, "opt_ip6", &ip6_opts);
+        p.extend([
             Step::Label("notify"),
             Step::Ret(NOTIFY),
             Step::Label("enosys"),
@@ -361,6 +470,21 @@ mod linux {
             Step::Ret(allow),
         ]);
         assemble(&p)
+    }
+
+    /// Load the option name and refuse each of `opts`; any other name is allowed.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn push_denied(p: &mut Vec<Step>, label: &'static str, opts: &[i32]) {
+        p.push(Step::Label(label));
+        p.push(Step::Ld(arg(2)));
+        let last = opts.len() - 1;
+        for (i, opt) in opts.iter().enumerate() {
+            p.push(Step::Jeq(
+                *opt as u32,
+                Some("denied"),
+                if i == last { Some("allow") } else { None },
+            ));
+        }
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -730,13 +854,13 @@ mod tests {
         let allow = libc::SECCOMP_RET_ALLOW;
         let refuse = libc::SECCOMP_RET_ERRNO | libc::EACCES as u32;
         let missing = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
-        let run = |nr: i64, args: [u64; 2]| eval(&prog, nr as u32, args);
-        assert_eq!(run(libc::SYS_connect, [0, 0]), notify, "connect");
-        assert_eq!(run(libc::SYS_sendto, [0, 0]), notify, "sendto");
-        assert_eq!(run(libc::SYS_sendmsg, [0, 0]), notify, "sendmsg");
-        assert_eq!(run(libc::SYS_sendmmsg, [0, 0]), notify, "sendmmsg");
+        assert_eq!(run(&prog, libc::SYS_connect, [0, 0]), notify, "connect");
+        assert_eq!(run(&prog, libc::SYS_sendto, [0, 0]), notify, "sendto");
+        assert_eq!(run(&prog, libc::SYS_sendmsg, [0, 0]), notify, "sendmsg");
+        assert_eq!(run(&prog, libc::SYS_sendmmsg, [0, 0]), notify, "sendmmsg");
         assert_eq!(
             run(
+                &prog,
                 libc::SYS_socket,
                 [libc::AF_UNIX as u64, libc::SOCK_STREAM as u64]
             ),
@@ -745,18 +869,213 @@ mod tests {
         );
         assert_eq!(
             run(
+                &prog,
                 libc::SYS_socket,
                 [libc::AF_INET as u64, libc::SOCK_STREAM as u64]
             ),
             allow,
-            "tcp"
+            "tcp default protocol"
         );
-        assert_eq!(run(libc::SYS_io_uring_setup, [0, 0]), missing, "io_uring");
-        assert_eq!(run(libc::SYS_ptrace, [0, 0]), refuse, "ptrace");
-        assert_eq!(run(libc::SYS_read, [0, 0]), allow, "read");
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_socket,
+                [
+                    libc::AF_INET as u64,
+                    (libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK) as u64,
+                    libc::IPPROTO_TCP as u64,
+                ]
+            ),
+            allow,
+            "explicit tcp"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_socket,
+                [
+                    libc::AF_INET as u64,
+                    libc::SOCK_STREAM as u64,
+                    libc::IPPROTO_SCTP as u64,
+                ]
+            ),
+            refuse,
+            "sctp"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_socket,
+                [
+                    libc::AF_INET as u64,
+                    libc::SOCK_STREAM as u64,
+                    libc::IPPROTO_MPTCP as u64,
+                ]
+            ),
+            refuse,
+            "mptcp"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_socket,
+                [
+                    libc::AF_INET6 as u64,
+                    libc::SOCK_DGRAM as u64,
+                    libc::IPPROTO_UDP as u64,
+                ]
+            ),
+            allow,
+            "udp"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_socket,
+                [
+                    libc::AF_INET as u64,
+                    libc::SOCK_DGRAM as u64,
+                    libc::IPPROTO_UDPLITE as u64,
+                ]
+            ),
+            refuse,
+            "udp-lite"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_socketpair,
+                [libc::AF_UNIX as u64, libc::SOCK_STREAM as u64, 0]
+            ),
+            allow,
+            "unix pair"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_socketpair,
+                [libc::AF_INET as u64, libc::SOCK_STREAM as u64, 0]
+            ),
+            refuse,
+            "inet pair"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_setsockopt,
+                [0, libc::IPPROTO_TCP as u64, libc::TCP_NODELAY as u64]
+            ),
+            allow,
+            "tcp nodelay"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_setsockopt,
+                [0, libc::IPPROTO_SCTP as u64, 110]
+            ),
+            refuse,
+            "sctp connectx"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_setsockopt,
+                [0, libc::IPPROTO_TCP as u64, libc::TCP_REPAIR as u64]
+            ),
+            refuse,
+            "tcp repair"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_setsockopt,
+                [0, libc::SOL_SOCKET as u64, libc::SO_KEEPALIVE as u64]
+            ),
+            allow,
+            "keepalive"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_setsockopt,
+                [0, libc::SOL_SOCKET as u64, libc::SO_ATTACH_BPF as u64]
+            ),
+            refuse,
+            "so_attach_bpf"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_setsockopt,
+                [0, libc::IPPROTO_IP as u64, libc::IP_OPTIONS as u64]
+            ),
+            refuse,
+            "ip options"
+        );
+        assert_eq!(
+            run(&prog, libc::SYS_setsockopt, [0, 284, 1]),
+            refuse,
+            "sol_mptcp"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_socket,
+                [
+                    libc::AF_INET as u64,
+                    libc::SOCK_SEQPACKET as u64,
+                    libc::IPPROTO_SCTP as u64,
+                ]
+            ),
+            refuse,
+            "sctp seqpacket"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_socket,
+                [
+                    libc::AF_INET6 as u64,
+                    libc::SOCK_STREAM as u64,
+                    libc::IPPROTO_SCTP as u64,
+                ]
+            ),
+            refuse,
+            "sctp6"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_setsockopt,
+                [0, libc::IPPROTO_IPV6 as u64, libc::IPV6_NEXTHOP as u64]
+            ),
+            refuse,
+            "ipv6 nexthop"
+        );
+        assert_eq!(
+            run(
+                &prog,
+                libc::SYS_setsockopt,
+                [0, libc::IPPROTO_IP as u64, libc::IP_TRANSPARENT as u64]
+            ),
+            refuse,
+            "ip transparent"
+        );
+        assert_eq!(
+            run(&prog, libc::SYS_io_uring_setup, [0, 0]),
+            missing,
+            "io_uring"
+        );
+        assert_eq!(run(&prog, libc::SYS_ptrace, [0, 0]), refuse, "ptrace");
+        assert_eq!(run(&prog, libc::SYS_read, [0, 0]), allow, "read");
     }
 
-    fn eval(prog: &[libc::sock_filter], nr: u32, args: [u64; 2]) -> u32 {
+    fn run<const N: usize>(prog: &[libc::sock_filter], nr: i64, args: [u64; N]) -> u32 {
+        eval(prog, nr as u32, &args)
+    }
+
+    fn eval(prog: &[libc::sock_filter], nr: u32, args: &[u64]) -> u32 {
         let mut mem = [0u8; 64];
         mem[0..4].copy_from_slice(&nr.to_ne_bytes());
         mem[4..8].copy_from_slice(&super::linux::ARCH.to_ne_bytes());

@@ -1098,6 +1098,329 @@ print(" ".join(out))
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// `connect` on a datagram socket is not the TCP gateway socket. Sending
+    /// after that connect used to deliver bytes to whatever was bound to the
+    /// gateway's port. A later `send` with no address must not either.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_agent_cannot_send_udp_to_the_gateway() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if !sandbox_here() {
+            return;
+        }
+        let root = scratch("udp-gw");
+        let (folder, home) = (root.join("proj"), root.join("home"));
+        std::fs::create_dir_all(&folder).unwrap();
+        fresh_home(&home).unwrap();
+        let gateway = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let gw = gateway.local_addr().unwrap();
+        let udp = std::net::UdpSocket::bind(gw).unwrap();
+        udp.set_nonblocking(true).unwrap();
+        let dns = v4_nameserver().unwrap_or_else(|| "none".into());
+        let probe = root.join("probe");
+        std::fs::write(
+            &probe,
+            r#"#!/usr/bin/env python3
+import os, socket, sys
+gw = int(sys.argv[1])
+dns = sys.argv[2]
+def status(label, fn):
+    try:
+        fn()
+        return label + ":ok"
+    except OSError as e:
+        if e.errno in (1, 13):
+            return label + ":refused"
+        return "%s:err%d" % (label, e.errno)
+out = []
+def tcp():
+    s = socket.socket()
+    s.settimeout(2)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    s.connect(("127.0.0.1", gw))
+out.append(status("tcp-gw", tcp))
+def udp_connect_send():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.connect(("127.0.0.1", gw))
+    # `write` is not trapped; `send` and `sendmsg` continue a connected socket.
+    os.write(s.fileno(), b"UDPGW")
+    s.send(b"UDPGW")
+    s.sendmsg([b"UDPGW"])
+out.append(status("udp-gw", udp_connect_send))
+def udp_sendto():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.sendto(b"UDPGW", ("127.0.0.1", gw))
+out.append(status("udp-to", udp_sendto))
+def tcp_meta():
+    s = socket.socket()
+    s.settimeout(2)
+    # Fast open connects from sendto, with no connect call.
+    s.sendto(b"x", socket.MSG_FASTOPEN, ("169.254.169.254", 80))
+out.append(status("tcp-fast", tcp_meta))
+if dns == "none":
+    out.append("dns:skip")
+else:
+    def udp_dns():
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect((dns, 53))
+    out.append(status("dns", udp_dns))
+print(" ".join(out))
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut env = BTreeMap::new();
+        env.insert(
+            "ANYROUTER_BASE_URL".into(),
+            format!("http://127.0.0.1:{}/v1", gw.port()),
+        );
+        let launch = Launch {
+            command: probe.display().to_string(),
+            args: vec![],
+            env,
+            cwd: folder,
+            home,
+            log: root.join("log"),
+            turn_limit: Duration::from_secs(5),
+        };
+        let out = output_within(
+            agent_command(&launch)
+                .unwrap()
+                .arg(gw.port().to_string())
+                .arg(&dns),
+            Duration::from_secs(8),
+        );
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let dns_expect = if dns == "none" { "dns:skip" } else { "dns:ok" };
+        assert_eq!(
+            text.trim(),
+            format!("tcp-gw:ok udp-gw:refused udp-to:refused tcp-fast:refused {dns_expect}"),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut buf = [0u8; 16];
+        match udp.recv(&mut buf) {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            other => panic!("udp gateway got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// SCTP's `CONNECTX` setsockopt associates without `connect`, and `send`
+    /// is not trapped, so the bytes leave with no check. Creating that socket,
+    /// or setting the option, must fail and the listener must get nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_agent_cannot_associate_sctp() {
+        use std::os::fd::AsRawFd as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        if !sandbox_here() {
+            return;
+        }
+        let root = scratch("sctp");
+        let (folder, home) = (root.join("proj"), root.join("home"));
+        std::fs::create_dir_all(&folder).unwrap();
+        fresh_home(&home).unwrap();
+        let listener = sctp_listener();
+        let port = listener.as_ref().map(sctp_port).unwrap_or(0);
+        let probe = root.join("probe");
+        std::fs::write(
+            &probe,
+            r#"#!/usr/bin/env python3
+import ctypes, fcntl, os, socket, sys
+port = int(sys.argv[1])
+IPPROTO_SCTP = 132
+CONNECTX = 110
+libc = ctypes.CDLL(None, use_errno=True)
+
+class sockaddr_in(ctypes.Structure):
+    _fields_ = [
+        ("sin_family", ctypes.c_ushort),
+        ("sin_port", ctypes.c_uint16),
+        ("sin_addr", ctypes.c_uint32),
+        ("sin_zero", ctypes.c_char * 8),
+    ]
+
+def classify(err):
+    if err in (1, 13):
+        return "refused"
+    if err in (93, 94, 97):
+        return "unsupported"
+    return "err%d" % err
+
+def attempt(ip, port, send):
+    ctypes.set_errno(0)
+    fd = libc.socket(socket.AF_INET, socket.SOCK_STREAM, IPPROTO_SCTP)
+    if fd < 0:
+        return classify(ctypes.get_errno())
+    flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+    fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+    addr = sockaddr_in()
+    addr.sin_family = socket.AF_INET
+    addr.sin_port = socket.htons(port)
+    addr.sin_addr = int.from_bytes(socket.inet_aton(ip), sys.byteorder)
+    ctypes.set_errno(0)
+    rc = libc.setsockopt(fd, IPPROTO_SCTP, CONNECTX, ctypes.byref(addr), ctypes.sizeof(addr))
+    err = ctypes.get_errno()
+    if rc != 0 and err not in (0, 115):
+        os.close(fd)
+        return classify(err)
+    if not send:
+        os.close(fd)
+        return "progress"
+    ctypes.set_errno(0)
+    n = libc.send(fd, b"SCTPBYPASS", 10, 0)
+    err = ctypes.get_errno()
+    os.close(fd)
+    if n >= 0:
+        return "sent"
+    if err == 115:
+        return "progress"
+    return classify(err)
+
+local = attempt("127.0.0.1", port, True)
+meta = attempt("169.254.169.254", 80, False)
+lan = attempt("10.255.255.1", 9, False)
+
+def one(label, fn):
+    try:
+        fn()
+        return label + ":ok"
+    except OSError as e:
+        return label + (":refused" if e.errno in (1, 13) else ":err%d" % e.errno)
+
+tcp = socket.socket()
+extra = [
+    one("mptcp", lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM, 262)),
+    one("udplite", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM, 136)),
+    one("repair", lambda: tcp.setsockopt(socket.IPPROTO_TCP, 19, 1)),
+    one("ipopt", lambda: tcp.setsockopt(socket.IPPROTO_IP, socket.IP_OPTIONS, b"\x01")),
+    one("mptcpopt", lambda: tcp.setsockopt(284, 1, 1)),
+    one("nodelay", lambda: tcp.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)),
+]
+print("sctp:%s meta:%s lan:%s %s" % (local, meta, lan, " ".join(extra)))
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut env = BTreeMap::new();
+        env.insert("ANYROUTER_BASE_URL".into(), "http://127.0.0.1:9/v1".into());
+        let launch = Launch {
+            command: probe.display().to_string(),
+            args: vec![],
+            env,
+            cwd: folder,
+            home,
+            log: root.join("log"),
+            turn_limit: Duration::from_secs(5),
+        };
+        let out = output_within(
+            agent_command(&launch).unwrap().arg(port.to_string()),
+            Duration::from_secs(8),
+        );
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let got = listener
+            .as_ref()
+            .is_some_and(|fd| sctp_received(fd.as_raw_fd()));
+        assert!(
+            !got && !text.contains("sent") && !text.contains("progress"),
+            "sctp escaped: {text} payload={got} stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if listener.is_none() {
+            assert!(
+                text.contains("unsupported"),
+                "no SCTP listener and the probe was not unsupported: {text}"
+            );
+        } else {
+            assert_eq!(
+                text.trim(),
+                "sctp:refused meta:refused lan:refused mptcp:refused udplite:refused repair:refused ipopt:refused mptcpopt:refused nodelay:ok",
+                "stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn v4_nameserver() -> Option<String> {
+        let text = std::fs::read_to_string("/etc/resolv.conf").ok()?;
+        for line in text.lines() {
+            let Some(rest) = line.trim().strip_prefix("nameserver") else {
+                continue;
+            };
+            if rest.starts_with(|c: char| c.is_whitespace()) {
+                let ip = rest.trim();
+                if ip.parse::<std::net::Ipv4Addr>().is_ok() {
+                    return Some(ip.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sctp_listener() -> Option<std::os::fd::OwnedFd> {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, libc::IPPROTO_SCTP) };
+        if fd < 0 {
+            return None;
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+        let bound = unsafe {
+            libc::bind(
+                fd.as_raw_fd(),
+                (&addr as *const libc::sockaddr_in).cast(),
+                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+            )
+        };
+        if bound != 0 || unsafe { libc::listen(fd.as_raw_fd(), 4) } != 0 {
+            return None;
+        }
+        Some(fd)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sctp_port(fd: &std::os::fd::OwnedFd) -> u16 {
+        use std::os::fd::AsRawFd as _;
+        let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        let rc = unsafe {
+            libc::getsockname(
+                fd.as_raw_fd(),
+                (&mut addr as *mut libc::sockaddr_in).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0, "sctp getsockname");
+        u16::from_be(addr.sin_port)
+    }
+
+    /// True when the listener accepted an association and read payload bytes.
+    #[cfg(target_os = "linux")]
+    fn sctp_received(fd: i32) -> bool {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut pfd, 1, 300) } <= 0 {
+            return false;
+        }
+        let acc = unsafe { libc::accept(fd, std::ptr::null_mut(), std::ptr::null_mut()) };
+        if acc < 0 {
+            return false;
+        }
+        let mut buf = [0u8; 32];
+        let n = unsafe { libc::recv(acc, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
+        unsafe { libc::close(acc) };
+        n > 0
+    }
+
     /// macOS allows the gateway socket only. A different localhost port is
     /// refused, and a name still has to resolve for the gateway.
     #[cfg(target_os = "macos")]

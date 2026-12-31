@@ -28,7 +28,8 @@
 //! The kernel never runs the syscall with the agent's pointers, which is the
 //! race `SECCOMP_USER_NOTIF_FLAG_CONTINUE` cannot close. That flag is used only
 //! for `sendto` with a NULL destination: there is no address pointer, the peer
-//! was fixed by a `connect` already performed here, and `ptrace` is refused so
+//! was fixed by a `connect` already performed here, and that peer is read back
+//! and checked again (a UDP connect is not a TCP one). `ptrace` is refused so
 //! another thread cannot rewrite the saved registers. A further seccomp filter
 //! is refused too: a newer notify filter can `CONTINUE` over this one. Where
 //! the kernel cannot notify, [`notify_ok`] fails and no session starts.
@@ -615,26 +616,35 @@ fn on_connect(listener: i32, n: &Notif, policy: &Policy) -> Choice {
     };
     // Dissolving a UDP association: no destination. The copy's family is what
     // the kernel sees, so it cannot be swapped for a real address.
-    if u16::from_ne_bytes([buf[0], buf[1]]) == libc::AF_UNSPEC as u16 {
-        return do_connect(listener, n, &buf);
-    }
-    let Some(addr) = parse_sockaddr(&buf) else {
-        return Choice::Errno(libc::EACCES);
+    let unspec = u16::from_ne_bytes([buf[0], buf[1]]) == libc::AF_UNSPEC as u16;
+    let addr = if unspec {
+        None
+    } else {
+        let Some(addr) = parse_sockaddr(&buf) else {
+            return Choice::Errno(libc::EACCES);
+        };
+        Some(addr)
     };
-    if !policy.allows(addr, true) {
-        return Choice::Errno(libc::EACCES);
-    }
-    do_connect(listener, n, &buf)
-}
-
-#[cfg(target_os = "linux")]
-fn do_connect(listener: i32, n: &Notif, buf: &[u8]) -> Choice {
     if !id_live(listener, n.id) {
         return Choice::Drop;
     }
     let Some(sock) = dup_remote(n.pid, n.data.args[0] as i32) else {
         return Choice::Errno(libc::EACCES);
     };
+    // `allows(..., true)` is the TCP list. A datagram connect to that same
+    // port is a different socket and used to be allowed, then `send` ran
+    // with no second look. AF_UNSPEC dissolves a UDP association only; a
+    // stream socket must not skip the address check with a short header.
+    let Some(tcp) = ip_transport(std::os::fd::AsRawFd::as_raw_fd(&sock)) else {
+        return Choice::Errno(libc::EACCES);
+    };
+    if let Some(addr) = addr {
+        if !policy.allows(addr, tcp) {
+            return Choice::Errno(libc::EACCES);
+        }
+    } else if tcp {
+        return Choice::Errno(libc::EACCES);
+    }
     let rc = unsafe {
         libc::connect(
             std::os::fd::AsRawFd::as_raw_fd(&sock),
@@ -649,25 +659,30 @@ fn do_connect(listener: i32, n: &Notif, buf: &[u8]) -> Choice {
 fn on_sendto(listener: i32, n: &Notif, policy: &Policy) -> Choice {
     let dest = n.data.args[4];
     if dest == 0 {
-        // No address pointer. The peer is whatever connect already allowed,
-        // and ptrace (the way to rewrite the saved registers) is refused.
-        return Choice::Continue;
+        // No address pointer. The peer is whatever connect already allowed.
+        // Read it back: a UDP socket connected to the gateway port is not the
+        // TCP session, and ptrace cannot rewrite the saved registers.
+        if !id_live(listener, n.id) {
+            return Choice::Drop;
+        }
+        let Some(sock) = dup_remote(n.pid, n.data.args[0] as i32) else {
+            return Choice::Errno(libc::EACCES);
+        };
+        return match connected_send_ok(std::os::fd::AsRawFd::as_raw_fd(&sock), policy) {
+            Ok(()) => Choice::Continue,
+            Err(e) => Choice::Errno(e),
+        };
     }
     let len = n.data.args[2] as usize;
     if len > 65_536 {
         return Choice::Errno(libc::EMSGSIZE);
     }
-    // A destination is unconnected UDP. Only a resolver is allowed: the
-    // gateway is TCP, and UDP to its port is a different local socket.
     let Some(addr_buf) = read_addr(n.pid, dest, n.data.args[5] as usize) else {
         return Choice::Errno(libc::EACCES);
     };
     let Some(addr) = parse_sockaddr(&addr_buf) else {
         return Choice::Errno(libc::EACCES);
     };
-    if !policy.allows(addr, false) {
-        return Choice::Errno(libc::EACCES);
-    }
     let Some(payload) = read_exact(n.pid, n.data.args[1], len) else {
         return Choice::Errno(libc::EFAULT);
     };
@@ -677,6 +692,14 @@ fn on_sendto(listener: i32, n: &Notif, policy: &Policy) -> Choice {
     let Some(sock) = dup_remote(n.pid, n.data.args[0] as i32) else {
         return Choice::Errno(libc::EACCES);
     };
+    // TCP to the gateway (fast open) and UDP to a resolver. The other way
+    // around is a different local socket.
+    let Some(tcp) = ip_transport(std::os::fd::AsRawFd::as_raw_fd(&sock)) else {
+        return Choice::Errno(libc::EACCES);
+    };
+    if !policy.allows(addr, tcp) {
+        return Choice::Errno(libc::EACCES);
+    }
     let flags = (n.data.args[3] as i32) | libc::MSG_NOSIGNAL;
     let rc = unsafe {
         libc::sendto(
@@ -691,9 +714,11 @@ fn on_sendto(listener: i32, n: &Notif, policy: &Policy) -> Choice {
     syscall_result(rc)
 }
 
-/// A `sendmsg`/`sendmmsg` with a destination is DNS only, same as `sendto`.
-/// Ancillary data is refused: those fd numbers would be interpreted in the
-/// supervisor, not the agent.
+/// A `sendmsg`/`sendmmsg` with a destination is checked like `sendto`: TCP to
+/// the gateway or a resolver, UDP only to a resolver. No destination uses the
+/// connected peer, which must already be one of those. Ancillary data is
+/// refused: those fd numbers would be interpreted in the supervisor, not the
+/// agent.
 #[cfg(target_os = "linux")]
 fn on_sendmsg(listener: i32, n: &Notif, policy: &Policy, hdr: u64) -> Choice {
     const HDR: usize = 56;
@@ -714,10 +739,7 @@ fn on_sendmsg(listener: i32, n: &Notif, policy: &Policy, hdr: u64) -> Choice {
         let Some(buf) = read_addr(n.pid, name, name_len) else {
             return Choice::Errno(libc::EACCES);
         };
-        let Some(addr) = parse_sockaddr(&buf) else {
-            return Choice::Errno(libc::EACCES);
-        };
-        if !policy.allows(addr, false) {
+        if parse_sockaddr(&buf).is_none() {
             return Choice::Errno(libc::EACCES);
         }
         Some(buf)
@@ -731,6 +753,20 @@ fn on_sendmsg(listener: i32, n: &Notif, policy: &Policy, hdr: u64) -> Choice {
     let Some(sock) = dup_remote(n.pid, n.data.args[0] as i32) else {
         return Choice::Errno(libc::EACCES);
     };
+    let raw = std::os::fd::AsRawFd::as_raw_fd(&sock);
+    if let Some(buf) = &addr_buf {
+        let Some(addr) = parse_sockaddr(buf) else {
+            return Choice::Errno(libc::EACCES);
+        };
+        let Some(tcp) = ip_transport(raw) else {
+            return Choice::Errno(libc::EACCES);
+        };
+        if !policy.allows(addr, tcp) {
+            return Choice::Errno(libc::EACCES);
+        }
+    } else if let Err(e) = connected_send_ok(raw, policy) {
+        return Choice::Errno(e);
+    }
     let mut addr_owned = addr_buf;
     let mut iov: Vec<libc::iovec> = parts
         .iter()
@@ -800,6 +836,95 @@ fn syscall_result(rc: isize) -> Choice {
         )
     }
 }
+
+/// `Some(true)` is TCP, `Some(false)` is UDP. `SO_PROTOCOL` is the real
+/// number even when `socket` was passed 0. Anything else, including a Unix
+/// socketpair, is `None`.
+#[cfg(target_os = "linux")]
+fn ip_transport(fd: i32) -> Option<bool> {
+    let ty = sock_int(fd, libc::SO_TYPE)?;
+    let proto = sock_int(fd, libc::SO_PROTOCOL)?;
+    match (ty, proto) {
+        (t, libc::IPPROTO_TCP) if t == libc::SOCK_STREAM => Some(true),
+        (t, libc::IPPROTO_UDP) if t == libc::SOCK_DGRAM => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn sock_int(fd: i32, name: i32) -> Option<i32> {
+    let mut val: i32 = 0;
+    let mut len = std::mem::size_of::<i32>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            name,
+            (&mut val as *mut i32).cast(),
+            &mut len,
+        )
+    };
+    if rc == 0 {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn unix_socket(fd: i32) -> bool {
+    sock_int(fd, libc::SO_DOMAIN) == Some(libc::AF_UNIX)
+}
+
+#[cfg(target_os = "linux")]
+enum Peer {
+    /// Not connected. The kernel will reject a send, which is not an escape.
+    None,
+    Ip(SocketAddr),
+    /// Unreadable, or not an IP address on a socket that claimed to be one.
+    Bad,
+}
+
+#[cfg(target_os = "linux")]
+fn peer_addr(fd: i32) -> Peer {
+    let mut buf = [0u8; 128];
+    let mut len = buf.len() as libc::socklen_t;
+    let rc = unsafe { libc::getpeername(fd, buf.as_mut_ptr().cast(), &mut len) };
+    if rc != 0 {
+        return if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOTCONN) {
+            Peer::None
+        } else {
+            Peer::Bad
+        };
+    }
+    let n = len as usize;
+    if n > buf.len() {
+        return Peer::Bad;
+    }
+    match parse_sockaddr(&buf[..n]) {
+        Some(addr) => Peer::Ip(addr),
+        None => Peer::Bad,
+    }
+}
+
+/// A send with no destination uses the connected peer. That peer has to be
+/// one this policy allows for the socket's real type. A Unix socketpair has
+/// no IP peer; it never leaves the sandbox.
+#[cfg(target_os = "linux")]
+fn connected_send_ok(fd: i32, policy: &Policy) -> Result<(), i32> {
+    if let Some(tcp) = ip_transport(fd) {
+        return match peer_addr(fd) {
+            Peer::None => Ok(()),
+            Peer::Ip(addr) if policy.allows(addr, tcp) => Ok(()),
+            Peer::Ip(_) | Peer::Bad => Err(libc::EACCES),
+        };
+    }
+    if unix_socket(fd) {
+        Ok(())
+    } else {
+        Err(libc::EACCES)
+    }
+}
 #[cfg(target_os = "linux")]
 fn read_addr(tid: u32, ptr: u64, len: usize) -> Option<Vec<u8>> {
     if ptr == 0 || !(4..=128).contains(&len) {
@@ -810,6 +935,10 @@ fn read_addr(tid: u32, ptr: u64, len: usize) -> Option<Vec<u8>> {
 
 #[cfg(target_os = "linux")]
 fn read_exact(tid: u32, ptr: u64, len: usize) -> Option<Vec<u8>> {
+    // A length past this cap is a bug in the caller. Refuse it before allocating.
+    if len > 65_536 {
+        return None;
+    }
     if ptr == 0 && len == 0 {
         return Some(Vec::new());
     }
@@ -854,6 +983,19 @@ fn write_exact(tid: u32, addr: u64, buf: &[u8]) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+/// Add one iovec length to the running total, or refuse. The check has to
+/// happen before the add: in a release build `total += len` wraps, the cap
+/// then passes, and `read_exact` allocates the wrapped length.
+fn iov_budget(total: usize, len: usize) -> Option<usize> {
+    let next = total.checked_add(len)?;
+    if next > 65_536 {
+        None
+    } else {
+        Some(next)
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn read_iov(tid: u32, ptr: u64, n: usize) -> Option<Vec<Vec<u8>>> {
     let mut out = Vec::with_capacity(n);
     let mut total = 0usize;
@@ -864,10 +1006,7 @@ fn read_iov(tid: u32, ptr: u64, n: usize) -> Option<Vec<Vec<u8>>> {
         }
         let base = u64_at(&ent, 0);
         let len = u64_at(&ent, 8) as usize;
-        total += len;
-        if total > 65_536 {
-            return None;
-        }
+        total = iov_budget(total, len)?;
         out.push(read_exact(tid, base, len)?);
     }
     Some(out)
@@ -1000,6 +1139,17 @@ mod tests {
         assert!(text.contains("(allow network-outbound (remote udp \"192.0.2.53:53\"))\n"));
         assert!(text.contains("(allow network-outbound (remote tcp \"192.0.2.53:53\"))\n"));
         assert!(!text.contains("\"*:*\""));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_iov_length_cannot_wrap_past_the_cap() {
+        assert_eq!(iov_budget(0, 0), Some(0));
+        assert_eq!(iov_budget(0, 65_536), Some(65_536));
+        assert_eq!(iov_budget(0, 65_537), None);
+        assert_eq!(iov_budget(65_536, 1), None);
+        assert_eq!(iov_budget(100, usize::MAX - 50), None);
+        assert_eq!(iov_budget(usize::MAX, 1), None);
     }
 
     #[test]
