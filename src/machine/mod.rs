@@ -40,6 +40,7 @@
 
 #![cfg(all(feature = "native", unix))]
 
+mod adapter;
 mod confine;
 mod daemon;
 mod session;
@@ -48,10 +49,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-
-/// Agents this step can drive, with the argv after the agent's own binary.
-/// Only agents tested to ask before edits and shell commands belong here.
-pub(crate) const AGENTS: &[(&str, &[&str])] = &[("fx", &["acp", "--ask"])];
 
 pub(crate) const TOKEN_PREFIX: &str = "mt_";
 const TOKEN_ENV: &str = "ANYR_MACHINE_TOKEN";
@@ -63,11 +60,15 @@ const FOLDER_NAME_MAX: usize = 40;
 
 const USAGE: &str = "Usage:
   anyr machine                         Show what is shared and whether it is paired
-  anyr machine allow <name> <path> <agent>…  Share a folder with these agents (fx)
+  anyr machine allow <name> <path> <agent>…  Share a folder with these agents (fx, claude, codex, opencode)
   anyr machine deny <name>             Stop sharing a folder
   anyr machine pair [machine name]     Pair this computer with your account
   anyr machine unpair                  Revoke this computer's machine token
-  anyr machine start [--model <id>]    Connect and run sessions (foreground)";
+  anyr machine start [--model <id>]    Connect and run sessions (foreground)
+  anyr machine sessions                List sessions of the running daemon
+  anyr machine output <session> [after]  Read a session's output
+  anyr machine send <session> <text>   Send input to a running session
+  anyr machine stop <session>          Stop a running session";
 
 pub fn run(
     parsed: &crate::parse::ParsedArgs,
@@ -85,6 +86,11 @@ pub fn run(
         ["pair", name] => pair(&path, parsed, env, Some(name)),
         ["unpair"] => unpair(&path, parsed, env),
         ["start"] => daemon::run(&path, parsed, env),
+        ["sessions"] => list_sessions(&path),
+        ["output", id] => read_output(&path, id, None),
+        ["output", id, after] => read_output(&path, id, Some(after)),
+        ["send", id, text @ ..] if !text.is_empty() => send_input(&path, id, &text.join(" ")),
+        ["stop", id] => stop_session(&path, id),
         _ => Err(crate::exit::tag(crate::exit::USAGE, USAGE)),
     })
 }
@@ -206,7 +212,7 @@ fn valid_folder_name(name: &str) -> bool {
 }
 
 fn known_agent(name: &str) -> bool {
-    AGENTS.iter().any(|(a, _)| *a == name)
+    adapter::get(name).is_some()
 }
 
 fn allow(path: &Path, name: &str, folder: &str, agents: &[&str]) -> Result<i32, String> {
@@ -218,7 +224,7 @@ fn allow(path: &Path, name: &str, folder: &str, agents: &[&str]) -> Result<i32, 
     }
     for a in agents {
         if !known_agent(a) {
-            let names: Vec<&str> = AGENTS.iter().map(|(n, _)| *n).collect();
+            let names = adapter::names();
             return Err(crate::exit::tag(
                 crate::exit::USAGE,
                 format!(
@@ -581,6 +587,117 @@ fn unpair(
     Ok(0)
 }
 
+fn not_running() -> String {
+    let bin = crate::help::invoked_bin();
+    format!("anyr machine is not running. Start it with `{bin} machine start`.")
+}
+
+fn socket_path(policy: &Path) -> PathBuf {
+    policy
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("machine")
+        .join("control.sock")
+}
+
+/// One call to the running daemon, over the local socket. The same methods the
+/// cloud sends on the WebSocket.
+fn call_daemon(policy: &Path, method: &str, params: Value) -> Result<Value, String> {
+    use std::io::{BufRead as _, Write as _};
+    let path = socket_path(policy);
+    let mut stream = std::os::unix::net::UnixStream::connect(&path).map_err(|_| not_running())?;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+    let frame = json!({ "type": "call", "id": "local", "method": method, "params": params });
+    writeln!(stream, "{frame}")
+        .map_err(|e| format!("could not talk to the running anyr machine: {e}"))?;
+    let mut line = String::new();
+    std::io::BufReader::new(&stream)
+        .read_line(&mut line)
+        .map_err(|e| format!("could not talk to the running anyr machine: {e}"))?;
+    if line.is_empty() {
+        return Err("the running anyr machine closed the connection".into());
+    }
+    let v: Value = serde_json::from_str(&line)
+        .map_err(|_| "the running anyr machine sent a bad reply".to_string())?;
+    if v["ok"] == true {
+        Ok(v["result"].clone())
+    } else {
+        Err(v["error"]["message"]
+            .as_str()
+            .unwrap_or("the machine refused")
+            .to_string())
+    }
+}
+
+fn list_sessions(policy: &Path) -> Result<i32, String> {
+    let result = call_daemon(policy, "session.list", json!({}))?;
+    let sessions = result["sessions"].as_array().cloned().unwrap_or_default();
+    if sessions.is_empty() {
+        println!("No sessions.");
+        return Ok(0);
+    }
+    for s in sessions {
+        println!(
+            "{}  {}  {}  {}",
+            s["sessionId"].as_str().unwrap_or(""),
+            s["agent"].as_str().unwrap_or(""),
+            s["folder"].as_str().unwrap_or(""),
+            s["state"].as_str().unwrap_or("")
+        );
+    }
+    Ok(0)
+}
+
+fn read_output(policy: &Path, id: &str, after: Option<&str>) -> Result<i32, String> {
+    let after = match after {
+        None => 0,
+        Some(s) => s.parse::<u64>().map_err(|_| {
+            crate::exit::tag(crate::exit::USAGE, format!("after \"{s}\" is not a number"))
+        })?,
+    };
+    let result = call_daemon(
+        policy,
+        "session.get",
+        json!({ "sessionId": id, "after": after }),
+    )?;
+    let events = result["events"].as_array().cloned().unwrap_or_default();
+    if events.is_empty() {
+        println!("state {}", result["state"].as_str().unwrap_or("unknown"));
+        return Ok(0);
+    }
+    for ev in events {
+        match ev["kind"].as_str() {
+            Some("message") => println!("{}", ev["text"].as_str().unwrap_or("")),
+            Some("permission") => {
+                println!("refused {}", ev["title"].as_str().unwrap_or("a tool"))
+            }
+            Some("state") => println!("state {}", ev["state"].as_str().unwrap_or("")),
+            Some(kind) => println!("{kind}"),
+            None => {}
+        }
+    }
+    Ok(0)
+}
+
+fn send_input(policy: &Path, id: &str, text: &str) -> Result<i32, String> {
+    call_daemon(
+        policy,
+        "session.prompt",
+        json!({ "sessionId": id, "prompt": text }),
+    )?;
+    println!("Queued input for {id}.");
+    Ok(0)
+}
+
+fn stop_session(policy: &Path, id: &str) -> Result<i32, String> {
+    let result = call_daemon(policy, "session.stop", json!({ "sessionId": id }))?;
+    println!(
+        "Stop requested for {id} ({}).",
+        result["state"].as_str().unwrap_or("unknown")
+    );
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,7 +715,10 @@ mod tests {
     #[test]
     fn only_tested_agents_are_known() {
         assert!(known_agent("fx"));
-        assert!(!known_agent("claude"));
+        assert!(known_agent("claude"));
+        assert!(known_agent("codex"));
+        assert!(known_agent("opencode"));
+        assert!(!known_agent("nope"));
         assert!(!known_agent("fx --yolo"));
     }
 
@@ -654,8 +774,32 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        assert!(allow(&path, "x", real.to_str().unwrap(), &["claude"]).is_err());
+        assert!(allow(&path, "x", real.to_str().unwrap(), &["claude"]).is_ok());
+        assert!(allow(&path, "x", real.to_str().unwrap(), &["nope"]).is_err());
         deny(&path, "proj").unwrap();
-        assert!(Policy::load(&path).unwrap().folders.is_empty());
+        let left = Policy::load(&path).unwrap();
+        assert_eq!(left.folders.len(), 1);
+        assert_eq!(left.folders[0].name, "x");
+        assert_eq!(left.folders[0].agents, vec!["claude".to_string()]);
+        assert!(allow(&path, "x", real.to_str().unwrap(), &["fx", "fx"]).is_ok());
+        assert_eq!(
+            Policy::load(&path).unwrap().folders[0].agents,
+            vec!["fx".to_string()]
+        );
+    }
+
+    #[test]
+    fn control_commands_need_a_running_daemon_or_their_arguments() {
+        let dir = crate::test_dir::TestDir::new("machine-ctl");
+        let env = BTreeMap::from([("ANYROUTER_HOME".into(), dir.display().to_string())]);
+        let parsed = crate::parse::parse_cli_args(["machine", "sessions"]).unwrap();
+        let err = run(&parsed, &env).unwrap_err();
+        assert!(err.contains("not running"), "{err}");
+        let parsed = crate::parse::parse_cli_args(["machine", "send", "ms_x"]).unwrap();
+        let err = run(&parsed, &env).unwrap_err();
+        assert!(err.contains("Usage"), "{err}");
+        let parsed = crate::parse::parse_cli_args(["machine", "output", "ms_x", "nope"]).unwrap();
+        let err = run(&parsed, &env).unwrap_err();
+        assert!(err.contains("not a number"), "{err}");
     }
 }

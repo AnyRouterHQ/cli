@@ -144,6 +144,10 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
             ("pair", "Pair this computer"),
             ("unpair", "Revoke this computer's machine token"),
             ("start", "Connect and run tasks (foreground)"),
+            ("sessions", "List sessions of the running daemon"),
+            ("output", "Read a session's output"),
+            ("send", "Send input to a running session"),
+            ("stop", "Stop a running session"),
         ],
         "relay" => &[
             ("start", "Serve local models (--detach for background)"),

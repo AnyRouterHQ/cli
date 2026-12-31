@@ -18,8 +18,9 @@ use serde_json::{json, Value};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::Message;
 
+use super::adapter;
 use super::session::{self, Launch, Record, Shared, State};
-use super::{Policy, AGENTS};
+use super::Policy;
 
 type Ws = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
 
@@ -45,6 +46,12 @@ struct Daemon<'a> {
     env: &'a BTreeMap<String, String>,
     sessions: Vec<Shared>,
     turn_limit: Duration,
+    ctrl_rx: std::sync::mpsc::Receiver<CtrlReq>,
+}
+
+struct CtrlReq {
+    raw: String,
+    reply: std::sync::mpsc::Sender<String>,
 }
 
 pub(super) fn run(
@@ -80,6 +87,8 @@ pub(super) fn run(
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
     }
+    let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel();
+    listen_local(&log_dir, ctrl_tx)?;
     let mut d = Daemon {
         policy_path: policy_path.to_path_buf(),
         log_dir,
@@ -87,6 +96,7 @@ pub(super) fn run(
         env,
         sessions: Vec::new(),
         turn_limit,
+        ctrl_rx,
     };
     println!(
         "Machine {} sharing {} folder(s); edits and commands are refused. Ctrl-C stops it and every session.",
@@ -138,6 +148,7 @@ impl Daemon<'_> {
             }
             let until = Instant::now() + backoff;
             while Instant::now() < until && !STOP.load(Ordering::SeqCst) {
+                self.drain_control();
                 std::thread::sleep(Duration::from_millis(100));
             }
             backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -152,6 +163,7 @@ impl Daemon<'_> {
         }
         let mut last_ping = Instant::now();
         loop {
+            self.drain_control();
             if STOP.load(Ordering::SeqCst) {
                 return End::Stop;
             }
@@ -208,7 +220,7 @@ impl Daemon<'_> {
         json!({
             "type": "hello",
             "version": env!("CARGO_PKG_VERSION"),
-            "agents": AGENTS.iter().map(|(a, _)| *a).collect::<Vec<_>>(),
+            "agents": adapter::names(),
             "folders": folders,
             "sessions": sessions,
         })
@@ -227,7 +239,9 @@ impl Daemon<'_> {
         let method = v["method"].as_str().unwrap_or("");
         let out = match method {
             "session.start" => self.start(&v["params"]),
+            "session.list" => self.list(),
             "session.get" => self.get(&v["params"]),
+            "session.prompt" => self.prompt(&v["params"]),
             "session.stop" => self.stop(&v["params"]),
             "machine.info" => Ok(self.hello()),
             _ => Err(("unknown_method", format!("unknown method {method}"))),
@@ -294,10 +308,7 @@ impl Daemon<'_> {
                 format!("agent \"{agent}\" is not allowed in \"{folder}\""),
             ));
         }
-        let argv = AGENTS
-            .iter()
-            .find(|(a, _)| *a == agent)
-            .map(|(_, argv)| *argv)
+        let spec = adapter::get(agent)
             .ok_or(("not_allowed", format!("agent \"{agent}\" is not supported")))?;
         // A folder swapped for a symlink since `allow` is refused.
         let real = std::fs::canonicalize(&f.path).map_err(|_| {
@@ -327,13 +338,31 @@ impl Daemon<'_> {
         }
         let hosted =
             crate::hosted::session(agent, self.parsed, self.env).map_err(|e| ("agent", e))?;
-        let command = crate::hosted::agent_path(agent, &hosted.command, self.env)
+        let real_bin = crate::hosted::agent_path(agent, &hosted.command, self.env)
             .map_err(|e| ("agent", e))?;
-        let mut args = hosted.args.clone();
-        args.extend(argv.iter().map(|s| s.to_string()));
+        let command = match spec.acp_bin {
+            Some(bin) => crate::install::find_on_path(bin).ok_or((
+                "agent",
+                format!("\"{bin}\" is not on PATH, so {agent} cannot be driven"),
+            ))?,
+            None => real_bin.clone(),
+        };
+        let mut args = Vec::new();
+        if spec.name == "fx" {
+            args.extend(hosted.args);
+        }
+        args.extend(spec.args.iter().map(|s| (*s).to_string()));
         let id = new_id();
-        let agent_env = hosted.env;
-        let home = self.log_dir.join("fx-home");
+        let mut agent_env = hosted.env;
+        if let Some(var) = spec.agent_env {
+            agent_env.insert(var.to_string(), real_bin);
+        }
+        adapter::lock(agent, &mut agent_env);
+        let home = if agent == "fx" {
+            self.log_dir.join("fx-home")
+        } else {
+            self.log_dir.join(format!("{agent}-home"))
+        };
         session::fresh_home(&home).map_err(|e| ("agent", e))?;
         if agent == "fx" {
             let base_url = agent_env
@@ -350,6 +379,8 @@ impl Daemon<'_> {
             home,
             log: self.log_dir.join(format!("{id}.log")),
             turn_limit: self.turn_limit,
+            agent: agent.to_string(),
+            mode: spec.mode.map(str::to_string),
         };
         let rec: Shared = Arc::new(Mutex::new(Record::new(
             id.clone(),
@@ -396,6 +427,39 @@ impl Daemon<'_> {
         Ok(out)
     }
 
+    fn list(&self) -> Result<Value, (&'static str, String)> {
+        let sessions: Vec<Value> = self
+            .sessions
+            .iter()
+            .map(|s| s.lock().unwrap().summary())
+            .collect();
+        Ok(json!({ "sessions": sessions }))
+    }
+
+    fn prompt(&mut self, p: &Value) -> Result<Value, (&'static str, String)> {
+        let id = p["sessionId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= MAX_ID)
+            .ok_or((
+                "bad_request",
+                "sessionId is missing or too long".to_string(),
+            ))?;
+        let text = p["prompt"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= MAX_PROMPT)
+            .ok_or(("bad_request", "prompt is missing or too long".to_string()))?;
+        let s = self
+            .find(id)
+            .ok_or(("not_found", format!("no session {id}")))?;
+        session::enqueue(&s, text)?;
+        println!("Session {id}: input queued.");
+        self.log(json!({ "method": "session.prompt", "sessionId": id, "prompt": text }));
+        let summary = s.lock().unwrap().summary();
+        Ok(summary)
+    }
+
     fn stop(&mut self, p: &Value) -> Result<Value, (&'static str, String)> {
         let id = p["sessionId"].as_str().unwrap_or("");
         let s = self
@@ -437,6 +501,18 @@ impl Daemon<'_> {
         }
     }
 
+    fn drain_control(&mut self) {
+        while let Ok(req) = self.ctrl_rx.try_recv() {
+            let reply = self.on_frame(&req.raw).unwrap_or_else(|| {
+                json!({
+                    "type": "reply", "id": "", "ok": false,
+                    "error": { "code": "bad_request", "message": "not a call" },
+                })
+            });
+            let _ = req.reply.send(reply.to_string());
+        }
+    }
+
     /// Full local record of what was asked, including the prompt.
     fn log(&self, mut line: Value) {
         use std::io::Write as _;
@@ -451,6 +527,67 @@ impl Daemon<'_> {
             let _ = writeln!(f, "{line}");
         }
     }
+}
+
+fn control_socket(log_dir: &Path) -> PathBuf {
+    log_dir.join("control.sock")
+}
+
+/// Local control for `anyr machine sessions|output|send|stop`. One JSON line in,
+/// one reply line out, the same call frames the cloud sends.
+fn listen_local(log_dir: &Path, tx: std::sync::mpsc::Sender<CtrlReq>) -> Result<(), String> {
+    use std::io::{BufRead as _, Write as _};
+    use std::os::unix::net::UnixListener;
+    let path = control_socket(log_dir);
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path)
+        .map_err(|e| format!("could not listen on {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("could not listen on {}: {e}", path.display()))?;
+    std::thread::spawn(move || {
+        while !STOP.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let tx = tx.clone();
+                    std::thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                        let mut line = String::new();
+                        let Ok(dup) = stream.try_clone() else {
+                            return;
+                        };
+                        if std::io::BufReader::new(dup).read_line(&mut line).is_err() {
+                            return;
+                        }
+                        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+                        if tx
+                            .send(CtrlReq {
+                                raw: line,
+                                reply: reply_tx,
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        let Ok(reply) = reply_rx.recv_timeout(Duration::from_secs(10)) else {
+                            return;
+                        };
+                        let _ = writeln!(stream, "{reply}");
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(())
 }
 
 fn new_id() -> String {
@@ -537,6 +674,49 @@ mod tests {
         let a = new_id();
         assert!(a.starts_with("ms_") && a.len() == 27);
         assert_ne!(a, new_id());
+    }
+
+    #[test]
+    fn list_get_prompt_and_unknown_methods_answer() {
+        let env = BTreeMap::new();
+        let parsed = crate::parse::parse_cli_args(["anyr", "machine", "start"]).unwrap();
+        let dir = crate::test_dir::TestDir::new("machine-frames");
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut d = Daemon {
+            policy_path: dir.join("machine.json"),
+            log_dir: dir.join("machine"),
+            parsed: &parsed,
+            env: &env,
+            sessions: Vec::new(),
+            turn_limit: session::TURN_LIMIT,
+            ctrl_rx: rx,
+        };
+        let mut frame = |method: &str, params: &str| {
+            d.on_frame(&format!(
+                r#"{{"type":"call","id":"1","method":"{method}","params":{params}}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(frame("nope", "{}")["error"]["code"], "unknown_method");
+        let list = frame("session.list", "{}");
+        assert_eq!(list["ok"], true);
+        assert!(list["result"]["sessions"].as_array().unwrap().is_empty());
+        assert_eq!(
+            frame("session.get", r#"{"sessionId":"ms_x"}"#)["error"]["code"],
+            "not_found"
+        );
+        assert_eq!(
+            frame("session.stop", r#"{"sessionId":"ms_x"}"#)["error"]["code"],
+            "not_found"
+        );
+        assert_eq!(
+            frame("session.prompt", "{}")["error"]["code"],
+            "bad_request"
+        );
+        assert_eq!(
+            frame("session.prompt", r#"{"sessionId":"ms_x","prompt":"hi"}"#)["error"]["code"],
+            "not_found"
+        );
     }
 
     #[test]

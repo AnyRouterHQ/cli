@@ -648,8 +648,24 @@ anyr machine deny app                  # stop sharing it
 `ANYROUTER_BASE_URL`, the account's `base_url`). The pairing belongs to that
 server: `start` and `unpair` refuse to use it with another.
 
-Your AnyRouter tools can then run fx in a shared folder, one task at a time.
-It starts in ask mode and every edit or shell command it asks for is refused;
+Your AnyRouter tools can then run an agent in a shared folder, one task at a time.
+The agents are fx (`fx acp --ask`), Claude Code (its ACP adapter, plan mode),
+Codex (its ACP adapter, read-only sandbox) and opencode (`opencode acp`, never
+`--auto`). Claude and Codex need `claude-agent-acp` and `codex-acp` on `PATH`.
+
+While `anyr machine start` is running, this computer can also drive the session:
+
+```bash
+anyr machine sessions
+anyr machine output <session>
+anyr machine send <session> more input
+anyr machine stop <session>
+```
+
+`send` queues the next turn. It is refused once the session has finished. A turn
+that is still running is not interrupted by it.
+
+Every agent starts read-only, and every edit or shell command it asks for is refused;
 its web tools are off. It reads without asking, so it runs in an OS sandbox
 (Landlock on Linux 6.2+, `sandbox-exec` on macOS) that lets it read:
 

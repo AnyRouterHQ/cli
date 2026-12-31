@@ -9,7 +9,7 @@
 //! numbered events the cloud reads with a cursor; chunks are joined so a
 //! caller does not page through one event per token.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -82,6 +82,10 @@ pub(crate) struct Record {
     pub dropped: u64,
     pub stop_requested: bool,
     pub pgid: Option<i32>,
+    /// Follow-up prompts sent while a turn is still running.
+    queue: VecDeque<String>,
+    /// ACP mode set once, before the first prompt. None for agents with no mode.
+    mode: Option<String>,
 }
 
 impl Record {
@@ -100,6 +104,8 @@ impl Record {
             dropped: 0,
             stop_requested: false,
             pgid: None,
+            queue: VecDeque::new(),
+            mode: None,
         }
     }
 
@@ -204,6 +210,10 @@ pub(crate) struct Launch {
     pub home: PathBuf,
     pub log: PathBuf,
     pub turn_limit: Duration,
+    /// Which agent this is. Only fx takes `FX_PERMISSION_MODE`.
+    pub agent: String,
+    /// ACP mode set before the first prompt, when the agent has one.
+    pub mode: Option<String>,
 }
 
 pub(crate) type Shared = Arc<Mutex<Record>>;
@@ -228,7 +238,8 @@ pub(crate) fn spawn(launch: Launch, prompt: String, rec: Shared) -> Result<(), S
     }
     let cwd = launch.cwd.display().to_string();
     let limit = launch.turn_limit;
-    std::thread::spawn(move || drive(child, stdin, rx, rec, &cwd, &prompt, limit));
+    rec.lock().unwrap().mode = launch.mode.clone();
+    std::thread::spawn(move || drive(child, stdin, rx, rec, &cwd, prompt, limit));
     Ok(())
 }
 
@@ -253,8 +264,10 @@ fn agent_command(launch: &Launch) -> Result<Command, String> {
             .filter(|(k, _)| !SCRUB_ENV.contains(&k.as_str())),
     );
     cmd.env("HOME", &launch.home)
-        .env("TMPDIR", launch.home.join("tmp"))
-        .env("FX_PERMISSION_MODE", "ask");
+        .env("TMPDIR", launch.home.join("tmp"));
+    if launch.agent == "fx" {
+        cmd.env("FX_PERMISSION_MODE", "ask");
+    }
     Ok(cmd)
 }
 
@@ -507,15 +520,47 @@ fn request(stdin: &Mutex<ChildStdin>, id: u64, method: &str, params: Value) -> R
     )
 }
 
+/// Queue `text` for the next turn. Refused once the session has finished.
+pub(crate) fn enqueue(rec: &Shared, text: &str) -> Result<(), (&'static str, String)> {
+    let mut r = rec.lock().unwrap();
+    if !r.state.active() {
+        return Err((
+            "not_running",
+            format!(
+                "session {} is {}, so it takes no input",
+                r.id,
+                r.state.name()
+            ),
+        ));
+    }
+    r.queue.push_back(text.to_string());
+    Ok(())
+}
+
+/// The next queued prompt, or finish the session when there is none. The check
+/// and the finish share the lock, so a prompt cannot land in between and be lost.
+fn follow_or_finish(rec: &Shared, stop_reason: Option<String>) -> Result<Option<String>, String> {
+    let mut r = rec.lock().unwrap();
+    if r.stop_requested {
+        return Err("stopped".into());
+    }
+    if let Some(next) = r.queue.pop_front() {
+        return Ok(Some(next));
+    }
+    r.finish(State::Done, stop_reason, None);
+    Ok(None)
+}
+
 fn drive(
     mut child: Child,
     stdin: Arc<Mutex<ChildStdin>>,
     rx: Receiver<Msg>,
     rec: Shared,
     cwd: &str,
-    prompt: &str,
+    mut prompt: String,
     turn_limit: Duration,
 ) {
+    let mode = rec.lock().unwrap().mode.clone();
     let result = (|| -> Result<Value, String> {
         request(
             &stdin,
@@ -540,34 +585,57 @@ fn drive(
             .ok_or("the agent gave no session id")?
             .to_string();
         rec.lock().unwrap().state = State::Running;
-        request(
-            &stdin,
-            3,
-            "session/prompt",
-            json!({
-                "sessionId": sid, "prompt": [{ "type": "text", "text": prompt }],
-            }),
-        )?;
-        match wait_for(&rx, 3, turn_limit, Some(&rec)) {
-            Err(e) if e == "stopped" || e == "timeout" => {
-                let _ = send(
-                    &stdin,
-                    &json!({
-                        "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": sid },
-                    }),
-                );
-                let _ = wait_for(&rx, 3, STOP_GRACE, None);
-                Err(e)
+        let mut rpc = 3u64;
+        if let Some(mode) = mode {
+            request(
+                &stdin,
+                rpc,
+                "session/set_mode",
+                json!({ "sessionId": sid, "modeId": mode }),
+            )?;
+            wait_for(&rx, rpc, HANDSHAKE_LIMIT, Some(&rec))?;
+            rpc += 1;
+        }
+        loop {
+            let id = rpc;
+            rpc += 1;
+            request(
+                &stdin,
+                id,
+                "session/prompt",
+                json!({
+                    "sessionId": sid, "prompt": [{ "type": "text", "text": prompt }],
+                }),
+            )?;
+            match wait_for(&rx, id, turn_limit, Some(&rec)) {
+                Err(e) if e == "stopped" || e == "timeout" => {
+                    let _ = send(
+                        &stdin,
+                        &json!({
+                            "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": sid },
+                        }),
+                    );
+                    let _ = wait_for(&rx, id, STOP_GRACE, None);
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+                Ok(v) => {
+                    let reason = v["stopReason"].as_str().map(String::from);
+                    match follow_or_finish(&rec, reason)? {
+                        Some(next) => prompt = next,
+                        None => return Ok(v),
+                    }
+                }
             }
-            other => other,
         }
     })();
     {
         let mut r = rec.lock().unwrap();
         match result {
-            Ok(v) => {
-                let reason = v["stopReason"].as_str().map(String::from);
-                r.finish(State::Done, reason, None);
+            Ok(_) => {
+                if r.state.active() {
+                    r.finish(State::Done, None, None);
+                }
             }
             Err(e) if e == "stopped" => r.finish(State::Stopped, None, None),
             Err(e) if e == "timeout" => {
@@ -675,6 +743,23 @@ mod tests {
         assert!(page.iter().all(|e| e["decision"] == "rejected"));
     }
 
+    #[test]
+    fn input_queues_while_running_and_is_refused_once_finished() {
+        let shared: Shared = Arc::new(Mutex::new(rec()));
+        {
+            let mut r = shared.lock().unwrap();
+            r.state = State::Running;
+        }
+        enqueue(&shared, "more").unwrap();
+        let next = follow_or_finish(&shared, Some("end_turn".into())).unwrap();
+        assert_eq!(next.as_deref(), Some("more"));
+        assert!(shared.lock().unwrap().state.active());
+        let next = follow_or_finish(&shared, Some("end_turn".into())).unwrap();
+        assert!(next.is_none());
+        assert_eq!(shared.lock().unwrap().state, State::Done);
+        assert_eq!(enqueue(&shared, "late").unwrap_err().0, "not_running");
+    }
+
     /// macOS always has sandbox-exec, so there a failed check is a broken
     /// profile and fails the test; elsewhere it means no sandbox to test.
     fn sandbox_here() -> bool {
@@ -719,6 +804,8 @@ mod tests {
                 home: home.clone(),
                 log: root.join("log"),
                 turn_limit: Duration::from_secs(5),
+                agent: "fx".into(),
+                mode: None,
             };
             let out = agent_command(&launch).unwrap().args(args).output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -771,6 +858,8 @@ mod tests {
                 home: home.clone(),
                 log: root.join("log"),
                 turn_limit: Duration::from_secs(5),
+                agent: "fx".into(),
+                mode: None,
             };
             let out = agent_command(&launch).unwrap().args(args).output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -870,6 +959,8 @@ print(" ".join(out))
             home: home.clone(),
             log: root.join("log"),
             turn_limit: Duration::from_secs(5),
+            agent: "fx".into(),
+            mode: None,
         };
         let out = agent_command(&launch)
             .unwrap()
@@ -913,6 +1004,8 @@ print(" ".join(out))
             home: home.clone(),
             log: root.join("log"),
             turn_limit: Duration::from_secs(5),
+            agent: "fx".into(),
+            mode: None,
         };
         let out = agent_command(&launch)
             .unwrap()

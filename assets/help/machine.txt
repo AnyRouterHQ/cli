@@ -15,11 +15,15 @@ another.
 
 Usage:
   {bin} machine status               shared folders and whether this computer is paired
-  {bin} machine allow <name> <path> <agent>…   share a folder with these agents (fx)
+  {bin} machine allow <name> <path> <agent>…   share a folder with these agents (fx, claude, codex, opencode)
   {bin} machine deny <name>          stop sharing a folder (takes effect at once)
   {bin} machine pair [name]          pair this computer; saves a machine token (mt_…)
   {bin} machine unpair               revoke the machine token
   {bin} machine start [--model <id>] connect and run tasks in the foreground; Ctrl-C stops
+  {bin} machine sessions             list sessions of the running daemon
+  {bin} machine output <session>     read a session's output
+  {bin} machine send <session> <text>  send input to a running session
+  {bin} machine stop <session>       stop a running session
 
 Reading needs no permission, so the agent runs in a sandbox (Landlock on
 Linux 6.2 or newer, sandbox-exec on macOS). It reads the shared folder, a

@@ -62,6 +62,11 @@ note("home", os.environ["HOME"])
 own = ("LC_CTYPE", "__CF_USER_TEXT_ENCODING")
 note("env", sorted(k for k in os.environ if k not in own))
 note("has_api_key", bool(os.environ.get("ANYROUTER_API_KEY")))
+note("locks", {
+    "INITIAL_AGENT_MODE": os.environ.get("INITIAL_AGENT_MODE"),
+    "CODEX_PATH": bool(os.environ.get("CODEX_PATH")),
+    "CLAUDE_CODE_EXECUTABLE": bool(os.environ.get("CLAUDE_CODE_EXECUTABLE")),
+})
 note("fx_env", {k: v for k, v in os.environ.items() if k.startswith("FX_") and k != "FX_PROVIDER"})
 note("reads", {p: read(p) for p in KNOBS.get("read", [])})
 note("lists", {p: listing(p) for p in KNOBS.get("list", [])})
@@ -82,6 +87,9 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1}})
     elif m.get("method") == "session/new":
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "fake-1"}})
+    elif m.get("method") == "session/set_mode":
+        note("mode", m["params"].get("modeId"))
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {}})
     elif m.get("method") == "session/prompt":
         text = m["params"]["prompt"][0]["text"]
         if text == "hang":
@@ -337,7 +345,7 @@ fn start_refuses_until_a_folder_is_shared() {
 fn allow_refuses_unknown_agents_and_the_home_folder() {
     let home = Home::new("allow");
     let proj = home.path("proj");
-    let (code, _, err) = home.anyr(&["machine", "allow", "p", proj.to_str().unwrap(), "claude"]);
+    let (code, _, err) = home.anyr(&["machine", "allow", "p", proj.to_str().unwrap(), "nope"]);
     assert_ne!(code, 0);
     assert!(err.contains("not supported"), "{err}");
     let user = home.path("user");
@@ -629,6 +637,74 @@ fn a_session_reads_only_the_shared_folder() {
 }
 
 #[test]
+fn each_adapter_starts_read_only() {
+    if !sandbox_ready() {
+        return;
+    }
+    let home = Home::new("adapters");
+    for name in [
+        "claude",
+        "codex",
+        "opencode",
+        "claude-agent-acp",
+        "codex-acp",
+    ] {
+        let dest = home.path(&format!("bin/{name}"));
+        std::fs::copy(home.path("bin/fx"), &dest).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let proj = home.path("proj");
+    let (code, out, err) = home.anyr(&[
+        "machine",
+        "allow",
+        "proj",
+        proj.to_str().unwrap(),
+        "claude",
+        "codex",
+        "opencode",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _d = start_daemon(&home, &listener);
+    let mut cloud = Cloud::accept(&listener);
+    for (agent, argv, mode) in [
+        ("claude", json!([]), Some("plan")),
+        ("codex", json!([]), Some("read-only")),
+        ("opencode", json!(["acp"]), None::<&str>),
+    ] {
+        let r = cloud.call(
+            "session.start",
+            json!({ "requestId": agent, "agent": agent, "folder": "proj", "prompt": "hi" }),
+        );
+        assert_eq!(r["ok"], true, "{agent} {r}");
+        let sid = r["result"]["sessionId"].as_str().unwrap().to_string();
+        let (end, _) = cloud.wait_done(&sid);
+        assert_eq!(end["state"], "done", "{agent} {end}");
+        let fake: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.path(&format!("machine/{agent}-home/fake.json")))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fake["argv"], argv, "{agent} {fake}");
+        match mode {
+            Some(mode) => assert_eq!(fake["mode"], mode, "{agent} {fake}"),
+            None => assert!(fake.get("mode").is_none(), "{agent} set a mode: {fake}"),
+        }
+        let locks = &fake["locks"];
+        if agent == "codex" {
+            assert_eq!(locks["INITIAL_AGENT_MODE"], "read-only", "{fake}");
+            assert_eq!(locks["CODEX_PATH"], true, "{fake}");
+        } else {
+            assert!(locks["INITIAL_AGENT_MODE"].is_null(), "{agent} {fake}");
+        }
+        if agent == "claude" {
+            assert_eq!(locks["CLAUDE_CODE_EXECUTABLE"], true, "{fake}");
+        }
+    }
+}
+
+#[test]
 fn stop_kills_the_agent_and_everything_it_started() {
     let home = Home::new("stop");
     share(&home);
@@ -653,6 +729,19 @@ fn stop_kills_the_agent_and_everything_it_started() {
         std::thread::sleep(Duration::from_millis(100));
     };
     assert!(alive(grandchild));
+    let listed = cloud.call("session.list", json!({}));
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert_eq!(listed["result"]["sessions"][0]["sessionId"], sid);
+    let sent = cloud.call(
+        "session.prompt",
+        json!({ "sessionId": sid, "prompt": "still there" }),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    let (code, out, err) = home.anyr(&["machine", "sessions"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains(&sid), "{out}");
+    let (code, out, err) = home.anyr(&["machine", "output", sid.as_str()]);
+    assert_eq!(code, 0, "{out}{err}");
     // One session at a time.
     let busy = cloud.call(
         "session.start",
@@ -664,6 +753,11 @@ fn stop_kills_the_agent_and_everything_it_started() {
     assert_eq!(r["ok"], true);
     let (end, _) = cloud.wait_done(&sid);
     assert_eq!(end["state"], "stopped", "{end}");
+    let late = cloud.call(
+        "session.prompt",
+        json!({ "sessionId": sid, "prompt": "nope" }),
+    );
+    assert_eq!(late["error"]["code"], "not_running", "{late}");
     let deadline = Instant::now() + Duration::from_secs(10);
     while alive(grandchild) {
         assert!(

@@ -9,7 +9,7 @@ const API_ENV: str = "ANYR_MACHINE_API"
 const DEFAULT_API_BASE: str = "https://anyrouter.dev/api/v1"
 const FOLDER_NAME_MAX: u64 = 40
 
-const USAGE: str = "Usage:\n  anyr machine                         Show what is shared and whether it is paired\n  anyr machine allow <name> <path> <agent>…  Share a folder with these agents (fx)\n  anyr machine deny <name>             Stop sharing a folder\n  anyr machine pair [machine name]     Pair this computer with your account\n  anyr machine unpair                  Revoke this computer's machine token\n  anyr machine start [--model <id>]    Connect and run sessions (foreground)"
+const USAGE: str = "Usage:\n  anyr machine                         Show what is shared and whether it is paired\n  anyr machine allow <name> <path> <agent>…  Share a folder with these agents (fx, claude, codex, opencode)\n  anyr machine deny <name>             Stop sharing a folder\n  anyr machine pair [machine name]     Pair this computer with your account\n  anyr machine unpair                  Revoke this computer's machine token\n  anyr machine start [--model <id>]    Connect and run sessions (foreground)\n  anyr machine sessions                List sessions of the running daemon\n  anyr machine output <session> [after]  Read a session's output\n  anyr machine send <session> <text>   Send input to a running session\n  anyr machine stop <session>          Stop a running session"
 
 struct Folder { name: str, path: str, agents: Vec<str> }
 
@@ -36,6 +36,10 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
         unpair(path, parsed)?
     } else if verb == "start" && n == 1 {
         start(path, parsed)?
+    } else if verb == "sessions" && n == 1 {
+        fail anyr.cmd.dispatch.not_built("machine sessions")
+    } else if (verb == "output" && (n == 2 || n == 3)) || (verb == "stop" && n == 2) || (verb == "send" && n >= 3) {
+        fail anyr.cmd.dispatch.not_built("machine $verb")
     } else {
         fail anyr.exit.tag(anyr.exit.USAGE, USAGE)
     }
@@ -104,13 +108,17 @@ fn valid_folder_name(name: str) -> bool {
     true
 }
 
+fn known_agent(a: str) -> bool {
+    anyr.one_of(a, ["fx", "claude", "codex", "opencode"])
+}
+
 fn allow(path: str, name: str, folder: str, move agents: Vec<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
     if !valid_folder_name(name) {
         fail anyr.exit.tag(anyr.exit.USAGE, "folder name \"$name\" must be 1 to $FOLDER_NAME_MAX letters, digits, '-', '_' or '.'")
     }
     for a in agents {
-        if a != "fx" {
-            fail anyr.exit.tag(anyr.exit.USAGE, "agent \"$a\" is not supported yet; supported: fx")
+        if !known_agent(a) {
+            fail anyr.exit.tag(anyr.exit.USAGE, "agent \"$a\" is not supported yet; supported: fx, claude, codex, opencode")
         }
     }
     let real: str = ""
@@ -134,14 +142,18 @@ fn allow(path: str, name: str, folder: str, move agents: Vec<str>) needs { anyr.
         fail anyr.exit.err("refusing to share $real: pick a project folder, not / or your home folder (or a folder that holds it), a dot folder or Library in your home (or where one links to), or AnyRouter's config folder")
     }
     let policy = load(path)?
-    // Every agent is `fx` here, so a list with repeats is one `fx`.
     let kept: Vec<Folder> = []
     for f in policy.folders {
         if f.name != name { kept.push(Folder { name: f.name.clone(), path: f.path.clone(), agents: f.agents.clone() }) }
     }
-    kept.push(Folder { name: name.clone(), path: real.clone(), agents: ["fx"] })
+    let list: Vec<str> = []
+    for a in agents {
+        if list.is_empty() || list[list.len() - 1] != a { list.push(a.clone()) }
+    }
+    let shown = std.text.join(list.clone(), ", ")
+    kept.push(Folder { name: name.clone(), path: real.clone(), agents: move list })
     save(Policy { folders: move kept, machine_id: policy.machine_id.clone(), server: policy.server.clone(), token: policy.token.clone() }, path)?
-    anyr.out.line("Shared $real as \"$name\" with fx.")
+    anyr.out.line("Shared $real as \"$name\" with $shown.")
     anyr.out.line("Agents there start in ask mode, and every edit or command they ask for is refused.")
     anyr.out.line("They read without asking, but a sandbox keeps them to this folder, a home of their")
     anyr.out.line("own and system files: your home folder, saved keys and other folders stay closed.")
