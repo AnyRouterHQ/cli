@@ -16,7 +16,11 @@
 //! path) and stops `connect`, `sendto`, `sendmsg` and `sendmmsg` for the
 //! parent, which allows only the model gateway's resolved address and port
 //! and port 53 to the system resolvers (`net`). Only TCP and UDP sockets
-//! can be created, and `setsockopt` cannot name a peer or a source route.
+//! can be created. `listen` and `accept` are refused, so the agent cannot
+//! take a connection the parent did not check, and route and interface
+//! ioctls are refused. `setsockopt` cannot name a peer or a source route.
+//! Before exec the child drops its capabilities, including when `anyr` is
+//! root.
 //! On macOS the Seatbelt
 //! profile names those same sockets and the system resolver. Where that
 //! cannot be applied, no agent starts. Neither hides that a path exists:
@@ -286,16 +290,22 @@ mod linux {
     /// model gateway and the resolvers ([`super::super::net`]). `socket` is
     /// only TCP or UDP over IPv4 or IPv6, default protocol or that protocol's
     /// own number: SCTP's `CONNECTX` setsockopt associates without `connect`,
-    /// and MPTCP, UDP-Lite and ICMP are the same class of socket. `socketpair`
-    /// is only a Unix stream or seqpacket, so a program can still talk to
-    /// itself. `setsockopt` allows only the socket, IPv4, IPv6, TCP and UDP
-    /// levels, and refuses options that name a peer, a source route, a device
-    /// or a BPF program. io_uring, `ptrace`, `process_vm_readv` /
-    /// `process_vm_writev` and `pidfd_getfd` are refused: the first opens a
-    /// socket past this filter, and the others let the agent rewrite a
-    /// trapped call or read the daemon's memory (its keys). A further
-    /// seccomp filter is refused too, because a newer notify filter can
-    /// `CONTINUE` over this one. Another CPU mode is killed.
+    /// and MPTCP, UDP-Lite and ICMP are the same class of socket. `listen`,
+    /// `accept` and `accept4` are refused, so a bound socket never becomes a
+    /// session the filter did not check. `write`, `writev`, `sendfile` and
+    /// `splice` stay allowed: they do not choose a peer, and a normal client
+    /// writes on the socket `connect` already checked. `socketpair` is only a
+    /// Unix stream or seqpacket, so a program can still talk to itself.
+    /// `setsockopt` allows only the socket, IPv4, IPv6, TCP and UDP levels,
+    /// and refuses options that name a peer, a source route, a device or a
+    /// BPF program. `ioctl` refuses the route, address, neighbour, bridge and
+    /// tun requests that would steer the allowed gateway address onto a local
+    /// listener; terminal and non-blocking ioctls still pass. io_uring,
+    /// `ptrace`, `process_vm_readv` / `process_vm_writev` and `pidfd_getfd`
+    /// are refused: the first opens a socket past this filter, and the others
+    /// let the agent rewrite a trapped call or read the daemon's memory (its
+    /// keys). A further seccomp filter is refused too, because a newer notify
+    /// filter can `CONTINUE` over this one. Another CPU mode is killed.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub(super) fn filter() -> Result<Vec<libc::sock_filter>, String> {
         const NOTIFY: u32 = 0x7fc0_0000;
@@ -328,10 +338,14 @@ mod linux {
             (libc::SYS_pidfd_getfd, "denied"),
             (libc::SYS_seccomp, "denied"),
             (libc::SYS_bpf, "denied"),
+            (libc::SYS_listen, "denied"),
+            (libc::SYS_accept, "denied"),
+            (libc::SYS_accept4, "denied"),
             (libc::SYS_io_uring_setup, "enosys"),
             (libc::SYS_io_uring_enter, "enosys"),
             (libc::SYS_io_uring_register, "enosys"),
             (libc::SYS_connect, "notify"),
+            (libc::SYS_ioctl, "do_ioctl"),
             (libc::SYS_sendto, "notify"),
             (libc::SYS_sendmsg, "notify"),
             (libc::SYS_sendmmsg, "notify"),
@@ -459,6 +473,7 @@ mod linux {
         push_denied(&mut p, "opt_tcp", &tcp_opts);
         push_denied(&mut p, "opt_ip", &ip_opts);
         push_denied(&mut p, "opt_ip6", &ip6_opts);
+        push_route_ioctls(&mut p);
         p.extend([
             Step::Label("notify"),
             Step::Ret(NOTIFY),
@@ -487,6 +502,72 @@ mod linux {
         }
     }
 
+    /// Refuse ioctls that add a route or change an interface. Getters, tty
+    /// ioctls and `FIONBIO` fall through to allow. Numbers are the Linux
+    /// sockios and tun ABI (`linux/sockios.h`, `linux/if_tun.h`); libc does
+    /// not export the bridge, vlan or tun requests.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn push_route_ioctls(p: &mut Vec<Step>) {
+        const DENY: &[u32] = &[
+            libc::SIOCADDRT as u32,
+            libc::SIOCDELRT as u32,
+            libc::SIOCSIFLINK as u32,
+            libc::SIOCSIFFLAGS as u32,
+            libc::SIOCSIFADDR as u32,
+            libc::SIOCSIFDSTADDR as u32,
+            libc::SIOCSIFBRDADDR as u32,
+            libc::SIOCSIFNETMASK as u32,
+            libc::SIOCSIFMETRIC as u32,
+            libc::SIOCSIFMEM as u32,
+            libc::SIOCSIFMTU as u32,
+            libc::SIOCSIFNAME as u32,
+            libc::SIOCSIFHWADDR as u32,
+            libc::SIOCSIFENCAP as u32,
+            libc::SIOCSIFSLAVE as u32,
+            libc::SIOCADDMULTI as u32,
+            libc::SIOCDELMULTI as u32,
+            libc::SIOCSIFPFLAGS as u32,
+            libc::SIOCDIFADDR as u32,
+            libc::SIOCSIFHWBROADCAST as u32,
+            libc::SIOCSIFBR as u32,
+            libc::SIOCSIFTXQLEN as u32,
+            0x8946, // SIOCETHTOOL
+            0x8949, // SIOCSMIIREG
+            0x894A, // SIOCWANDEV
+            libc::SIOCDARP as u32,
+            libc::SIOCSARP as u32,
+            libc::SIOCDRARP as u32,
+            libc::SIOCSRARP as u32,
+            libc::SIOCSIFMAP as u32,
+            0x8980,      // SIOCADDDLCI
+            0x8981,      // SIOCDELDLCI
+            0x8983,      // SIOCSIFVLAN
+            0x8990,      // SIOCBONDENSLAVE
+            0x8991,      // SIOCBONDRELEASE
+            0x8992,      // SIOCBONDSETHWADDR
+            0x8995,      // SIOCBONDCHANGEACTIVE
+            0x89a0,      // SIOCBRADDBR
+            0x89a1,      // SIOCBRDELBR
+            0x89a2,      // SIOCBRADDIF
+            0x89a3,      // SIOCBRDELIF
+            0x89b0,      // SIOCSHWTSTAMP
+            0x4004_54ca, // TUNSETIFF
+            0x4004_54cb, // TUNSETPERSIST
+            0x4004_54cd, // TUNSETLINK
+            0x4004_54da, // TUNSETIFINDEX
+        ];
+        p.push(Step::Label("do_ioctl"));
+        p.push(Step::Ld(arg(1)));
+        let last = DENY.len() - 1;
+        for (i, req) in DENY.iter().enumerate() {
+            p.push(Step::Jeq(
+                *req,
+                Some("denied"),
+                if i == last { Some("allow") } else { None },
+            ));
+        }
+    }
+
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     pub(super) fn filter() -> Result<Vec<libc::sock_filter>, String> {
         Err(super::refused(
@@ -494,10 +575,84 @@ mod linux {
         ))
     }
 
-    /// In the child, after fork: no new privileges, the ruleset, the syscall
-    /// filter, then the listener fd handed to the parent with `write`/`read`
-    /// (those are not trapped; `sendmsg` is). Every descriptor above stderr
-    /// closes at exec. Only syscalls here, nothing allocates.
+    /// Drop every capability before exec. `PR_SET_NO_NEW_PRIVS` only stops the
+    /// process gaining credentials; a root `anyr machine` would still hold
+    /// `CAP_NET_ADMIN` and could add a route with `ioctl`. Ambient is cleared
+    /// first (a non-empty ambient set makes `capset` fail), then the bounding
+    /// set while `CAP_SETPCAP` is still effective, then permitted, effective
+    /// and inheritable. An unprivileged agent has nothing to drop:
+    /// `PR_CAPBSET_DROP` returns `EPERM` and is ignored so the sandbox still
+    /// starts. `capset` itself must succeed.
+    pub(super) fn drop_capabilities() -> std::io::Result<()> {
+        const VERSION_3: u32 = 0x2008_0522;
+        #[repr(C)]
+        struct Header {
+            version: u32,
+            pid: i32,
+        }
+        #[repr(C)]
+        struct Data {
+            effective: u32,
+            permitted: u32,
+            inheritable: u32,
+        }
+        unsafe {
+            if libc::prctl(
+                libc::PR_CAP_AMBIENT,
+                libc::PR_CAP_AMBIENT_CLEAR_ALL,
+                0,
+                0,
+                0,
+            ) != 0
+            {
+                return Err(std::io::Error::other(format!(
+                    "could not clear ambient capabilities: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            // v3 capset is two u32 words. Unknown numbers are EINVAL.
+            for cap in 0..64 {
+                if libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0) != 0 {
+                    let err = std::io::Error::last_os_error();
+                    let raw = err.raw_os_error();
+                    if raw != Some(libc::EPERM) && raw != Some(libc::EINVAL) {
+                        return Err(std::io::Error::other(format!(
+                            "could not drop capability {cap} from the bounding set: {err}"
+                        )));
+                    }
+                }
+            }
+            let hdr = Header {
+                version: VERSION_3,
+                pid: 0,
+            };
+            let data = [
+                Data {
+                    effective: 0,
+                    permitted: 0,
+                    inheritable: 0,
+                },
+                Data {
+                    effective: 0,
+                    permitted: 0,
+                    inheritable: 0,
+                },
+            ];
+            if libc::syscall(libc::SYS_capset, &hdr, data.as_ptr()) != 0 {
+                return Err(std::io::Error::other(format!(
+                    "could not clear the capability sets: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// In the child, after fork: no new privileges, an empty capability set,
+    /// the ruleset, the syscall filter, then the listener fd handed to the
+    /// parent with `write`/`read` (those are not trapped; `sendmsg` is).
+    /// Every descriptor above stderr closes at exec. Only syscalls here,
+    /// nothing allocates.
     pub(super) fn restrict(
         ruleset: &OwnedFd,
         filter: &[libc::sock_filter],
@@ -507,6 +662,7 @@ mod linux {
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
+            drop_capabilities()?;
             if libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -617,8 +773,12 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 /// Homebrew's etc and var (databases, configs with passwords). Read: the
 /// folder, /etc, the clock zones. Read and write: the agent's home. Stat
 /// works anywhere. Sockets: the gateway, the resolvers, and mDNSResponder.
-/// The sysctl
-/// list is Codex's (no kern.procargs2, which shows other processes' env).
+/// That Unix socket is how `getaddrinfo` reaches DNS (Libinfo's `mdns`
+/// module); it is not removed. `com.apple.dnssd.service` is a second door
+/// the resolver client does not use, so it is not listed. `system-socket`
+/// is only `AF_SYSTEM` protocol 2 (syslog and kernel control), not a route
+/// socket. The sysctl list is Codex's (no kern.procargs2, which shows other
+/// processes' env).
 #[cfg(target_os = "macos")]
 const PROFILE: &str = r#"(version 1)
 (deny default)
@@ -688,11 +848,13 @@ const PROFILE: &str = r#"(version 1)
   (global-name "com.apple.SecurityServer")
   (global-name "com.apple.ocspd")
   (global-name "com.apple.networkd")
-  (global-name "com.apple.dnssd.service")
   (global-name "com.apple.SystemConfiguration.DNSConfiguration")
   (global-name "com.apple.SystemConfiguration.configd"))
 (allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
-(allow system-socket)
+(allow system-socket
+  (require-all
+    (socket-domain AF_SYSTEM)
+    (socket-protocol 2)))
 "#;
 
 /// The profile plus the network allowlist for this gateway.
@@ -836,6 +998,7 @@ pub(crate) fn command(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::linux::handled;
+    use std::os::unix::process::CommandExt as _;
 
     #[test]
     fn every_right_of_the_abi_is_handled() {
@@ -1069,6 +1232,91 @@ mod tests {
         );
         assert_eq!(run(&prog, libc::SYS_ptrace, [0, 0]), refuse, "ptrace");
         assert_eq!(run(&prog, libc::SYS_read, [0, 0]), allow, "read");
+        // A client still writes, binds a source port and flips non-blocking.
+        // listen/accept would hand back a peer connect never checked, and a
+        // route ioctl would point the allowed gateway address at a local port.
+        assert_eq!(run(&prog, libc::SYS_write, [0, 0]), allow, "write");
+        assert_eq!(run(&prog, libc::SYS_sendfile, [0, 0]), allow, "sendfile");
+        assert_eq!(run(&prog, libc::SYS_splice, [0, 0]), allow, "splice");
+        assert_eq!(run(&prog, libc::SYS_bind, [0, 0]), allow, "bind");
+        assert_eq!(run(&prog, libc::SYS_listen, [0, 0]), refuse, "listen");
+        assert_eq!(run(&prog, libc::SYS_accept, [0, 0]), refuse, "accept");
+        assert_eq!(run(&prog, libc::SYS_accept4, [0, 0]), refuse, "accept4");
+        assert_eq!(
+            run(&prog, libc::SYS_ioctl, [0, libc::FIONBIO]),
+            allow,
+            "fionbio"
+        );
+        assert_eq!(
+            run(&prog, libc::SYS_ioctl, [0, libc::TCGETS]),
+            allow,
+            "tcgets"
+        );
+        assert_eq!(
+            run(&prog, libc::SYS_ioctl, [0, libc::SIOCGIFFLAGS]),
+            allow,
+            "get flags"
+        );
+        assert_eq!(
+            run(&prog, libc::SYS_ioctl, [0, libc::SIOCADDRT]),
+            refuse,
+            "add route"
+        );
+        assert_eq!(
+            run(&prog, libc::SYS_ioctl, [0, libc::SIOCSIFADDR]),
+            refuse,
+            "set address"
+        );
+        assert_eq!(
+            run(&prog, libc::SYS_ioctl, [0, libc::SIOCSIFFLAGS]),
+            refuse,
+            "set flags"
+        );
+        assert_eq!(
+            run(&prog, libc::SYS_ioctl, [0, libc::SIOCSARP]),
+            refuse,
+            "set arp"
+        );
+        assert_eq!(
+            run(&prog, libc::SYS_ioctl, [0, 0x4004_54ca]),
+            refuse,
+            "tunsetiff"
+        );
+    }
+
+    /// The interpreter above never asks the kernel. This does: after the real
+    /// filter, listen/accept and the route ioctls are EACCES, while FIONBIO
+    /// and a notified connect (no supervisor, so ENOSYS) still are not.
+    #[test]
+    fn listen_accept_and_route_ioctls_fail_in_the_kernel() {
+        let prog = super::linux::filter().unwrap();
+        let mut cmd = std::process::Command::new("/bin/true");
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::_exit(kernel_probe(&prog));
+            });
+        }
+        let status = cmd.status().expect("probe");
+        let code = status.code().unwrap_or(255);
+        assert_eq!(
+            code,
+            0,
+            "status {status:?} kernel probe exit {code}: {}",
+            probe_why(code)
+        );
+    }
+
+    #[test]
+    fn capabilities_are_cleared_before_exec() {
+        let mut cmd = std::process::Command::new("/bin/true");
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::_exit(cap_probe());
+            });
+        }
+        let status = cmd.status().expect("cap probe");
+        let code = status.code().unwrap_or(255);
+        assert_eq!(code, 0, "cap probe exit {code}: {}", cap_why(code));
     }
 
     fn run<const N: usize>(prog: &[libc::sock_filter], nr: i64, args: [u64; N]) -> u32 {
@@ -1113,5 +1361,313 @@ mod tests {
             pc += 1 + skip as usize;
         }
         panic!("filter did not return");
+    }
+
+    fn errno() -> i32 {
+        unsafe { *libc::__errno_location() }
+    }
+
+    /// Runs after `fork`, before exec. No allocation: the parent may be
+    /// multi-threaded, and only async-signal-safe calls are allowed here.
+    fn kernel_probe(prog: &[libc::sock_filter]) -> i32 {
+        unsafe {
+            libc::alarm(5);
+            // write() on the not-yet-connected socket raises SIGPIPE otherwise.
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return 1;
+            }
+            let fprog = libc::sock_fprog {
+                len: prog.len() as u16,
+                filter: prog.as_ptr() as *mut libc::sock_filter,
+            };
+            // SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER.
+            let listener = libc::syscall(libc::SYS_seccomp, 1, 8u32, &fprog);
+            if listener < 0 {
+                return 2;
+            }
+            libc::close(listener as i32);
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+            if fd < 0 {
+                return 3;
+            }
+            let mut on = 1i32;
+            if libc::ioctl(fd, libc::FIONBIO, &mut on) != 0 {
+                return 4;
+            }
+            let dst = libc::sockaddr_in {
+                sin_family: libc::AF_INET as libc::sa_family_t,
+                sin_port: libc::htons(9),
+                sin_addr: libc::in_addr {
+                    s_addr: libc::htonl(0x7f00_0001),
+                },
+                sin_zero: [0; 8],
+            };
+            let dst_len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+            let connected = libc::connect(
+                fd,
+                &dst as *const libc::sockaddr_in as *const libc::sockaddr,
+                dst_len,
+            );
+            // The listener is closed, so a notified connect fails closed.
+            if connected == 0 || errno() != libc::ENOSYS {
+                return 5;
+            }
+            let local = libc::sockaddr_in {
+                sin_family: libc::AF_INET as libc::sa_family_t,
+                sin_port: 0,
+                sin_addr: libc::in_addr {
+                    s_addr: libc::htonl(0x7f00_0001),
+                },
+                sin_zero: [0; 8],
+            };
+            if libc::bind(
+                fd,
+                &local as *const libc::sockaddr_in as *const libc::sockaddr,
+                dst_len,
+            ) != 0
+            {
+                return 6;
+            }
+            if libc::listen(fd, 1) == 0 || errno() != libc::EACCES {
+                return 7;
+            }
+            if libc::accept(fd, std::ptr::null_mut(), std::ptr::null_mut()) >= 0
+                || errno() != libc::EACCES
+            {
+                return 8;
+            }
+            if libc::accept4(
+                fd,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                libc::SOCK_CLOEXEC,
+            ) >= 0
+                || errno() != libc::EACCES
+            {
+                return 9;
+            }
+            if libc::ioctl(fd, libc::SIOCADDRT, std::ptr::null::<u8>()) == 0
+                || errno() != libc::EACCES
+            {
+                return 10;
+            }
+            if libc::ioctl(fd, libc::SIOCSIFADDR, std::ptr::null::<u8>()) == 0
+                || errno() != libc::EACCES
+            {
+                return 11;
+            }
+            // A getter is not a route change. A null ifreq is EFAULT, not EACCES.
+            libc::ioctl(fd, libc::SIOCGIFFLAGS, std::ptr::null::<u8>());
+            if errno() == libc::EACCES {
+                return 12;
+            }
+            let mut byte = [0u8; 1];
+            libc::write(fd, byte.as_mut_ptr().cast(), 1);
+            if errno() == libc::EACCES {
+                return 13;
+            }
+        }
+        0
+    }
+
+    fn probe_why(code: i32) -> &'static str {
+        match code {
+            1 => "PR_SET_NO_NEW_PRIVS failed",
+            2 => "seccomp filter was not installed",
+            3 => "socket failed",
+            4 => "FIONBIO was refused",
+            5 => "connect was not notified (expected ENOSYS with no supervisor)",
+            6 => "bind of a client source port failed",
+            7 => "listen was not EACCES",
+            8 => "accept was not EACCES",
+            9 => "accept4 was not EACCES",
+            10 => "SIOCADDRT was not EACCES",
+            11 => "SIOCSIFADDR was not EACCES",
+            12 => "SIOCGIFFLAGS was refused",
+            13 => "write was refused",
+            _ => "probe did not exit",
+        }
+    }
+
+    fn cap_probe() -> i32 {
+        unsafe { libc::alarm(5) };
+        if super::linux::drop_capabilities().is_err() {
+            return 1;
+        }
+        let mut buf = [0u8; 4096];
+        let path = c"/proc/self/status";
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
+        if fd < 0 {
+            return 2;
+        }
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        unsafe { libc::close(fd) };
+        if n <= 0 {
+            return 2;
+        }
+        let buf = &buf[..n as usize];
+        let root = unsafe { libc::geteuid() } == 0;
+        for (key, code) in [
+            ("CapEff:", 3),
+            ("CapPrm:", 4),
+            ("CapInh:", 5),
+            ("CapAmb:", 6),
+        ] {
+            let Some(v) = cap_field(buf, key) else {
+                return 2;
+            };
+            if v != 0 {
+                return code;
+            }
+        }
+        let Some(bound) = cap_field(buf, "CapBnd:") else {
+            return 2;
+        };
+        if root && bound != 0 {
+            return 7;
+        }
+        if !root && bound == 0 {
+            // Unprivileged PR_CAPBSET_DROP is EPERM. A zero bounding set here
+            // means the probe did not see the real status.
+            return 8;
+        }
+        0
+    }
+
+    fn cap_field(buf: &[u8], key: &str) -> Option<u64> {
+        let key = key.as_bytes();
+        let start = buf.windows(key.len()).position(|w| w == key)? + key.len();
+        let mut i = start;
+        while i < buf.len() && (buf[i] == b' ' || buf[i] == b'\t' || buf[i] == b':') {
+            i += 1;
+        }
+        let hex = i;
+        while i < buf.len() && buf[i].is_ascii_hexdigit() {
+            i += 1;
+        }
+        if i == hex {
+            return None;
+        }
+        let text = std::str::from_utf8(&buf[hex..i]).ok()?;
+        u64::from_str_radix(text, 16).ok()
+    }
+
+    fn cap_why(code: i32) -> &'static str {
+        match code {
+            1 => "drop_capabilities failed",
+            2 => "could not read capability lines from /proc/self/status",
+            3 => "CapEff was not empty",
+            4 => "CapPrm was not empty",
+            5 => "CapInh was not empty",
+            6 => "CapAmb was not empty",
+            7 => "root bounding set was not empty",
+            8 => "unprivileged bounding set was cleared, which PR_CAPBSET_DROP cannot do",
+            _ => "cap probe did not exit",
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests {
+    use std::io::Error;
+    use std::net::TcpListener;
+    use std::net::ToSocketAddrs as _;
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::Duration;
+
+    #[test]
+    fn the_profile_drops_dnssd_and_unscoped_system_sockets() {
+        let text = super::profile(Some("http://127.0.0.1:9/v1")).unwrap();
+        assert!(
+            !text.contains("dnssd"),
+            "com.apple.dnssd.service is not the resolver path"
+        );
+        assert!(
+            !text.contains("(allow system-socket)\n"),
+            "system-socket must name AF_SYSTEM protocol 2"
+        );
+        assert!(text.contains("(socket-protocol 2)"));
+        assert!(!text.contains("AF_ROUTE"), "a route socket can add a route");
+        assert!(text.contains("/private/var/run/mDNSResponder"));
+    }
+
+    /// Inside the seatbelt: `getaddrinfo` works, the allowed gateway accepts a
+    /// TCP connection, and a local listener that is not the gateway is
+    /// refused. The mDNSResponder socket is not refused: Libinfo resolves
+    /// through it, so closing it would make the hostname lookup above fail.
+    #[test]
+    fn seatbelt_resolves_the_gateway_and_refuses_other_sockets() {
+        if !Path::new("/usr/bin/sandbox-exec").is_file() {
+            return;
+        }
+        let gateway = TcpListener::bind("127.0.0.1:0").unwrap();
+        let blocked = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway_addr = gateway.local_addr().unwrap();
+        let blocked_addr = blocked.local_addr().unwrap();
+        let url = format!("http://{gateway_addr}/");
+        let exe = std::env::current_exe().unwrap();
+        let dir = std::env::temp_dir();
+        let mut cmd = super::sandbox_exec(&exe, &dir, &dir, Some(&url)).unwrap();
+        cmd.arg("--exact")
+            .arg(format!("{}::seatbelt_network_child", module_path!()))
+            .arg("--ignored")
+            .arg("--nocapture")
+            .env("ANYR_SB_GATEWAY", gateway_addr.to_string())
+            .env("ANYR_SB_BLOCKED", blocked_addr.to_string())
+            .env("ANYR_SB_CHILD", "1");
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("sandbox_apply: Operation not permitted") {
+            return;
+        }
+        assert!(
+            out.status.success(),
+            "stdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        // Keep the listeners until the child has connected.
+        drop(gateway);
+        drop(blocked);
+    }
+
+    #[test]
+    #[ignore = "executed inside sandbox-exec by seatbelt_resolves_the_gateway_and_refuses_other_sockets"]
+    fn seatbelt_network_child() {
+        if std::env::var_os("ANYR_SB_CHILD").is_none() {
+            return;
+        }
+        let gateway = std::env::var("ANYR_SB_GATEWAY").unwrap();
+        let blocked = std::env::var("ANYR_SB_BLOCKED").unwrap();
+        let found = ("example.com", 443)
+            .to_socket_addrs()
+            .expect("getaddrinfo example.com");
+        assert!(
+            found.into_iter().next().is_some(),
+            "example.com had no address"
+        );
+        std::net::TcpStream::connect_timeout(&gateway.parse().unwrap(), Duration::from_secs(5))
+            .expect("allowed gateway");
+        let err =
+            std::net::TcpStream::connect_timeout(&blocked.parse().unwrap(), Duration::from_secs(5))
+                .expect_err("a local service that is not the gateway");
+        assert!(
+            refused(&err),
+            "local service should be refused by the seatbelt, got {err}"
+        );
+        match UnixStream::connect("/private/var/run/mDNSResponder") {
+            Ok(_) => {}
+            Err(err) if !refused(&err) => {}
+            Err(err) => panic!(
+                "mDNSResponder was refused ({err}); getaddrinfo uses this socket and cannot fall back to port 53"
+            ),
+        }
+        println!("seatbelt network probes completed");
+    }
+
+    fn refused(err: &Error) -> bool {
+        matches!(err.raw_os_error(), Some(libc::EPERM | libc::EACCES))
     }
 }

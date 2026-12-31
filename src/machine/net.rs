@@ -224,10 +224,18 @@ fn resolvers() -> Result<Vec<IpAddr>, String> {
     Ok(out)
 }
 
-/// Seatbelt lines: the system resolver, then each allowed TCP and DNS socket.
+/// Seatbelt lines: mDNSResponder, then each allowed TCP and DNS socket.
 /// One `allow` per filter, the same shape as the profile's other rules. A
 /// single rule with several filters is not the form `sandbox-exec` was given
 /// before, and this cannot be checked on Linux.
+///
+/// The mDNSResponder socket stays. macOS `getaddrinfo` does not query port
+/// 53: Libinfo-600's default search order is cache, directory, mdns, then
+/// file, and `mdns_module.c` resolves with `DNSServiceQueryRecord`, which
+/// connects to `/var/run/mDNSResponder`. Chromium's network profile allows
+/// that socket for the same reason. The port 53 lines are for a program
+/// that talks to a resolver itself. `com.apple.dnssd.service` is not this
+/// path and is not in the profile.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn macos_network(policy: &Policy) -> String {
     let mut s =
