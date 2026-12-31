@@ -873,19 +873,25 @@ pub(crate) fn check() -> Result<(), String> {
         // Apply the profile once, so a macOS that no longer takes it is
         // found before a session, not during one.
         let dir = std::env::temp_dir();
-        let ok = sandbox_exec(Path::new("/usr/bin/true"), &dir, &dir, None)
-            .and_then(|mut c| {
+        let out =
+            sandbox_exec(Path::new("/usr/bin/true"), &dir, &dir, None).and_then(|mut c| {
                 c.stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                c.status()
+                    .stderr(std::process::Stdio::piped());
+                c.output()
                     .map_err(|e| refused(&format!("{SANDBOX_EXEC}: {e}")))
-            })?
-            .success();
-        if ok {
+            })?;
+        if out.status.success() {
             Ok(())
         } else {
-            Err(refused("sandbox-exec did not apply the profile"))
+            let err = String::from_utf8_lossy(&out.stderr);
+            let err = err.trim();
+            let detail = if err.is_empty() {
+                "sandbox-exec did not apply the profile".to_string()
+            } else {
+                format!("sandbox-exec did not apply the profile: {err}")
+            };
+            Err(refused(&detail))
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1239,37 +1245,57 @@ mod tests {
         assert_eq!(run(&prog, libc::SYS_accept, [0, 0]), refuse, "accept");
         assert_eq!(run(&prog, libc::SYS_accept4, [0, 0]), refuse, "accept4");
         assert_eq!(
-            run(&prog, libc::SYS_ioctl, [0, libc::FIONBIO]),
+            run(&prog, libc::SYS_ioctl, [0, req_bits(libc::FIONBIO)]),
             allow,
             "fionbio"
         );
         assert_eq!(
-            run(&prog, libc::SYS_ioctl, [0, libc::TCGETS]),
+            run(&prog, libc::SYS_ioctl, [0, req_bits(libc::TCGETS)]),
             allow,
             "tcgets"
         );
         assert_eq!(
-            run(&prog, libc::SYS_ioctl, [0, libc::SIOCGIFFLAGS]),
+            run(
+                &prog,
+                libc::SYS_ioctl,
+                [0, req_bits(sockios(libc::SIOCGIFFLAGS))]
+            ),
             allow,
             "get flags"
         );
         assert_eq!(
-            run(&prog, libc::SYS_ioctl, [0, libc::SIOCADDRT]),
+            run(
+                &prog,
+                libc::SYS_ioctl,
+                [0, req_bits(sockios(libc::SIOCADDRT))]
+            ),
             refuse,
             "add route"
         );
         assert_eq!(
-            run(&prog, libc::SYS_ioctl, [0, libc::SIOCSIFADDR]),
+            run(
+                &prog,
+                libc::SYS_ioctl,
+                [0, req_bits(sockios(libc::SIOCSIFADDR))]
+            ),
             refuse,
             "set address"
         );
         assert_eq!(
-            run(&prog, libc::SYS_ioctl, [0, libc::SIOCSIFFLAGS]),
+            run(
+                &prog,
+                libc::SYS_ioctl,
+                [0, req_bits(sockios(libc::SIOCSIFFLAGS))]
+            ),
             refuse,
             "set flags"
         );
         assert_eq!(
-            run(&prog, libc::SYS_ioctl, [0, libc::SIOCSARP]),
+            run(
+                &prog,
+                libc::SYS_ioctl,
+                [0, req_bits(sockios(libc::SIOCSARP))]
+            ),
             refuse,
             "set arp"
         );
@@ -1313,6 +1339,31 @@ mod tests {
         let status = cmd.status().expect("cap probe");
         let code = status.code().unwrap_or(255);
         assert_eq!(code, 0, "cap probe exit {code}: {}", cap_why(code));
+    }
+
+    /// glibc's ioctl request is `c_ulong`; musl's is `c_int`. The filter
+    /// compares the low 32 bits, which `as u64` keeps for either type.
+    fn req_bits(req: libc::Ioctl) -> u64 {
+        #[cfg(target_env = "musl")]
+        {
+            req as u64
+        }
+        #[cfg(not(target_env = "musl"))]
+        {
+            req
+        }
+    }
+
+    /// `SIOC*` is `c_ulong` in both libcs, but musl's `ioctl` takes `c_int`.
+    fn sockios(req: libc::c_ulong) -> libc::Ioctl {
+        #[cfg(target_env = "musl")]
+        {
+            req as libc::Ioctl
+        }
+        #[cfg(not(target_env = "musl"))]
+        {
+            req
+        }
     }
 
     fn run<const N: usize>(prog: &[libc::sock_filter], nr: i64, args: [u64; N]) -> u32 {
@@ -1443,18 +1494,18 @@ mod tests {
             {
                 return 9;
             }
-            if libc::ioctl(fd, libc::SIOCADDRT, std::ptr::null::<u8>()) == 0
+            if libc::ioctl(fd, sockios(libc::SIOCADDRT), std::ptr::null::<u8>()) == 0
                 || errno() != libc::EACCES
             {
                 return 10;
             }
-            if libc::ioctl(fd, libc::SIOCSIFADDR, std::ptr::null::<u8>()) == 0
+            if libc::ioctl(fd, sockios(libc::SIOCSIFADDR), std::ptr::null::<u8>()) == 0
                 || errno() != libc::EACCES
             {
                 return 11;
             }
             // A getter is not a route change. A null ifreq is EFAULT, not EACCES.
-            libc::ioctl(fd, libc::SIOCGIFFLAGS, std::ptr::null::<u8>());
+            libc::ioctl(fd, sockios(libc::SIOCGIFFLAGS), std::ptr::null::<u8>());
             if errno() == libc::EACCES {
                 return 12;
             }
@@ -1647,10 +1698,10 @@ mod mac_tests {
             .expect("allowed gateway");
         let err =
             std::net::TcpStream::connect_timeout(&blocked.parse().unwrap(), Duration::from_secs(5))
-                .expect_err("a local service that is not the gateway");
+                .expect_err("a local listener on a different port than the gateway");
         assert!(
             refused(&err),
-            "local service should be refused by the seatbelt, got {err}"
+            "a local listener on a different port than the gateway should be refused, got {err}"
         );
         match UnixStream::connect("/private/var/run/mDNSResponder") {
             Ok(_) => {}

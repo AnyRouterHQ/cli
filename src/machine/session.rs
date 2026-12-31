@@ -776,11 +776,17 @@ mod tests {
         assert_eq!(enqueue(&shared, "late").unwrap_err().0, "not_running");
     }
 
-    /// macOS always has sandbox-exec, so there a failed check is a broken
-    /// profile and fails the test; elsewhere it means no sandbox to test.
+    /// macOS always has sandbox-exec. A profile it rejects fails the test.
+    /// `sandbox_apply` being forbidden is the process, not the profile, and
+    /// skips the way the seatbelt test does. Elsewhere a failed check means
+    /// there is no sandbox to test.
     fn sandbox_here() -> bool {
         match super::super::confine::check() {
             Ok(()) => true,
+            Err(e) if e.contains("sandbox_apply: Operation not permitted") => {
+                eprintln!("sandbox_apply is not permitted, so no session starts ({e}); skipped");
+                false
+            }
             Err(e) if cfg!(target_os = "macos") => panic!("the sandbox profile fails: {e}"),
             Err(e) => {
                 eprintln!("no sandbox here, so no session starts ({e}); skipped");
@@ -1435,11 +1441,14 @@ print("sctp:%s meta:%s lan:%s %s" % (local, meta, lan, " ".join(extra)))
         n > 0
     }
 
-    /// macOS allows the gateway socket only. A different localhost port is
-    /// refused, and a name still has to resolve for the gateway.
+    /// macOS filters by port, not by address. The gateway's port accepts a
+    /// connection. A local listener on a different port is refused.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_agent_reaches_only_the_gateway_socket() {
+        if !sandbox_here() {
+            return;
+        }
         let root = scratch("dns");
         let (folder, home) = (root.join("proj"), root.join("home"));
         std::fs::create_dir_all(&folder).unwrap();

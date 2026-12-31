@@ -687,24 +687,26 @@ the locale), not your shell's. Where the sandbox cannot be applied, `start`
 refuses to run.
 
 The sandbox confines files, not what runs: a program the agent starts is
-in the same sandbox, and ask mode is what refuses commands. It cannot reach
-your own local services. Unix sockets (the session bus, `systemd --user`,
-gpg-agent, a rootless Docker) are refused, because those can start a program
-outside the sandbox. On Linux the parent allows TCP only to the model
-gateway's address and port, resolved before the agent starts, and TCP/UDP
-port 53 to the resolvers in `/etc/resolv.conf`. A name that resolves to any
-other address, a redirect, or an IPv4 address written as IPv6, fails when
-the connection is opened. `ptrace`, `process_vm_readv` and a further seccomp
-filter are refused, and io_uring reads as missing. Where the kernel cannot
-hand those calls to the parent (older than 5.0, or a notification size anyr
-does not know), no session starts. On macOS the seatbelt profile names those
-same sockets and the system resolver. A gateway you point at a loopback or
-LAN address is allowed only at that exact socket; an unspecified, link-local
-or metadata address is never a gateway. Proxy variables are not passed in,
-so a proxy cannot be a second hop onto this machine: an agent whose gateway
-is reachable only through a proxy cannot call it. Windows has no
-`anyr machine`. On Linux 6.12+ the agent also cannot signal processes
-outside its sandbox.
+in the same sandbox, and ask mode is what refuses commands. Unix sockets
+(the session bus, `systemd --user`, gpg-agent, a rootless Docker) are
+refused, because those can start a program outside the sandbox. On Linux
+the parent allows TCP only to the model gateway's address and port,
+resolved before the agent starts, and TCP/UDP port 53 to the resolvers in
+`/etc/resolv.conf`. A name that resolves to any other address, a redirect,
+or an IPv4 address written as IPv6, fails when the connection is opened. A
+gateway you point at a loopback or LAN address is allowed only at that
+exact socket. `ptrace`, `process_vm_readv` and a further seccomp filter are
+refused, and io_uring reads as missing. Where the kernel cannot hand those
+calls to the parent (older than 5.0, or a notification size anyr does not
+know), no session starts. On macOS the limit is by port: `sandbox-exec`
+can name only `localhost` or every host, never an address, so the agent
+can reach other hosts, including this machine and the LAN, on the gateway's
+port and on port 53. A loopback gateway is localhost on that port only; any
+other gateway is every host on that port. DNS is port 53 only, localhost
+when every resolver is loopback and every host otherwise. An unspecified,
+link-local or metadata address is never a gateway. Proxy variables are not
+passed in. Windows has no `anyr machine`. On Linux 6.12+ the agent also
+cannot signal processes outside its sandbox.
 
 A folder that is or holds your home or the config folder, or is, holds or
 sits in a dot folder (`~/.ssh`, `~/.config`, ...) or `~/Library` in your

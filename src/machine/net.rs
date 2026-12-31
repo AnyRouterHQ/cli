@@ -34,9 +34,14 @@
 //! is refused too: a newer notify filter can `CONTINUE` over this one. Where
 //! the kernel cannot notify, [`notify_ok`] fails and no session starts.
 //!
-//! macOS puts the same list in the Seatbelt profile (`remote tcp` / `remote
-//! udp`) plus the system resolver socket. The profile is applied by
-//! `sandbox-exec`; if it rejects the profile, no session starts.
+//! macOS cannot put that list in the Seatbelt profile. A `(remote tcp)` or
+//! `(remote udp)` host must be `localhost` or `*`, never an address, so a
+//! loopback gateway is `localhost` on its port and any other gateway is every
+//! host on that port. DNS is port 53 only, `localhost` when every resolver is
+//! loopback and `*` otherwise. The agent can still reach other hosts,
+//! including this machine and the LAN, on the gateway's port and on port 53.
+//! The profile also allows the system resolver socket. `sandbox-exec` applies
+//! it; if it rejects the profile, no session starts.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs as _};
 #[cfg(target_os = "linux")]
@@ -225,10 +230,16 @@ fn resolvers() -> Result<Vec<IpAddr>, String> {
     Ok(out)
 }
 
-/// Seatbelt lines: mDNSResponder, then each allowed TCP and DNS socket.
+/// Seatbelt lines: mDNSResponder, then the gateway ports and DNS.
 /// One `allow` per filter, the same shape as the profile's other rules. A
 /// single rule with several filters is not the form `sandbox-exec` was given
 /// before, and this cannot be checked on Linux.
+///
+/// `sandbox-exec` rejects any host other than `*` or `localhost`, so an
+/// address cannot be named. A port whose every gateway address is loopback is
+/// `localhost:port`; any other address on that port forces `*:port`, which
+/// also reaches this machine and the LAN. DNS is port 53 only: `localhost`
+/// when every resolver is loopback, otherwise `*`. Never `*:*`.
 ///
 /// The mDNSResponder socket stays. macOS `getaddrinfo` does not query port
 /// 53: Libinfo-600's default search order is cache, directory, mdns, then
@@ -241,32 +252,42 @@ fn resolvers() -> Result<Vec<IpAddr>, String> {
 pub(super) fn macos_network(policy: &Policy) -> String {
     let mut s =
         String::from("(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n");
+    let mut ports = Vec::new();
     for addr in &policy.tcp {
-        s.push_str(&format!(
-            "(allow network-outbound (remote tcp \"{}\"))\n",
-            seatbelt(addr)
-        ));
+        if !ports.contains(&addr.port()) {
+            ports.push(addr.port());
+        }
     }
-    for ip in &policy.dns {
-        let host = seatbelt_ip(*ip);
-        s.push_str(&format!(
-            "(allow network-outbound (remote udp \"{host}:53\"))\n(allow network-outbound (remote tcp \"{host}:53\"))\n"
-        ));
+    for port in ports {
+        let loopback = policy
+            .tcp
+            .iter()
+            .filter(|addr| addr.port() == port)
+            .all(|addr| addr.ip().is_loopback());
+        push_remote(&mut s, "tcp", seatbelt_host(loopback), port);
+    }
+    if !policy.dns.is_empty() {
+        let host = seatbelt_host(policy.dns.iter().all(|ip| ip.is_loopback()));
+        push_remote(&mut s, "udp", host, 53);
+        push_remote(&mut s, "tcp", host, 53);
     }
     s
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn seatbelt(addr: &SocketAddr) -> String {
-    format!("{}:{}", seatbelt_ip(addr.ip()), addr.port())
+fn seatbelt_host(loopback: bool) -> &'static str {
+    if loopback {
+        "localhost"
+    } else {
+        "*"
+    }
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn seatbelt_ip(ip: IpAddr) -> String {
-    match ip {
-        IpAddr::V4(v) => v.to_string(),
-        IpAddr::V6(v) => format!("[{v}]"),
-    }
+fn push_remote(out: &mut String, proto: &str, host: &str, port: u16) {
+    out.push_str(&format!(
+        "(allow network-outbound (remote {proto} \"{host}:{port}\"))\n"
+    ));
 }
 
 /// The kernel can hand a trapped syscall to a supervisor.
@@ -784,22 +805,31 @@ fn on_sendmsg(listener: i32, n: &Notif, policy: &Policy, hdr: u64) -> Choice {
             iov_len: p.len(),
         })
         .collect();
-    let msg = libc::msghdr {
-        msg_name: addr_owned
-            .as_mut()
-            .map(|b| b.as_mut_ptr().cast())
-            .unwrap_or(std::ptr::null_mut()),
-        msg_namelen: addr_owned.as_ref().map(|b| b.len()).unwrap_or(0) as libc::socklen_t,
-        msg_iov: if iov.is_empty() {
-            std::ptr::null_mut()
-        } else {
-            iov.as_mut_ptr()
-        },
-        msg_iovlen: iov.len(),
-        msg_control: std::ptr::null_mut(),
-        msg_controllen: 0,
-        msg_flags: 0,
+    // musl's `msghdr` keeps its padding private, and `msg_iovlen` is `c_int`
+    // there rather than `size_t` as on glibc. A struct literal does not build
+    // for both. The iov count is capped at 16 above, so it fits either type.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_name = addr_owned
+        .as_mut()
+        .map(|b| b.as_mut_ptr().cast())
+        .unwrap_or(std::ptr::null_mut());
+    msg.msg_namelen = addr_owned.as_ref().map(|b| b.len()).unwrap_or(0) as libc::socklen_t;
+    msg.msg_iov = if iov.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        iov.as_mut_ptr()
     };
+    #[cfg(target_env = "musl")]
+    {
+        msg.msg_iovlen = iov.len() as libc::c_int;
+    }
+    #[cfg(not(target_env = "musl"))]
+    {
+        msg.msg_iovlen = iov.len();
+    }
+    msg.msg_control = std::ptr::null_mut();
+    msg.msg_controllen = 0;
+    msg.msg_flags = 0;
     let flags = (n.data.args[2] as i32) | libc::MSG_NOSIGNAL;
     let rc = unsafe { libc::sendmsg(std::os::fd::AsRawFd::as_raw_fd(&sock), &msg, flags) };
     syscall_result(rc)
@@ -1138,16 +1168,40 @@ mod tests {
     }
 
     #[test]
-    fn the_seatbelt_names_each_socket_on_its_own() {
-        let mut p = policy_of("http://127.0.0.1:9/v1");
-        p.dns = vec!["192.0.2.53".parse().unwrap()];
-        let text = macos_network(&p);
+    fn the_seatbelt_names_localhost_or_every_host_by_port() {
+        let mut loopback = policy_of("http://127.0.0.1:9/v1");
+        loopback.dns = vec!["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()];
+        let text = macos_network(&loopback);
         assert!(text
             .contains("(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n"));
-        assert!(text.contains("(allow network-outbound (remote tcp \"127.0.0.1:9\"))\n"));
-        assert!(text.contains("(allow network-outbound (remote udp \"192.0.2.53:53\"))\n"));
-        assert!(text.contains("(allow network-outbound (remote tcp \"192.0.2.53:53\"))\n"));
-        assert!(!text.contains("\"*:*\""));
+        assert!(text.contains("(allow network-outbound (remote tcp \"localhost:9\"))\n"));
+        assert!(text.contains("(allow network-outbound (remote udp \"localhost:53\"))\n"));
+        assert!(text.contains("(allow network-outbound (remote tcp \"localhost:53\"))\n"));
+        assert!(!text.contains("\"*:"), "{text}");
+        assert!(!text.contains("*:*"), "{text}");
+
+        let mut public = policy_of("http://192.0.2.10:443/v1");
+        public.dns = vec!["192.0.2.53".parse().unwrap()];
+        let text = macos_network(&public);
+        assert!(text.contains("(allow network-outbound (remote tcp \"*:443\"))\n"));
+        assert!(text.contains("(allow network-outbound (remote udp \"*:53\"))\n"));
+        assert!(text.contains("(allow network-outbound (remote tcp \"*:53\"))\n"));
+        assert!(!text.contains("localhost"), "{text}");
+        assert!(!text.contains("192.0.2"), "{text}");
+        assert!(!text.contains("*:*"), "{text}");
+
+        // A non-loopback address on one port does not widen a loopback port.
+        // One non-loopback resolver widens DNS to every host, still on port 53.
+        let mut mixed = policy_of("http://[::1]:9/v1");
+        mixed.tcp.push("192.0.2.10:8443".parse().unwrap());
+        mixed.dns = vec!["127.0.0.1".parse().unwrap(), "192.0.2.53".parse().unwrap()];
+        let text = macos_network(&mixed);
+        assert!(text.contains("(allow network-outbound (remote tcp \"localhost:9\"))\n"));
+        assert!(text.contains("(allow network-outbound (remote tcp \"*:8443\"))\n"));
+        assert!(text.contains("(allow network-outbound (remote udp \"*:53\"))\n"));
+        assert!(text.contains("(allow network-outbound (remote tcp \"*:53\"))\n"));
+        assert!(!text.contains("localhost:53"), "{text}");
+        assert!(!text.contains("*:*"), "{text}");
     }
 
     #[cfg(target_os = "linux")]
