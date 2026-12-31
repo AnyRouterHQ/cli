@@ -10,6 +10,23 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.67](https://github.com/AnyRouterHQ/cli/compare/v0.1.66...v0.1.67) (2026-12-31)
+
+
+### Features
+
+* **machine:** control a running session and add three agents ([7621a3b](https://github.com/AnyRouterHQ/cli/commit/7621a3b2b90bfab3481c0a0fb23c96252b142eb5))
+
+
+### Bug Fixes
+
+* **machine:** allowlist the gateway anyr resolved ([78d29d0](https://github.com/AnyRouterHQ/cli/commit/78d29d08e43df9e578c1539ba1dc17a707887670))
+* **machine:** close SCTP and UDP escapes in the agent sandbox ([cc26eee](https://github.com/AnyRouterHQ/cli/commit/cc26eeeb8e5b0f47b9e1f317676c7c6051c5c01f))
+* **machine:** keep the musl build and the macOS sandbox profile legal ([5d8162a](https://github.com/AnyRouterHQ/cli/commit/5d8162ab7825b1d0d280b04913d91cc7942ab426))
+* **machine:** keep the sandboxed agent off local network services ([76bd82c](https://github.com/AnyRouterHQ/cli/commit/76bd82c4f2cb52392bb0a94fae00e178f061f5a5))
+* **machine:** refuse inbound sockets and drop capabilities ([7c504f6](https://github.com/AnyRouterHQ/cli/commit/7c504f6a3a64caedf14f5bae461400919bbafcb4))
+* **machine:** refuse kernel control sockets in the macOS sandbox ([6c9206d](https://github.com/AnyRouterHQ/cli/commit/6c9206db5420295e8d99619b788e04ea015022f7))
+
 ## [0.1.66](https://github.com/AnyRouterHQ/cli/compare/v0.1.65...v0.1.66) (2026-12-29)
 
 
