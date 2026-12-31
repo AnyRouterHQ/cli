@@ -27,10 +27,11 @@
 //!   allows a TCP socket only to the gateway anyr resolved for the account
 //!   (not a base URL the agent or the shared folder names) and its port, and
 //!   TCP or UDP port 53 to the system resolvers. Other protocols,
-//!   including SCTP, cannot be opened. On macOS the Seatbelt profile names
-//!   those sockets. Loopback, LAN, link-local and metadata are not on that
-//!   list. A gateway the user set to a loopback or LAN address is allowed
-//!   only at that exact socket. Where the kernel cannot enforce this, no
+//!   including SCTP, cannot be opened. There, a gateway the user set to a
+//!   loopback or LAN address is allowed only at that exact socket. On macOS
+//!   the Seatbelt profile can only limit by port (`localhost` or `*`), so
+//!   the agent can reach other hosts, this machine and the LAN included, on
+//!   the gateway's port and port 53. Where the sandbox cannot be applied, no
 //!   session starts. Windows has no `anyr machine`.
 //!   A folder that is or holds your home or the config folder,
 //!   or is, holds or sits in a dot entry or Library in your home (or where

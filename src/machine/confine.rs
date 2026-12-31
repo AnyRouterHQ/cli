@@ -22,8 +22,8 @@
 //! Before exec the child drops its capabilities, including when `anyr` is
 //! root.
 //! On macOS the Seatbelt
-//! profile names those same sockets and the system resolver. Where that
-//! cannot be applied, no agent starts. Neither hides that a path exists:
+//! profile can only limit by port: the gateway's port and port 53, on
+//! `localhost` or any host. Where that cannot be applied, no agent starts. Neither hides that a path exists:
 //! the agent can still stat a file by its exact name, but not open it or
 //! list the folder it is in.
 
