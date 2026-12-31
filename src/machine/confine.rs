@@ -775,9 +775,9 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 /// works anywhere. Sockets: the gateway, the resolvers, and mDNSResponder.
 /// That Unix socket is how `getaddrinfo` reaches DNS (Libinfo's `mdns`
 /// module); it is not removed. `com.apple.dnssd.service` is a second door
-/// the resolver client does not use, so it is not listed. `system-socket`
-/// is only `AF_SYSTEM` protocol 2 (syslog and kernel control), not a route
-/// socket. The sysctl list is Codex's (no kern.procargs2, which shows other
+/// the resolver client does not use, so it is not listed. No `system-socket`
+/// rule: an `AF_SYSTEM` kernel control socket can open a `utun` and inject
+/// packets into host services. The sysctl list is Codex's (no kern.procargs2, which shows other
 /// processes' env).
 #[cfg(target_os = "macos")]
 const PROFILE: &str = r#"(version 1)
@@ -851,10 +851,6 @@ const PROFILE: &str = r#"(version 1)
   (global-name "com.apple.SystemConfiguration.DNSConfiguration")
   (global-name "com.apple.SystemConfiguration.configd"))
 (allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
-(allow system-socket
-  (require-all
-    (socket-domain AF_SYSTEM)
-    (socket-protocol 2)))
 "#;
 
 /// The profile plus the network allowlist for this gateway.
@@ -1586,10 +1582,9 @@ mod mac_tests {
             "com.apple.dnssd.service is not the resolver path"
         );
         assert!(
-            !text.contains("(allow system-socket)\n"),
-            "system-socket must name AF_SYSTEM protocol 2"
+            !text.contains("system-socket"),
+            "a kernel control socket can open a utun"
         );
-        assert!(text.contains("(socket-protocol 2)"));
         assert!(!text.contains("AF_ROUTE"), "a route socket can add a route");
         assert!(text.contains("/private/var/run/mDNSResponder"));
     }
@@ -1664,6 +1659,10 @@ mod mac_tests {
                 "mDNSResponder was refused ({err}); getaddrinfo uses this socket and cannot fall back to port 53"
             ),
         }
+        // SAFETY: plain socket(2); the descriptor, if any, ends with the process.
+        let control =
+            unsafe { libc::socket(libc::AF_SYSTEM, libc::SOCK_DGRAM, libc::SYSPROTO_CONTROL) };
+        assert!(control < 0, "a kernel control socket can open a utun");
         println!("seatbelt network probes completed");
     }
 
