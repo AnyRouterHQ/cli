@@ -34,10 +34,14 @@ Your home folder, saved keys, machine.json, ~/.ssh, ~/.aws, other folders,
 it can still see whether a path exists. No file the daemon has open passes
 to it. It gets a short, fixed environment, not the shell's. Where the
 sandbox cannot be applied, no session starts. The sandbox limits files, not
-what it runs; ask mode is what refuses commands. It cannot reach local
-services over a Unix socket (session bus, systemd --user, gpg-agent,
-rootless Docker), which could start a program outside the sandbox. A service
-that listens on TCP, 127.0.0.1 included, is still reachable. A folder that
+what it runs; ask mode is what refuses commands. It cannot reach services on
+this machine. Unix sockets are refused. On Linux the parent allows TCP only
+to the model gateway's address and port (resolved first) and DNS to the
+system resolvers; on macOS the seatbelt profile names those sockets. A
+gateway on localhost or a LAN address is that one socket only, and a
+link-local or metadata address is never a gateway. Proxy variables are not
+passed in. Where the kernel cannot enforce this, no session starts. Windows
+has no `{bin} machine`. A folder that
 is or holds your home or the config folder, or is, holds or sits in a dot
 folder or Library in your home (or where one links to), cannot be shared.
 What it reads in the folder goes to the model it runs on (your inference key

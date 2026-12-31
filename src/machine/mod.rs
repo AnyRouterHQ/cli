@@ -21,11 +21,15 @@
 //!   closed; it can still learn that a path exists. No descriptor the daemon
 //!   holds passes to it. Where the sandbox cannot be applied, no session
 //!   starts. The sandbox confines files, not what runs, and ask mode is what
-//!   refuses commands. It also keeps the agent off this user's local
-//!   services over a Unix socket (session bus, systemd --user, gpg-agent,
-//!   rootless Docker), which could start a program outside it: a seccomp
-//!   filter refuses new Unix sockets on Linux, and macOS lets sockets reach
-//!   only IP and the resolver. TCP, 127.0.0.1 included, stays reachable.
+//!   refuses commands. It also keeps the agent off this machine. Unix
+//!   sockets are refused (session bus, systemd --user, gpg-agent, rootless
+//!   Docker could start a program outside the sandbox). On Linux the parent
+//!   allows TCP only to the model gateway's resolved address and port, and
+//!   port 53 to the system resolvers; on macOS the Seatbelt profile names
+//!   those sockets. Loopback, LAN, link-local and metadata are not on that
+//!   list. A gateway the user set to a loopback or LAN address is allowed
+//!   only at that exact socket. Where the kernel cannot enforce this, no
+//!   session starts. Windows has no `anyr machine`.
 //!   A folder that is or holds your home or the config folder,
 //!   or is, holds or sits in a dot entry or Library in your home (or where
 //!   one links to) is refused.
@@ -43,6 +47,7 @@
 mod adapter;
 mod confine;
 mod daemon;
+mod net;
 mod session;
 
 use std::collections::BTreeMap;

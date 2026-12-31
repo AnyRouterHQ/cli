@@ -10,21 +10,22 @@
 //! `sandbox-exec`. Where neither can be applied no agent starts: [`check`]
 //! fails and so does [`command`].
 //!
-//! This confines files, not what runs (ask mode is what refuses commands),
-//! and keeps the agent off this user's local services over a Unix socket
-//! (TCP, 127.0.0.1 included, stays reachable): on Linux a seccomp
-//! filter refuses new Unix sockets (Landlock does not cover connecting to
-//! one by path: the session bus, systemd --user, gpg-agent and a rootless
-//! Docker could start a program outside the sandbox), and the macOS
-//! profile lets sockets reach only IP and the resolver.
-//! Neither hides that a path exists: the agent can still stat a file by
-//! its exact name, but not open it or list the folder it is in.
+//! This confines files, not what runs (ask mode is what refuses commands).
+//! It also keeps the agent off this machine. On Linux a seccomp filter
+//! refuses new Unix sockets (Landlock does not cover connecting to one by
+//! path) and stops `connect`, `sendto`, `sendmsg` and `sendmmsg` for the
+//! parent, which allows only the model gateway's resolved address and port
+//! and port 53 to the system resolvers (`net`). On macOS the Seatbelt
+//! profile names those same sockets and the system resolver. Where that
+//! cannot be applied, no agent starts. Neither hides that a path exists:
+//! the agent can still stat a file by its exact name, but not open it or
+//! list the folder it is in.
 
 use std::path::Path;
 use std::process::Command;
 
 /// Refuse with a message that says what is missing and that nothing runs.
-fn refused(why: &str) -> String {
+pub(super) fn refused(why: &str) -> String {
     format!("could not confine the agent to the shared folder: {why}. No session starts until it can be")
 }
 
@@ -246,9 +247,9 @@ mod linux {
 
     // linux/audit.h, linux/seccomp.h
     #[cfg(target_arch = "x86_64")]
-    const ARCH: u32 = 0xC000_003E;
+    pub(super) const ARCH: u32 = 0xC000_003E;
     #[cfg(target_arch = "aarch64")]
-    const ARCH: u32 = 0xC000_00B7;
+    pub(super) const ARCH: u32 = 0xC000_00B7;
     /// x32 numbers reach the same kernel under the same arch value.
     #[cfg(target_arch = "x86_64")]
     const X32_SYSCALL_BIT: u32 = 0x4000_0000;
@@ -277,51 +278,89 @@ mod linux {
         }
     }
 
-    /// Landlock does not cover connecting to a Unix socket by path, so the
-    /// agent could reach the session bus, systemd --user, gpg-agent or a
-    /// rootless Docker, and some of them start programs outside the sandbox.
-    /// This filter refuses `socket(AF_UNIX)` and every `socketpair` but a
-    /// stream or seqpacket one, which talks only to itself (an end of a
-    /// datagram pair, which SOCK_RAW also makes, can `sendto` any named
-    /// socket). io_uring could open a socket past the filter,
-    /// so it reads as missing. Another CPU mode (i386, x32) would number
-    /// syscalls differently and is killed.
+    /// Unix sockets are a door out (the session bus, systemd --user, gpg-agent,
+    /// rootless Docker). IP sockets are not free either: `connect`, `sendto`,
+    /// `sendmsg` and `sendmmsg` stop for the parent, which allows only the
+    /// model gateway and the resolvers ([`super::super::net`]). `socket` is
+    /// only TCP or UDP over IPv4 or IPv6, so a raw or packet socket cannot
+    /// skip that check. io_uring, `ptrace`, `process_vm_readv` /
+    /// `process_vm_writev` and `pidfd_getfd` are refused: the first opens a
+    /// socket past this filter, and the others let the agent rewrite a
+    /// trapped call or read the daemon's memory (its keys). A further
+    /// seccomp filter is refused too, because a newer notify filter can
+    /// `CONTINUE` over this one. Another CPU mode is killed.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub(super) fn filter() -> Result<Vec<libc::sock_filter>, String> {
-        use libc::{BPF_ABS, BPF_ALU, BPF_AND, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W};
-        let ld = |at| stmt(BPF_LD | BPF_W | BPF_ABS, at);
-        let ret = |v| stmt(BPF_RET | BPF_K, v);
-        let eq = |k: i64, jt, jf| jump(BPF_JMP | BPF_JEQ | BPF_K, k as u32, jt, jf);
+        const NOTIFY: u32 = 0x7fc0_0000;
         let kill = libc::SECCOMP_RET_KILL_PROCESS;
         let allow = libc::SECCOMP_RET_ALLOW;
         let refuse = libc::SECCOMP_RET_ERRNO | libc::EACCES as u32;
         let missing = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
-        let mut f = vec![ld(ARCH_AT), eq(ARCH as i64, 1, 0), ret(kill), ld(NR)];
+        // `None` falls through to the next instruction. Jumps only go forward.
+        let mut p = vec![
+            Step::Ld(ARCH_AT),
+            Step::Jeq(ARCH, Some("arch_ok"), None),
+            Step::Label("arch_kill"),
+            Step::Ret(kill),
+            Step::Label("arch_ok"),
+            Step::Ld(NR),
+        ];
         #[cfg(target_arch = "x86_64")]
-        f.extend([
-            jump(BPF_JMP | libc::BPF_JGE | BPF_K, X32_SYSCALL_BIT, 0, 1),
-            ret(kill),
+        p.extend([
+            Step::Jge(X32_SYSCALL_BIT, Some("x32_kill"), Some("after_x32")),
+            Step::Label("x32_kill"),
+            Step::Ret(kill),
+            Step::Label("after_x32"),
         ]);
-        f.extend([
-            eq(libc::SYS_io_uring_setup, 0, 1),
-            ret(missing),
-            eq(libc::SYS_socket, 2, 0),
-            eq(libc::SYS_socketpair, 5, 0),
-            ret(allow),
-            // socket(domain, ..)
-            ld(arg(0)),
-            eq(libc::AF_UNIX as i64, 0, 1),
-            ret(refuse),
-            ret(allow),
-            // socketpair(domain, type | flags, ..)
-            ld(arg(1)),
-            stmt(BPF_ALU | BPF_AND | BPF_K, 0xF),
-            eq(libc::SOCK_STREAM as i64, 2, 0),
-            eq(libc::SOCK_SEQPACKET as i64, 1, 0),
-            ret(refuse),
-            ret(allow),
+        let stop = [
+            (libc::SYS_ptrace, "denied"),
+            (libc::SYS_process_vm_readv, "denied"),
+            (libc::SYS_process_vm_writev, "denied"),
+            (libc::SYS_pidfd_getfd, "denied"),
+            (libc::SYS_seccomp, "denied"),
+            (libc::SYS_bpf, "denied"),
+            (libc::SYS_io_uring_setup, "enosys"),
+            (libc::SYS_io_uring_enter, "enosys"),
+            (libc::SYS_io_uring_register, "enosys"),
+            (libc::SYS_connect, "notify"),
+            (libc::SYS_sendto, "notify"),
+            (libc::SYS_sendmsg, "notify"),
+            (libc::SYS_sendmmsg, "notify"),
+            (libc::SYS_socket, "do_socket"),
+            (libc::SYS_socketpair, "do_pair"),
+        ];
+        for (nr, dest) in stop {
+            p.push(Step::Jeq(nr as u32, Some(dest), None));
+        }
+        p.extend([
+            Step::Jeq(libc::SYS_prctl as u32, Some("do_prctl"), Some("allow")),
+            Step::Label("do_socket"),
+            Step::Ld(arg(0)),
+            Step::Jeq(libc::AF_INET as u32, Some("socket_type"), None),
+            Step::Jeq(libc::AF_INET6 as u32, Some("socket_type"), Some("denied")),
+            Step::Label("socket_type"),
+            Step::Ld(arg(1)),
+            Step::AluAnd(0xF),
+            Step::Jeq(libc::SOCK_STREAM as u32, Some("allow"), None),
+            Step::Jeq(libc::SOCK_DGRAM as u32, Some("allow"), Some("denied")),
+            Step::Label("do_pair"),
+            Step::Ld(arg(1)),
+            Step::AluAnd(0xF),
+            Step::Jeq(libc::SOCK_STREAM as u32, Some("allow"), None),
+            Step::Jeq(libc::SOCK_SEQPACKET as u32, Some("allow"), Some("denied")),
+            Step::Label("do_prctl"),
+            Step::Ld(arg(0)),
+            Step::Jeq(libc::PR_SET_SECCOMP as u32, Some("denied"), Some("allow")),
+            Step::Label("notify"),
+            Step::Ret(NOTIFY),
+            Step::Label("enosys"),
+            Step::Ret(missing),
+            Step::Label("denied"),
+            Step::Ret(refuse),
+            Step::Label("allow"),
+            Step::Ret(allow),
         ]);
-        Ok(f)
+        assemble(&p)
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -331,11 +370,15 @@ mod linux {
         ))
     }
 
-    /// In the child, after fork: no new privileges, the ruleset, every
-    /// descriptor above stderr closes at exec (std's own error pipe already
-    /// does), so none the daemon inherited reaches the agent, and last the
-    /// syscall filter. Only syscalls here, nothing allocates.
-    pub(super) fn restrict(ruleset: &OwnedFd, filter: &[libc::sock_filter]) -> std::io::Result<()> {
+    /// In the child, after fork: no new privileges, the ruleset, the syscall
+    /// filter, then the listener fd handed to the parent with `write`/`read`
+    /// (those are not trapped; `sendmsg` is). Every descriptor above stderr
+    /// closes at exec. Only syscalls here, nothing allocates.
+    pub(super) fn restrict(
+        ruleset: &OwnedFd,
+        filter: &[libc::sock_filter],
+        watch: i32,
+    ) -> std::io::Result<()> {
         unsafe {
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -343,19 +386,102 @@ mod linux {
             if libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            let flags = libc::CLOSE_RANGE_CLOEXEC as libc::c_uint;
-            if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, flags) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
             let prog = libc::sock_fprog {
                 len: filter.len() as u16,
                 filter: filter.as_ptr() as *mut libc::sock_filter,
             };
-            if libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog) != 0 {
+            // SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER.
+            let listener = libc::syscall(libc::SYS_seccomp, 1, 8u32, &prog);
+            if listener < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let handed = super::super::net::hand_over(watch, listener as i32);
+            libc::close(listener as i32);
+            handed?;
+            let flags = libc::CLOSE_RANGE_CLOEXEC as libc::c_uint;
+            if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, flags) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
         }
         Ok(())
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    enum Step {
+        Label(&'static str),
+        Ld(u32),
+        AluAnd(u32),
+        /// `None` is the next instruction.
+        Jeq(u32, Option<&'static str>, Option<&'static str>),
+        Jge(u32, Option<&'static str>, Option<&'static str>),
+        Ret(u32),
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn assemble(prog: &[Step]) -> Result<Vec<libc::sock_filter>, String> {
+        use libc::{
+            BPF_ABS, BPF_ALU, BPF_AND, BPF_JEQ, BPF_JGE, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W,
+        };
+        use std::collections::BTreeMap;
+        let mut at = BTreeMap::new();
+        let mut pc = 0u32;
+        for step in prog {
+            if let Step::Label(name) = step {
+                if at.insert(*name, pc).is_some() {
+                    return Err(super::refused("the syscall filter repeats a label"));
+                }
+            } else {
+                pc += 1;
+            }
+        }
+        let hop = |from: u32, name: Option<&str>| -> Result<u8, String> {
+            let Some(name) = name else {
+                return Ok(0);
+            };
+            let to = *at
+                .get(name)
+                .ok_or_else(|| super::refused("the syscall filter jumps nowhere"))?;
+            let delta = to as i32 - (from as i32 + 1);
+            u8::try_from(delta).map_err(|_| super::refused("the syscall filter jump does not fit"))
+        };
+        let mut out = Vec::new();
+        let mut pc = 0u32;
+        for step in prog {
+            match step {
+                Step::Label(_) => {}
+                Step::Ld(off) => {
+                    out.push(stmt(BPF_LD | BPF_W | BPF_ABS, *off));
+                    pc += 1;
+                }
+                Step::AluAnd(k) => {
+                    out.push(stmt(BPF_ALU | BPF_AND | BPF_K, *k));
+                    pc += 1;
+                }
+                Step::Jeq(k, jt, jf) => {
+                    out.push(jump(
+                        BPF_JMP | BPF_JEQ | BPF_K,
+                        *k,
+                        hop(pc, *jt)?,
+                        hop(pc, *jf)?,
+                    ));
+                    pc += 1;
+                }
+                Step::Jge(k, jt, jf) => {
+                    out.push(jump(
+                        BPF_JMP | BPF_JGE | BPF_K,
+                        *k,
+                        hop(pc, *jt)?,
+                        hop(pc, *jf)?,
+                    ));
+                    pc += 1;
+                }
+                Step::Ret(k) => {
+                    out.push(stmt(BPF_RET | BPF_K, *k));
+                    pc += 1;
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -366,7 +492,8 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 /// Read and run: system software and Homebrew, but not /usr/local's or
 /// Homebrew's etc and var (databases, configs with passwords). Read: the
 /// folder, /etc, the clock zones. Read and write: the agent's home. Stat
-/// works anywhere. Sockets: IP and the system resolver only. The sysctl
+/// works anywhere. Sockets: the gateway, the resolvers, and mDNSResponder.
+/// The sysctl
 /// list is Codex's (no kern.procargs2, which shows other processes' env).
 #[cfg(target_os = "macos")]
 const PROFILE: &str = r#"(version 1)
@@ -442,23 +569,29 @@ const PROFILE: &str = r#"(version 1)
   (global-name "com.apple.SystemConfiguration.configd"))
 (allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
 (allow system-socket)
-(allow network-outbound (remote ip "*:*"))
-(allow network-outbound (literal "/private/var/run/mDNSResponder"))
 "#;
+
+/// The profile plus the network allowlist for this gateway.
+#[cfg(target_os = "macos")]
+fn profile(gateway: Option<&str>) -> Result<String, String> {
+    let policy = super::net::policy(gateway)?;
+    Ok(format!("{PROFILE}{}", super::net::macos_network(&policy)))
+}
 
 /// Fails, saying why, when this system cannot confine an agent.
 pub(crate) fn check() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         linux::filter()?;
-        linux::abi().map(|_| ())
+        linux::abi()?;
+        super::net::notify_ok()
     }
     #[cfg(target_os = "macos")]
     {
         // Apply the profile once, so a macOS that no longer takes it is
         // found before a session, not during one.
         let dir = std::env::temp_dir();
-        let ok = sandbox_exec(Path::new("/usr/bin/true"), &dir, &dir)
+        let ok = sandbox_exec(Path::new("/usr/bin/true"), &dir, &dir, None)
             .and_then(|mut c| {
                 c.stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
@@ -504,7 +637,12 @@ fn close_inherited(cmd: &mut Command) {
 }
 
 #[cfg(target_os = "macos")]
-fn sandbox_exec(agent: &Path, folder: &Path, home: &Path) -> Result<Command, String> {
+fn sandbox_exec(
+    agent: &Path,
+    folder: &Path,
+    home: &Path,
+    gateway: Option<&str>,
+) -> Result<Command, String> {
     if !Path::new(SANDBOX_EXEC).is_file() {
         return Err(refused(&format!("{SANDBOX_EXEC} is missing")));
     }
@@ -515,7 +653,7 @@ fn sandbox_exec(agent: &Path, folder: &Path, home: &Path) -> Result<Command, Str
     };
     let mut cmd = Command::new(SANDBOX_EXEC);
     cmd.arg("-p")
-        .arg(PROFILE)
+        .arg(profile(gateway)?)
         .arg("-D")
         .arg(format!("AGENT={}", real(agent)?))
         .arg("-D")
@@ -528,26 +666,45 @@ fn sandbox_exec(agent: &Path, folder: &Path, home: &Path) -> Result<Command, Str
 
 /// `agent` started in the sandbox; add its arguments to the result.
 /// `agent` must be resolved already: the sandbox lets it run by path.
-pub(crate) fn command(agent: &Path, folder: &Path, home: &Path) -> Result<Command, String> {
+pub(crate) fn command(
+    agent: &Path,
+    folder: &Path,
+    home: &Path,
+    gateway: Option<&str>,
+) -> Result<Command, String> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt as _;
+        let policy = super::net::policy(gateway)?;
+        super::net::notify_ok()?;
+        let watch = super::net::Watch::start(policy)?;
+        let sock = watch.child_fd();
+        let parent_end = watch.parent_fd();
         let filter = linux::filter()?;
         let ruleset = linux::ruleset(agent, folder, home)?;
         let mut cmd = Command::new(agent);
-        // The closure owns the ruleset fd, so it closes with the Command.
-        unsafe { cmd.pre_exec(move || linux::restrict(&ruleset, &filter)) };
+        // The closure owns the ruleset and the watch socket, so both stay open
+        // until the child has handed the listener over and this Command drops.
+        unsafe {
+            cmd.pre_exec(move || {
+                // The child inherited the parent's end of the socketpair.
+                libc::close(parent_end);
+                // Own the watch socket for as long as this Command lives.
+                let _keep = &watch;
+                linux::restrict(&ruleset, &filter, sock)
+            });
+        }
         Ok(cmd)
     }
     #[cfg(target_os = "macos")]
     {
-        let mut cmd = sandbox_exec(agent, folder, home)?;
+        let mut cmd = sandbox_exec(agent, folder, home, gateway)?;
         close_inherited(&mut cmd);
         Ok(cmd)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (agent, folder, home);
+        let _ = (agent, folder, home, gateway);
         Err(refused("this system has no sandbox anyr can use"))
     }
 }
@@ -562,5 +719,80 @@ mod tests {
         assert_eq!(handled(2), (1 << 14) - 1);
         assert_eq!(handled(4), (1 << 15) - 1);
         assert_eq!(handled(6), (1 << 16) - 1);
+    }
+
+    /// The classic BPF program really does stop connect. A wrong jump here
+    /// lets the agent dial the machine, and the kernel will not say so.
+    #[test]
+    fn connect_sendto_and_unix_sockets_hit_the_right_action() {
+        let prog = super::linux::filter().unwrap();
+        let notify = 0x7fc0_0000;
+        let allow = libc::SECCOMP_RET_ALLOW;
+        let refuse = libc::SECCOMP_RET_ERRNO | libc::EACCES as u32;
+        let missing = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
+        let run = |nr: i64, args: [u64; 2]| eval(&prog, nr as u32, args);
+        assert_eq!(run(libc::SYS_connect, [0, 0]), notify, "connect");
+        assert_eq!(run(libc::SYS_sendto, [0, 0]), notify, "sendto");
+        assert_eq!(run(libc::SYS_sendmsg, [0, 0]), notify, "sendmsg");
+        assert_eq!(run(libc::SYS_sendmmsg, [0, 0]), notify, "sendmmsg");
+        assert_eq!(
+            run(
+                libc::SYS_socket,
+                [libc::AF_UNIX as u64, libc::SOCK_STREAM as u64]
+            ),
+            refuse,
+            "unix socket"
+        );
+        assert_eq!(
+            run(
+                libc::SYS_socket,
+                [libc::AF_INET as u64, libc::SOCK_STREAM as u64]
+            ),
+            allow,
+            "tcp"
+        );
+        assert_eq!(run(libc::SYS_io_uring_setup, [0, 0]), missing, "io_uring");
+        assert_eq!(run(libc::SYS_ptrace, [0, 0]), refuse, "ptrace");
+        assert_eq!(run(libc::SYS_read, [0, 0]), allow, "read");
+    }
+
+    fn eval(prog: &[libc::sock_filter], nr: u32, args: [u64; 2]) -> u32 {
+        let mut mem = [0u8; 64];
+        mem[0..4].copy_from_slice(&nr.to_ne_bytes());
+        mem[4..8].copy_from_slice(&super::linux::ARCH.to_ne_bytes());
+        for (i, arg) in args.iter().enumerate() {
+            let at = 16 + i * 8;
+            mem[at..at + 8].copy_from_slice(&arg.to_ne_bytes());
+        }
+        let mut pc = 0usize;
+        let mut a = 0u32;
+        for _ in 0..prog.len() + 2 {
+            let ins = prog[pc];
+            let op = ins.code as u32;
+            let k = ins.k;
+            let class = op & 0x07;
+            if class == libc::BPF_RET {
+                return k;
+            }
+            if class == libc::BPF_LD {
+                let off = k as usize;
+                a = u32::from_ne_bytes(mem[off..off + 4].try_into().unwrap());
+                pc += 1;
+                continue;
+            }
+            if class == libc::BPF_ALU {
+                a &= k;
+                pc += 1;
+                continue;
+            }
+            let take = if (op & 0xf0) == libc::BPF_JEQ {
+                a == k
+            } else {
+                a >= k
+            };
+            let skip = if take { ins.jt } else { ins.jf };
+            pc += 1 + skip as usize;
+        }
+        panic!("filter did not return");
     }
 }

@@ -38,6 +38,13 @@ const SCRUB_ENV: &[&str] = &[
 /// the agent sees is set here: its launch settings, HOME and TMPDIR.
 const PASS_ENV: &[&str] = &["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"];
 
+/// A proxy is a second hop, and it can be pointed at a service on this
+/// machine. Drop every form (`HTTP_PROXY`, `ALL_PROXY`, `no_proxy`, ...).
+fn proxy_env(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    key == "no_proxy" || key.ends_with("_proxy")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum State {
     Starting,
@@ -246,11 +253,14 @@ pub(crate) fn spawn(launch: Launch, prompt: String, rec: Shared) -> Result<(), S
 /// The agent's command, confined to the folder and its home, with a cleared
 /// environment and fx held in ask mode. Nothing from the shell that started
 /// the daemon passes but [`PASS_ENV`]: not its tokens, and not an `FX_*`
-/// variable (`FX_PERMISSION_MODE=full-access`, say).
+/// variable (`FX_PERMISSION_MODE=full-access`, say). Proxy variables are
+/// dropped too. The network allowlist is the `ANYROUTER_BASE_URL` in the
+/// launch settings, resolved before the agent starts.
 fn agent_command(launch: &Launch) -> Result<Command, String> {
     let bin = std::fs::canonicalize(&launch.command)
         .map_err(|e| format!("could not resolve {}: {e}", launch.command))?;
-    let mut cmd = super::confine::command(&bin, &launch.cwd, &launch.home)?;
+    let gateway = launch.env.get("ANYROUTER_BASE_URL").map(String::as_str);
+    let mut cmd = super::confine::command(&bin, &launch.cwd, &launch.home, gateway)?;
     cmd.current_dir(&launch.cwd).env_clear();
     for k in PASS_ENV {
         if let Some(v) = std::env::var_os(k) {
@@ -261,7 +271,7 @@ fn agent_command(launch: &Launch) -> Result<Command, String> {
         launch
             .env
             .iter()
-            .filter(|(k, _)| !SCRUB_ENV.contains(&k.as_str())),
+            .filter(|(k, _)| !SCRUB_ENV.contains(&k.as_str()) && !proxy_env(k)),
     );
     cmd.env("HOME", &launch.home)
         .env("TMPDIR", launch.home.join("tmp"));
@@ -985,21 +995,131 @@ print(" ".join(out))
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// The macOS profile lets sockets out only to IP addresses and the
-    /// system resolver; a name must still resolve.
+    /// A local TCP service, including one on the gateway's port of another
+    /// address, is refused. The gateway socket itself is allowed. A stuck
+    /// notification fails the test instead of hanging it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_agent_reaches_no_local_tcp() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if !sandbox_here() {
+            return;
+        }
+        let root = scratch("tcp");
+        let (folder, home) = (root.join("proj"), root.join("home"));
+        std::fs::create_dir_all(&folder).unwrap();
+        fresh_home(&home).unwrap();
+        let gateway = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let gw = gateway.local_addr().unwrap().port();
+        let port = other.local_addr().unwrap().port();
+        let probe = root.join("probe");
+        std::fs::write(
+            &probe,
+            r#"#!/usr/bin/env python3
+import ctypes, os, socket, sys
+gw, other = int(sys.argv[1]), int(sys.argv[2])
+def one(family, addr):
+    s = socket.socket(family, socket.SOCK_STREAM)
+    s.settimeout(2)
+    try:
+        s.connect(addr)
+        return "ok"
+    except OSError as e:
+        return "refused" if e.errno in (1, 13) else ("err%s:%s" % (e.errno, e))
+out = [
+    "gw:" + one(socket.AF_INET, ("127.0.0.1", gw)),
+    "other:" + one(socket.AF_INET, ("127.0.0.1", other)),
+    "v6:" + one(socket.AF_INET6, ("::1", other, 0, 0)),
+    "mapped:" + one(socket.AF_INET6, ("::ffff:127.0.0.1", other, 0, 0)),
+    "meta:" + one(socket.AF_INET, ("169.254.169.254", 80)),
+    "lan:" + one(socket.AF_INET, ("10.255.255.1", 9)),
+]
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    s.sendto(b"x", ("127.0.0.1", other))
+    out.append("udp:ok")
+except OSError as e:
+    out.append("udp:refused" if e.errno in (1, 13) else "udp:err%d" % e.errno)
+pid = os.fork()
+if pid == 0:
+    try:
+        socket.create_connection(("127.0.0.1", other), 2)
+        os._exit(0)
+    except OSError as e:
+        os._exit(13 if e.errno in (1, 13) else 1)
+_, status = os.waitpid(pid, 0)
+out.append("child:refused" if os.WEXITSTATUS(status) == 13 else "child:ok")
+libc = ctypes.CDLL(None, use_errno=True)
+class IOVec(ctypes.Structure):
+    _fields_ = [("base", ctypes.c_void_p), ("len", ctypes.c_size_t)]
+buf = ctypes.create_string_buffer(4)
+local = IOVec(ctypes.cast(buf, ctypes.c_void_p), 4)
+remote = IOVec(None, 4)
+n = libc.process_vm_readv(os.getppid(), ctypes.byref(local), 1, ctypes.byref(remote), 1, 0)
+err = ctypes.get_errno()
+out.append("vm:refused" if n < 0 and err in (1, 13) else "vm:ok")
+proxy = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or ""
+out.append("proxy:unset" if proxy == "" else "proxy:set")
+print(" ".join(out))
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut env = BTreeMap::new();
+        env.insert(
+            "ANYROUTER_BASE_URL".into(),
+            format!("http://127.0.0.1:{gw}/v1"),
+        );
+        env.insert("HTTP_PROXY".into(), "http://127.0.0.1:9".into());
+        env.insert("http_proxy".into(), "http://127.0.0.1:9".into());
+        let launch = Launch {
+            command: probe.display().to_string(),
+            args: vec![],
+            env,
+            cwd: folder,
+            home,
+            log: root.join("log"),
+            turn_limit: Duration::from_secs(5),
+        };
+        let out = output_within(
+            agent_command(&launch)
+                .unwrap()
+                .arg(gw.to_string())
+                .arg(port.to_string()),
+            Duration::from_secs(8),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "gw:ok other:refused v6:refused mapped:refused meta:refused lan:refused udp:refused child:refused vm:refused proxy:unset",
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// macOS allows the gateway socket only. A different localhost port is
+    /// refused, and a name still has to resolve for the gateway.
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_agent_resolves_a_name_and_connects() {
+    fn the_agent_reaches_only_the_gateway_socket() {
         let root = scratch("dns");
         let (folder, home) = (root.join("proj"), root.join("home"));
         std::fs::create_dir_all(&folder).unwrap();
         fresh_home(&home).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port().to_string();
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let blocked = other.local_addr().unwrap().port().to_string();
+        let mut env = BTreeMap::new();
+        env.insert(
+            "ANYROUTER_BASE_URL".into(),
+            format!("http://127.0.0.1:{port}/v1"),
+        );
         let launch = Launch {
             command: "/usr/bin/nc".into(),
             args: vec![],
-            env: BTreeMap::new(),
+            env,
             cwd: folder.clone(),
             home: home.clone(),
             log: root.join("log"),
@@ -1007,17 +1127,47 @@ print(" ".join(out))
             agent: "fx".into(),
             mode: None,
         };
-        let out = agent_command(&launch)
-            .unwrap()
-            .args(["-z", "-G", "5", "localhost", port.as_str()])
-            .output()
-            .unwrap();
+        let open = output_within(
+            agent_command(&launch)
+                .unwrap()
+                .args(["-z", "-G", "2", "127.0.0.1", &port.to_string()]),
+            Duration::from_secs(8),
+        );
         assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
+            open.status.success(),
+            "gateway: {}",
+            String::from_utf8_lossy(&open.stderr)
+        );
+        let closed = output_within(
+            agent_command(&launch)
+                .unwrap()
+                .args(["-z", "-G", "2", "127.0.0.1", blocked.as_str()]),
+            Duration::from_secs(8),
+        );
+        assert!(
+            !closed.status.success(),
+            "a second localhost port was reachable"
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn output_within(cmd: &mut std::process::Command, limit: Duration) -> std::process::Output {
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let child = cmd.spawn().expect("spawn the sandbox probe");
+        let pid = child.id() as i32;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait_with_output());
+        });
+        match rx.recv_timeout(limit) {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => panic!("sandbox probe failed: {e}"),
+            Err(_) => {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                panic!("sandbox probe hung; the network supervisor did not answer");
+            }
+        }
     }
 
     /// A merge would keep what fx saved in its home last time: an approved
