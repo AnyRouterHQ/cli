@@ -19,7 +19,7 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::Message;
 
 use super::adapter;
-use super::session::{self, Launch, Record, Shared, State};
+use super::session::{self, Launch, Limits, Record, Shared, State};
 use super::Policy;
 
 type Ws = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
@@ -45,7 +45,7 @@ struct Daemon<'a> {
     parsed: &'a crate::parse::ParsedArgs,
     env: &'a BTreeMap<String, String>,
     sessions: Vec<Shared>,
-    turn_limit: Duration,
+    limits: Limits,
     ctrl_rx: std::sync::mpsc::Receiver<CtrlReq>,
 }
 
@@ -76,13 +76,7 @@ pub(super) fn run(
         .map(|d| d.join("machine"))
         .unwrap_or_else(|| PathBuf::from("machine"));
     create_private_dir(&log_dir)?;
-    // Lowering the turn limit is a local test knob; it never goes above 30 min.
-    let turn_limit = env
-        .get("ANYR_MACHINE_TURN_SECS")
-        .and_then(|s| s.parse::<u64>().ok())
-        .map(Duration::from_secs)
-        .filter(|d| *d < session::TURN_LIMIT)
-        .unwrap_or(session::TURN_LIMIT);
+    let limits = limits(env);
     unsafe {
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
@@ -95,7 +89,7 @@ pub(super) fn run(
         parsed,
         env,
         sessions: Vec::new(),
-        turn_limit,
+        limits,
         ctrl_rx,
     };
     println!(
@@ -106,6 +100,23 @@ pub(super) fn run(
     let code = d.connect_loop(&url, &token);
     d.stop_all();
     code
+}
+
+/// The design's limits. A local test may lower each one, never raise it.
+fn limits(env: &BTreeMap<String, String>) -> Limits {
+    let lower = |name: &str, max: Duration| {
+        env.get(name)
+            .and_then(|s| s.parse::<u64>().ok())
+            .map(Duration::from_secs)
+            .filter(|d| *d < max)
+            .unwrap_or(max)
+    };
+    let max = Limits::default();
+    Limits {
+        turn: lower("ANYR_MACHINE_TURN_SECS", max.turn),
+        idle: lower("ANYR_MACHINE_IDLE_SECS", max.idle),
+        session: lower("ANYR_MACHINE_SESSION_SECS", max.session),
+    }
 }
 
 fn create_private_dir(dir: &Path) -> Result<(), String> {
@@ -326,15 +337,21 @@ impl Daemon<'_> {
         // Checked again here: a policy written by hand, or by an older anyr.
         let config_dir = self.policy_path.parent().unwrap_or(Path::new("."));
         super::shareable(&real, config_dir).map_err(|e| ("not_allowed", e))?;
-        if self
+        if let Some(s) = self
             .sessions
             .iter()
-            .any(|s| s.lock().unwrap().state.active())
+            .find(|s| s.lock().unwrap().state.active())
         {
-            return Err((
-                "busy",
-                "a session is already running on this machine".into(),
-            ));
+            let r = s.lock().unwrap();
+            let message = if r.state == State::Idle {
+                format!(
+                    "session {} is waiting for input: send it a prompt or stop it",
+                    r.id
+                )
+            } else {
+                "a session is already running on this machine".into()
+            };
+            return Err(("busy", message));
         }
         let hosted =
             crate::hosted::session(agent, self.parsed, self.env).map_err(|e| ("agent", e))?;
@@ -382,7 +399,7 @@ impl Daemon<'_> {
             cwd: real,
             home,
             log: self.log_dir.join(format!("{id}.log")),
-            turn_limit: self.turn_limit,
+            limits: self.limits,
             agent: agent.to_string(),
             mode: spec.mode.map(str::to_string),
             gateway: Some(gateway),
@@ -458,7 +475,10 @@ impl Daemon<'_> {
         let s = self
             .find(id)
             .ok_or(("not_found", format!("no session {id}")))?;
-        session::enqueue(&s, text)?;
+        if let Err(e) = session::enqueue(&s, text) {
+            self.log(json!({ "method": "session.prompt", "sessionId": id, "refused": e.0 }));
+            return Err(e);
+        }
         println!("Session {id}: input queued.");
         self.log(json!({ "method": "session.prompt", "sessionId": id, "prompt": text }));
         let summary = s.lock().unwrap().summary();
@@ -693,7 +713,7 @@ mod tests {
             parsed: &parsed,
             env: &env,
             sessions: Vec::new(),
-            turn_limit: session::TURN_LIMIT,
+            limits: Limits::default(),
             ctrl_rx: rx,
         };
         let mut frame = |method: &str, params: &str| {

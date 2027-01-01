@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-/// Starting values from the design.
-pub(crate) const TURN_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// Follow-ups that may wait for the running turn. A loop of sends cannot
+/// queue more spend than this.
+pub(crate) const MAX_QUEUE: usize = 2;
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(60);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const MAX_EVENTS: usize = 2_000;
@@ -49,6 +50,8 @@ fn proxy_env(key: &str) -> bool {
 pub(crate) enum State {
     Starting,
     Running,
+    /// A turn ended and the agent waits for the next prompt.
+    Idle,
     Done,
     Failed,
     Stopped,
@@ -60,6 +63,7 @@ impl State {
         match self {
             State::Starting => "starting",
             State::Running => "running",
+            State::Idle => "idle",
             State::Done => "done",
             State::Failed => "failed",
             State::Stopped => "stopped",
@@ -68,7 +72,7 @@ impl State {
     }
 
     pub(crate) fn active(self) -> bool {
-        matches!(self, State::Starting | State::Running)
+        matches!(self, State::Starting | State::Running | State::Idle)
     }
 }
 
@@ -190,7 +194,7 @@ impl Record {
         json!({
             "sessionId": self.id, "agent": self.agent, "folder": self.folder,
             "state": self.state.name(), "stopReason": self.stop_reason, "error": self.error,
-            "droppedEvents": self.dropped,
+            "droppedEvents": self.dropped, "queued": self.queue.len(),
         })
     }
 }
@@ -216,7 +220,7 @@ pub(crate) struct Launch {
     /// The agent's own HOME, the one place it may write.
     pub home: PathBuf,
     pub log: PathBuf,
-    pub turn_limit: Duration,
+    pub limits: Limits,
     /// Which agent this is. Only fx takes `FX_PERMISSION_MODE`.
     pub agent: String,
     /// ACP mode set before the first prompt, when the agent has one.
@@ -226,6 +230,27 @@ pub(crate) struct Launch {
     /// Codex and opencode do not set `ANYROUTER_BASE_URL`, and a folder can
     /// point `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` or a config file elsewhere.
     pub gateway: Option<String>,
+}
+
+/// How long a session may run. Starting values from the design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Limits {
+    /// One turn, from prompt to answer.
+    pub turn: Duration,
+    /// Waiting for the next prompt after a turn ends.
+    pub idle: Duration,
+    /// The whole session, turns and waits together.
+    pub session: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            turn: Duration::from_secs(30 * 60),
+            idle: Duration::from_secs(30 * 60),
+            session: Duration::from_secs(2 * 60 * 60),
+        }
+    }
 }
 
 pub(crate) type Shared = Arc<Mutex<Record>>;
@@ -249,9 +274,9 @@ pub(crate) fn spawn(launch: Launch, prompt: String, rec: Shared) -> Result<(), S
         std::thread::spawn(move || read_agent(BufReader::new(stdout), stdin, rec, tx));
     }
     let cwd = launch.cwd.display().to_string();
-    let limit = launch.turn_limit;
+    let limits = launch.limits;
     rec.lock().unwrap().mode = launch.mode.clone();
-    std::thread::spawn(move || drive(child, stdin, rx, rec, &cwd, prompt, limit));
+    std::thread::spawn(move || drive(child, stdin, rx, rec, &cwd, prompt, limits));
     Ok(())
 }
 
@@ -536,7 +561,8 @@ fn request(stdin: &Mutex<ChildStdin>, id: u64, method: &str, params: Value) -> R
     )
 }
 
-/// Queue `text` for the next turn. Refused once the session has finished.
+/// Queue `text` for the next turn. Refused once the session has finished,
+/// and while [`MAX_QUEUE`] follow-ups already wait.
 pub(crate) fn enqueue(rec: &Shared, text: &str) -> Result<(), (&'static str, String)> {
     let mut r = rec.lock().unwrap();
     if !r.state.active() {
@@ -549,22 +575,72 @@ pub(crate) fn enqueue(rec: &Shared, text: &str) -> Result<(), (&'static str, Str
             ),
         ));
     }
+    if r.queue.len() >= MAX_QUEUE {
+        return Err((
+            "busy",
+            format!(
+                "session {} already has {MAX_QUEUE} prompts waiting; send again after the next turn starts",
+                r.id
+            ),
+        ));
+    }
     r.queue.push_back(text.to_string());
+    // Running from the moment it is accepted, so a caller that polls for the
+    // end of the turn never reads the idle state it just left.
+    if r.state == State::Idle {
+        r.state = State::Running;
+        r.event(json!({ "kind": "state", "state": "running" }));
+    }
     Ok(())
 }
 
-/// The next queued prompt, or finish the session when there is none. The check
-/// and the finish share the lock, so a prompt cannot land in between and be lost.
-fn follow_or_finish(rec: &Shared, stop_reason: Option<String>) -> Result<Option<String>, String> {
-    let mut r = rec.lock().unwrap();
-    if r.stop_requested {
-        return Err("stopped".into());
+/// The next prompt once a turn has ended. A queued one goes at once;
+/// otherwise the session is idle until a prompt arrives, a stop, the agent
+/// exits, or a limit passes. Each check shares the lock with [`enqueue`], so
+/// a prompt cannot land in between and be lost.
+fn next_turn(
+    rec: &Shared,
+    rx: &Receiver<Msg>,
+    stop_reason: Option<String>,
+    idle: Duration,
+    session_end: Instant,
+) -> Result<Option<String>, String> {
+    {
+        let mut r = rec.lock().unwrap();
+        if r.stop_requested {
+            return Err("stopped".into());
+        }
+        if let Some(next) = r.queue.pop_front() {
+            return Ok(Some(next));
+        }
+        r.state = State::Idle;
+        r.stop_reason = stop_reason.clone();
+        r.event(json!({ "kind": "state", "state": "idle", "stopReason": stop_reason }));
     }
-    if let Some(next) = r.queue.pop_front() {
-        return Ok(Some(next));
+    let idle_end = Instant::now() + idle;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(Msg::Eof) | Err(RecvTimeoutError::Disconnected) => {
+                return Err("the agent exited".into())
+            }
+            Ok(Msg::Response(..)) | Err(RecvTimeoutError::Timeout) => {}
+        }
+        let mut r = rec.lock().unwrap();
+        if r.stop_requested {
+            return Err("stopped".into());
+        }
+        if let Some(next) = r.queue.pop_front() {
+            return Ok(Some(next));
+        }
+        let now = Instant::now();
+        if now >= session_end {
+            return Err("session_limit".into());
+        }
+        if now >= idle_end {
+            r.finish(State::Done, Some("idle_limit".into()), None);
+            return Ok(None);
+        }
     }
-    r.finish(State::Done, stop_reason, None);
-    Ok(None)
 }
 
 fn drive(
@@ -574,8 +650,9 @@ fn drive(
     rec: Shared,
     cwd: &str,
     mut prompt: String,
-    turn_limit: Duration,
+    limits: Limits,
 ) {
+    let session_end = Instant::now() + limits.session;
     let mode = rec.lock().unwrap().mode.clone();
     let result = (|| -> Result<Value, String> {
         request(
@@ -623,7 +700,8 @@ fn drive(
                     "sessionId": sid, "prompt": [{ "type": "text", "text": prompt }],
                 }),
             )?;
-            match wait_for(&rx, id, turn_limit, Some(&rec)) {
+            let left = session_end.saturating_duration_since(Instant::now());
+            match wait_for(&rx, id, limits.turn.min(left), Some(&rec)) {
                 Err(e) if e == "stopped" || e == "timeout" => {
                     let _ = send(
                         &stdin,
@@ -632,12 +710,15 @@ fn drive(
                         }),
                     );
                     let _ = wait_for(&rx, id, STOP_GRACE, None);
+                    if e == "timeout" && limits.turn > left {
+                        return Err("session_limit".into());
+                    }
                     return Err(e);
                 }
                 Err(e) => return Err(e),
                 Ok(v) => {
                     let reason = v["stopReason"].as_str().map(String::from);
-                    match follow_or_finish(&rec, reason)? {
+                    match next_turn(&rec, &rx, reason, limits.idle, session_end)? {
                         Some(next) => prompt = next,
                         None => return Ok(v),
                     }
@@ -656,6 +737,9 @@ fn drive(
             Err(e) if e == "stopped" => r.finish(State::Stopped, None, None),
             Err(e) if e == "timeout" => {
                 r.finish(State::TimedOut, None, Some("turn limit reached".into()))
+            }
+            Err(e) if e == "session_limit" => {
+                r.finish(State::TimedOut, None, Some("session limit reached".into()))
             }
             Err(e) => r.finish(State::Failed, None, Some(cap(&e, 300))),
         }
@@ -760,20 +844,80 @@ mod tests {
     }
 
     #[test]
-    fn input_queues_while_running_and_is_refused_once_finished() {
+    fn input_queues_up_to_the_cap_and_is_refused_once_finished() {
         let shared: Shared = Arc::new(Mutex::new(rec()));
-        {
-            let mut r = shared.lock().unwrap();
-            r.state = State::Running;
+        shared.lock().unwrap().state = State::Running;
+        let (_tx, rx) = mpsc::channel();
+        let far = Instant::now() + Duration::from_secs(60);
+        for i in 0..MAX_QUEUE {
+            enqueue(&shared, &format!("more {i}")).unwrap();
         }
-        enqueue(&shared, "more").unwrap();
-        let next = follow_or_finish(&shared, Some("end_turn".into())).unwrap();
-        assert_eq!(next.as_deref(), Some("more"));
-        assert!(shared.lock().unwrap().state.active());
-        let next = follow_or_finish(&shared, Some("end_turn".into())).unwrap();
+        let refused = enqueue(&shared, "one too many").unwrap_err();
+        assert_eq!(refused.0, "busy", "{}", refused.1);
+        let next = next_turn(&shared, &rx, None, Duration::from_secs(60), far).unwrap();
+        assert_eq!(next.as_deref(), Some("more 0"));
+        assert_eq!(shared.lock().unwrap().state, State::Running);
+        shared.lock().unwrap().queue.clear();
+        // Nothing queued and nothing sent: idle, then done at the idle limit.
+        let next = next_turn(&shared, &rx, Some("end_turn".into()), Duration::ZERO, far).unwrap();
         assert!(next.is_none());
-        assert_eq!(shared.lock().unwrap().state, State::Done);
+        let r = shared.lock().unwrap();
+        assert_eq!(r.state, State::Done);
+        assert_eq!(r.stop_reason.as_deref(), Some("idle_limit"));
+        drop(r);
         assert_eq!(enqueue(&shared, "late").unwrap_err().0, "not_running");
+    }
+
+    /// The hole this closes: a turn that ended with nothing queued finished
+    /// the session, so a follow-up sent a moment later was refused.
+    #[test]
+    fn an_idle_session_takes_a_prompt_sent_after_its_turn_ended() {
+        let shared: Shared = Arc::new(Mutex::new(rec()));
+        shared.lock().unwrap().state = State::Running;
+        let (_tx, rx) = mpsc::channel();
+        let far = Instant::now() + Duration::from_secs(60);
+        let sender = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                while shared.lock().unwrap().state != State::Idle {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                enqueue(&shared, "next").unwrap();
+            })
+        };
+        let next = next_turn(
+            &shared,
+            &rx,
+            Some("end_turn".into()),
+            Duration::from_secs(30),
+            far,
+        )
+        .unwrap();
+        sender.join().unwrap();
+        assert_eq!(next.as_deref(), Some("next"));
+        let mut r = shared.lock().unwrap();
+        assert_eq!(r.state, State::Running);
+        let (page, _, _) = r.read(0, 10);
+        let states: Vec<&str> = page.iter().filter_map(|e| e["state"].as_str()).collect();
+        assert_eq!(states, ["idle", "running"]);
+    }
+
+    #[test]
+    fn an_idle_session_ends_on_stop_exit_or_the_session_limit() {
+        let idle = |setup: &dyn Fn(&Shared, &Sender<Msg>), end: Instant| {
+            let shared: Shared = Arc::new(Mutex::new(rec()));
+            shared.lock().unwrap().state = State::Running;
+            let (tx, rx) = mpsc::channel();
+            setup(&shared, &tx);
+            next_turn(&shared, &rx, None, Duration::from_secs(30), end).unwrap_err()
+        };
+        let far = Instant::now() + Duration::from_secs(60);
+        let stop = |s: &Shared, _: &Sender<Msg>| s.lock().unwrap().stop_requested = true;
+        assert_eq!(idle(&stop, far), "stopped");
+        let exit = |_: &Shared, tx: &Sender<Msg>| tx.send(Msg::Eof).unwrap();
+        assert_eq!(idle(&exit, far), "the agent exited");
+        let nothing = |_: &Shared, _: &Sender<Msg>| {};
+        assert_eq!(idle(&nothing, Instant::now()), "session_limit");
     }
 
     /// macOS always has sandbox-exec. A profile it rejects fails the test.
@@ -825,7 +969,7 @@ mod tests {
                 cwd: folder.clone(),
                 home: home.clone(),
                 log: root.join("log"),
-                turn_limit: Duration::from_secs(5),
+                limits: Limits::default(),
                 agent: "fx".into(),
                 mode: None,
                 gateway: None,
@@ -880,7 +1024,7 @@ mod tests {
                 cwd: folder.clone(),
                 home: home.clone(),
                 log: root.join("log"),
-                turn_limit: Duration::from_secs(5),
+                limits: Limits::default(),
                 agent: "fx".into(),
                 mode: None,
                 gateway: None,
@@ -982,7 +1126,7 @@ print(" ".join(out))
             cwd: folder.clone(),
             home: home.clone(),
             log: root.join("log"),
-            turn_limit: Duration::from_secs(5),
+            limits: Limits::default(),
             agent: "fx".into(),
             mode: None,
             gateway: None,
@@ -1093,7 +1237,7 @@ print(" ".join(out))
             cwd: folder,
             home,
             log: root.join("log"),
-            turn_limit: Duration::from_secs(5),
+            limits: Limits::default(),
             agent: "fx".into(),
             mode: None,
             gateway: Some(gateway_url),
@@ -1195,7 +1339,7 @@ print(" ".join(out))
             cwd: folder,
             home,
             log: root.join("log"),
-            turn_limit: Duration::from_secs(5),
+            limits: Limits::default(),
             agent: "fx".into(),
             mode: None,
             gateway: Some(gateway_url),
@@ -1329,7 +1473,7 @@ print("sctp:%s meta:%s lan:%s %s" % (local, meta, lan, " ".join(extra)))
             cwd: folder,
             home,
             log: root.join("log"),
-            turn_limit: Duration::from_secs(5),
+            limits: Limits::default(),
             agent: "fx".into(),
             mode: None,
             gateway: Some("http://127.0.0.1:9/v1".into()),
@@ -1467,7 +1611,7 @@ print("sctp:%s meta:%s lan:%s %s" % (local, meta, lan, " ".join(extra)))
             cwd: folder.clone(),
             home: home.clone(),
             log: root.join("log"),
-            turn_limit: Duration::from_secs(5),
+            limits: Limits::default(),
             agent: "fx".into(),
             mode: None,
             gateway: Some(gateway),
@@ -1556,7 +1700,7 @@ print("resolved:%s decoy:%s" % (one(resolved), one(decoy)))
             cwd: folder,
             home,
             log: root.join("log"),
-            turn_limit: Duration::from_secs(5),
+            limits: Limits::default(),
             agent: agent.into(),
             mode: None,
             gateway: Some(format!("http://127.0.0.1:{resolved_port}/v1")),

@@ -662,8 +662,12 @@ anyr machine send <session> more input
 anyr machine stop <session>
 ```
 
-`send` queues the next turn. It is refused once the session has finished. A turn
-that is still running is not interrupted by it.
+When a turn ends, the session waits for input (state `idle`) and still holds
+the machine. `send` starts the next turn at once on an idle session; on a
+running one it queues it, two at most, and never interrupts the turn. An
+idle session ends after 30 minutes with no input, a turn after 30 minutes
+and a session after 2 hours. `send` is refused once the session has
+finished, and `stop` ends it at any point.
 
 Every agent starts read-only, and every edit or shell command it asks for is refused;
 its web tools are off. It reads without asking, so it runs in an OS sandbox

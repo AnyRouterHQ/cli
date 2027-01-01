@@ -40,8 +40,10 @@
 //!   the locale. The daemon's own variables (tokens included) stay out.
 //! - No web tools. fx runs them without asking, so its home's settings deny
 //!   them (`session::fx_home`).
-//! - One session at a time, a turn limit, and the whole process group is
-//!   killed on stop, on timeout and when the daemon exits.
+//! - One session at a time, and it holds the machine while it waits for
+//!   input. Limits: 30 minutes a turn, 30 minutes idle, 2 hours a session,
+//!   two queued prompts. The whole process group is killed on stop, on
+//!   timeout and when the daemon exits.
 //!
 //! Unix only: stopping an agent means signalling its process group.
 

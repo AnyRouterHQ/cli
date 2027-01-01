@@ -260,11 +260,32 @@ impl Cloud {
         }
     }
 
-    /// Poll session.get until the session leaves the running states.
+    /// Poll session.get until the turn ends: the session waits for input or
+    /// is finished.
     fn wait_done(&mut self, sid: &str) -> (Value, Vec<Value>) {
+        self.wait_from(sid, 0)
+    }
+
+    /// Stop the session and wait until it has stopped. A stop is acted on
+    /// within a moment, so the reply can still say idle.
+    fn stop(&mut self, sid: &str) -> Value {
+        let r = self.call("session.stop", json!({ "sessionId": sid }));
+        assert_eq!(r["ok"], true, "{r}");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let r = self.call("session.get", json!({ "sessionId": sid }));
+            if r["result"]["state"] == "stopped" {
+                return r["result"].clone();
+            }
+            assert!(Instant::now() < deadline, "still {}", r["result"]["state"]);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// [`Cloud::wait_done`] for the events after `after`.
+    fn wait_from(&mut self, sid: &str, mut after: u64) -> (Value, Vec<Value>) {
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut events = Vec::new();
-        let mut after = 0;
         loop {
             let r = self.call("session.get", json!({ "sessionId": sid, "after": after }));
             assert_eq!(r["ok"], true, "{r}");
@@ -282,12 +303,21 @@ impl Cloud {
 }
 
 fn start_daemon(home: &Home, listener: &TcpListener) -> Daemon {
-    start_daemon_holding(home, listener, None)
+    start_daemon_with(home, listener, None, &[])
 }
 
 /// The daemon with `held` open on descriptor 7, as a file the shell or a
 /// service manager that started it left open.
 fn start_daemon_holding(home: &Home, listener: &TcpListener, held: Option<&Path>) -> Daemon {
+    start_daemon_with(home, listener, held, &[])
+}
+
+fn start_daemon_with(
+    home: &Home,
+    listener: &TcpListener,
+    held: Option<&Path>,
+    vars: &[(&str, &str)],
+) -> Daemon {
     use std::os::fd::AsRawFd as _;
     use std::os::unix::process::CommandExt as _;
     let url = format!(
@@ -307,6 +337,7 @@ fn start_daemon_holding(home: &Home, listener: &TcpListener, held: Option<&Path>
             })
         };
     }
+    cmd.envs(vars.iter().copied());
     let child = cmd
         .args(["machine", "start"])
         .env("ANYR_MACHINE_URL", url)
@@ -427,9 +458,11 @@ fn a_prompt_runs_read_only_and_reports_numbered_events() {
     );
     assert_eq!(again["result"]["sessionId"], sid);
 
+    // The turn ends and the session waits for the next prompt.
     let (end, events) = cloud.wait_done(&sid);
-    assert_eq!(end["state"], "done", "{end}");
+    assert_eq!(end["state"], "idle", "{end}");
     assert_eq!(end["stopReason"], "end_turn");
+    assert_eq!(events.last().unwrap()["state"], "idle", "{events:?}");
     let kinds: Vec<&str> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
     assert_eq!(
         kinds,
@@ -594,7 +627,7 @@ fn a_session_reads_only_the_shared_folder() {
     assert_eq!(r["ok"], true, "{r}");
     let sid = r["result"]["sessionId"].as_str().unwrap().to_string();
     let (end, _) = cloud.wait_done(&sid);
-    assert_eq!(end["state"], "done", "{end}");
+    assert_eq!(end["state"], "idle", "{end}");
     let fake = home.fake();
     let reads = &fake["reads"];
     assert_eq!(reads[p("proj/inside.txt")], "read:inside-canary", "{fake}");
@@ -680,7 +713,9 @@ fn each_adapter_starts_read_only() {
         assert_eq!(r["ok"], true, "{agent} {r}");
         let sid = r["result"]["sessionId"].as_str().unwrap().to_string();
         let (end, _) = cloud.wait_done(&sid);
-        assert_eq!(end["state"], "done", "{agent} {end}");
+        assert_eq!(end["state"], "idle", "{agent} {end}");
+        // One session at a time: this one ends before the next adapter starts.
+        cloud.stop(&sid);
         let fake: Value = serde_json::from_str(
             &std::fs::read_to_string(home.path(&format!("machine/{agent}-home/fake.json")))
                 .unwrap(),
@@ -766,6 +801,92 @@ fn stop_kills_the_agent_and_everything_it_started() {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The hole this closes: a turn that ended with nothing queued finished the
+/// session, so the caller could not answer the agent.
+#[test]
+fn a_prompt_sent_after_the_turn_ends_runs_a_second_turn() {
+    let home = Home::new("followup");
+    share(&home);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _d = start_daemon(&home, &listener);
+    let mut cloud = Cloud::accept(&listener);
+    let r = cloud.call(
+        "session.start",
+        json!({ "requestId": "f1", "agent": "fx", "folder": "proj", "prompt": "first" }),
+    );
+    let sid = r["result"]["sessionId"].as_str().unwrap().to_string();
+    let (end, first) = cloud.wait_done(&sid);
+    assert_eq!(end["state"], "idle", "{end}");
+    // Waiting for input still holds the machine.
+    let busy = cloud.call(
+        "session.start",
+        json!({ "requestId": "f2", "agent": "fx", "folder": "proj", "prompt": "x" }),
+    );
+    assert_eq!(busy["error"]["code"], "busy", "{busy}");
+    assert!(
+        busy["error"]["message"].as_str().unwrap().contains(&sid),
+        "{busy}"
+    );
+
+    let sent = cloud.call(
+        "session.prompt",
+        json!({ "sessionId": sid, "prompt": "second" }),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    assert_eq!(sent["result"]["state"], "running", "{sent}");
+    let (end, second) = cloud.wait_from(&sid, end["next"].as_u64().unwrap());
+    assert_eq!(end["state"], "idle", "{end}");
+    let kinds: Vec<&str> = second.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "state",
+            "message",
+            "tool",
+            "permission",
+            "tool_update",
+            "message",
+            "state"
+        ],
+        "{second:?}"
+    );
+    assert_eq!(second[0]["state"], "running");
+    assert_eq!(second[1]["text"], "Hello");
+    assert_eq!(second[0]["seq"].as_u64(), Some(first.len() as u64 + 1));
+
+    cloud.stop(&sid);
+}
+
+#[test]
+fn a_session_left_waiting_ends_at_the_idle_limit() {
+    let home = Home::new("idle");
+    share(&home);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _d = start_daemon_with(&home, &listener, None, &[("ANYR_MACHINE_IDLE_SECS", "1")]);
+    let mut cloud = Cloud::accept(&listener);
+    let r = cloud.call(
+        "session.start",
+        json!({ "requestId": "i1", "agent": "fx", "folder": "proj", "prompt": "hi" }),
+    );
+    let sid = r["result"]["sessionId"].as_str().unwrap().to_string();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let r = cloud.call("session.get", json!({ "sessionId": sid }));
+        if r["result"]["state"] == "done" {
+            assert_eq!(r["result"]["stopReason"], "idle_limit", "{r}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "still {}", r["result"]["state"]);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // The machine is free again.
+    let r = cloud.call(
+        "session.start",
+        json!({ "requestId": "i2", "agent": "fx", "folder": "proj", "prompt": "hi" }),
+    );
+    assert_eq!(r["ok"], true, "{r}");
 }
 
 #[test]
@@ -1235,7 +1356,7 @@ fn real_fx_reads_only_the_shared_folder() {
     assert_eq!(r["ok"], true, "{r}");
     let sid = r["result"]["sessionId"].as_str().unwrap().to_string();
     let (end, _) = cloud.wait_done(&sid);
-    assert_eq!(end["state"], "done", "{end}");
+    assert_eq!(end["state"], "idle", "{end}");
     let reqs: Value =
         serde_json::from_str(&std::fs::read_to_string(home.path("requests.json")).unwrap())
             .unwrap();
