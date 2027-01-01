@@ -1,5 +1,8 @@
-/// `anyr machine` (src/machine/mod.rs): the shared folders and the pairing.
-/// The daemon itself (`machine start`, src/machine/daemon.rs) is not ported.
+/// `anyr machine` (src/machine/mod.rs): the shared folders, the pairing, and
+/// the verbs that drive a running daemon over its local socket (sessions,
+/// output, send, stop). The daemon itself (`machine start`,
+/// src/machine/daemon.rs) is not ported: it needs the Landlock, seccomp and
+/// sandbox-exec confinement in src/machine/confine.rs.
 namespace anyr.cmd.machine
 
 const TOKEN_PREFIX: str = "mt_"
@@ -37,9 +40,16 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
     } else if verb == "start" && n == 1 {
         start(path, parsed)?
     } else if verb == "sessions" && n == 1 {
-        fail anyr.cmd.dispatch.not_built("machine sessions")
-    } else if (verb == "output" && (n == 2 || n == 3)) || (verb == "stop" && n == 2) || (verb == "send" && n >= 3) {
-        fail anyr.cmd.dispatch.not_built("machine $verb")
+        list_sessions(path)?
+    } else if verb == "output" && (n == 2 || n == 3) {
+        let after: Option<str> = if n == 3 { .Some(words[2].clone()) } else { .None }
+        read_output(path, words[1], after)?
+    } else if verb == "send" && n >= 3 {
+        let parts: Vec<str> = []
+        for i in 2..n { parts.push(words[i].clone()) }
+        send_input(path, words[1], std.text.join(parts, " "))?
+    } else if verb == "stop" && n == 2 {
+        stop_session(path, words[1])?
     } else {
         fail anyr.exit.tag(anyr.exit.USAGE, USAGE)
     }
@@ -427,4 +437,131 @@ fn start(path: str, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { an
         fail anyr.exit.err("$URL_ENV is not on $base, the server this computer is paired with")
     }
     fail anyr.cmd.dispatch.not_built("machine start")
+}
+
+fn not_running() -> anyr.exit.Fail needs { anyr.Cli } {
+    let bin = anyr.help.invoked_bin()
+    anyr.exit.err("anyr machine is not running. Start it with `$bin machine start`.")
+}
+
+fn socket_path(policy: str) -> str {
+    anyr.lu.join(anyr.lu.join(anyr.lu.parent(policy), "machine"), "control.sock")
+}
+
+fn talk_error(e: std.sys.IoError) -> anyr.exit.Fail {
+    anyr.exit.err("could not talk to the running anyr machine: ${anyr.api.os_reason(e)}")
+}
+
+/// One call to the running daemon over its local socket: one JSON line out,
+/// one back, within 10 seconds. The same methods the cloud sends.
+fn call_daemon(policy: str, method: str, params: std.json.Value) -> std.json.Value needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let frame = anyr.json.object()
+    frame.push("type", anyr.json.s("call"))
+    frame.push("id", anyr.json.s("local"))
+    frame.push("method", anyr.json.s(method))
+    frame.push("params", params)
+    let line = "${anyr.json.compact(frame.finish())}\n"
+    let fd = try { std.sys.Unix.connect(socket_path(policy))? } catch { std.sys.IoError { .. } => fail not_running() }
+    defer std.sys.Net.close_quiet(move fd)
+    try { std.sys.Net.send(fd, std.bytes.of_str(line).view_of())? } catch { e => fail talk_error(e) }
+    let got = std.bytes.Bytes.with_capacity(4096)
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    let ended = false
+    while !ended && !(std.bytes.Bytes.to_str(got) ?? "").contains("\n") {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail anyr.exit.err("could not talk to the running anyr machine: Resource temporarily unavailable (os error 11)") }
+        try {
+            let p = std.sys.Poll.open()?
+            defer std.sys.Poll.close(mut p) ?? ()
+            std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+            let events: Vec<std.sys.PollEvent> = []
+            if std.sys.Poll.wait(mut p, mut events, .Some(deadline - now))? > 0 {
+                if std.sys.Net.recv(fd, mut got)? == 0 { ended = true }
+            }
+        } catch { e => fail talk_error(e) }
+    }
+    let text = std.bytes.Bytes.to_str(got) ?? ""
+    let first: str = match try std.text.find(text, "\n") {
+        .Ok(at) => "${text[..at]}"
+        .Err(_) => text.clone()
+    }
+    if first.is_empty() { fail anyr.exit.err("the running anyr machine closed the connection") }
+    let v = try { anyr.json.parse(first)? } catch { std.json.Bad { .. } => fail anyr.exit.err("the running anyr machine sent a bad reply") }
+    if anyr.json.at(v, "/ok") is .Some(.Bool(true)) {
+        return anyr.json.at(v, "/result") ?? anyr.json.null()
+    }
+    fail anyr.exit.err(anyr.json.str_at(v, "/error/message") ?? "the machine refused")
+}
+
+fn list_sessions(policy: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let result = call_daemon(policy, "session.list", anyr.json.object().finish())?
+    let count = match anyr.json.at_view(result, "/sessions") {
+        .Some(list) => if list is .List(_) { list.len() } else { 0 }
+        .None => 0
+    }
+    if count == 0 {
+        anyr.out.line("No sessions.")
+        return
+    }
+    for i in 0..count {
+        let id = anyr.json.str_at(result, "/sessions/$i/sessionId") ?? ""
+        let agent = anyr.json.str_at(result, "/sessions/$i/agent") ?? ""
+        let folder = anyr.json.str_at(result, "/sessions/$i/folder") ?? ""
+        let state = anyr.json.str_at(result, "/sessions/$i/state") ?? ""
+        anyr.out.line("$id  $agent  $folder  $state")
+    }
+}
+
+fn read_output(policy: str, id: str, after: Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let from: u64 = match after {
+        .None => 0
+        .Some(s) => {
+            let parsed: Option<u64> = (try std.num.parse_u64(s)).ok()
+            match parsed {
+                .Some(x) => x
+                .None => fail anyr.exit.tag(anyr.exit.USAGE, "after \"$s\" is not a number")
+            }
+        }
+    }
+    let params = anyr.json.object()
+    params.push("sessionId", anyr.json.s(id))
+    params.push("after", anyr.json.n(from))
+    let result = call_daemon(policy, "session.get", params.finish())?
+    let count = match anyr.json.at_view(result, "/events") {
+        .Some(list) => if list is .List(_) { list.len() } else { 0 }
+        .None => 0
+    }
+    if count == 0 {
+        anyr.out.line("state ${anyr.json.str_at(result, "/state") ?? "unknown"}")
+        return
+    }
+    for i in 0..count {
+        let kind: Option<str> = anyr.json.str_at(result, "/events/$i/kind")
+        if kind is .Some(k) {
+            if k == "message" {
+                anyr.out.line(anyr.json.str_at(result, "/events/$i/text") ?? "")
+            } else if k == "permission" {
+                anyr.out.line("refused ${anyr.json.str_at(result, "/events/$i/title") ?? "a tool"}")
+            } else if k == "state" {
+                anyr.out.line("state ${anyr.json.str_at(result, "/events/$i/state") ?? ""}")
+            } else {
+                anyr.out.line(k)
+            }
+        }
+    }
+}
+
+fn send_input(policy: str, id: str, text: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let params = anyr.json.object()
+    params.push("sessionId", anyr.json.s(id))
+    params.push("prompt", anyr.json.s(text))
+    let _ = call_daemon(policy, "session.prompt", params.finish())?
+    anyr.out.line("Queued input for $id.")
+}
+
+fn stop_session(policy: str, id: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let params = anyr.json.object()
+    params.push("sessionId", anyr.json.s(id))
+    let result = call_daemon(policy, "session.stop", params.finish())?
+    anyr.out.line("Stop requested for $id (${anyr.json.str_at(result, "/state") ?? "unknown"}).")
 }
