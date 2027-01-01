@@ -3,7 +3,7 @@
 
 use super::state::{Conn, PoolSource, Snapshot};
 
-pub(super) const POOL_URL: &str = "https://anyrouter.dev/pool";
+pub(super) const POOL_URL: &str = "https://anyrouter.dev/pool?utm_source=cli&utm_medium=relay";
 pub(super) const DEVICES_URL: &str = "https://dash.anyrouter.dev/devices";
 
 /// ANSI painter that is a no-op when color is off.

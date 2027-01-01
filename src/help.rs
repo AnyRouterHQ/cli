@@ -179,7 +179,7 @@ pub fn commands_help() -> String {
         &format!(
             "{}  {}",
             crate::term::bold(&format!("AnyRouter CLI v{VERSION}")),
-            crate::term::link("https://anyrouter.dev")
+            crate::term::link("https://anyrouter.dev/?utm_source=cli&utm_medium=help")
         ),
         &crate::term::dim("One key. Every coding agent."),
     ]);
