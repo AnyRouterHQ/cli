@@ -302,6 +302,21 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
         run: gh workflow run langs-release.yml -R "$GITHUB_REPOSITORY" -f tag="$RELEASE_TAG"
 
+  # A release made with GITHUB_TOKEN starts no other workflow, so npm-publish
+  # is dispatched here, after the binaries it downloads are uploaded.
+  npm:
+    if: ${{ !cancelled() && needs.checksums.result == 'success' && (github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false) }}
+    needs: [checksums]
+    permissions:
+      actions: write
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+        run: gh workflow run npm-publish.yml -R "$GITHUB_REPOSITORY" -f tag="$RELEASE_TAG"
+
   notes:
     if: ${{ always() && !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false) }}
     needs: [checksums]

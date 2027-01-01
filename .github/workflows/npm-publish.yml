@@ -1,18 +1,26 @@
 name: npm-publish
 
+# Releases are created with GITHUB_TOKEN, which fires no `release` event, so
+# release-binaries dispatches this once the binaries and checksums are
+# uploaded (the npm wrapper downloads them on first run). It is the one path,
+# so a release is never published twice.
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. v0.1.68"
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   publish:
-    if: ${{ github.event.release.prerelease == false }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
 
       - uses: actions/setup-node@v4
         with:
@@ -20,6 +28,11 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       - name: npm publish --tag next
-        run: npm publish --access public --tag next
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::The NPM_TOKEN repository secret is not set, so @anyr/cli cannot be published."
+            exit 1
+          fi
+          npm publish --access public --tag next
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || secrets.NODE_AUTH_TOKEN }}
