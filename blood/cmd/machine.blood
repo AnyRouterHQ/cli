@@ -1,6 +1,6 @@
-/// `anyr machine` (src/machine/mod.rs): the shared folders, the pairing, and
-/// the verbs that drive a running daemon over its local socket (sessions,
-/// output, send, stop). The daemon itself (`machine start`,
+/// `anyr machine` (src/machine/mod.rs): the shared folders, the pairing, the
+/// fx sessions shared read-only (src/machine/share.rs), and the verbs that
+/// drive a running daemon over its local socket (sessions, output, send, stop). The daemon itself (`machine start`,
 /// src/machine/daemon.rs) is not ported: it needs the Landlock, seccomp and
 /// sandbox-exec confinement in src/machine/confine.rs.
 namespace anyr.cmd.machine
@@ -11,12 +11,22 @@ const URL_ENV: str = "ANYR_MACHINE_URL"
 const API_ENV: str = "ANYR_MACHINE_API"
 const DEFAULT_API_BASE: str = "https://anyrouter.dev/api/v1"
 const FOLDER_NAME_MAX: u64 = 40
+const SHARE_PREFIX: str = "sh_"
+const MAX_EXPIRY_SECS: u64 = 86400
+const SHARE_ID_MAX: u64 = 60
+const FX_PAGES: u64 = 10
+const FX_LIMIT_NS: u64 = 4000000000
+const FX_OUTPUT_MAX: u64 = 8388608
+const FX_CURSOR_MAX: u64 = 200
 
-const USAGE: str = "Usage:\n  anyr machine                         Show what is shared and whether it is paired\n  anyr machine allow <name> <path> <agent>…  Share a folder with these agents (fx, claude, codex, opencode)\n  anyr machine deny <name>             Stop sharing a folder\n  anyr machine pair [machine name]     Pair this computer with your account\n  anyr machine unpair                  Revoke this computer's machine token\n  anyr machine start [--model <id>]    Connect and run sessions (foreground)\n  anyr machine sessions                List sessions of the running daemon\n  anyr machine output <session> [after]  Read a session's output\n  anyr machine send <session> <text>   Send input to a running session\n  anyr machine stop <session>          Stop a running session"
+const USAGE: str = "Usage:\n  anyr machine                         Show what is shared and whether it is paired\n  anyr machine allow <name> <path> <agent>…  Share a folder with these agents (fx, claude, codex, opencode)\n  anyr machine deny <name>             Stop sharing a folder\n  anyr machine pair [machine name]     Pair this computer with your account\n  anyr machine unpair                  Revoke this computer's machine token\n  anyr machine start [--model <id>]    Connect and run sessions (foreground)\n  anyr machine sessions                List sessions of the running daemon\n  anyr machine output <session> [after]  Read a session's output\n  anyr machine send <session> <text>   Send input to a running session\n  anyr machine stop <session>          Stop a running session\n  anyr machine share <fx session> --expires <30m|2h|1d> [--history]\n                                       Let your machines tools read an fx session started here\n  anyr machine unshare <fx session>    Stop sharing it"
 
 struct Folder { name: str, path: str, agents: Vec<str> }
 
-struct Policy { folders: Vec<Folder>, machine_id: Option<str>, server: Option<str>, token: Option<str> }
+/// An fx session the owner let the machines tools read; `from` is the first saved turn they see.
+struct Share { agent: str, id: str, folder: str, expires: u64, from: u64 }
+
+struct Policy { folders: Vec<Folder>, machine_id: Option<str>, server: Option<str>, token: Option<str>, shares: Vec<Share> }
 
 pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     if anyr.lu.windows() { fail anyr.exit.err("anyr machine runs on macOS and Linux only") }
@@ -50,6 +60,10 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
         send_input(path, words[1], std.text.join(parts, " "))?
     } else if verb == "stop" && n == 2 {
         stop_session(path, words[1])?
+    } else if verb == "share" && n == 2 {
+        share_session(path, words[1], parsed)?
+    } else if verb == "unshare" && n == 2 {
+        unshare_session(path, words[1])?
     } else {
         fail anyr.exit.tag(anyr.exit.USAGE, USAGE)
     }
@@ -57,7 +71,7 @@ pub fn run(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.
 }
 
 fn load(path: str) -> Policy needs { anyr.Cli } fails { anyr.exit.Fail } {
-    let empty = Policy { folders: [], machine_id: .None, server: .None, token: .None }
+    let empty = Policy { folders: [], machine_id: .None, server: .None, token: .None, shares: [] }
     let text: str = ""
     try { text = std.sys.Fs.read_text(path)? } catch {
         std.Malformed { .. } => fail anyr.exit.err("could not read $path: stream did not contain valid UTF-8")
@@ -81,7 +95,22 @@ fn load(path: str) -> Policy needs { anyr.Cli } fails { anyr.exit.Fail } {
             folders.push(Folder { name: name.clone(), path: anyr.lu.str_of(f, "path") ?? "", agents: move agents })
         }
     }
-    Policy { folders: move folders, machine_id: anyr.lu.str_of(v, "machine_id"), server: anyr.lu.str_of(v, "server"), token: anyr.lu.str_of(v, "token") }
+    let shares: Vec<Share> = []
+    for item in anyr.lu.items(anyr.lu.jget(v, "shares") ?? .Null) {
+        if read_share(item) is .Some(one) { shares.push(one.clone()) }
+    }
+    Policy { folders: move folders, machine_id: anyr.lu.str_of(v, "machine_id"), server: anyr.lu.str_of(v, "server"), token: anyr.lu.str_of(v, "token"), shares: move shares }
+}
+
+/// `Share::from_json`: an entry missing a field or with a bad id is skipped.
+fn read_share(v: std.json.Value) -> Option<Share> {
+    let agent: str = anyr.lu.str_of(v, "agent") ?? return .None
+    let id: str = anyr.lu.str_of(v, "id") ?? return .None
+    let folder: str = anyr.lu.str_of(v, "folder") ?? return .None
+    let expires: u64 = anyr.lu.as_u64(anyr.lu.jget(v, "expires") ?? .Null) ?? return .None
+    if !valid_share_id(id) { return .None }
+    let from: u64 = anyr.lu.as_u64(anyr.lu.jget(v, "from") ?? .Null) ?? 0
+    .Some(Share { agent, id, folder, expires, from })
 }
 
 fn save(p: Policy, path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
@@ -93,6 +122,13 @@ fn save(p: Policy, path: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
     if p.machine_id is .Some(id) { v = anyr.lu.jset(v, "machine_id", anyr.json.s(id)) }
     if p.server is .Some(server) { v = anyr.lu.jset(v, "server", anyr.json.s(server)) }
     if p.token is .Some(t) { v = anyr.lu.jset(v, "token", anyr.json.s(t)) }
+    if !p.shares.is_empty() {
+        let list: Vec<std.json.Value> = []
+        for s in p.shares {
+            list.push(anyr.lu.jobj([("agent", anyr.json.s(s.agent)), ("id", anyr.json.s(s.id)), ("folder", anyr.json.s(s.folder)), ("expires", anyr.json.n(s.expires)), ("from", anyr.json.n(s.from))]))
+        }
+        v = anyr.lu.jset(v, "shares", anyr.json.array(move list))
+    }
     let dir = anyr.lu.parent(path)
     anyr.lu.create_dir_all(dir, "could not create $dir")?
     // Owner-only: it holds the machine token.
@@ -162,7 +198,8 @@ fn allow(path: str, name: str, folder: str, move agents: Vec<str>) needs { anyr.
     }
     let shown = std.text.join(list.clone(), ", ")
     kept.push(Folder { name: name.clone(), path: real.clone(), agents: move list })
-    save(Policy { folders: move kept, machine_id: policy.machine_id.clone(), server: policy.server.clone(), token: policy.token.clone() }, path)?
+    // A share was checked against the folder as it was.
+    save(Policy { folders: move kept, machine_id: policy.machine_id.clone(), server: policy.server.clone(), token: policy.token.clone(), shares: shares_outside(policy, name) }, path)?
     anyr.out.line("Shared $real as \"$name\" with $shown.")
     anyr.out.line("Agents there start in ask mode, and every edit or command they ask for is refused.")
     anyr.out.line("They read without asking, but a sandbox keeps them to this folder, a home of their")
@@ -213,7 +250,7 @@ fn deny(path: str, name: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
         anyr.out.line("\"$name\" was not shared.")
         return
     }
-    save(Policy { folders: move kept, machine_id: policy.machine_id.clone(), server: policy.server.clone(), token: policy.token.clone() }, path)?
+    save(Policy { folders: move kept, machine_id: policy.machine_id.clone(), server: policy.server.clone(), token: policy.token.clone(), shares: shares_outside(policy, name) }, path)?
     anyr.out.line("Stopped sharing \"$name\". A running daemon picks this up at the next start request.")
 }
 
@@ -371,7 +408,7 @@ fn pair(path: str, parsed: anyr.parse.ParsedArgs, name: Option<str>) needs { any
     }
     let folders: Vec<Folder> = []
     for f in policy.folders { folders.push(Folder { name: f.name.clone(), path: f.path.clone(), agents: f.agents.clone() }) }
-    save(Policy { folders: move folders, machine_id: .Some(id.clone()), server: .Some(server.clone()), token: .Some(token.clone()) }, path)?
+    save(Policy { folders: move folders, machine_id: .Some(id.clone()), server: .Some(server.clone()), token: .Some(token.clone()), shares: policy.shares.clone() }, path)?
     anyr.out.line("Paired \"$name\" as $id (${mask_token(token)}).")
     anyr.out.line("The token is in $path (mode 600).")
 }
@@ -409,7 +446,7 @@ fn unpair(path: str, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { a
     }
     let folders: Vec<Folder> = []
     for f in policy.folders { folders.push(Folder { name: f.name.clone(), path: f.path.clone(), agents: f.agents.clone() }) }
-    save(Policy { folders: move folders, machine_id: .None, server: .None, token: .None }, path)?
+    save(Policy { folders: move folders, machine_id: .None, server: .None, token: .None, shares: policy.shares.clone() }, path)?
     anyr.out.line("Revoked $id. Its token no longer connects.")
 }
 
@@ -564,4 +601,197 @@ fn stop_session(policy: str, id: str) needs { anyr.Cli } fails { anyr.exit.Fail 
     params.push("sessionId", anyr.json.s(id))
     let result = call_daemon(policy, "session.stop", params.finish())?
     anyr.out.line("Stop requested for $id (${anyr.json.str_at(result, "/state") ?? "unknown"}).")
+}
+
+fn now_ms() -> u64 needs { anyr.Cli } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
+
+fn valid_share_id(id: str) -> bool {
+    if id.is_empty() || id.len() > SHARE_ID_MAX || id.starts_with("-") { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let plain = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+        if !plain && c != 45u8 && c != 95u8 { return false }
+    }
+    true
+}
+
+/// `30m`, `2h` or `1d`, at most a day, in seconds.
+fn parse_expiry(s: str) -> u64 fails { anyr.exit.Fail } {
+    let bad = "expiry \"$s\" must be minutes, hours or a day, such as 30m, 2h or 1d, at most 24h"
+    let n = s.len()
+    if n < 2 { fail anyr.exit.tag(anyr.exit.USAGE, bad) }
+    let unit = s.byte(n - 1)
+    let mult: u64 = if unit == 109u8 { 60 } else if unit == 104u8 { 3600 } else if unit == 100u8 { 86400 } else { 0 }
+    if mult == 0 { fail anyr.exit.tag(anyr.exit.USAGE, bad) }
+    let value: u64 = 0
+    for i in 0..(n - 1) {
+        let c = s.byte(i)
+        if c < 48u8 || c > 57u8 { fail anyr.exit.tag(anyr.exit.USAGE, bad) }
+        // Past this it is over a day in any unit; stop before it can overflow.
+        if value <= 100000000 { value = value * 10 + (c - 48u8).to_u64() }
+    }
+    let secs = value * mult
+    if secs == 0 || secs > MAX_EXPIRY_SECS { fail anyr.exit.tag(anyr.exit.USAGE, bad) }
+    secs
+}
+
+/// Run fx with these arguments in `dir` and parse what it prints. fx runs as
+/// you, outside the sandbox: it only reads its own saved sessions.
+fn fx_json(dir: str, args: Vec<str>) -> std.Result<std.json.Value, str> needs { anyr.Cli } {
+    let cmd = anyr.proc.command("fx", args)
+    cmd.cwd = dir.clone()
+    cmd.stdout = .Capture
+    cmd.stderr = .Null
+    cmd.timeout_ns = FX_LIMIT_NS
+    let batch: Vec<std.sys.Command> = []
+    batch.push(move cmd)
+    let results: Vec<std.sys.BytesOutput> = []
+    try { results = std.sys.run_capture_batch(batch, 1)? } catch {
+        std.sys.IoError { kind, .. } => return .Err("could not run fx: ${anyr.config.io_text(kind)}")
+    }
+    let done = results[0]
+    if done.spawn is .Some(e) {
+        match e {
+            std.sys.IoError { kind, .. } => return .Err("could not run fx: ${anyr.config.io_text(kind)}")
+        }
+    }
+    if done.timed_out { return .Err("fx took too long to answer") }
+    let unreadable = "fx did not print JSON it can read"
+    if done.truncated || done.stdout.len() > FX_OUTPUT_MAX { return .Err(unreadable) }
+    let v: std.json.Value = anyr.lu.parse(std.text.from_utf8_lossy(done.stdout.view_of())) ?? return .Err(unreadable)
+    let ok = done.status is .Code { code: 0u8 }
+    let error: Option<str> = anyr.lu.str_of(v, "error")
+    if !ok || error.is_some() {
+        let why: str = error ?? "it failed"
+        return .Err("fx could not read it: $why")
+    }
+    .Ok(v)
+}
+
+/// A cursor fx printed, before it goes back to fx as an argument.
+fn valid_cursor(c: str) -> bool {
+    if c.is_empty() || c.starts_with("-") || c.len() > FX_CURSOR_MAX { return false }
+    for i in 0..c.len() {
+        let b = c.byte(i)
+        if b < 33u8 || b > 126u8 { return false }
+    }
+    true
+}
+
+/// Find session `id` among the sessions fx lists for this folder and check
+/// that it works inside it; the number of turns it has saved, if fx said.
+fn belongs(f: Folder, id: str) -> std.Result<Option<u64>, str> needs { anyr.Cli } {
+    let cursor: Option<str> = .None
+    for _ in 0..FX_PAGES {
+        let args: Vec<str> = ["sessions", "--json", "--limit", "100"]
+        if cursor is .Some(c) {
+            args.push("--cursor")
+            args.push(c.clone())
+        }
+        let page: std.json.Value = match fx_json(f.path, args) {
+            .Ok(x) => x.clone()
+            .Err(e) => return .Err(e.clone())
+        }
+        for s in anyr.lu.items(anyr.lu.jget(page, "sessions") ?? .Null) {
+            if (anyr.lu.str_of(s, "id") ?? "") != id || anyr.lu.str_of(s, "id").is_none() { continue }
+            let root: str = anyr.lu.str_of(s, "workspace_root") ?? ""
+            let real: str = ""
+            let there = true
+            try {
+                let _ = std.sys.Fs.stat(root)?
+                real = std.sys.Fs.resolve(root)?
+            } catch {
+                std.sys.IoError { .. } => there = false
+            }
+            if !there { return .Err("session $id works in a folder that is no longer there") }
+            if !holds(f.path, real) { return .Err("session $id works outside the shared folder \"${f.name}\"") }
+            return .Ok(anyr.lu.as_u64(anyr.lu.jget(s, "history_len") ?? .Null))
+        }
+        let more = anyr.json.at(page, "/has_more") is .Some(.Bool(true))
+        let next: str = anyr.lu.str_of(page, "next_cursor") ?? ""
+        if !more || !valid_cursor(next) { break }
+        cursor = .Some(next)
+    }
+    .Err("fx has no session $id in the shared folder \"${f.name}\"")
+}
+
+/// `share::make`: the share to save, from the first folder shared with fx
+/// that holds the session.
+fn make_share(policy: Policy, id: str, secs: u64, history: bool) -> Share needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !valid_share_id(id) {
+        fail anyr.exit.tag(anyr.exit.USAGE, "session id \"$id\" must be 1 to $SHARE_ID_MAX letters, digits, '-' or '_', and not start with '-'")
+    }
+    let shared = false
+    let why: Vec<str> = []
+    for f in policy.folders {
+        let with_fx = false
+        for a in f.agents { if a == "fx" { with_fx = true } }
+        if !with_fx { continue }
+        shared = true
+        match belongs(f, id) {
+            .Ok(len) => {
+                let from: u64 = 0
+                if !history {
+                    // Reading from 0 would show the turns before the share.
+                    match len {
+                        .Some(n) => from = n
+                        .None => fail anyr.exit.err("fx did not say how many turns session $id has saved. Share it with --history to let your tools read all of them")
+                    }
+                }
+                return Share { agent: "fx", id: id.clone(), folder: f.name.clone(), expires: now_ms() + secs * 1000, from }
+            }
+            .Err(e) => why.push(e.clone())
+        }
+    }
+    if !shared { fail anyr.exit.err("no folder is shared with fx. Share one first: anyr machine allow <name> <path> fx") }
+    fail anyr.exit.err(std.text.join(why, "; "))
+}
+
+fn shares_outside(policy: Policy, folder: str) -> Vec<Share> {
+    let out: Vec<Share> = []
+    for s in policy.shares { if s.folder != folder { out.push(s.clone()) } }
+    out
+}
+
+fn copy_folders(policy: Policy) -> Vec<Folder> {
+    let out: Vec<Folder> = []
+    for f in policy.folders { out.push(Folder { name: f.name.clone(), path: f.path.clone(), agents: f.agents.clone() }) }
+    out
+}
+
+fn share_session(path: str, id: str, parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let expires: str = match anyr.parse.string_flag(parsed.flags, "expires") {
+        .Some(e) => e.clone()
+        .None => fail anyr.exit.tag(anyr.exit.USAGE, "a share needs --expires, such as --expires 2h (at most 24h)")
+    }
+    let history = parsed.flag_true("history")
+    let secs = parse_expiry(expires)?
+    let policy = load(path)?
+    let made = make_share(policy, id, secs, history)?
+    let now = now_ms()
+    let kept: Vec<Share> = []
+    for s in policy.shares {
+        if s.id != id && now < s.expires { kept.push(s.clone()) }
+    }
+    let folder = made.folder.clone()
+    kept.push(made.clone())
+    save(Policy { folders: copy_folders(policy), machine_id: policy.machine_id.clone(), server: policy.server.clone(), token: policy.token.clone(), shares: move kept }, path)?
+    anyr.out.line("Shared fx session $id in \"$folder\" as $SHARE_PREFIX$id for $expires.")
+    if history {
+        anyr.out.line("Your machines tools can read all of its saved turns, not send to it.")
+    } else {
+        anyr.out.line("Your machines tools can read the turns it saves from now on, not send to it.")
+    }
+    anyr.out.line("Stop with: anyr machine unshare $id")
+}
+
+fn unshare_session(path: str, id: str) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let policy = load(path)?
+    let kept: Vec<Share> = []
+    for s in policy.shares {
+        if s.id != id { kept.push(s.clone()) }
+    }
+    if kept.len() == policy.shares.len() { fail anyr.exit.err("fx session $id is not shared") }
+    save(Policy { folders: copy_folders(policy), machine_id: policy.machine_id.clone(), server: policy.server.clone(), token: policy.token.clone(), shares: move kept }, path)?
+    anyr.out.line("Stopped sharing fx session $id.")
 }

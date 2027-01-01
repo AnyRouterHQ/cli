@@ -55,7 +55,7 @@ pub fn subcommands(canonical: str) -> Vec<str> {
         "stats" => ["summary", "usage", "keys", "models", "burn"]
         "config" => ["get", "set", "unset", "path", "edit", "open", "use"]
         "relay" => ["start", "stop", "status", "logs", "models", "devices", "pool", "pair", "rename", "unpair", "doctor"]
-        "machine" => ["status", "allow", "deny", "pair", "unpair", "start", "sessions", "output", "send", "stop"]
+        "machine" => ["status", "allow", "deny", "pair", "unpair", "start", "sessions", "output", "send", "stop", "share", "unshare"]
         "artifact" => ["publish", "ls", "rm", "visibility", "data", "connection"]
         "apps" => ["schema", "ls", "rm", "visibility"]
         "pool" => ["stats", "providers", "free", "relay"]
@@ -366,6 +366,8 @@ fn specs() -> Vec<Spec> {
         local_row("machine output", ["<session>"])
         local_row("machine send", ["<session>", "<text>"])
         local_row("machine stop", ["<session>"])
+        edit_row("machine share", ["<fx session>"])
+        edit_row("machine unshare", ["<fx session>"])
         read_row("relay", .Sk, [])
         write_row("relay start", .Sk, [])
         edit_row("relay stop", [])
