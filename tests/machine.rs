@@ -859,6 +859,54 @@ fn a_prompt_sent_after_the_turn_ends_runs_a_second_turn() {
     cloud.stop(&sid);
 }
 
+/// The caller that started a task can be gone (its chat closed, the link
+/// dropped). A new caller must find the task by its request id, read
+/// everything it said from the start, and send the next prompt.
+#[test]
+fn a_task_is_found_and_continued_by_a_new_caller() {
+    let home = Home::new("recover");
+    share(&home);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _d = start_daemon(&home, &listener);
+    let mut cloud = Cloud::accept(&listener);
+    let r = cloud.call(
+        "session.start",
+        json!({ "requestId": "fix-login-test", "agent": "fx", "folder": "proj", "prompt": "first" }),
+    );
+    let sid = r["result"]["sessionId"].as_str().unwrap().to_string();
+    let (end, first) = cloud.wait_done(&sid);
+    assert_eq!(end["state"], "idle", "{end}");
+    drop(cloud);
+
+    // The daemon dials again; its hello already lists the task.
+    let mut cloud = Cloud::accept(&listener);
+    let listed = cloud.hello["sessions"].as_array().cloned().unwrap();
+    let task = listed
+        .iter()
+        .find(|s| s["requestId"] == "fix-login-test")
+        .unwrap_or_else(|| panic!("task not listed: {listed:?}"));
+    assert_eq!(task["sessionId"], sid.as_str());
+    assert_eq!(task["state"], "idle");
+    let started = task["startedAt"].as_u64().unwrap();
+    let updated = task["updatedAt"].as_u64().unwrap();
+    assert!(started > 1_700_000_000_000 && updated >= started, "{task}");
+    let info = cloud.call("machine.info", json!({}));
+    assert_eq!(info["result"]["sessions"][0]["requestId"], "fix-login-test");
+
+    let (again, history) = cloud.wait_from(&sid, 0);
+    assert_eq!(history, first, "a new caller reads the whole history");
+    let sent = cloud.call(
+        "session.prompt",
+        json!({ "sessionId": sid, "prompt": "second" }),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    let (end, second) = cloud.wait_from(&sid, again["next"].as_u64().unwrap());
+    assert_eq!(end["state"], "idle", "{end}");
+    assert_eq!(second[0]["state"], "running", "{second:?}");
+    assert!(end["updatedAt"].as_u64().unwrap() >= updated, "{end}");
+    cloud.stop(&sid);
+}
+
 #[test]
 fn a_session_left_waiting_ends_at_the_idle_limit() {
     let home = Home::new("idle");

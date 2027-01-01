@@ -97,6 +97,17 @@ pub(crate) struct Record {
     queue: VecDeque<String>,
     /// ACP mode set once, before the first prompt. None for agents with no mode.
     mode: Option<String>,
+    /// Unix milliseconds: when the session started and when it last changed,
+    /// so a caller that lost its session id can find the task again.
+    started_ms: u64,
+    updated_ms: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 impl Record {
@@ -117,6 +128,8 @@ impl Record {
             pgid: None,
             queue: VecDeque::new(),
             mode: None,
+            started_ms: now_ms(),
+            updated_ms: now_ms(),
         }
     }
 
@@ -127,6 +140,7 @@ impl Record {
         }
         ev["seq"] = json!(self.next_seq);
         self.next_seq += 1;
+        self.updated_ms = now_ms();
         self.events.push(ev);
     }
 
@@ -138,6 +152,7 @@ impl Record {
     }
 
     fn add_text(&mut self, text: &str) {
+        self.updated_ms = now_ms();
         self.pending.push_str(text);
         if self.pending.len() >= MAX_EVENT_TEXT {
             let cut = floor_char_boundary(&self.pending, MAX_EVENT_TEXT);
@@ -192,7 +207,8 @@ impl Record {
 
     pub(crate) fn summary(&self) -> Value {
         json!({
-            "sessionId": self.id, "agent": self.agent, "folder": self.folder,
+            "sessionId": self.id, "requestId": self.request_id, "agent": self.agent,
+            "folder": self.folder, "startedAt": self.started_ms, "updatedAt": self.updated_ms,
             "state": self.state.name(), "stopReason": self.stop_reason, "error": self.error,
             "droppedEvents": self.dropped, "queued": self.queue.len(),
         })

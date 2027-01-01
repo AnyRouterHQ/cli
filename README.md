@@ -669,6 +669,14 @@ idle session ends after 30 minutes with no input, a turn after 30 minutes
 and a session after 2 hours. `send` is refused once the session has
 finished, and `stop` ends it at any point.
 
+A task outlives the chat or agent that started it. The machine's task list
+gives each one's request id, state, and when it started and last changed
+(`startedAt`, `updatedAt`, Unix milliseconds), so another caller can find
+it, read its events from 0, and `send` the next prompt while it is idle. The
+daemon keeps the last 20 tasks in memory; stopping `anyr machine start` ends
+its tasks and forgets them, and a finished task cannot be continued, only
+started again.
+
 Every agent starts read-only, and every edit or shell command it asks for is refused;
 its web tools are off. It reads without asking, so it runs in an OS sandbox
 (Landlock on Linux 6.2+, `sandbox-exec` on macOS) that lets it read:
