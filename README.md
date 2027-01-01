@@ -6,7 +6,7 @@ Point any coding agent at AnyRouter. One key, every provider.
 curl -fsSL https://anyrouter.dev/cli.sh | bash
 ```
 
-`anyr` is the command line for [AnyRouter](https://anyrouter.dev). It is one
+`anyr` is the command line for [AnyRouter](https://anyrouter.dev/?utm_source=github&utm_medium=readme&utm_campaign=cli). It is one
 native binary, so there is no runtime to install. It signs you in, then starts
 Claude Code, Codex, Grok Build, OpenCode and other coding agents with your key
 and model already wired to the gateway. It also chats with models, manages keys
@@ -73,7 +73,7 @@ the latest non-prerelease has no assets (v0.1.11 shipped empty) that URL 404s,
 and `setup.sh` falls back to a release that has `anyr-linux-x86_64`. Direct tag
 URLs look like
 `https://github.com/AnyRouterHQ/cli/releases/download/<tag>/anyr-linux-x86_64`.
-More at [anyrouter.dev/cli](https://anyrouter.dev/cli).
+More at [anyrouter.dev/cli](https://anyrouter.dev/cli?utm_source=github&utm_medium=readme&utm_campaign=cli).
 
 ### npm / npx
 
@@ -358,7 +358,7 @@ anyr presets rm coding --yes
 anyr claude --preset coding                    # launch with model @preset/coding
 ```
 
-`--model` lists models in order (first is primary, the rest are the fallback chain); `--fallback` also allows paid fallback; `--sort` is `price`, `throughput`, `latency` or `exacto`. Presets need a management key (`ak_…`, scopes `read:presets` and `write:presets`) from <https://anyrouter.dev/settings/management-keys>: set `ANYROUTER_MANAGEMENT_KEY` or pass `--key ak_…`. `--preset` on a launch command checks the preset exists first and starts nothing if it does not; it cannot be combined with `--model`.
+`--model` lists models in order (first is primary, the rest are the fallback chain); `--fallback` also allows paid fallback; `--sort` is `price`, `throughput`, `latency` or `exacto`. Presets need a management key (`ak_…`, scopes `read:presets` and `write:presets`) from <https://anyrouter.dev/dashboard/management-keys>: set `ANYROUTER_MANAGEMENT_KEY` or pass `--key ak_…`. `--preset` on a launch command checks the preset exists first and starts nothing if it does not; it cannot be combined with `--model`.
 
 ### Shared prompts: `anyr prompt`
 
@@ -629,7 +629,7 @@ state and log live in `relay/` next to your AnyRouter config
 Pool sharing is on by default: when your own requests leave the device idle,
 it serves other users' requests and earns you credits. `anyr relay pool off`
 saves the opt-out and updates the paired device; `--pool` / `--no-pool`
-override it for one run. See https://anyrouter.dev/pool and manage devices at
+override it for one run. See [https://anyrouter.dev/pool](https://anyrouter.dev/pool?utm_source=github&utm_medium=readme&utm_campaign=cli) and manage devices at
 https://dash.anyrouter.dev/devices.
 
 Exit codes: 0 ok, 1 failure (for `doctor`, a failed check), 2 usage error, 130
@@ -1180,7 +1180,7 @@ id, the counts, a crash report or the last error; `anyr telemetry off` also dele
 
 ## Documentation
 
-[anyrouter.dev/cli](https://anyrouter.dev/cli) covers install and usage.
+[anyrouter.dev/cli](https://anyrouter.dev/cli?utm_source=github&utm_medium=readme&utm_campaign=cli) covers install and usage.
 `anyr help --all` lists every command, `anyr <command> --help` explains one,
 and `anyr help agents` is the guide for scripts and coding agents.
 
