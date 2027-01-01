@@ -379,7 +379,11 @@ fn acp_dry_run_accepts_yes_and_prints_the_gateway() {
 fn t3_dry_run_with_an_env_key_prints_the_endpoint() {
     let (dir, mut c) = fresh("t3-env");
     c.args(["t3", "--dry-run", "--yes", "--model", "anyrouter/free"])
-        .env("ANYROUTER_API_KEY", KEY);
+        .env("ANYROUTER_API_KEY", KEY)
+        .env(
+            "ANYROUTER_BASE_URL",
+            "https://user:s3cret@anyrouter.dev/api",
+        );
     let (code, out, err) = text(&c.output().unwrap());
     if cfg!(windows) {
         assert!(err.contains("On Windows"), "{err}");
@@ -389,6 +393,7 @@ fn t3_dry_run_with_an_env_key_prints_the_endpoint() {
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("https://anyrouter.dev"), "{out}");
     assert!(out.contains("=sk-ar-"), "{out}");
+    assert!(!out.contains("s3cret"), "{out}{err}");
     assert!(!out.contains(KEY) && !err.contains(KEY), "{out}{err}");
     assert!(!dir.join("user/.t3/userdata/settings.json").exists());
     let _ = std::fs::remove_dir_all(&dir);

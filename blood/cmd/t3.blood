@@ -457,7 +457,8 @@ pub fn run_t3(given: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { any
     if dry_run {
         if !endpoint.is_empty() {
             let label = pad("Endpoint", 16)
-            anyr.out.line("  $label $endpoint")
+            // A base URL may carry a password. Show the host, never the secret.
+            anyr.out.line("  $label ${anyr.url.redact(endpoint)}")
         }
         if !key_line.is_empty() {
             let label = pad("Key", 16)

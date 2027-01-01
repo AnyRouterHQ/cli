@@ -465,7 +465,12 @@ pub(crate) fn run_t3(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Res
     println!("  {:<16} {}", "Settings", settings.display());
     if dry_run {
         if !endpoint.is_empty() {
-            println!("  {:<16} {endpoint}", "Endpoint");
+            // A base URL may carry a password. Show the host, never the secret.
+            println!(
+                "  {:<16} {}",
+                "Endpoint",
+                crate::key::hide_url_password(&endpoint)
+            );
         }
         if !key_line.is_empty() {
             println!("  {:<16} {key_line}", "Key");
