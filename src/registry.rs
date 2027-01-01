@@ -105,7 +105,7 @@ pub fn subcommands(canonical: &str) -> &'static [&'static str] {
         ],
         "machine" => &[
             "status", "allow", "deny", "pair", "unpair", "start", "sessions", "output", "send",
-            "stop",
+            "stop", "share", "unshare",
         ],
         "artifact" => &["publish", "ls", "rm", "visibility", "data", "connection"],
         "apps" => &["schema", "ls", "rm", "visibility"],
@@ -425,6 +425,8 @@ pub const SPECS: &[Spec] = &[
     local("machine output", &["<session>"]),
     local("machine send", &["<session>", "<text>"]),
     local("machine stop", &["<session>"]),
+    edit("machine share", &["<fx session>"]),
+    edit("machine unshare", &["<fx session>"]),
     read("relay", Sk, &[]),
     write("relay start", Sk, &[]),
     edit("relay stop", &[]),

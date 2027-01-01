@@ -148,6 +148,8 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
             ("output", "Read a session's output"),
             ("send", "Send input to a running session"),
             ("stop", "Stop a running session"),
+            ("share", "Let your tools read an fx session started here"),
+            ("unshare", "Stop sharing an fx session"),
         ],
         "relay" => &[
             ("start", "Serve local models (--detach for background)"),

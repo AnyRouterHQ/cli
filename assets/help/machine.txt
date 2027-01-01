@@ -24,6 +24,10 @@ Usage:
   {bin} machine output <session>     read a session's output
   {bin} machine send <session> <text>  send input to a running session
   {bin} machine stop <session>       stop a running session
+  {bin} machine share <fx session> --expires <30m|2h|1d> [--history]
+                                     let your tools read an fx session you started here,
+                                     without sending to it; --history adds its earlier turns
+  {bin} machine unshare <fx session> stop sharing it
 
 Reading needs no permission, so the agent runs in a sandbox (Landlock on
 Linux 6.2 or newer, sandbox-exec on macOS). It reads the shared folder, a

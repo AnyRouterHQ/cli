@@ -677,6 +677,15 @@ daemon keeps the last 20 tasks in memory; stopping `anyr machine start` ends
 its tasks and forgets them, and a finished task cannot be continued, only
 started again.
 
+An fx session you started yourself, in a folder shared with fx, can be
+shared read-only for a time: `anyr machine share <fx session> --expires 2h`
+(at most 24h). It is listed as `sh_<id>` with state `shared`; reading it
+returns the turns fx has saved since the share (all of them with
+`--history`), and a prompt sent to it is refused, since it was not started
+in ask mode. `stop`, `anyr machine unshare <fx session>`, the expiry or
+`deny` on its folder end the share, never the fx session. fx reads its
+saved sessions as you, outside the sandbox.
+
 Every agent starts read-only, and every edit or shell command it asks for is refused;
 its web tools are off. It reads without asking, so it runs in an OS sandbox
 (Landlock on Linux 6.2+, `sandbox-exec` on macOS) that lets it read:

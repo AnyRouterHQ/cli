@@ -27,6 +27,17 @@ const FAKE_FX: &str = r#"#!/usr/bin/env python3
 import errno, json, os, subprocess, sys
 KNOBS = json.loads(r'''@KNOBS@''')
 out = os.path.join(os.environ["HOME"], "fake.json")
+# `fx sessions` and `fx session --id`, for shares: fx reading its own saved sessions.
+if sys.argv[1:2] == ["sessions"]:
+    print(json.dumps({"kind": "sessions", "sessions": KNOBS.get("fx_sessions", []), "has_more": False}))
+    sys.exit(0)
+if sys.argv[1:3] == ["session", "--id"]:
+    history = KNOBS.get("fx_history", {}).get(sys.argv[3])
+    if history is None:
+        print(json.dumps({"kind": "session", "error": "record not found", "code": "not_found"}))
+        sys.exit(1)
+    print(json.dumps({"kind": "session", "id": sys.argv[3], "history": history}))
+    sys.exit(0)
 if sys.argv[1:] == ["permissions", "--json"]:
     rules = KNOBS.get("rules", [])
     mode = KNOBS.get("mode", os.environ.get("FX_PERMISSION_MODE", "auto"))
@@ -1436,4 +1447,126 @@ fn real_fx_reads_only_the_shared_folder() {
             assert!(!r.contains(secret), "{secret} leaked: {r}");
         }
     }
+}
+
+/// An fx session the owner started outside `anyr machine`, with two saved turns.
+fn fx_session_knobs(root: &Path) -> Value {
+    let turn = |u: &str, a: &str| json!({ "kind": "assistant", "user": { "text": u }, "assistant": a, "completed_tool_names": ["read_file"] });
+    json!({
+        "fx_sessions": [{ "id": "live-1", "workspace_root": root, "history_len": 1 },
+                        { "id": "elsewhere", "workspace_root": "/", "history_len": 1 },
+                        { "id": "nolen", "workspace_root": root }],
+        "fx_history": { "live-1": [turn("old question", "old answer"), turn("new question", "new answer")] },
+    })
+}
+
+#[test]
+fn a_running_fx_session_is_shared_read_only() {
+    let home = Home::new("share-fx");
+    share(&home);
+    let root = std::fs::canonicalize(home.path("proj")).unwrap();
+    // Saved with one turn at share time, so only the later turn is read.
+    let mut knobs = fx_session_knobs(&root);
+    let history = knobs["fx_history"]["live-1"].clone();
+    knobs["fx_history"]["live-1"] = json!([history[0]]);
+    home.set_knobs(knobs.clone());
+
+    let (code, _, err) = home.anyr(&["machine", "share", "live-1"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("--expires"), "{err}");
+    let (code, _, err) = home.anyr(&["machine", "share", "elsewhere", "--expires", "1h"]);
+    assert_ne!(code, 0, "a session outside the folder is refused");
+    assert!(err.contains("outside the shared folder"), "{err}");
+    let (code, _, err) = home.anyr(&["machine", "share", "nolen", "--expires", "1h"]);
+    assert_ne!(code, 0, "no turn count, no share from now on");
+    assert!(err.contains("--history"), "{err}");
+    let (code, _, err) = home.anyr(&["machine", "share", "-x", "--expires", "1h"]);
+    assert_ne!(code, 0, "{err}");
+    let (code, out, err) = home.anyr(&["machine", "share", "live-1", "--expires", "1h"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("sh_live-1"), "{out}");
+
+    // fx saves a second turn after the share.
+    knobs["fx_history"]["live-1"] = history;
+    home.set_knobs(knobs);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _d = start_daemon(&home, &listener);
+    let mut cloud = Cloud::accept(&listener);
+    let listed = cloud.hello["sessions"].as_array().cloned().unwrap();
+    let s = listed
+        .iter()
+        .find(|s| s["sessionId"] == "sh_live-1")
+        .unwrap_or_else(|| panic!("{listed:?}"));
+    assert_eq!(s["readOnly"], true);
+    assert_eq!(s["agent"], "fx");
+
+    let r = cloud.call("session.get", json!({ "sessionId": "sh_live-1" }));
+    assert_eq!(r["ok"], true, "{r}");
+    let texts: Vec<&str> = r["result"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        ["new question", "new answer"],
+        "only turns after the share"
+    );
+
+    let r = cloud.call(
+        "session.prompt",
+        json!({ "sessionId": "sh_live-1", "prompt": "hi" }),
+    );
+    assert_eq!(r["error"]["code"], "not_allowed", "{r}");
+
+    let r = cloud.call("session.stop", json!({ "sessionId": "sh_live-1" }));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = cloud.call("session.get", json!({ "sessionId": "sh_live-1" }));
+    assert_eq!(
+        r["error"]["code"], "not_found",
+        "a stopped share is gone: {r}"
+    );
+    let saved = std::fs::read_to_string(home.path("machine.json")).unwrap();
+    assert!(
+        saved.contains("live-1"),
+        "the daemon never writes machine.json"
+    );
+    let info = cloud.call("machine.info", json!({}));
+    assert!(
+        !info["result"]["sessions"].to_string().contains("sh_live-1"),
+        "{info}"
+    );
+}
+
+#[test]
+fn a_share_ends_when_its_folder_is_no_longer_shared() {
+    let home = Home::new("share-deny");
+    share(&home);
+    let root = std::fs::canonicalize(home.path("proj")).unwrap();
+    home.set_knobs(fx_session_knobs(&root));
+    let (code, out, err) = home.anyr(&[
+        "machine",
+        "share",
+        "live-1",
+        "--expires",
+        "30m",
+        "--history",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _d = start_daemon(&home, &listener);
+    let mut cloud = Cloud::accept(&listener);
+    let r = cloud.call("session.get", json!({ "sessionId": "sh_live-1" }));
+    assert_eq!(
+        r["result"]["events"][0]["text"], "old question",
+        "--history reads all turns: {r}"
+    );
+    let (code, out, err) = home.anyr(&["machine", "deny", "proj"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let r = cloud.call("session.get", json!({ "sessionId": "sh_live-1" }));
+    assert_eq!(r["ok"], false, "{r}");
+    let (code, _, err) = home.anyr(&["machine", "unshare", "live-1"]);
+    assert_ne!(code, 0, "deny removed the share too: {err}");
 }

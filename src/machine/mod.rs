@@ -54,6 +54,7 @@ mod confine;
 mod daemon;
 mod net;
 mod session;
+mod share;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -78,7 +79,10 @@ const USAGE: &str = "Usage:
   anyr machine sessions                List sessions of the running daemon
   anyr machine output <session> [after]  Read a session's output
   anyr machine send <session> <text>   Send input to a running session
-  anyr machine stop <session>          Stop a running session";
+  anyr machine stop <session>          Stop a running session
+  anyr machine share <fx session> --expires <30m|2h|1d> [--history]
+                                       Let your machines tools read an fx session started here
+  anyr machine unshare <fx session>    Stop sharing it";
 
 pub fn run(
     parsed: &crate::parse::ParsedArgs,
@@ -101,6 +105,8 @@ pub fn run(
         ["output", id, after] => read_output(&path, id, Some(after)),
         ["send", id, text @ ..] if !text.is_empty() => send_input(&path, id, &text.join(" ")),
         ["stop", id] => stop_session(&path, id),
+        ["share", id] => share_session(&path, id, parsed),
+        ["unshare", id] => unshare_session(&path, id),
         _ => Err(crate::exit::tag(crate::exit::USAGE, USAGE)),
     })
 }
@@ -122,7 +128,7 @@ pub(crate) struct Folder {
 }
 
 /// Everything in `machine.json`. Written only by commands typed on this
-/// computer; the daemon reads it and never writes the folder list.
+/// computer; the daemon only reads it.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Policy {
     pub folders: Vec<Folder>,
@@ -131,6 +137,8 @@ pub(crate) struct Policy {
     /// only good there, and the token is never sent anywhere else.
     pub server: Option<String>,
     pub token: Option<String>,
+    /// fx sessions started outside `anyr machine` that may be read.
+    pub shares: Vec<share::Share>,
 }
 
 impl Policy {
@@ -169,6 +177,11 @@ impl Policy {
             machine_id: s("machine_id"),
             server: s("server"),
             token: s("token"),
+            shares: v
+                .get("shares")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(share::Share::from_json).collect())
+                .unwrap_or_default(),
         })
     }
 
@@ -189,6 +202,10 @@ impl Policy {
         }
         if let Some(t) = &self.token {
             v["token"] = json!(t);
+        }
+        if !self.shares.is_empty() {
+            let shares: Vec<Value> = self.shares.iter().map(share::Share::to_json).collect();
+            v["shares"] = json!(shares);
         }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
@@ -252,6 +269,8 @@ fn allow(path: &Path, name: &str, folder: &str, agents: &[&str]) -> Result<i32, 
     shareable(&real, path.parent().unwrap_or(Path::new(".")))?;
     let mut policy = Policy::load(path)?;
     policy.folders.retain(|f| f.name != name);
+    // A share was checked against the folder as it was.
+    policy.shares.retain(|s| s.folder != name);
     let mut list: Vec<String> = agents.iter().map(|s| s.to_string()).collect();
     list.dedup();
     policy.folders.push(Folder {
@@ -341,6 +360,7 @@ fn deny(path: &Path, name: &str) -> Result<i32, String> {
         println!("\"{name}\" was not shared.");
         return Ok(0);
     }
+    policy.shares.retain(|s| s.folder != name);
     policy.save(path)?;
     println!(
         "Stopped sharing \"{name}\". A running daemon picks this up at the next start request."
@@ -705,6 +725,49 @@ fn stop_session(policy: &Path, id: &str) -> Result<i32, String> {
         "Stop requested for {id} ({}).",
         result["state"].as_str().unwrap_or("unknown")
     );
+    Ok(0)
+}
+
+fn share_session(path: &Path, id: &str, parsed: &crate::parse::ParsedArgs) -> Result<i32, String> {
+    let expires = crate::parse::get_string_flag(&parsed.flags, "expires").ok_or_else(|| {
+        crate::exit::tag(
+            crate::exit::USAGE,
+            "a share needs --expires, such as --expires 2h (at most 24h)",
+        )
+    })?;
+    let expires = expires.as_str();
+    let history = parsed.flag_true("history");
+    let expiry =
+        share::parse_expiry(expires).map_err(|e| crate::exit::tag(crate::exit::USAGE, e))?;
+    let mut policy = Policy::load(path)?;
+    let made = share::make(&policy, id, expiry, history)?;
+    let now = share::now_ms();
+    policy.shares.retain(|s| s.id != id && !s.expired(now));
+    policy.shares.push(made.clone());
+    policy.save(path)?;
+    println!(
+        "Shared fx session {id} in \"{}\" as {}{id} for {expires}.",
+        made.folder,
+        share::PREFIX
+    );
+    if history {
+        println!("Your machines tools can read all of its saved turns, not send to it.");
+    } else {
+        println!("Your machines tools can read the turns it saves from now on, not send to it.");
+    }
+    println!("Stop with: anyr machine unshare {id}");
+    Ok(0)
+}
+
+fn unshare_session(path: &Path, id: &str) -> Result<i32, String> {
+    let mut policy = Policy::load(path)?;
+    let before = policy.shares.len();
+    policy.shares.retain(|s| s.id != id);
+    if policy.shares.len() == before {
+        return Err(format!("fx session {id} is not shared"));
+    }
+    policy.save(path)?;
+    println!("Stopped sharing fx session {id}.");
     Ok(0)
 }
 

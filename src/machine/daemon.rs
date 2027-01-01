@@ -20,6 +20,7 @@ use tungstenite::Message;
 
 use super::adapter;
 use super::session::{self, Launch, Limits, Record, Shared, State};
+use super::share;
 use super::Policy;
 
 type Ws = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
@@ -45,6 +46,10 @@ struct Daemon<'a> {
     parsed: &'a crate::parse::ParsedArgs,
     env: &'a BTreeMap<String, String>,
     sessions: Vec<Shared>,
+    /// Shares a caller stopped, by id and expiry. The daemon never writes
+    /// `machine.json`, so a stop cannot race a command typed here; sharing
+    /// the session again makes a new expiry and a new share.
+    ended: Vec<(String, u64)>,
     limits: Limits,
     ctrl_rx: std::sync::mpsc::Receiver<CtrlReq>,
 }
@@ -89,6 +94,7 @@ pub(super) fn run(
         parsed,
         env,
         sessions: Vec::new(),
+        ended: Vec::new(),
         limits,
         ctrl_rx,
     };
@@ -223,11 +229,12 @@ impl Daemon<'_> {
             .iter()
             .map(|f| json!({ "name": f.name, "agents": f.agents }))
             .collect();
-        let sessions: Vec<Value> = self
+        let mut sessions: Vec<Value> = self
             .sessions
             .iter()
             .map(|s| s.lock().unwrap().summary())
             .collect();
+        sessions.extend(share::listed(&policy, &self.ended));
         json!({
             "type": "hello",
             "version": env!("CARGO_PKG_VERSION"),
@@ -431,15 +438,23 @@ impl Daemon<'_> {
 
     fn get(&mut self, p: &Value) -> Result<Value, (&'static str, String)> {
         let id = p["sessionId"].as_str().unwrap_or("");
-        let s = self
-            .find(id)
-            .ok_or(("not_found", format!("no session {id}")))?;
         let after = p["after"].as_u64().unwrap_or(0);
         let limit = p["limit"]
             .as_u64()
             .map(|n| n as usize)
             .unwrap_or(MAX_PAGE)
             .clamp(1, MAX_PAGE);
+        if id.starts_with(share::PREFIX) {
+            let policy = Policy::load(&self.policy_path).map_err(|e| ("policy", e))?;
+            let found = share::find(&policy, id, &self.ended)
+                .ok_or(("not_found", format!("no session {id}")))?;
+            let out = share::read(&policy, found, after, limit);
+            self.log(json!({ "method": "session.get", "sessionId": id, "ok": out.is_ok() }));
+            return out;
+        }
+        let s = self
+            .find(id)
+            .ok_or(("not_found", format!("no session {id}")))?;
         let mut r = s.lock().unwrap();
         let (events, next, more) = r.read(after, limit);
         let mut out = r.summary();
@@ -450,11 +465,13 @@ impl Daemon<'_> {
     }
 
     fn list(&self) -> Result<Value, (&'static str, String)> {
-        let sessions: Vec<Value> = self
+        let policy = Policy::load(&self.policy_path).unwrap_or_default();
+        let mut sessions: Vec<Value> = self
             .sessions
             .iter()
             .map(|s| s.lock().unwrap().summary())
             .collect();
+        sessions.extend(share::listed(&policy, &self.ended));
         Ok(json!({ "sessions": sessions }))
     }
 
@@ -472,6 +489,15 @@ impl Daemon<'_> {
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= MAX_PROMPT)
             .ok_or(("bad_request", "prompt is missing or too long".to_string()))?;
+        if id.starts_with(share::PREFIX) {
+            self.log(
+                json!({ "method": "session.prompt", "sessionId": id, "refused": "not_allowed" }),
+            );
+            return Err((
+                "not_allowed",
+                "a shared session is read-only: it was not started by anyr machine and may approve actions on its own".to_string(),
+            ));
+        }
         let s = self
             .find(id)
             .ok_or(("not_found", format!("no session {id}")))?;
@@ -487,6 +513,18 @@ impl Daemon<'_> {
 
     fn stop(&mut self, p: &Value) -> Result<Value, (&'static str, String)> {
         let id = p["sessionId"].as_str().unwrap_or("");
+        if id.starts_with(share::PREFIX) {
+            let policy = Policy::load(&self.policy_path).map_err(|e| ("policy", e))?;
+            let found = share::find(&policy, id, &self.ended)
+                .cloned()
+                .ok_or(("not_found", format!("no session {id}")))?;
+            self.ended.push((found.id.clone(), found.expires_ms));
+            println!("Share {id}: ended. The fx session keeps running.");
+            self.log(json!({ "method": "session.stop", "sessionId": id }));
+            let mut out = found.summary();
+            out["state"] = json!("stopped");
+            return Ok(out);
+        }
         let s = self
             .find(id)
             .ok_or(("not_found", format!("no session {id}")))?;
@@ -713,6 +751,7 @@ mod tests {
             parsed: &parsed,
             env: &env,
             sessions: Vec::new(),
+            ended: Vec::new(),
             limits: Limits::default(),
             ctrl_rx: rx,
         };
