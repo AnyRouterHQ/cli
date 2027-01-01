@@ -122,7 +122,7 @@ pub(super) static SERVERS: [ServerSpec; 2] = [
         enable_hint: "open the Decider for Mac app (serves on :8080)",
         install_hint: "install the Decider for Mac app into /Applications \
                        (anyr has no download link for it; see \
-                       https://anyrouter.dev/docs/features/local-relay)",
+                       https://anyrouter.dev/docs/features/local-relay?utm_source=cli&utm_medium=relay)",
         // The first launch downloads ~5.8 GB before it answers; start does
         // not wait for that, supervision keeps watching.
         ready_timeout: Duration::from_secs(60),
