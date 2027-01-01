@@ -2649,6 +2649,39 @@ agents:
 }
 
 #[test]
+fn grok_dry_run_of_a_preset_prints_the_model_table_base_url() {
+    // anyrouter/free is not auto, so Grok must not see GROK_MODELS_BASE_URL
+    // (that makes it fetch /models). The endpoint still has to be visible.
+    let home = temp_home();
+    let key = "sk-ar-v1-grok-free-eeeeeeee";
+    let out = anyr()
+        .args([
+            "grok",
+            "--dry-run",
+            "--yes",
+            "--model",
+            "anyrouter/free",
+            "--key",
+            key,
+        ])
+        .env("ANYROUTER_HOME", &home)
+        .env_remove("ANYROUTER_API_KEY")
+        .env_remove("ANYROUTER_BASE_URL")
+        .output()
+        .expect("grok dry-run");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code().unwrap_or(1), 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("config: base_url=https://anyrouter.dev"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("GROK_MODELS_BASE_URL="), "{stdout}");
+    assert!(!stdout.contains(key), "full key leaked:\n{stdout}{stderr}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn menu_dump_shows_per_agent_bindings_inline() {
     let dir = common::unique_temp_dir("anyr-cli-agent-dump");
     std::fs::create_dir_all(&dir).unwrap();

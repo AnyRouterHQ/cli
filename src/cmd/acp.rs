@@ -101,22 +101,30 @@ pub(crate) fn run_acp(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Re
             match own_command.or_else(|| find_on_path(name)) {
                 Some(path) => (path, Vec::new()),
                 None => {
-                    let npx = find_on_path("npx").ok_or_else(|| {
-                        crate::exit::tag(
-                            crate::exit::AGENT_NOT_INSTALLED,
-                            format!(
-                                "\"{name}\" is not on PATH and neither is npx; install Node.js, then run `npm install -g {package}`"
-                            ),
-                        )
-                    })?;
-                    if installed.is_some() {
-                        // The agent is here already, so skip the copy that the
-                        // adapter would download as an optional dependency.
-                        session
-                            .env
-                            .insert("npm_config_omit".into(), "optional".into());
+                    let package_args = vec!["-y".to_string(), package.to_string()];
+                    match find_on_path("npx") {
+                        Some(npx) => {
+                            if installed.is_some() {
+                                // The agent is here already, so skip the copy that the
+                                // adapter would download as an optional dependency.
+                                session
+                                    .env
+                                    .insert("npm_config_omit".into(), "optional".into());
+                            }
+                            (npx, package_args)
+                        }
+                        // A dry-run only prints the command. It must not fail
+                        // because this machine has no Node.
+                        None if parsed.flag_true("dry-run") => ("npx".into(), package_args),
+                        None => {
+                            return Err(crate::exit::tag(
+                                crate::exit::AGENT_NOT_INSTALLED,
+                                format!(
+                                    "\"{name}\" is not on PATH and neither is npx; install Node.js, then run `npm install -g {package}`"
+                                ),
+                            ));
+                        }
                     }
-                    (npx, vec!["-y".to_string(), package.to_string()])
                 }
             }
         }

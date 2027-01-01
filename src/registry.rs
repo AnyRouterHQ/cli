@@ -57,10 +57,14 @@ pub fn group(canonical: &str) -> &'static str {
         "login" | "logout" | "auth" | "whoami" | "account" => "auth",
         "chat" | "models" | "embed" | "extract" | "eval" | "decision" | "task" | "delegate"
         | "prompt" => "chat",
-        "agents" => "launch",
+        // acp and t3 speak AnyRouter. sandbox does not: privacy mode blocks
+        // anyrouter.dev, so it must not sit under Launch (the live smoke
+        // dry-runs every Launch row as an AnyRouter launcher). This arm is
+        // before the agent-id catch-all so a future agent cannot swallow it.
+        "agents" | "acp" | "t3" => "launch",
+        "sandbox" => "sandbox",
         c if crate::agents::IDS.contains(&c) => "launch",
         "relay" | "machine" => "relay",
-        "sandbox" | "acp" | "t3" => "launch",
         "artifact" | "publish" | "apps" => "publish",
         "usage" | "credits" | "stats" | "keys" | "byok" | "presets" | "logs" | "generation"
         | "transactions" | "mcp" | "api" => "account",
@@ -74,6 +78,7 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("auth", "Sign in"),
     ("chat", "Chat and models"),
     ("launch", "Launch"),
+    ("sandbox", "Sandbox"),
     ("relay", "Relay"),
     ("publish", "Publish"),
     ("account", "Account"),
@@ -1129,6 +1134,16 @@ mod tests {
             let g = group(name);
             assert!(GROUPS.iter().any(|(id, _)| *id == g), "{name} → {g}");
         }
+    }
+
+    #[test]
+    fn sandbox_is_not_an_agent_launcher() {
+        // The live smoke dry-runs every Launch row as `anyr <name> --dry-run
+        // --yes --model`. Sandbox traffic does not go through AnyRouter.
+        assert_eq!(group("sandbox"), "sandbox");
+        assert_eq!(group("acp"), "launch");
+        assert_eq!(group("t3"), "launch");
+        assert_eq!(group("claude"), "launch");
     }
 
     #[test]

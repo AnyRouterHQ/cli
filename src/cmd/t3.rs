@@ -18,7 +18,7 @@ use crate::hosted;
 use crate::install::{agent_available, find_on_path};
 use crate::key::{profile_for_agent, resolve_base_url, resolve_launch_key};
 use crate::parse::{get_string_flag, FlagValue, ParsedArgs};
-use crate::spawn::display_model_id;
+use crate::spawn::{display_model_id, redact_value};
 use crate::term;
 
 const CLAUDE_ID: &str = "anyr_claude";
@@ -278,6 +278,13 @@ fn ensure_saved_login(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Re
     if resolve_launch_key(&parsed.flags, &saved_only, config.as_ref(), "claude").is_some() {
         return Ok(());
     }
+    // A dry-run only previews. The key may be in the environment or `--key`.
+    // A real setup still needs a saved login: T3 Code starts the agent later.
+    if parsed.flag_true("dry-run")
+        && resolve_launch_key(&parsed.flags, env, config.as_ref(), "claude").is_some()
+    {
+        return Ok(());
+    }
     if parsed.flag_true("dry-run") || term::agent_mode(parsed, env) {
         return Err(crate::exit::tag(
             crate::exit::AUTH,
@@ -361,13 +368,29 @@ pub(crate) fn run_t3(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Res
     }
     let mut added = Vec::new();
     let mut wrappers = Vec::new();
+    let mut endpoint = String::new();
+    let mut key_line = String::new();
     for instance in &all {
         let session = hosted::session(instance.agent, parsed, env)?;
+        if endpoint.is_empty() && instance.id == CLAUDE_ID {
+            endpoint = session.base_url.clone();
+            if let Some(token) = session.env.get("ANTHROPIC_AUTH_TOKEN") {
+                key_line = format!(
+                    "ANTHROPIC_AUTH_TOKEN={}",
+                    redact_value("ANTHROPIC_AUTH_TOKEN", token)
+                );
+            }
+        }
         // Claude Code is the one the setup is about; Codex only when present.
         if instance.id != CLAUDE_ID && !agent_available(instance.agent, &session.command, env) {
             continue;
         }
-        let agent = hosted::agent_path(instance.agent, &session.command, env)?;
+        // A dry-run writes nothing, so a missing agent is not an error.
+        let agent = if dry_run {
+            session.command.clone()
+        } else {
+            hosted::agent_path(instance.agent, &session.command, env)?
+        };
         wrappers.push((
             &instance.binary,
             hosted::wrapper(instance.agent, &anyr, &path_dirs(&agent), &flags),
@@ -441,6 +464,12 @@ pub(crate) fn run_t3(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> Res
     }
     println!("  {:<16} {}", "Settings", settings.display());
     if dry_run {
+        if !endpoint.is_empty() {
+            println!("  {:<16} {endpoint}", "Endpoint");
+        }
+        if !key_line.is_empty() {
+            println!("  {:<16} {key_line}", "Key");
+        }
         return Ok(0);
     }
     println!("Undo with `{} t3 --remove`.", crate::help::invoked_bin());

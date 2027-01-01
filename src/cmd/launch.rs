@@ -1202,6 +1202,21 @@ pub(crate) fn launch(
             return Ok(settle(&plan).code());
         }
         println!("{}", render_dry_run(&command, &args, &env_map));
+        // A concrete model is written into Grok's model table and
+        // GROK_MODELS_BASE_URL is removed (that variable makes Grok fetch
+        // `{base}/models`). Print the table's endpoint so a dry-run still
+        // shows where the launch points.
+        #[cfg(feature = "native")]
+        if tool_name == "grok" && !env_map.contains_key("GROK_MODELS_BASE_URL") {
+            if let Some(url) =
+                std::fs::read_to_string(crate::spawn::grok_home_dir(&path).join("config.toml"))
+                    .ok()
+                    .as_deref()
+                    .and_then(crate::spawn::grok_model_table_base_url)
+            {
+                println!("config: base_url={}", crate::key::hide_url_password(&url));
+            }
+        }
         println!("{}", mcp.summary);
         if let Some((settings, connection)) = &fx_settings {
             println!("{}", prepare_fx_settings(settings, connection, true)?);

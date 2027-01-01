@@ -30,4 +30,5 @@ Options:
   --no-launch         Set up without starting T3 Code
   --remove            Remove what this command added
   --dry-run           Show the change, write nothing
+  --yes               Accepted for scripts; t3 does not ask a question
   --json              Print the result as JSON; does not start T3 Code

@@ -344,3 +344,66 @@ fn t3_starts_the_installed_t3_with_its_own_arguments() {
         "{out}"
     );
 }
+
+fn fresh(tag: &str) -> (common::TempDir, Command) {
+    let dir = common::unique_temp_dir(&format!("anyr-hosted-{tag}"));
+    std::fs::create_dir_all(dir.join("user")).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_anyr"));
+    c.env_clear();
+    common::keep_spawn_env(&mut c);
+    c.env("HOME", dir.join("user"))
+        .env("ANYROUTER_HOME", &dir)
+        .env("ANYR_NO_UPDATE", "1")
+        .env("ANYR_TELEMETRY", "0")
+        .env("ANYR_NO_CATALOG", "1")
+        .env("NO_COLOR", "1")
+        .env("PATH", dir.join("user"))
+        .stdin(Stdio::null());
+    (dir, c)
+}
+
+#[test]
+fn acp_dry_run_accepts_yes_and_prints_the_gateway() {
+    let (dir, mut c) = fresh("acp-yes");
+    c.args(["acp", "--dry-run", "--yes", "--model", "anyrouter/free"])
+        .env("ANYROUTER_API_KEY", KEY);
+    let (code, out, err) = text(&c.output().unwrap());
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("https://anyrouter.dev"), "{out}");
+    assert!(out.contains("=sk-ar-"), "{out}");
+    assert!(!out.contains(KEY) && !err.contains(KEY), "{out}{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t3_dry_run_with_an_env_key_prints_the_endpoint() {
+    let (dir, mut c) = fresh("t3-env");
+    c.args(["t3", "--dry-run", "--yes", "--model", "anyrouter/free"])
+        .env("ANYROUTER_API_KEY", KEY);
+    let (code, out, err) = text(&c.output().unwrap());
+    if cfg!(windows) {
+        assert!(err.contains("On Windows"), "{err}");
+        assert!(!err.contains("Unknown flag"), "{err}");
+        return;
+    }
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("https://anyrouter.dev"), "{out}");
+    assert!(out.contains("=sk-ar-"), "{out}");
+    assert!(!out.contains(KEY) && !err.contains(KEY), "{out}{err}");
+    assert!(!dir.join("user/.t3/userdata/settings.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t3_dry_run_without_a_key_still_asks_for_login() {
+    let (dir, mut c) = fresh("t3-none");
+    c.args(["t3", "--dry-run", "--yes", "--model", "anyrouter/free"]);
+    let (code, _, err) = text(&c.output().unwrap());
+    if cfg!(windows) {
+        assert!(err.contains("On Windows"), "{err}");
+        return;
+    }
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("login"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

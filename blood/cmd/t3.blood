@@ -256,6 +256,11 @@ fn path_dirs(agent: str) -> Vec<str> needs { anyr.Cli } {
 fn ensure_saved_login(parsed: anyr.parse.ParsedArgs) needs { anyr.Cli } fails { anyr.exit.Fail } {
     let config = anyr.config.load_config(anyr.config.path_for(parsed))?
     if anyr.key.has_saved_key(parsed.flags, config, "claude") { return }
+    // A dry-run only previews. The key may be in the environment or `--key`.
+    // A real setup still needs a saved login: T3 Code starts the agent later.
+    if parsed.flag_true("dry-run") {
+        if anyr.key.resolve_launch_key(parsed.flags, config, "claude").is_some() { return }
+    }
     if parsed.flag_true("dry-run") || anyr.term.agent_mode(parsed) {
         let bin = anyr.help.invoked_bin()
         fail anyr.exit.tag(anyr.exit.AUTH, "T3 Code uses your saved AnyRouter login, and there is none\n${anyr.term.dim("hint:")} run `$bin login`")
@@ -356,11 +361,21 @@ pub fn run_t3(given: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { any
     }
     let added: Vec<Added> = []
     let wrappers: Vec<(str, str)> = []
+    let endpoint: str = ""
+    let key_line: str = ""
     for i in 0..all.len() {
         let session = anyr.hosted.session(all[i].agent, parsed)?
+        if all[i].id == CLAUDE_ID && endpoint.is_empty() {
+            if session.env.get_cloned("ANTHROPIC_BASE_URL") is .Some(url) { endpoint = url.clone() }
+            if session.env.get_cloned("ANTHROPIC_AUTH_TOKEN") is .Some(token) {
+                let shown = anyr.spawn.redact_value("ANTHROPIC_AUTH_TOKEN", token)
+                key_line = "ANTHROPIC_AUTH_TOKEN=$shown"
+            }
+        }
         // Claude Code is the one the setup is about; Codex only when present.
         if all[i].id != CLAUDE_ID && !anyr.install.agent_available(all[i].agent, session.command, env) { continue }
-        let agent = anyr.hosted.agent_path(all[i].agent, session.command)?
+        // A dry-run writes nothing, so a missing agent is not an error.
+        let agent: str = if dry_run { session.command.clone() } else { anyr.hosted.agent_path(all[i].agent, session.command)? }
         wrappers.push((all[i].binary.clone(), anyr.hosted.wrapper(all[i].agent, anyr_path, path_dirs(agent), flags)))
         added.push(Added { at: i, model: anyr.spawn.display_model_id(session.model) })
     }
@@ -439,7 +454,17 @@ pub fn run_t3(given: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { any
     }
     let label = pad("Settings", 16)
     anyr.out.line("  $label $settings")
-    if dry_run { return 0 }
+    if dry_run {
+        if !endpoint.is_empty() {
+            let label = pad("Endpoint", 16)
+            anyr.out.line("  $label $endpoint")
+        }
+        if !key_line.is_empty() {
+            let label = pad("Key", 16)
+            anyr.out.line("  $label $key_line")
+        }
+        return 0
+    }
     let bin = anyr.help.invoked_bin()
     anyr.out.line("Undo with `$bin t3 --remove`.")
     // T3 Code starts a provider on its first built-in model, not on ours.

@@ -933,6 +933,38 @@ pub fn grok_config_with_model_table(text: &str, model_id: &str, base_url: &str) 
     s
 }
 
+/// The last `[model.*]` `base_url` in a grok `config.toml`.
+///
+/// A concrete model is stored in that table and `GROK_MODELS_BASE_URL` is
+/// removed, because that variable makes Grok fetch `{base}/models`. Dry-run
+/// prints this so the endpoint is still visible.
+pub fn grok_model_table_base_url(text: &str) -> Option<String> {
+    let mut in_model = false;
+    let mut found = None;
+    for raw in text.lines() {
+        let t = raw.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            in_model = t.starts_with("[model.");
+            continue;
+        }
+        if !in_model {
+            continue;
+        }
+        let Some(rest) = t.strip_prefix("base_url") else {
+            continue;
+        };
+        let rest = rest.trim().strip_prefix('=').map(str::trim).unwrap_or("");
+        let rest = rest
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(rest);
+        if !rest.is_empty() {
+            found = Some(rest.replace("\\\"", "\"").replace("\\\\", "\\"));
+        }
+    }
+    found
+}
+
 fn toml_basic(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -2548,6 +2580,24 @@ mod tests {
         assert_eq!(again.matches("[model.").count(), 1, "{again}");
         assert!(again.contains("https://example.test/v1"), "{again}");
         assert!(!again.contains("anyrouter.dev"), "{again}");
+    }
+
+    #[test]
+    fn grok_model_table_base_url_is_the_last_model_table() {
+        let text = grok_config_with_model_table(
+            "[ui]\nyolo = false\n",
+            "anyrouter/free",
+            "https://anyrouter.dev/api/v1",
+        );
+        assert_eq!(
+            grok_model_table_base_url(&text).as_deref(),
+            Some("https://anyrouter.dev/api/v1")
+        );
+        assert_eq!(grok_model_table_base_url("[ui]\n"), None);
+        assert_eq!(
+            grok_model_table_base_url("base_url = \"https://not-a-model.example\"\n"),
+            None
+        );
     }
 
     #[test]

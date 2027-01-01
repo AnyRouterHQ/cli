@@ -94,19 +94,28 @@ pub fn run_acp(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { a
             match found {
                 .Some(p) => { command = p.clone() }
                 .None => {
-                    let npx = match anyr.install.find_on_path("npx") {
-                        .Some(n) => n
-                        .None => {
-                            let name = a.name.clone()
-                            let package = a.package.clone()
-                            fail anyr.exit.tag(anyr.exit.AGENT_NOT_INSTALLED, "\"$name\" is not on PATH and neither is npx; install Node.js, then run `npm install -g $package`")
+                    let npx_found = anyr.install.find_on_path("npx")
+                    // A dry-run only prints the command. It must not fail
+                    // because this machine has no Node.
+                    if npx_found is .None && parsed.flag_true("dry-run") {
+                        command = "npx"
+                        args.push("-y")
+                        args.push(a.package.clone())
+                    } else {
+                        let npx = match npx_found {
+                            .Some(n) => n
+                            .None => {
+                                let name = a.name.clone()
+                                let package = a.package.clone()
+                                fail anyr.exit.tag(anyr.exit.AGENT_NOT_INSTALLED, "\"$name\" is not on PATH and neither is npx; install Node.js, then run `npm install -g $package`")
+                            }
                         }
+                        // The agent is here already, so skip the adapter's own copy.
+                        if installed.is_some() { anyr.lu.set(mut session.env, "npm_config_omit", "optional") }
+                        command = npx.clone()
+                        args.push("-y")
+                        args.push(a.package.clone())
                     }
-                    // The agent is here already, so skip the adapter's own copy.
-                    if installed.is_some() { anyr.lu.set(mut session.env, "npm_config_omit", "optional") }
-                    command = npx.clone()
-                    args.push("-y")
-                    args.push(a.package.clone())
                 }
             }
         }

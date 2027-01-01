@@ -32,3 +32,4 @@ Options:
   --profile <name>      Use another account
   --command-path <path> Run this adapter instead
   --dry-run             Print the command and environment (key redacted)
+  --yes                 Accepted for scripts; acp does not ask a question

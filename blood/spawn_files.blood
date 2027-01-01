@@ -124,6 +124,23 @@ pub fn grok_config_with_model_table(text: str, model_id: str, base_url: str) -> 
     s
 }
 
+/// The last `[model.*]` `base_url` in a grok `config.toml`.
+pub fn grok_model_table_base_url(text: str) -> Option<str> {
+    let in_model = false
+    let found: Option<str> = .None
+    for raw in rust_lines(text) {
+        let t = "${raw.trim()}"
+        if is_header(t) {
+            in_model = t.starts_with("[model.")
+            continue
+        }
+        if !in_model || !t.starts_with("base_url") { continue }
+        let parts = t.split("\"")
+        if parts.len() >= 2 { found = .Some("${parts[1]}") }
+    }
+    found
+}
+
 fn link_grok_entries(src: str, dir: str) needs { anyr.Cli } {
     for name in grok_shared_entries() {
         let from = anyr.lu.join(src, name)

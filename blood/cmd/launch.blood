@@ -940,7 +940,16 @@ pub fn launch(tool_name: str, given: anyr.parse.ParsedArgs, headless: Option<Hea
             anyr.cmd.view.print_json(plan_json(p))
             return settle(p)
         }
+        let grok_note: str = ""
+        if tool_name == "grok" && env_map.get_cloned("GROK_MODELS_BASE_URL") is .None {
+            let home = anyr.spawn.grok_home_dir(path)
+            let text: str = anyr.lu.read_text(anyr.lu.join(home, "config.toml")) ?? ""
+            if anyr.spawn.grok_model_table_base_url(text) is .Some(url) {
+                grok_note = "config: base_url=$url"
+            }
+        }
         anyr.out.line(anyr.url.redact_all(anyr.spawn.render_dry_run(command, args, env_map)))
+        if !grok_note.is_empty() { anyr.out.line(anyr.url.redact_all(grok_note)) }
         anyr.out.line(mcp_summary)
         match fx_settings {
             .Some(f) => anyr.out.line(anyr.spawn.prepare_fx_settings(f.0, f.1, true)?)

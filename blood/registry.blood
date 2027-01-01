@@ -13,7 +13,7 @@ fn canonical_of(name: str) -> str {
 
 /// Group (id, title), in the order `help --all` prints them.
 pub fn groups() -> Vec<(str, str)> {
-    [("auth", "Sign in"), ("chat", "Chat and models"), ("launch", "Launch"), ("relay", "Relay"), ("publish", "Publish"), ("account", "Account"), ("setup", "Setup and help")]
+    [("auth", "Sign in"), ("chat", "Chat and models"), ("launch", "Launch"), ("sandbox", "Sandbox"), ("relay", "Relay"), ("publish", "Publish"), ("account", "Account"), ("setup", "Setup and help")]
 }
 
 /// The everyday commands the short `anyr --help` shows.
@@ -31,7 +31,8 @@ pub fn group(canonical: str) -> str {
     match canonical {
         "login" | "logout" | "auth" | "whoami" | "account" => "auth"
         "chat" | "models" | "embed" | "extract" | "eval" | "decision" | "task" | "delegate" | "prompt" => "chat"
-        "agents" | "sandbox" | "acp" | "t3" => "launch"
+        "agents" | "acp" | "t3" => "launch"
+        "sandbox" => "sandbox"
         "relay" | "machine" => "relay"
         "artifact" | "publish" | "apps" => "publish"
         "usage" | "credits" | "stats" | "keys" | "byok" | "presets" | "logs" | "generation" | "transactions" | "mcp" | "api" => "account"

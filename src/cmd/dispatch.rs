@@ -509,6 +509,7 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
             "config",
             "key",
             "dry-run",
+            "yes",
             "command-path",
         ],
         "t3" => &[
@@ -518,6 +519,7 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
             "no-launch",
             "remove",
             "dry-run",
+            "yes",
             "json",
         ],
         "keys" => &[
