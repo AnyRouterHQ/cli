@@ -2,7 +2,7 @@
 /// (src/relay/view.rs).
 namespace anyr.relay.view
 
-pub const POOL_URL: str = "https://anyrouter.dev/pool"
+pub const POOL_URL: str = "https://anyrouter.dev/pool?utm_source=cli&utm_medium=relay"
 pub const DEVICES_URL: str = "https://dash.anyrouter.dev/devices"
 
 /// ANSI painter that is a no-op when color is off.

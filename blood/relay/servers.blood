@@ -73,7 +73,7 @@ pub const SERVERS: [ServerSpec; 2] = [
         label: "PPLX Decider Flash v1.2"
         min_macos: 0
         enable_hint: "open the Decider for Mac app (serves on :8080)"
-        install_hint: "install the Decider for Mac app into /Applications (anyr has no download link for it; see https://anyrouter.dev/docs/features/local-relay)"
+        install_hint: "install the Decider for Mac app into /Applications (anyr has no download link for it; see https://anyrouter.dev/docs/features/local-relay?utm_source=cli&utm_medium=relay)"
         // The first launch downloads ~5.8 GB before it answers.
         ready_timeout_ms: 60_000
     },

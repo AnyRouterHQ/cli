@@ -164,7 +164,7 @@ pub fn pad(s: str, n: u64) -> str {
 pub fn commands_help() -> str needs { anyr.Cli } {
     let bin = invoked_bin()
     let title = anyr.term.bold("AnyRouter CLI v${anyr.VERSION}")
-    let site = anyr.term.link("https://anyrouter.dev")
+    let site = anyr.term.link("https://anyrouter.dev/?utm_source=cli&utm_medium=help")
     let first = "$title  $site"
     let second = anyr.term.dim("One key. Every coding agent.")
     let header = anyr.term.brand_chip([first, second])
