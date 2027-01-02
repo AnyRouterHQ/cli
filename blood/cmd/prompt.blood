@@ -1,15 +1,29 @@
-/// `anyr prompt <search|get|vote|comment|review>` (src/cmd/prompt.rs): the prompt
-/// library at anyrouter.dev/prompts.
+/// `anyr prompt <list|trending|search|get|vote|comment|review>` (src/cmd/prompt.rs):
+/// the prompt library at anyrouter.dev/prompts. Bare `anyr prompt` opens the
+/// picker (`prompt_picker.blood`).
 ///
 /// Reading is public. A vote, a comment and a review take the login or API key,
 /// or a management key with `write:prompts`.
 namespace anyr.cmd.prompt
 
-fn is_control(c: u32) -> bool { c < 0x20 || (c >= 0x7f && c <= 0x9f) }
+/// What `--sort` takes. The server ignores any other word and answers in the
+/// newest order, so the CLI refuses it first.
+pub fn sorts() -> Vec<str> { ["trending", "newest", "top", "copied", "rated"] }
+
+/// What `--category` takes: `PROMPT_CATEGORIES` in the API's `config/schema.ts`.
+pub fn categories() -> Vec<str> { ["anyrouter", "coding-agent", "great-results", "system-prompt", "skills", "design-md", "loop"] }
+
+/// The hidden command `used` starts.
+pub const BEACON_COMMAND: str = "__prompt-used"
+
+pub fn is_control(c: u32) -> bool { c < 0x20 || (c >= 0x7f && c <= 0x9f) }
 
 /// Text a server or another user wrote, safe to print in a table cell.
-fn cell(v: std.json.Value, key: str) -> str {
-    let clean = anyr.term.strip_ansi(anyr.cmd.cells.text(v, key))
+fn cell(v: std.json.Value, key: str) -> str { cell_of(anyr.cmd.cells.text(v, key)) }
+
+/// `cell`, for text already pulled out of the answer.
+pub fn cell_of(raw: str) -> str {
+    let clean = anyr.term.strip_ansi(raw)
     let out = ""
     for c in std.text.chars(clean) {
         if is_control(c) { out.push(" ") } else { out.push_char(c) }
@@ -35,13 +49,16 @@ fn no_key(c: anyr.api.Ctx) -> anyr.api.Ctx {
 }
 
 fn usage_line() -> anyr.exit.Fail needs { anyr.Cli } {
-    anyr.cmd.dispatch.hint("Usage: {bin} prompt search <words> | get <slug> | vote <slug> up|down | comment <slug> <text|-> | review <slug> --rating 1-5 <text|->")
+    anyr.cmd.dispatch.hint("Usage: {bin} prompt [list|trending] | search <words> | get <slug> | vote <slug> up|down | comment <slug> <text|-> | review <slug> --rating 1-5 <text|->")
 }
 
 pub fn run_prompt(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     let ctx = writer(anyr.api.context(parsed)?)
     let words = parsed.passthrough.clone()
     if words.is_empty() {
+        if !ctx.json && anyr.cmd.prompt_picker.person_here() {
+            return anyr.cmd.prompt_picker.browse(no_key(ctx), parsed)?
+        }
         anyr.out.text(anyr.help.command_help("prompt") ?? "")
         return 0
     }
@@ -49,13 +66,15 @@ pub fn run_prompt(parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails 
     let rest: Vec<str> = []
     for i in 2..words.len() { rest.push(words[i].clone()) }
     let n = words.len()
+    if verb == "list" && n == 1 { return browse(ctx, parsed, .None, .None)? }
+    if verb == "trending" && n == 1 { return browse(ctx, parsed, .None, .Some("trending"))? }
     if verb == "search" && n >= 2 {
         let tail: Vec<str> = []
         for i in 1..n { tail.push(words[i].clone()) }
         let query = std.text.join(tail, " ")
-        return search(ctx, parsed, query)?
+        return browse(ctx, parsed, .Some(query), .None)?
     }
-    if verb == "get" && n == 2 { return show(ctx, words[1])? }
+    if verb == "get" && n == 2 { return show(ctx, parsed, words[1])? }
     if verb == "vote" && n == 3 {
         if words[2] == "up" { return vote(ctx, words[1], 1)? }
         if words[2] == "down" { return vote(ctx, words[1], -1)? }
@@ -117,7 +136,30 @@ fn data_of(v: std.json.Value) -> std.json.Value {
     }
 }
 
-fn search(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs, words: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+/// `--category` and `--sort` as the server takes them, or a message naming the
+/// valid ones. `forced` is the sort a subcommand fixes (`trending`).
+fn filters(parsed: anyr.parse.ParsedArgs, forced: Option<str>) -> (Option<str>, Option<str>) needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let category: Option<str> = parsed.flag("category")
+    if category is .Some(c) {
+        if !anyr.one_of(c, categories()) { fail one_of_hint("category", c, categories()) }
+    }
+    let sort: Option<str> = parsed.flag("sort")
+    if forced is .Some(fixed) {
+        if sort.is_some() { fail anyr.cmd.dispatch.hint("$fixed sets the sort. Use list --sort for another.") }
+    }
+    if sort is .Some(s) {
+        if !anyr.one_of(s, sorts()) { fail one_of_hint("sort", s, sorts()) }
+    }
+    (category, if forced.is_some() { forced.clone() } else { sort.clone() })
+}
+
+fn one_of_hint(what: str, got: str, valid: Vec<str>) -> anyr.exit.Fail needs { anyr.Cli } {
+    let list = std.text.join(valid, ", ")
+    anyr.cmd.dispatch.hint("Unknown $what \"$got\". Use one of: $list.")
+}
+
+/// `list`, `trending` and `search`: one page of the library, as a table.
+fn browse(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs, words: Option<str>, forced: Option<str>) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     let limit = anyr.cmd.view.parse_limit(parsed.flag("limit"), 100)?
     let page: u64 = 1
     if parsed.flag("page") is .Some(p) {
@@ -125,20 +167,51 @@ fn search(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs, words: str) -> u8 ne
         if page == 0 || page > 4_294_967_295 { fail anyr.cmd.dispatch.hint("--page must be a whole number from 1.") }
     }
     let size = limit ?? 20
-    let query = anyr.api.encode(words)
-    let found = anyr.api.get(no_key(ctx), "/v1/community-prompts?search=$query&page=$page&limit=$size", false)?
+    let (category, sort) = filters(parsed, forced)?
+    let query: Vec<str> = []
+    if words is .Some(w) { query.push("search=${anyr.api.encode(w)}") }
+    if category is .Some(c) { query.push("category=$c") }
+    if sort is .Some(s) { query.push("sort=$s") }
+    query.push("page=$page")
+    query.push("limit=$size")
+    let joined = std.text.join(query, "&")
+    let found = anyr.api.get(no_key(ctx), "/v1/community-prompts?$joined", false)?
+    let prompts = anyr.api.rows(found)
+    let trending = sort == .Some("trending")
+    // An older server ignores `sort=trending` and answers newest first: no
+    // ranking at all beats a false one.
+    if trending {
+        for p in prompts {
+            let counted = match p.get_view("uses_week") {
+                .Some(x) => x.as_u64().is_some()
+                .None => false
+            }
+            if !counted {
+                fail anyr.exit.err("This server does not count uses per week yet, so it cannot rank by trending. Use --sort top, copied or newest.")
+            }
+        }
+    }
     if ctx.json {
         anyr.cmd.view.print_json(move found)
         return 0
     }
-    let prompts = anyr.api.rows(found)
     if prompts.is_empty() {
         std.sys.Stdio.eprintln("No prompts found.")
         return 0
     }
+    let keys: Vec<str> = ["id", "title", "category", "upvotes"]
+    let heads: Vec<str> = ["slug", "title", "category", "votes"]
+    if trending {
+        keys.push("uses_week")
+        heads.push("week")
+    }
     let table: Vec<Vec<str>> = []
-    for p in prompts { table.push([cell(p, "id"), cell(p, "title"), cell(p, "category"), cell(p, "upvotes")]) }
-    anyr.cmd.view.print_table(["slug", "title", "category", "votes"], table)
+    for p in prompts {
+        let row: Vec<str> = []
+        for k in keys { row.push(cell(p, k)) }
+        table.push(row)
+    }
+    anyr.cmd.view.print_table(heads, table)
     let total: u64 = match found.get_view("total") {
         .Some(t) => t.as_u64() ?? 0
         .None => 0
@@ -151,7 +224,7 @@ fn search(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs, words: str) -> u8 ne
 }
 
 /// A stranger wrote the prompt: keep its lines and tabs, drop codes a terminal would obey.
-fn printable(body: str) -> str {
+pub fn printable(body: str) -> str {
     let out = ""
     for c in std.text.chars(anyr.term.strip_ansi(body)) {
         if !is_control(c) || c == '\n' || c == '\t' { out.push_char(c) }
@@ -160,7 +233,7 @@ fn printable(body: str) -> str {
 }
 
 /// Only the prompt text on stdout, so it can be piped into an agent.
-fn show(ctx: anyr.api.Ctx, slug: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+fn show(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs, slug: str) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
     let prompt = data_of(anyr.api.get(no_key(ctx), path(slug, ""), false)?)
     if ctx.json {
         anyr.cmd.view.print_json(move prompt)
@@ -170,11 +243,65 @@ fn show(ctx: anyr.api.Ctx, slug: str) -> u8 needs { anyr.Cli } fails { anyr.exit
         .Some(b) => b.clone()
         .None => fail anyr.exit.err("The server sent a prompt with no text.")
     }
+    emit(body)
+    used(ctx.base, parsed, slug)
+    0
+}
+
+/// The prompt text and one newline, written before anything else happens.
+pub fn emit(body: str) needs { anyr.Cli } {
     let text = printable(body)
     let end = text.len()
     while end > 0 && text.byte(end - 1) == '\n' { end -= 1 }
     anyr.out.line("${text[..end]}")
-    0
+}
+
+/// Count one use of the prompt, after its text is out. The server counts it
+/// with the same anonymous beacon as the copy button on the web page.
+///
+/// Best effort, and it must cost the command nothing: a detached `anyr
+/// __prompt-used` child makes the request, with no key, its output closed,
+/// and its own process group. Off with the telemetry opt-outs:
+/// `ANYR_TELEMETRY=0`, `ANYR_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`, or
+/// `telemetry: false` in the config.
+pub fn used(base: str, parsed: anyr.parse.ParsedArgs, id: str) needs { anyr.Cli } {
+    if opted_out(parsed) { return }
+    let exe: str = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return }
+    let cmd = std.sys.command(exe)
+    cmd.args = [BEACON_COMMAND, base.clone(), id.clone()]
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        // Detached: the child makes its request after we exit.
+        match std.sys.IoChild.detach(move child) {
+            .Ok { .. } => {}
+            .Err { error } => {
+                let std.sys.IoDetachError { child: left, error: _ } = move error
+                std.sys.IoChild.abort(move left)
+            }
+        }
+    } catch { std.sys.IoError { .. } => {} }
+}
+
+/// Body of the detached child: one POST with no key and no body, one attempt,
+/// the answer ignored.
+pub fn send_beacon(base: str, id: str) needs { anyr.Cli } {
+    let call = anyr.http.Call {
+        method: .Post
+        url: anyr.http.join_api(base, path(id, "/copy"))
+        limits: anyr.http.Limits.within(3000)
+    }
+    try { let _ = anyr.http.send_once(call)? } catch { anyr.http.NoAnswer { .. } => {} }
+}
+
+fn opted_out(parsed: anyr.parse.ParsedArgs) -> bool needs { anyr.Cli } {
+    let config = anyr.key.load_config_if_present(anyr.config.path_for(parsed))
+    let off = false
+    if config is .Some(c) { off = c.telemetry == .Some(false) }
+    anyr.autoupdate.env_flag("ANYR_TELEMETRY") == .Some(false)
+        || anyr.autoupdate.env_flag("ANYR_NO_TELEMETRY") == .Some(true)
+        || anyr.autoupdate.env_flag("DO_NOT_TRACK") == .Some(true)
+        || off
 }
 
 fn vote(ctx: anyr.api.Ctx, slug: str, value: i64) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {

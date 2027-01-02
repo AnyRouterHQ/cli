@@ -1,0 +1,602 @@
+/// Bare `anyr prompt` (src/cmd/prompt_picker.rs): the whole library in one
+/// screen. A list on the left, the highlighted prompt on the right, a search
+/// box that filters as you type.
+///
+/// One request loads the library, bodies included; every sort and every search
+/// after that is local. Enter prints the prompt text on stdout, Ctrl-Y copies it.
+///
+/// A person at the terminal is `stdin` and `stderr` on a terminal, not `stdout`:
+/// in `anyr prompt | anyr chat` the screen is drawn on the terminal itself and
+/// only the chosen text goes down the pipe, the way `fzf` works. Rust draws on
+/// `/dev/tty`; this build draws on stderr, which `person_here` has checked is
+/// the terminal.
+namespace anyr.cmd.prompt_picker
+
+/// The server's page size limit: one request covers the library.
+const PAGE: u64 = 100
+/// Pages to fetch at most, so a server that never stops cannot hold the command.
+const MAX_PAGES: u64 = 20
+/// From this width the preview sits beside the list, not under it.
+const SIDE_BY_SIDE: u64 = 88
+/// Preview text beyond this is never drawn, so a huge body costs no layout time.
+const PREVIEW_CHARS: u64 = 4000
+
+@derive(Copy, Eq)
+pub enum Sort {
+    Trending
+    New
+    Top
+    Copied
+    Rated
+}
+
+pub fn Sort.label(s: Sort) -> str {
+    match s {
+        .Trending => "Trending"
+        .New => "New"
+        .Top => "Top"
+        .Copied => "Copied"
+        .Rated => "Rated"
+    }
+}
+
+pub struct Item {
+    id: str
+    title: str
+    category: str
+    author: str
+    body: str
+    /// Lower case title, slug, category, description, tags and body: what a word must be in.
+    haystack: str
+    uses_week: Option<u64>
+    featured: bool
+    votes: i64
+    copies: u64
+    rating: f64
+    reviews: u64
+    created: str
+}
+
+fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+/// Text a stranger wrote, as one line.
+fn line_of(v: std.json.Value, key: str) -> str {
+    anyr.cmd.prompt.cell_of(anyr.cmd.cells.string(v, key) ?? "")
+}
+
+fn int_of(v: std.json.Value, key: str) -> i64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_i64() ?? 0
+        .None => 0
+    }
+}
+
+/// `{:020}` of a number: zero padded, the sign in front.
+fn padded(n: i64) -> str {
+    let digits = if n < 0 { "${0 - n}" } else { "$n" }
+    let fill = std.text.repeat("0", less(if n < 0 { 19 } else { 20 }, digits.len()))
+    if n < 0 { "-$fill$digits" } else { "$fill$digits" }
+}
+
+pub fn item(v: std.json.Value) -> Option<Item> {
+    let id: str = match anyr.cmd.cells.string(v, "id") {
+        .Some(i) => if i.is_empty() { return .None } else { i.clone() }
+        .None => return .None
+    }
+    let body = anyr.cmd.prompt.printable(anyr.cmd.cells.string(v, "body") ?? "")
+    if anyr.cmd.cells.trim(body).is_empty() { return .None }
+    let title = line_of(v, "title")
+    let category = line_of(v, "category")
+    let tags: Vec<str> = []
+    for t in anyr.cmd.cells.list(v, "tags") {
+        if t.as_str() is .Some(s) { tags.push(s.clone()) }
+    }
+    let joined = std.text.join(tags, " ")
+    let description = line_of(v, "description")
+    let haystack = std.text.lower("$title\n$id\n$category\n$description\n$joined\n$body")
+    let created: str = match anyr.cmd.cells.field(v, "created_at") {
+        .Some(c) => if c.as_str() is .Some(s) { s.clone() } else { padded(c.as_i64() ?? 0) }
+        .None => ""
+    }
+    let author: str = match anyr.json.str_at(v, "/author/name") {
+        .Some(a) => anyr.cmd.prompt.cell_of(a)
+        .None => ""
+    }
+    let uses: Option<u64> = match v.get_view("uses_week") {
+        .Some(x) => x.as_u64()
+        .None => .None
+    }
+    let featured = match v.get_view("featured") {
+        .Some(x) => x.as_bool() ?? false
+        .None => false
+    }
+    let copies = int_of(v, "copy_count")
+    let reviews = int_of(v, "review_count")
+    .Some(Item {
+        id: id.clone()
+        title
+        category
+        author
+        body
+        haystack
+        uses_week: uses
+        featured
+        votes: int_of(v, "upvotes") - int_of(v, "downvotes")
+        copies: if copies > 0 { copies.to_u64() } else { 0 }
+        rating: anyr.cmd.cells.num(v, "rating") ?? 0.0
+        reviews: if reviews > 0 { reviews.to_u64() } else { 0 }
+        created
+    })
+}
+
+/// What a key did to the picker.
+@derive(Copy, Eq)
+pub enum Step {
+    Stay
+    /// Enter: print this item (index into `items`) and leave.
+    Print(u64)
+    /// Ctrl-Y: copy this item and stay.
+    Copy(u64)
+    Quit
+}
+
+/// The screen's state, with no terminal in it, so tests can drive it.
+pub struct Picker {
+    items: Vec<Item>
+    sorts: Vec<Sort>
+    sort: u64 = 0
+    query: str = ""
+    /// Index into `shown`.
+    cursor: u64 = 0
+    /// Indexes into `items`: the ones that match, in the order of the sort.
+    shown: Vec<u64> = []
+    /// One line in place of the keys, until the next key.
+    note: Option<str> = .None
+    /// The server sent no weekly counts, so there is no Trending tab.
+    unranked: bool = false
+}
+
+pub fn Picker.new(items: Vec<Item>) -> Picker {
+    // An older server has no `uses_week`: a Trending tab would rank by
+    // nothing, so it is not offered.
+    let unranked = false
+    for i in items { if i.uses_week.is_none() { unranked = true } }
+    let sorts: Vec<Sort> = []
+    if !unranked { sorts.push(.Trending) }
+    sorts.push(.New)
+    sorts.push(.Top)
+    sorts.push(.Copied)
+    sorts.push(.Rated)
+    let p = Picker { items: items.clone(), sorts, unranked }
+    p.refresh()
+    p
+}
+
+pub fn Picker.current_sort(p: Picker) -> Sort { p.sorts[p.sort] }
+
+fn by_bool(x: bool, y: bool) -> std.Ordering {
+    if x == y { std.Ordering.Equal } else if x { std.Ordering.Greater } else { std.Ordering.Less }
+}
+
+fn by_float(x: f64, y: f64) -> std.Ordering {
+    if x < y { std.Ordering.Less } else if x > y { std.Ordering.Greater } else { std.Ordering.Equal }
+}
+
+/// The server's order for each tab; a tie keeps the order the server sent.
+fn order(items: Vec<Item>, sort: Sort, a: u64, b: u64) -> std.Ordering {
+    let newest = items[b].created.cmp(items[a].created)
+    let by: std.Ordering = match sort {
+        .Trending => (items[b].uses_week ?? 0).cmp(items[a].uses_week ?? 0).then(by_bool(items[b].featured, items[a].featured)).then(newest)
+        .New => by_bool(items[b].featured, items[a].featured).then(newest)
+        .Top => items[b].votes.cmp(items[a].votes).then(newest)
+        .Copied => items[b].copies.cmp(items[a].copies).then(newest)
+        .Rated => by_float(items[b].rating, items[a].rating).then(items[b].reviews.cmp(items[a].reviews)).then(newest)
+    }
+    by.then(a.cmp(b))
+}
+
+/// Every word of the query must be somewhere in the prompt, as the server's search reads it.
+fn matching(items: Vec<Item>, sort: Sort, query: str) -> Vec<u64> {
+    let words = std.text.split_whitespace(std.text.lower(query))
+    let shown: Vec<u64> = []
+    for i in 0..items.len() {
+        let all = true
+        for w in words {
+            if !items[i].haystack.contains(w) { all = false }
+        }
+        if all { shown.push(i) }
+    }
+    shown.sort_by({ a, b => order(items, sort, a, b) })
+    shown
+}
+
+fn Picker.refresh(mut p: Picker) {
+    p.shown = matching(p.items, p.sorts[p.sort], p.query)
+    p.cursor = 0
+}
+
+pub fn Picker.current(p: Picker) -> Option<u64> { p.shown.get_cloned(p.cursor) }
+
+fn Picker.step(mut p: Picker, down: bool) -> Step {
+    let n = p.shown.len()
+    if n > 0 { p.cursor = if down { (p.cursor + 1) % n } else { (p.cursor + n - 1) % n } }
+    .Stay
+}
+
+fn has_control(s: str) -> bool {
+    for c in std.text.chars(s) {
+        if anyr.cmd.prompt.is_control(c) { return true }
+    }
+    false
+}
+
+pub fn Picker.apply(mut p: Picker, key: anyr.tui.Key) -> Step {
+    p.note = .None
+    match key {
+        .Ctrl { s } => {
+            if s == "c" || s == "d" { return .Quit }
+            if s == "y" {
+                return match p.current() {
+                    .Some(i) => .Copy(i)
+                    .None => .Stay
+                }
+            }
+            if s == "p" { return p.step(false) }
+            if s == "n" { return p.step(true) }
+            .Stay
+        }
+        .Esc | .Closed => .Quit
+        .Enter => match p.current() {
+            .Some(i) => .Print(i)
+            .None => .Stay
+        }
+        .Up => p.step(false)
+        .Down => p.step(true)
+        .Tab | .BackTab => {
+            let k = p.sorts.len()
+            p.sort = if key is .Tab { (p.sort + 1) % k } else { (p.sort + k - 1) % k }
+            p.refresh()
+            .Stay
+        }
+        .Backspace | .Delete => {
+            if !p.query.is_empty() {
+                let at = std.text.char_start_before(p.query, p.query.len())
+                p.query = "${p.query[..at]}"
+            }
+            p.refresh()
+            .Stay
+        }
+        .Char { s } => {
+            if has_control(s) { return .Stay }
+            p.query.push(s)
+            p.refresh()
+            .Stay
+        }
+        .Left | .Right => .Stay
+    }
+}
+
+// --- Screen -------------------------------------------------------------------
+
+fn marks(set: anyr.launcher.GlyphSet) -> (str, str, str) {
+    match set {
+        .Unicode => ("› ", "█", " · ")
+        .Ascii => ("> ", "_", " - ")
+    }
+}
+
+fn plain(text: str) -> anyr.tui.Span { anyr.tui.span(text, anyr.tui.white()) }
+
+fn spans_width(spans: Vec<anyr.tui.Span>) -> u64 {
+    let w: u64 = 0
+    for s in spans { w += std.text.str_width(s.text) }
+    w
+}
+
+/// `spans` cut or padded with blanks to exactly `width` columns.
+fn fitted(spans: Vec<anyr.tui.Span>, width: u64) -> Vec<anyr.tui.Span> {
+    let out: Vec<anyr.tui.Span> = []
+    let left = width
+    for s in spans {
+        if left == 0 { break }
+        let w = std.text.str_width(s.text)
+        if w <= left {
+            out.push(s.clone())
+            left -= w
+        } else {
+            let cut = ""
+            for c in std.text.chars(s.text) {
+                let next = cut.clone()
+                next.push_char(c)
+                if std.text.str_width(next) > left { break }
+                cut = next
+            }
+            left -= std.text.str_width(cut)
+            out.push(anyr.tui.span(cut, s.ink))
+            break
+        }
+    }
+    if left > 0 { out.push(plain(std.text.repeat(" ", left))) }
+    out
+}
+
+/// The tabs, the search line, the body and the keys, top down.
+pub fn frame(p: Picker, set: anyr.launcher.GlyphSet, width: u64, height: u64) -> Vec<Vec<anyr.tui.Span>> {
+    let screen: Vec<Vec<anyr.tui.Span>> = []
+    for _ in 0..height { screen.push([]) }
+    if height == 0 { return screen }
+    let (pointer, block, dot) = marks(set)
+
+    let tabs: Vec<anyr.tui.Span> = []
+    for i in 0..p.sorts.len() {
+        let ink = if i == p.sort { anyr.tui.title_ink() } else { anyr.tui.muted() }
+        tabs.push(anyr.tui.span(p.sorts[i].label(), ink))
+        tabs.push(plain("  "))
+    }
+    if p.unranked { tabs.push(anyr.tui.span("no weekly counts on this server", anyr.tui.muted())) }
+    screen[0] = tabs
+
+    if height > 1 {
+        let count = "${p.shown.len()} of ${p.items.len()}"
+        let room = less(width, anyr.term.text_width(count) + 3)
+        let typed = anyr.term.truncate(p.query, less(room, 4))
+        screen[1] = [
+            anyr.tui.span(pointer, anyr.tui.accent())
+            anyr.tui.span(typed, anyr.tui.white())
+            anyr.tui.span(block, anyr.tui.accent())
+            plain(std.text.repeat(" ", less(room, anyr.term.text_width(typed) + 2)))
+            anyr.tui.span(count, anyr.tui.muted())
+        ]
+    }
+
+    let body_h = less(height, 3)
+    if body_h > 0 && height > 2 {
+        if width >= SIDE_BY_SIDE {
+            let list_w = width * 52 / 100
+            let list = list_lines(p, list_w, body_h, pointer)
+            let preview = preview_lines(p, dot, width - list_w - 3)
+            for r in 0..body_h {
+                let row: Vec<anyr.tui.Span> = if r < list.len() { list[r].clone() } else { [] }
+                let out = fitted(row, list_w)
+                out.push(plain("   "))
+                if r < preview.len() { for s in preview[r] { out.push(s.clone()) } }
+                screen[2 + r] = out
+            }
+        } else if body_h >= 14 {
+            let list_h = body_h * 55 / 100
+            let list = list_lines(p, width, list_h, pointer)
+            let preview = preview_lines(p, dot, width)
+            for r in 0..list.len() { screen[2 + r] = list[r].clone() }
+            for r in 0..std.num.min(preview.len(), body_h - list_h) { screen[2 + list_h + r] = preview[r].clone() }
+        } else {
+            let list = list_lines(p, width, body_h, pointer)
+            for r in 0..list.len() { screen[2 + r] = list[r].clone() }
+        }
+    }
+
+    let keys: str = match p.note {
+        .Some(n) => n.clone()
+        .None => "type to search · tab sort · enter print · ctrl-y copy · esc quit"
+    }
+    screen[height - 1] = [anyr.tui.span(anyr.term.truncate(keys, width), anyr.tui.muted())]
+    screen
+}
+
+/// `text` cut into lines of at most `width` columns, at spaces where it can.
+pub fn wrap(text: str, width: u64) -> Vec<str> {
+    let width = std.num.max(width, 1)
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let cur = ""
+        let used: u64 = 0
+        let at: u64 = 0
+        // Each word is the text up to and including one space, as `split_inclusive(' ')`.
+        while at < line.len() {
+            let stop = std.text.find_from(line, " ", at) ?? line.len()
+            let core = "${line[at..stop]}"
+            let spaces: u64 = if stop < line.len() { 1 } else { 0 }
+            at = stop + spaces
+            // The spaces after a word never start a new line by themselves.
+            if used + anyr.term.text_width(core) > width && used > 0 {
+                out.push("${cur.trim_end()}")
+                cur = ""
+                used = 0
+            }
+            for c in std.text.chars(core) {
+                let one = ""
+                one.push_char(c)
+                let cw = std.text.str_width(one)
+                if used + cw > width {
+                    out.push(cur.clone())
+                    cur = ""
+                    used = 0
+                }
+                cur.push_char(c)
+                used += cw
+            }
+            if spaces == 1 {
+                cur.push(" ")
+                used += 1
+            }
+        }
+        out.push(cur)
+    }
+    out
+}
+
+fn list_lines(p: Picker, width: u64, rows: u64, pointer: str) -> Vec<Vec<anyr.tui.Span>> {
+    if p.shown.is_empty() { return [[anyr.tui.span("  no matches", anyr.tui.muted())]] }
+    let start = less(p.cursor + 1, rows)
+    let out: Vec<Vec<anyr.tui.Span>> = []
+    for row in start..p.shown.len() {
+        if out.len() >= rows { break }
+        let i = p.shown[row]
+        let on = row == p.cursor
+        let cat = anyr.term.truncate(p.items[i].category, width / 3)
+        let room = less(width, 2 + anyr.term.text_width(cat) + 2)
+        let title = anyr.term.truncate(p.items[i].title, room)
+        let gap = less(width, 2 + anyr.term.text_width(title) + anyr.term.text_width(cat))
+        out.push([
+            anyr.tui.span(if on { pointer } else { "  " }, anyr.tui.accent())
+            anyr.tui.span(title, if on { anyr.tui.selected() } else { anyr.tui.white() })
+            plain(std.text.repeat(" ", gap))
+            anyr.tui.span(cat, anyr.tui.muted())
+        ])
+    }
+    out
+}
+
+fn first_chars(s: str, n: u64) -> str {
+    let out = ""
+    let k: u64 = 0
+    for c in std.text.chars(s) {
+        if k >= n { break }
+        out.push_char(c)
+        k += 1
+    }
+    out
+}
+
+fn preview_lines(p: Picker, dot: str, width: u64) -> Vec<Vec<anyr.tui.Span>> {
+    let i: u64 = match p.current() {
+        .Some(i) => i
+        .None => return []
+    }
+    let facts: Vec<str> = []
+    if !p.items[i].author.is_empty() { facts.push(p.items[i].author.clone()) }
+    facts.push(p.items[i].category.clone())
+    if p.items[i].uses_week is .Some(n) { facts.push("$n uses this week") }
+    let out: Vec<Vec<anyr.tui.Span>> = [
+        [anyr.tui.span(anyr.term.truncate(p.items[i].title, width), anyr.tui.title_ink())]
+        [anyr.tui.span(anyr.term.truncate(std.text.join(facts, dot), width), anyr.tui.muted())]
+        []
+    ]
+    let body = first_chars(p.items[i].body, PREVIEW_CHARS).replace("\t", "    ")
+    for l in wrap(body, width) { out.push([anyr.tui.span(l, anyr.tui.white())]) }
+    out
+}
+
+// --- Running it ---------------------------------------------------------------
+
+/// A person can answer a picker: a terminal on stdin and on stderr, and no
+/// `--no-input`. Windows also wants one on stdout, since it cannot draw on the
+/// terminal behind a pipe.
+pub fn person_here() -> bool needs { anyr.Cli } {
+    let tty = !anyr.term.no_input() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2)
+    tty && (!anyr.lu.windows() || std.sys.Stdio.is_tty(1))
+}
+
+/// The whole library, every page, as items.
+fn load(ctx: anyr.api.Ctx) -> Vec<Item> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let items: Vec<Item> = []
+    for page in 1..=MAX_PAGES {
+        let got = anyr.api.get(ctx, "/v1/community-prompts?page=$page&limit=$PAGE", false)?
+        let batch = anyr.api.rows(got)
+        let total: u64 = match got.get_view("total") {
+            .Some(t) => t.as_u64() ?? 0
+            .None => 0
+        }
+        for b in batch {
+            if item(b) is .Some(it) { items.push(it) }
+        }
+        if batch.len() == 0 || page * PAGE >= total { break }
+    }
+    items
+}
+
+fn on_screen(text: str) needs { anyr.Cli } {
+    try { std.sys.Stdio.write_err_bytes(std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// Columns and rows of the terminal on stderr, else 80x24.
+fn screen_size() -> (u64, u64) needs { anyr.Cli } {
+    let size: Option<std.sys.Winsize> = (try std.os.term_winsize(2)).ok()
+    match size {
+        .Some(s) => {
+            if s.cols > 0 && s.rows > 0 { (s.cols.to_u64(), s.rows.to_u64()) } else { (80, 24) }
+        }
+        .None => (80, 24)
+    }
+}
+
+pub fn browse(ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs) -> u8 needs { anyr.Cli } fails { anyr.exit.Fail } {
+    let caps = anyr.launcher.detect_caps(true, 80, 24)
+    if caps.driver == .Line && !(std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)) {
+        anyr.out.text(anyr.help.command_help("prompt") ?? "")
+        return 0
+    }
+    on_screen("Loading prompts…")
+    let loaded: std.Result<Vec<Item>, anyr.exit.Fail> = try load(ctx)
+    // Back to the start of the line, and the line cleared.
+    on_screen("\r\x1b[2K")
+    let items: Vec<Item> = match move loaded {
+        .Ok(found) => found
+        .Err(e) => fail e
+    }
+    if items.is_empty() {
+        std.sys.Stdio.eprintln("No prompts found.")
+        return 0
+    }
+    let picker = Picker.new(items)
+    let chosen: Option<u64> = if caps.driver == .Line { numbered(picker) } else { run(mut picker, caps.glyphs, ctx, parsed)? }
+    let at: u64 = match chosen {
+        .Some(i) => i
+        .None => fail anyr.exit.err("Cancelled.")
+    }
+    anyr.cmd.prompt.emit(picker.items[at].body)
+    anyr.cmd.prompt.used(ctx.base, parsed, picker.items[at].id)
+    0
+}
+
+/// The numbered list for a terminal that cannot draw a screen.
+fn numbered(p: Picker) -> Option<u64> needs { anyr.Cli } {
+    let labels: Vec<str> = []
+    for i in p.shown { labels.push("${p.items[i].title} · ${p.items[i].category}") }
+    let picked: std.Result<u64, anyr.exit.Fail> = try anyr.tui.pick("Prompts", labels, .None)
+    match picked {
+        .Ok(n) => .Some(p.shown[n])
+        .Err(_) => .None
+    }
+}
+
+fn run(mut p: Picker, set: anyr.launcher.GlyphSet, ctx: anyr.api.Ctx, parsed: anyr.parse.ParsedArgs) -> Option<u64> needs { anyr.Cli } fails { anyr.exit.Fail } {
+    if !anyr.tui.raw_on(2, "\x1b[?1049h\x1b[?25l", "\x1b[?25h\x1b[?1049l") {
+        fail anyr.exit.err("Could not use the terminal: raw mode was refused")
+    }
+    let ascii = set == .Ascii
+    let depth = anyr.term.terminal_color_depth()
+    let input = anyr.tui.Input.new()
+    input.drain()
+    let chosen: Option<u64> = .None
+    let dirty = true
+    let drawn: (u64, u64) = (0, 0)
+    loop {
+        let size = screen_size()
+        if dirty || size.0 != drawn.0 || size.1 != drawn.1 {
+            on_screen(anyr.tui.paint(frame(p, set, size.0, size.1), depth, ascii, size.0))
+            dirty = false
+            drawn = size
+        }
+        let pressed: Option<anyr.tui.Key> = input.next(50)
+        if pressed is .Some(key) {
+            dirty = true
+            let step = p.apply(key)
+            if step is .Quit { break }
+            if step is .Print(i) {
+                chosen = .Some(i)
+                break
+            }
+            if step is .Copy(i) {
+                p.note = match anyr.onboard.copy_to_clipboard(p.items[i].body) {
+                    .Ok(_) => {
+                        anyr.cmd.prompt.used(ctx.base, parsed, p.items[i].id)
+                        .Some("Copied ${p.items[i].id}.")
+                    }
+                    .Err(e) => .Some(e.clone())
+                }
+            }
+        }
+    }
+    anyr.tui.raw_off(2)
+    chosen
+}

@@ -67,6 +67,12 @@ fn run_inner(argv: Vec<str>) -> u8 needs { anyr.Cli } {
         anyr.telemetry.send_from_stdin()
         return 0
     }
+    // Detached use counter of `anyr prompt get` (`cmd.prompt.used`): one POST,
+    // no key, nothing printed, no startup hook.
+    if raw.len() > 0 && raw[0] == anyr.cmd.prompt.BEACON_COMMAND {
+        if raw.len() == 3 { anyr.cmd.prompt.send_beacon(raw[1], raw[2]) }
+        return 0
+    }
     // An app starts its agent through this, so no startup hook runs.
     if raw.len() > 0 && raw[0] == anyr.hosted.COMMAND {
         let rest: Vec<str> = []

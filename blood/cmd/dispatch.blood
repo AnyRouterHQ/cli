@@ -225,7 +225,7 @@ pub fn allowed_flags(command: str) -> Option<Vec<str>> {
         "logout" => ["profile", "config", "json"]
         "agents" => ["config", "json", "model", "profile", "key-stdin", "args", "key", "all", "yes"]
         "auth" => ["key", "key-stdin", "preset", "profile", "base-url", "timeout", "config", "plaintext", "device", "device-code", "paste", "yes", "json", "masked", "verbose", "local"]
-        "prompt" => ["rating", "file", "limit", "page", "key", "profile", "base-url", "config", "json"]
+        "prompt" => ["rating", "file", "limit", "page", "category", "sort", "key", "profile", "base-url", "config", "json"]
         "menu" => ["dump-tui", "config", "profile", "key", "base-url"]
         "completion" | "schema" => []
         "telemetry" => ["json", "dry-run"]

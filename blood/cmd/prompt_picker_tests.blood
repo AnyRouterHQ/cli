@@ -1,0 +1,172 @@
+/// The prompt picker's rules (src/cmd/prompt_picker.rs tests): what each tab
+/// sorts by, what a search matches, what a key does, and how a screen is cut.
+namespace anyr.cmd.prompt_picker.tests
+
+fn row(id: str, title: str, body: str, week: u64, up: u64, copies: u64, at: str, with_week: bool) -> anyr.cmd.prompt_picker.Item {
+    let week_part = if with_week { ", \"uses_week\": $week" } else { "" }
+    let raw = "{\"id\":\"$id\",\"title\":\"$title\",\"body\":\"$body\",\"category\":\"skills\",\"upvotes\":$up,\"downvotes\":0,\"copy_count\":$copies,\"created_at\":\"$at\",\"featured\":false,\"tags\":[\"t\"],\"author\":{\"name\":\"Ann\"}$week_part}"
+    let v: std.json.Value = anyr.json.parse(raw) ?? .Null
+    anyr.cmd.prompt_picker.item(v) ?? fail_item()
+}
+
+fn fail_item() -> anyr.cmd.prompt_picker.Item {
+    let v: std.json.Value = anyr.json.parse("{\"id\":\"x\",\"body\":\"x\"}") ?? .Null
+    anyr.cmd.prompt_picker.item(v) ?? anyr.cmd.prompt_picker.Item {
+        id: "", title: "", category: "", author: "", body: "", haystack: "", uses_week: .None,
+        featured: false, votes: 0, copies: 0, rating: 0.0, reviews: 0, created: ""
+    }
+}
+
+fn library(week: bool) -> Vec<anyr.cmd.prompt_picker.Item> {
+    [
+        row("old", "Old one", "Keep it simple", 1, 9, 5, "2026-01-01", week)
+        row("hot", "Hot one", "Fix root causes", 40, 1, 2, "2026-02-01", week)
+        row("new", "New one", "Write a plan", 5, 3, 90, "2026-03-01", week)
+    ]
+}
+
+fn ids(p: anyr.cmd.prompt_picker.Picker) -> str {
+    let out: Vec<str> = []
+    for i in p.shown { out.push(p.items[i].id.clone()) }
+    std.text.join(out, " ")
+}
+
+fn typed(mut p: anyr.cmd.prompt_picker.Picker, text: str) {
+    for c in std.text.chars(text) {
+        let one = ""
+        one.push_char(c)
+        let _ = p.apply(anyr.tui.Key.Char { s: one })
+    }
+}
+
+fn screen_text(p: anyr.cmd.prompt_picker.Picker, width: u64, height: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in anyr.cmd.prompt_picker.frame(p, .Unicode, width, height) {
+        let text = ""
+        for s in line { text.push(s.text) }
+        out.push("${text.trim_end()}")
+    }
+    out
+}
+
+test "each tab orders the library like the server does" {
+    // WHY: the picker sorts locally; a different order than the page's would
+    // make the same tab name mean two things.
+    let p = anyr.cmd.prompt_picker.Picker.new(library(true))
+    assert p.current_sort() == anyr.cmd.prompt_picker.Sort.Trending
+    assert ids(p) == "hot new old"
+    let _ = p.apply(anyr.tui.Key.Tab)
+    assert p.current_sort() == anyr.cmd.prompt_picker.Sort.New
+    assert ids(p) == "new hot old"
+    let _ = p.apply(anyr.tui.Key.Tab)
+    assert p.current_sort() == anyr.cmd.prompt_picker.Sort.Top
+    assert ids(p) == "old new hot"
+    let _ = p.apply(anyr.tui.Key.Tab)
+    assert p.current_sort() == anyr.cmd.prompt_picker.Sort.Copied
+    assert ids(p) == "new old hot"
+    let _ = p.apply(anyr.tui.Key.Tab)
+    assert p.current_sort() == anyr.cmd.prompt_picker.Sort.Rated
+    let _ = p.apply(anyr.tui.Key.Tab)
+    assert p.current_sort() == anyr.cmd.prompt_picker.Sort.Trending
+    let _ = p.apply(anyr.tui.Key.BackTab)
+    assert p.current_sort() == anyr.cmd.prompt_picker.Sort.Rated
+}
+
+test "with no weekly counts there is no trending tab" {
+    // WHY: an older server sends no `uses_week`; ranking by nothing is a false ranking.
+    let p = anyr.cmd.prompt_picker.Picker.new(library(false))
+    assert p.unranked
+    assert p.current_sort() == anyr.cmd.prompt_picker.Sort.New
+    for s in p.sorts { assert s != anyr.cmd.prompt_picker.Sort.Trending }
+    assert p.note.is_none()
+}
+
+test "every word must match the title, the id or the text" {
+    let p = anyr.cmd.prompt_picker.Picker.new(library(true))
+    typed(mut p, "root fix")
+    assert ids(p) == "hot"
+    let _ = p.apply(anyr.tui.Key.Backspace)
+    let _ = p.apply(anyr.tui.Key.Backspace)
+    assert p.query == "root f"
+    typed(mut p, "  NEW")
+    assert ids(p) == ""
+    p.query = ""
+    typed(mut p, "new")
+    assert ids(p) == "new"
+}
+
+test "enter prints, ctrl-y copies, esc and ctrl-c quit" {
+    let p = anyr.cmd.prompt_picker.Picker.new(library(true))
+    let _ = p.apply(anyr.tui.Key.Down)
+    let second = p.shown[1]
+    assert p.apply(anyr.tui.Key.Enter) == anyr.cmd.prompt_picker.Step.Print(second)
+    assert p.apply(anyr.tui.Key.Ctrl { s: "y" }) == anyr.cmd.prompt_picker.Step.Copy(second)
+    assert p.apply(anyr.tui.Key.Esc) == anyr.cmd.prompt_picker.Step.Quit
+    assert p.apply(anyr.tui.Key.Ctrl { s: "c" }) == anyr.cmd.prompt_picker.Step.Quit
+    typed(mut p, "no such prompt")
+    assert p.apply(anyr.tui.Key.Enter) == anyr.cmd.prompt_picker.Step.Stay
+    assert p.apply(anyr.tui.Key.Ctrl { s: "y" }) == anyr.cmd.prompt_picker.Step.Stay
+}
+
+test "the cursor wraps and returns to the top when the list changes" {
+    let p = anyr.cmd.prompt_picker.Picker.new(library(true))
+    let _ = p.apply(anyr.tui.Key.Up)
+    assert p.cursor == 2
+    let _ = p.apply(anyr.tui.Key.Down)
+    assert p.cursor == 0
+    let _ = p.apply(anyr.tui.Key.Ctrl { s: "n" })
+    let _ = p.apply(anyr.tui.Key.Tab)
+    assert p.cursor == 0
+}
+
+test "a stranger cannot put terminal codes into the list or the text" {
+    let v: std.json.Value = anyr.json.parse("{\"id\":\"x\",\"title\":\"Ti\\u001b[31mtle\\u0007\",\"category\":\"a\\nb\",\"body\":\"One\\u001b[2J\\n\\ttwo\\u0007\"}") ?? .Null
+    let it = anyr.cmd.prompt_picker.item(v) ?? fail_item()
+    assert it.title == "Title "
+    assert it.category == "a b"
+    assert it.body == "One\n\ttwo"
+    let blank: std.json.Value = anyr.json.parse("{\"id\":\"x\",\"body\":\"  \"}") ?? .Null
+    assert anyr.cmd.prompt_picker.item(blank).is_none()
+    let no_id: std.json.Value = anyr.json.parse("{\"body\":\"text\"}") ?? .Null
+    assert anyr.cmd.prompt_picker.item(no_id).is_none()
+}
+
+test "a wide screen shows the list and the preview side by side" {
+    let p = anyr.cmd.prompt_picker.Picker.new(library(true))
+    let out = screen_text(p, 100, 20)
+    assert out[2].contains("› Hot one") && out[2].contains("skills")
+    // The preview sits on the same row as the list: its title is the second "Hot one".
+    assert (std.text.find_from(out[2], "Hot one", 10) ?? 0) > 0
+    let all = std.text.join(out, "\n")
+    assert all.contains("Ann · skills · 40 uses this week")
+    assert all.contains("Fix root causes")
+    assert out[0].starts_with("Trending  New  Top")
+    assert out[19].contains("ctrl-y copy")
+    assert all.contains("3 of 3")
+}
+
+test "a narrow screen stacks the preview and a tiny one keeps the list" {
+    let p = anyr.cmd.prompt_picker.Picker.new(library(true))
+    let stacked = std.text.join(screen_text(p, 60, 24), "\n")
+    assert stacked.contains("Fix root causes")
+    let tiny = std.text.join(screen_text(p, 40, 10), "\n")
+    assert tiny.contains("Hot one") && !tiny.contains("Fix root causes")
+    for line in screen_text(p, 60, 24) { assert anyr.term.text_width(line) <= 60 }
+    for line in screen_text(p, 40, 10) { assert anyr.term.text_width(line) <= 60 }
+}
+
+test "the preview wraps at spaces, keeps blank lines and cuts a long word" {
+    assert std.text.join(anyr.cmd.prompt_picker.wrap("aaa bbb ccc", 7), "|") == "aaa bbb|ccc"
+    assert std.text.join(anyr.cmd.prompt_picker.wrap("abcdefghij", 4), "|") == "abcd|efgh|ij"
+    assert std.text.join(anyr.cmd.prompt_picker.wrap("a\n\nb", 5), "|") == "a||b"
+    assert std.text.join(anyr.cmd.prompt_picker.wrap("日本語日本語", 6), "|") == "日本語|日本語"
+    assert std.text.join(anyr.cmd.prompt_picker.wrap("  two spaces", 20), "|") == "  two spaces"
+}
+
+test "the unranked notice and an empty search are said plainly" {
+    let p = anyr.cmd.prompt_picker.Picker.new(library(false))
+    assert std.text.join(screen_text(p, 100, 20), "\n").contains("no weekly counts on this server")
+    typed(mut p, "zzz")
+    let out = std.text.join(screen_text(p, 100, 20), "\n")
+    assert out.contains("no matches") && out.contains("0 of 3")
+}

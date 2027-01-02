@@ -1,7 +1,7 @@
 /// Command line words into a command, flags and passthrough (src/parse.rs).
 namespace anyr.parse
 
-pub const VALUE_FLAGS: str = " model effort footer max-turns schema fields prompt preset key args profile base-url config command-path claude-path timeout system plan-model do-model to from limit period days range cursor status type hub source tool connection data-mode agent channel fixture haiku sonnet opus fable think code fast target token url name description max-concurrency lines state questions data method idempotency-key visibility light title id label file owner search rating page sort reset endpoints expires dimensions prompts max-tokens concurrency provider gpu max-hours idle-stop region out "
+pub const VALUE_FLAGS: str = " model effort footer max-turns schema fields prompt preset key args profile base-url config command-path claude-path timeout system plan-model do-model to from limit period days range cursor status type hub source tool connection data-mode agent channel fixture haiku sonnet opus fable think code fast target token url name description max-concurrency lines state questions data method idempotency-key visibility light title id label file owner search rating page sort category reset endpoints expires dimensions prompts max-tokens concurrency provider gpu max-hours idle-stop region out "
 
 pub enum FlagValue {
     Bool(bool)

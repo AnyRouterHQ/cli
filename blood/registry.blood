@@ -49,7 +49,7 @@ pub fn subcommands(canonical: str) -> Vec<str> {
         "keys" => ["list", "create", "set", "unset", "show", "update", "audit", "rotate", "revoke"]
         "byok" => ["list", "add", "rm", "test", "providers"]
         "presets" => ["list", "show", "create", "edit", "rm"]
-        "prompt" => ["search", "get", "vote", "comment", "review"]
+        "prompt" => ["list", "trending", "search", "get", "vote", "comment", "review"]
         "mcp" => ["tools", "call", "url", "add", "connections"]
         "logs" => ["sessions"]
         "credits" => ["balance", "history"]
@@ -284,6 +284,8 @@ fn specs() -> Vec<Spec> {
         write_row("presets edit", .Ak, ["<slug>"])
         guarded_row("presets rm", .Ak, ["<slug>"])
         read_row("prompt", .None, ["<subcommand>"])
+        read_row("prompt list", .None, [])
+        read_row("prompt trending", .None, [])
         read_row("prompt search", .None, ["<words>"])
         read_row("prompt get", .None, ["<slug>"])
         write_row("prompt vote", .Sk, ["<slug>", "up|down"])
@@ -410,6 +412,8 @@ fn flag_enum(command: str, flag: str) -> Option<Vec<str>> {
     if command == "publish" && flag == "visibility" { return .Some(anyr.publish.visibilities()) }
     if command == "artifact" && flag == "visibility" { return .Some(anyr.artifact.visibilities()) }
     if command == "artifact" && flag == "data-mode" { return .Some(anyr.artifact.data_modes()) }
+    if command == "prompt" && flag == "sort" { return .Some(anyr.cmd.prompt.sorts()) }
+    if command == "prompt" && flag == "category" { return .Some(anyr.cmd.prompt.categories()) }
     if command == "stats" && flag == "range" { return .Some(["3m", "12m", "all"]) }
     .None
 }
