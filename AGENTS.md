@@ -35,4 +35,6 @@ Version lock is also enforced in `tests/release_lock.rs`.
 - The Apple system model reaches `anyr chat` and the picker only behind `LOCAL_MODEL_BUILD` in `src/cmd/models.rs` (a `const`, true on aarch64 macOS and in unit tests). Put new code for it behind that const, and check the stripped linux x86_64 size against main.
 - `ratatui = "=0.29.0"` and `crossterm = "=0.28.1"` are exact-pinned on purpose.
 - npm `@anyr/cli@latest` is still the old JS CLI. Native publishes use `--tag next` until a human retags.
+- npm publishes by trusted publishing (OIDC) from `npm-publish.yml`: no token. It needs `id-token: write`, Node 24 and the Trusted Publisher entry on npmjs.com, which names that workflow file, so do not rename it.
+- The npm copy of the README and homepage carries `utm_source=npm` links, set at publish time by `npm-publish.yml`. Keep web-page links as `](url)` or `<url>` so they are tagged.
 - Beta prereleases come from the `ci.yml` matrix on every push to `main`.

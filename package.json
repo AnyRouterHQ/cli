@@ -3,7 +3,7 @@
   "version": "0.1.69",
   "description": "AnyRouter CLI — native binary",
   "license": "MIT",
-  "homepage": "https://anyrouter.dev/cli",
+  "homepage": "https://anyrouter.dev/cli?utm_source=npm&utm_medium=readme&utm_campaign=anyr-cli",
   "repository": "git+https://github.com/AnyRouterHQ/cli.git",
   "bin": {
     "cli": "scripts/npx-anyr.js",

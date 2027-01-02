@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write # npm trusted publishing (OIDC)
 
 jobs:
   publish:
@@ -24,15 +25,31 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24" # trusted publishing needs npm >= 11.5.1
           registry-url: https://registry.npmjs.org
 
-      - name: npm publish --tag next
+      # Tags anyrouter.dev page links in the published copy only: the repo
+      # README keeps utm_source=github. API and install-script URLs stay plain.
+      # Inline so it also applies to tags cut before this step existed.
+      - name: tag npm links
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::The NPM_TOKEN repository secret is not set, so @anyr/cli cannot be published."
-            exit 1
-          fi
-          npm publish --access public --tag next
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || secrets.NODE_AUTH_TOKEN }}
+          node <<'EOF'
+          const fs = require("fs")
+          const tag = (raw) => {
+            const url = new URL(raw)
+            if (url.pathname.startsWith("/api/") || url.pathname.endsWith(".sh")) return raw
+            url.searchParams.set("utm_source", "npm")
+            url.searchParams.set("utm_medium", "readme")
+            url.searchParams.set("utm_campaign", "anyr-cli")
+            return url.href
+          }
+          const readme = fs.readFileSync("README.md", "utf8")
+          // Only link targets: ](url) and <url>.
+          fs.writeFileSync("README.md", readme.replace(/(\]\(|<)(https:\/\/anyrouter\.dev[^)>\s]*)/g, (_, open, url) => open + tag(url)))
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"))
+          pkg.homepage = tag(pkg.homepage)
+          fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n")
+          EOF
+
+      - name: npm publish --tag next
+        run: npm publish --access public --tag next
