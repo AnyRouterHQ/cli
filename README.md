@@ -363,6 +363,10 @@ anyr claude --preset coding                    # launch with model @preset/codin
 ### Shared prompts: `anyr prompt`
 
 ```sh
+anyr prompt                                    # on a terminal: browse, search, pick
+anyr prompt | anyr chat                        # pick one, send its text to chat
+anyr prompt trending --category skills         # most used this week
+anyr prompt list --sort top --limit 10         # trending|newest|top|copied|rated
 anyr prompt search code review                 # slug, title, category, votes
 anyr prompt get wire-anyrouter | anyr chat   # only the prompt text on stdout
 anyr prompt vote wire-anyrouter up
@@ -370,7 +374,9 @@ anyr prompt comment wire-anyrouter "Add a step for CI"
 anyr prompt review wire-anyrouter --rating 5 - < review.txt
 ```
 
-`search` and `get` need no key. `vote`, `comment` and `review` use your login or API key, or a management key with `write:prompts`. You have one vote and one review per prompt; a second one replaces the first. You cannot vote on or review your own prompt. Text can also come from `--file <path>`.
+Bare `anyr prompt` on a terminal opens the library in one request and filters it locally: type to search, `tab` changes the sort, `enter` prints the prompt text, `ctrl-y` copies it, `esc` quits. It draws on the terminal, so the text alone goes down a pipe. Categories are `anyrouter`, `coding-agent`, `great-results`, `system-prompt`, `skills`, `design-md` and `loop`. `get` and a pick count as one use of the prompt: an anonymous request tells anyrouter.dev in the background once the text is out. `ANYR_TELEMETRY=0`, `ANYR_NO_TELEMETRY=1`, `DO_NOT_TRACK=1` or `anyr telemetry off` turn it off.
+
+`list`, `trending`, `search` and `get` need no key. `vote`, `comment` and `review` use your login or API key, or a management key with `write:prompts`. You have one vote and one review per prompt; a second one replaces the first. You cannot vote on or review your own prompt. Text can also come from `--file <path>`.
 
 ### MCP gateway: `anyr mcp`
 
@@ -780,7 +786,7 @@ chat-agent launchers refuse known Decisions models; use `anyr decision` for
 `typesafe/jev`, `fastino/gliner2.5-multi-v1`, and `anyrouter/decision`.
 
 Release size is tracked on every PR (`benches/bench.rs`, run with `cargo bench`): stripped
-`anyr-linux-x86_64` must stay ≤ 4,060,000 bytes,
+`anyr-linux-x86_64` must stay ≤ 4,080,000 bytes,
 and `--version`, `--help`, `account --json` and `claude --dry-run --json` must
 each start in ≤ 5 ms median. Locally:
 

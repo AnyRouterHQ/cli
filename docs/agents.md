@@ -66,6 +66,7 @@ Ask a model
   anyr decision --model <id> --state … --questions '{…}' --json
 
 Shared prompts
+  anyr prompt trending --json   Most used this week; also list --sort, --category
   anyr prompt search code review --json   Find prompts; no key needed
   anyr prompt get <slug>        The prompt text alone, ready to pipe
   anyr prompt vote <slug> up    One vote per account
