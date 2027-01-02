@@ -17,6 +17,7 @@ Version lock is also enforced in `tests/release_lock.rs`.
 ## Invariants (do not break)
 
 - Before starting a fix, look for an unmerged branch or worktree that already has it, and land a finished fix the same day.
+- `cargo test` does not cover the browser build or the Blood port. Before pushing a change in `src/`, run `cargo check --locked --target wasm32-unknown-unknown --no-default-features`. When it changes a command, flag, help text or output, port it to `blood/` in the same push and run `python compare/diff.py --seed 1 --count 2000`.
 - Keep `Cargo.toml`, `package.json`, and `.release-please-manifest.json` on 0.1.x. `release-please-config.json` uses `"versioning": "always-bump-patch"`, so `feat!` still bumps patch only.
 - Releases: an agent merges the release-please PR when a batch of fixes is worth a new build, and at least once a day when there is something new. CI on `main` must be green for the released commit. Never use `--auto`. After the merge, wait for `release-binaries.yml`, then install the release in a clean HOME and try what changed.
 - Do not rename fields in `~/.anyrouter/config.yaml`. The TypeScript CLI reads the same file (`relay_token`, `relay_device_id`, and the rest).
