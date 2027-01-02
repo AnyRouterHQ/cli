@@ -10,6 +10,20 @@ GitHub Releases use this file as the release notes (full history through that ta
 
 * **cli:** add `anyr decision` for typed `POST /api/v1/decisions` requests with flag or stdin JSON input. Known Decisions models are refused by chat-agent launchers. ([duyet/anyrouter#3550](https://github.com/duyet/anyrouter/issues/3550))
 
+## [0.1.70](https://github.com/AnyRouterHQ/cli/compare/v0.1.69...v0.1.70) (2027-01-02)
+
+
+### Features
+
+* **prompt:** browse the library, trending, and count a use ([4c8d349](https://github.com/AnyRouterHQ/cli/commit/4c8d349092143f794d590519ff57e5489ca6a2e3))
+
+
+### Bug Fixes
+
+* hide a password in the t3 dry-run endpoint ([8c93095](https://github.com/AnyRouterHQ/cli/commit/8c93095ba1be4b1a3cae04a4fab9e6417439bddb))
+* **prompt:** keep the picker and use count out of the browser build ([91b11c2](https://github.com/AnyRouterHQ/cli/commit/91b11c27c0ccba5333736ffd5e4479f2beb925d5))
+* show the gateway on launcher dry-runs ([35487a4](https://github.com/AnyRouterHQ/cli/commit/35487a42b45bd1f2a8b4b77be721132a421d1ab0))
+
 ## [0.1.69](https://github.com/AnyRouterHQ/cli/compare/v0.1.68...v0.1.69) (2027-01-01)
 
 

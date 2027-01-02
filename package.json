@@ -1,6 +1,6 @@
 {
   "name": "@anyr/cli",
-  "version": "0.1.69",
+  "version": "0.1.70",
   "description": "AnyRouter CLI — native binary",
   "license": "MIT",
   "homepage": "https://anyrouter.dev/cli?utm_source=npm&utm_medium=readme&utm_campaign=anyr-cli",
