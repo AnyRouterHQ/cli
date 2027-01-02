@@ -317,8 +317,13 @@ pub fn set_no_input(on: bool) needs { anyr.Cli } {
     anyr.state.Session.set_no_input(on)
 }
 
+/// `--no-input` or `ANYR_NO_INPUT=1` is on.
+pub fn no_input() -> bool needs { anyr.Cli } {
+    anyr.state.Session.no_input()
+}
+
 pub fn is_interactive() -> bool needs { anyr.Cli } {
-    !anyr.state.Session.no_input() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    !no_input() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
 }
 
 /// True when an agent or script drives this run: no update notices, no

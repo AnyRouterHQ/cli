@@ -396,25 +396,25 @@ fn run_numbered(mut state: PickerState, set: anyr.launcher.GlyphSet) -> Outcome 
 
 /// How one piece of the live screen is drawn.
 @derive(Copy)
-struct Ink {
+pub struct Ink {
     hue: anyr.term.Hue
     bold: bool = false
     selected: bool = false
 }
 
-struct Span {
+pub struct Span {
     text: str
     ink: Ink
 }
 
-fn span(text: str, ink: Ink) -> Span { Span { text: text.clone(), ink } }
+pub fn span(text: str, ink: Ink) -> Span { Span { text: text.clone(), ink } }
 
-fn white() -> Ink { Ink { hue: .White } }
-fn title_ink() -> Ink { Ink { hue: .White, bold: true } }
-fn muted() -> Ink { Ink { hue: .Muted } }
-fn accent() -> Ink { Ink { hue: .Accent, bold: true } }
+pub fn white() -> Ink { Ink { hue: .White } }
+pub fn title_ink() -> Ink { Ink { hue: .White, bold: true } }
+pub fn muted() -> Ink { Ink { hue: .Muted } }
+pub fn accent() -> Ink { Ink { hue: .Accent, bold: true } }
 fn warn() -> Ink { Ink { hue: .Accent } }
-fn selected() -> Ink { Ink { hue: .White, bold: true, selected: true } }
+pub fn selected() -> Ink { Ink { hue: .White, bold: true, selected: true } }
 
 fn tone_ink(tone: anyr.term.Tone) -> Ink {
     match tone {
@@ -672,7 +672,7 @@ fn style(ink: Ink, depth: anyr.term.ColorDepth) -> str {
     "\x1b[0m$bold\x1b[${fg}m$bg"
 }
 
-fn paint(screen: Vec<Vec<Span>>, depth: anyr.term.ColorDepth, ascii: bool, width: u64) -> str {
+pub fn paint(screen: Vec<Vec<Span>>, depth: anyr.term.ColorDepth, ascii: bool, width: u64) -> str {
     let out = ""
     for i in 0..screen.len() {
         let line = i + 1

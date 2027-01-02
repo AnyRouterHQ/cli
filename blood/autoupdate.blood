@@ -157,7 +157,7 @@ pub fn checked_recently(state: State) -> bool needs { anyr.Cli } {
     interval > 0 && state.last_check > 0 && age < interval
 }
 
-fn env_flag(name: str) -> Option<bool> needs { anyr.Cli } {
+pub fn env_flag(name: str) -> Option<bool> needs { anyr.Cli } {
     let raw = anyr.env(name)?
     let v = std.text.ascii_lower_str("${raw.trim()}")
     if v == "1" || v == "true" || v == "on" || v == "yes" { .Some(true) }
