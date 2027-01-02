@@ -571,7 +571,8 @@ pub(crate) fn allowed_flags(command: &str) -> Option<&'static [&'static str]> {
             "local",
         ],
         "prompt" => &[
-            "rating", "file", "limit", "page", "key", "profile", "base-url", "config", "json",
+            "rating", "file", "limit", "page", "category", "sort", "key", "profile", "base-url",
+            "config", "json",
         ],
         "menu" => &["dump-tui", "config", "profile", "key", "base-url"],
         "api" => crate::api::FLAGS,

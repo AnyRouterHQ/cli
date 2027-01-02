@@ -332,6 +332,8 @@ pub const SPECS: &[Spec] = &[
     write("presets edit", Ak, &["<slug>"]),
     guarded("presets rm", Ak, &["<slug>"]),
     read("prompt", Auth::None, &["<subcommand>"]),
+    read("prompt list", Auth::None, &[]),
+    read("prompt trending", Auth::None, &[]),
     read("prompt search", Auth::None, &["<words>"]),
     read("prompt get", Auth::None, &["<slug>"]),
     write("prompt vote", Sk, &["<slug>", "up|down"]),
@@ -497,6 +499,8 @@ fn flag_enum(command: &str, flag: &str) -> Option<&'static [&'static str]> {
         ("publish", "visibility") => Some(crate::publish::VISIBILITIES),
         ("artifact", "visibility") => Some(&crate::artifact::VISIBILITIES),
         ("artifact", "data-mode") => Some(&crate::artifact::DATA_MODES),
+        ("prompt", "sort") => Some(crate::cmd::prompt::SORTS),
+        ("prompt", "category") => Some(crate::cmd::prompt::CATEGORIES),
         ("stats", "range") => Some(&["3m", "12m", "all"]),
         _ => None,
     }

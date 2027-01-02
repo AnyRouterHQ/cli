@@ -69,6 +69,7 @@ pub static VALUE_FLAGS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "rating",
         "page",
         "sort",
+        "category",
         "reset",
         "endpoints",
         "expires",

@@ -125,6 +125,8 @@ pub fn subcommands(command: &str) -> &'static [(&'static str, &'static str)] {
             ("rm", "Delete a preset"),
         ],
         "prompt" => &[
+            ("list", "List prompts, --sort and --category"),
+            ("trending", "Most used this week"),
             ("search", "Find prompts by words"),
             ("get", "Print a prompt's text"),
             ("vote", "Vote up or down"),

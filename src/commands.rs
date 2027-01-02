@@ -97,6 +97,15 @@ fn run_inner(argv: Vec<String>, env: &BTreeMap<String, String>) -> i32 {
         crate::telemetry::send_from_stdin(env);
         return 0;
     }
+    // Detached use counter of `anyr prompt get` (`cmd::prompt::used`): one
+    // POST, no key, nothing printed, no startup hook.
+    #[cfg(feature = "native")]
+    if raw.first().map(String::as_str) == Some(crate::cmd::prompt::BEACON_COMMAND) {
+        if let [_, base, id] = raw.as_slice() {
+            crate::cmd::prompt::send_beacon(base, id);
+        }
+        return 0;
+    }
     // An app starts its agent through this: nothing but the agent may write to
     // the terminal or touch the saved config, so no startup hook runs.
     #[cfg(feature = "native")]

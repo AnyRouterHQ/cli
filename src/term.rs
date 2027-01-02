@@ -832,10 +832,13 @@ pub fn set_no_input(on: bool) {
     NO_INPUT.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// `--no-input` or `ANYR_NO_INPUT=1` is on.
+pub fn no_input() -> bool {
+    NO_INPUT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn is_interactive() -> bool {
-    !NO_INPUT.load(std::sync::atomic::Ordering::Relaxed)
-        && io::stdin().is_terminal()
-        && io::stdout().is_terminal()
+    !no_input() && io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
 /// True when an agent or script drives this run: `--json`, `ANYR_OUTPUT=json`,
