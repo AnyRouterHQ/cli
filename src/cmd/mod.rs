@@ -34,6 +34,7 @@ pub(crate) mod pool;
 pub(crate) mod portable;
 pub(crate) mod presets;
 pub(crate) mod prompt;
+#[cfg(feature = "native")]
 pub(crate) mod prompt_picker;
 #[cfg(feature = "native")]
 pub(crate) mod report;

@@ -60,6 +60,7 @@ pub(crate) fn run_prompt(
     let words: Vec<&str> = parsed.passthrough.iter().map(String::as_str).collect();
     let ctx = writer(context(parsed, env)?);
     match words.as_slice() {
+        #[cfg(feature = "native")]
         [] if !ctx.json && crate::cmd::prompt_picker::person_here() => {
             crate::cmd::prompt_picker::browse(&no_key(&ctx), parsed, env)
         }
@@ -264,7 +265,10 @@ fn show(
         .and_then(Value::as_str)
         .ok_or("The server sent a prompt with no text.")?;
     emit(body);
+    #[cfg(feature = "native")]
     used(&ctx.base, parsed, env, slug);
+    #[cfg(not(feature = "native"))]
+    let _ = (parsed, env);
     Ok(0)
 }
 
@@ -284,6 +288,7 @@ pub(crate) fn emit(body: &str) {
 /// millisecond, and exits on its own schedule. Off with the telemetry
 /// opt-outs: `ANYR_TELEMETRY=0`, `ANYR_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`, or
 /// `telemetry: false` in the config.
+#[cfg(feature = "native")]
 pub(crate) fn used(base: &str, parsed: &ParsedArgs, env: &BTreeMap<String, String>, id: &str) {
     if opted_out(parsed, env) {
         return;
@@ -311,10 +316,12 @@ pub(crate) fn used(base: &str, parsed: &ParsedArgs, env: &BTreeMap<String, Strin
 }
 
 /// The hidden command `used` starts.
+#[cfg(feature = "native")]
 pub(crate) const BEACON_COMMAND: &str = "__prompt-used";
 
 /// Body of the detached child: one POST with no key and no body, one attempt,
 /// the answer ignored.
+#[cfg(feature = "native")]
 pub(crate) fn send_beacon(base: &str, id: &str) {
     let url = crate::http::join_api(base, &path(id, "/copy"));
     let _ = crate::http::builder_for(&url)
@@ -324,6 +331,7 @@ pub(crate) fn send_beacon(base: &str, id: &str) {
         .call();
 }
 
+#[cfg(feature = "native")]
 fn opted_out(parsed: &ParsedArgs, env: &BTreeMap<String, String>) -> bool {
     use crate::autoupdate::env_flag;
     let on = |k: &str| env_flag(env, k) == Some(true);
